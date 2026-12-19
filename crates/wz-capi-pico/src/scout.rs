@@ -501,7 +501,11 @@ pub unsafe extern "C" fn z_hello_locators(
 ///
 /// # Safety
 /// `dst` is a nulled owned hello; `src` a loaned hello, not null.
-pub(crate) unsafe fn keep_hello(dst: *mut u8, src: *const c_void) -> ZResult {
+pub(crate) unsafe fn keep_hello(
+    dst: *mut u8,
+    src: *const c_void,
+    _into: Option<&mut crate::bytes::Claim>,
+) -> ZResult {
     let Some(state) = hello_state(src.cast()) else {
         return crate::result::Z_OK;
     };

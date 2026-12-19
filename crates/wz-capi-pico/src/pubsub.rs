@@ -738,7 +738,7 @@ impl SampleParts {
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
         // `Ok` and leaves holding nothing when it does not.
         unsafe {
-            Self::write_kept(parts.as_mut_ptr(), marshal, cell_payload(&cell))?;
+            Self::write_kept(parts.as_mut_ptr(), marshal, cell_payload(&cell), None)?;
             Ok(parts.assume_init())
         }
     }
@@ -750,7 +750,8 @@ impl SampleParts {
     /// id. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
-    /// (`crate::process_pool`). Refused room, nothing is written or held.
+    /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
+    /// (`crate::bytes::Block::laid`). Refused room, nothing is written or held.
     ///
     /// Written where the parts lie, so a kept sample's parts are not made on the stack and moved
     /// into their place.
@@ -763,6 +764,7 @@ impl SampleParts {
         parts_at: *mut Self,
         marshal: &SampleMarshal,
         payload: &ByteBuf,
+        into: Option<&mut crate::bytes::Claim>,
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
@@ -789,7 +791,7 @@ impl SampleParts {
             &zid,
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
-        let block = Block::laid(&lent, &mut starts).ok_or(NoRoom)?;
+        let block = Block::laid(&lent, &mut starts, into).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()
@@ -847,8 +849,8 @@ pub(crate) struct KeptSample {
 impl KeptSample {
     /// Write at `at` the sample `src` views with `payload` as its payload, kept: its parts copied
     /// where they lie ([`SampleParts::write_kept`]) and its marshal written once, over them
-    /// ([`SampleMarshal::write_over`]), held by the one cell that will name it. Refused room,
-    /// nothing is written or held.
+    /// ([`SampleMarshal::write_over`]), held by the one cell that will name it, its bytes in the
+    /// slot `into` claimed where there is a claim. Refused room, nothing is written or held.
     ///
     /// # Safety
     /// `at` is the place of a kept sample, valid for writes of one and aligned for it, which holds
@@ -857,10 +859,11 @@ impl KeptSample {
         at: *mut Self,
         src: &SampleMarshal,
         payload: &ByteBuf,
+        into: Option<&mut crate::bytes::Claim>,
     ) -> Result<(), NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
         // SAFETY: the caller's: the parts' place in a kept sample's, holding nothing.
-        unsafe { SampleParts::write_kept(parts, src, payload)? };
+        unsafe { SampleParts::write_kept(parts, src, payload, into)? };
         let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the marshal's place beside the parts written above, which are let go with it.
         unsafe {
@@ -895,14 +898,18 @@ pub(crate) unsafe fn cell_payload<'a>(cell: *const SampleCell) -> &'a ByteBuf {
 /// # Safety
 /// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
-unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
+unsafe fn keep_sample(
+    dst: *mut u8,
+    src: *const c_void,
+    into: Option<&mut crate::bytes::Claim>,
+) -> ZResult {
     let cell = src.cast::<SampleCell>();
     let marshal = &*(*cell).handle.cast::<SampleMarshal>();
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     // Refused room for the bytes, the place goes back with nothing in it.
-    match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell))) {
+    match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell), into)) {
         Ok(kept) => {
             lay_kept_sample(dst, kept.cast());
             crate::result::Z_OK
@@ -6491,7 +6498,7 @@ mod tests {
     /// `src` is a sample's cell whose handle is not null.
     unsafe fn kept_copy_of(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
         let mut owned = MaybeUninit::<z_owned_sample_t>::zeroed();
-        let code = keep_sample(owned.as_mut_ptr().cast(), src.cast());
+        let code = keep_sample(owned.as_mut_ptr().cast(), src.cast(), None);
         if code == crate::result::Z_OK {
             Ok((*owned.as_ptr()).handle)
         } else {

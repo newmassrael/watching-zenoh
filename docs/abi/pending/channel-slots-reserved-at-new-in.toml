@@ -1,0 +1,21 @@
+# The owner's approval: the rule of 2026-12-19 that docs/size/steps/payload-arena.md records in
+# section 3.10 (an entity that keeps what a session delivers takes its worst case when it is made,
+# and a refusal is the made entity's return value). This record changes nothing past that rule.
+summary = '''
+A placed channel takes the memory of its elements when it is made: zext_channel_K_new_in takes
+capacity slots of element_bytes each from the library's payload memory, all or none, and answers
+ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, taking and writing nothing, when that memory has no room for them.
+Each element the callback keeps is copied into a free slot and into no other payload memory; one
+whose copy is past element_bytes is refused and counted in refused. An element the program
+received keeps its slot until the program drops it, so a channel is full when the elements it
+holds and the ones the program holds fill its slots. The slots go back once the channel is
+dropped and the last element it kept has been dropped.
+'''
+change = "meaning"
+reason = '''
+A copy taken from the shared payload memory as each element arrived could be refused at any time
+by what other parts of the program held, and the element was lost. Taking the channel's worst case
+when it is made moves that refusal to the constructor, where the program can act on it, and the
+path that delivers data never asks the memory.
+'''
+approved_by = "the owner, 2026-12-19"

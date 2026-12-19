@@ -72,9 +72,13 @@ unsafe fn copy_reply_err(
 /// # Safety
 /// `dst` is a nulled owned error reply; `src` an error reply's cell whose handle is not null.
 #[cfg(feature = "query")]
-unsafe fn keep_reply_err(dst: *mut u8, src: *const c_void) -> ZResult {
+unsafe fn keep_reply_err(
+    dst: *mut u8,
+    src: *const c_void,
+    into: Option<&mut crate::bytes::Claim>,
+) -> ZResult {
     match crate::abi::handle_ref::<c_void, crate::get::ReplyMarshal>(src) {
-        Some(marshal) => crate::get::keep_reply_into(dst, marshal),
+        Some(marshal) => crate::get::keep_reply_into(dst, marshal, into),
         None => crate::result::Z_ERR_GENERIC,
     }
 }

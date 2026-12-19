@@ -433,17 +433,21 @@ impl ReplyMarshal {
 
 impl KeptReply {
     /// Write at `at` the reply `src` views, kept: its sample's parts copied where they lie
-    /// ([`SampleParts::write_kept`]) and its marshal written once, over them, with one owner. A
-    /// refusal of room writes and holds nothing.
+    /// ([`SampleParts::write_kept`]), in the slot `into` claimed where there is a claim, and its
+    /// marshal written once, over them, with one owner. A refusal of room writes and holds nothing.
     ///
     /// # Safety
     /// `at` is the place of a kept reply, valid for writes of one and aligned for it, which holds
     /// nothing to drop.
-    unsafe fn write_at(at: *mut Self, src: &ReplyMarshal) -> Result<(), crate::bytes::NoRoom> {
+    unsafe fn write_at(
+        at: *mut Self,
+        src: &ReplyMarshal,
+        into: Option<&mut crate::bytes::Claim>,
+    ) -> Result<(), crate::bytes::NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
         let payload = crate::pubsub::cell_payload(src.sample_cell.get());
         // SAFETY: the caller's: the parts' place in a kept reply's, holding nothing.
-        unsafe { SampleParts::write_kept(parts, &src.sample, payload)? };
+        unsafe { SampleParts::write_kept(parts, &src.sample, payload, into)? };
         let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the caller's: each field of the marshal is written once through a pointer to
         // it, its sample over the parts written above, which are let go with it, and its cells
@@ -516,7 +520,10 @@ unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
 /// replies, bound at its final address. Every door that keeps a reply past its callback makes it,
 /// the reply's and the error's alike, whose cells name the one marshal.
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is full or the copy's bytes find no room.
-fn keep_reply_of(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
+fn keep_reply_of(
+    marshal: &ReplyMarshal,
+    into: Option<&mut crate::bytes::Claim>,
+) -> Result<*mut c_void, ZResult> {
     if marshal.holders.hold_once_more()? {
         return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
     }
@@ -525,7 +532,7 @@ fn keep_reply_of(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
     };
     // SAFETY: the copy writes a whole kept reply at the slot's place when it answers `Ok`, and
     // nothing when it is refused, which gives the place back.
-    let owned = unsafe { slot.try_fill_in_place(|at| KeptReply::write_at(at, marshal)) }
+    let owned = unsafe { slot.try_fill_in_place(|at| KeptReply::write_at(at, marshal, into)) }
         .map_err(crate::bytes::NoRoom::code)?;
     Ok(owned.cast::<c_void>())
 }
@@ -535,8 +542,12 @@ fn keep_reply_of(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
 ///
 /// # Safety
 /// `dst` is a nulled owned reply or error reply.
-pub(crate) unsafe fn keep_reply_into(dst: *mut u8, marshal: &ReplyMarshal) -> ZResult {
-    match keep_reply_of(marshal) {
+pub(crate) unsafe fn keep_reply_into(
+    dst: *mut u8,
+    marshal: &ReplyMarshal,
+    into: Option<&mut crate::bytes::Claim>,
+) -> ZResult {
+    match keep_reply_of(marshal, into) {
         Ok(kept) => {
             dst.cast::<*mut c_void>().write(kept);
             Z_OK
@@ -550,8 +561,12 @@ pub(crate) unsafe fn keep_reply_into(dst: *mut u8, marshal: &ReplyMarshal) -> ZR
 /// # Safety
 /// `dst` is a nulled owned reply; `src` a reply's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
-unsafe fn keep_reply(dst: *mut u8, src: *const c_void) -> ZResult {
-    keep_reply_into(dst, &*src.cast::<*const ReplyMarshal>().read())
+unsafe fn keep_reply(
+    dst: *mut u8,
+    src: *const c_void,
+    into: Option<&mut crate::bytes::Claim>,
+) -> ZResult {
+    keep_reply_into(dst, &*src.cast::<*const ReplyMarshal>().read(), into)
 }
 
 /// How the reply cell `cell` holds the reply it names: an owned reply's is one of the owners of
@@ -1936,7 +1951,7 @@ mod tests {
         // SAFETY: a place of its own for the kept reply, written whole, read where it lies and
         // dropped once.
         unsafe {
-            KeptReply::write_at(at.as_mut_ptr(), lent).expect("room for the copy");
+            KeptReply::write_at(at.as_mut_ptr(), lent, None).expect("room for the copy");
             let answer = then(&(*at.as_ptr()).marshal);
             core::ptr::drop_in_place(at.as_mut_ptr());
             answer
@@ -2394,6 +2409,55 @@ mod tests {
         }
     }
 
+    /// A reply kept into a claimed slot of a reservation lies there, taking nothing of the arena,
+    /// and one past the slot's bytes is refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, its claim
+    /// recording it, with no block of the arena taken in the slot's place. Turned red by a copy that
+    /// leaves its claim for the arena (`Block::laid`), or a refusal of the slot read as no room
+    /// elsewhere.
+    #[cfg(feature = "placed-channels")]
+    #[test]
+    fn a_reply_kept_into_a_claimed_slot_lies_there_and_one_past_it_is_refused() {
+        use crate::bytes::block_tests::{arena_free_bytes, blocks_of_an_arena};
+        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |_| {
+            let view = stamped(Some(42));
+            let short = crate::bytes::Reservation::reserve(1, 1).expect("room");
+            let roomy = crate::bytes::Reservation::reserve(1, 1024).expect("room");
+            let free = arena_free_bytes();
+            let mut claim = short.claim().expect("the slot");
+            let refused = lent_reply(&view, |lent| keep_reply_of(lent, Some(&mut claim)));
+            assert_eq!(refused, Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY));
+            assert!(claim.past(), "refused for the slot's bytes");
+            assert_eq!(
+                arena_free_bytes(),
+                free,
+                "no block of the arena in the slot's place"
+            );
+            drop(claim);
+            let mut claim = roomy.claim().expect("the slot");
+            let kept = lent_reply(&view, |lent| keep_reply_of(lent, Some(&mut claim)))
+                .expect("a copy in the slot");
+            assert!(!claim.past());
+            drop(claim);
+            assert_eq!(
+                arena_free_bytes(),
+                free,
+                "the copy took nothing of the arena"
+            );
+            assert_eq!(roomy.free_slots(), 0);
+            // SAFETY: the kept reply's one owner, read while it lives and let go once.
+            unsafe {
+                let sample = (*kept.cast::<ReplyMarshal>()).sample_loan();
+                let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
+                    .expect("a payload")
+                    .as_slice()
+                    .to_vec();
+                assert_eq!(payload, b"v");
+                assert!(let_go_of_reply(kept));
+            }
+            assert_eq!(roomy.free_slots(), 1, "the slot is free again");
+        });
+    }
+
     /// A kept reply cloned is the one object held once more: the clone takes no place of the pool
     /// of replies, reads the reply after the first owner's drop, and the place goes back at the
     /// last owner's drop alone. An owned error of the kept reply is one owner more of it too.
@@ -2405,9 +2469,9 @@ mod tests {
         // SAFETY: a marshal as a callback is lent it; the first clone is a kept reply of its own,
         // each further owner holds it, and each owner lets it go once.
         unsafe {
-            let kept = lent_reply(&view, |lent| keep_reply_of(lent).expect("a copy"));
+            let kept = lent_reply(&view, |lent| keep_reply_of(lent, None).expect("a copy"));
             assert_eq!((*kept.cast::<ReplyMarshal>()).holders.held(), 1);
-            let again = keep_reply_of(&*kept.cast::<ReplyMarshal>()).expect("one owner more");
+            let again = keep_reply_of(&*kept.cast::<ReplyMarshal>(), None).expect("one owner more");
             assert_eq!(again, kept, "the one object, no place of its own");
             let mut err = z_owned_reply_err_t {
                 handle: core::ptr::null_mut(),
@@ -2444,7 +2508,7 @@ mod tests {
             assert_eq!(lent.holders.held(), 0, "no owner holds a lent reply");
             // SAFETY: a marshal as a callback is lent it; its one kept copy is let go of once.
             unsafe {
-                let kept = keep_reply_of(lent).expect("a copy");
+                let kept = keep_reply_of(lent, None).expect("a copy");
                 assert_ne!(
                     kept.cast_const(),
                     core::ptr::from_ref(lent).cast::<c_void>()

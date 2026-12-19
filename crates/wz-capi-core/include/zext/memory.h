@@ -284,15 +284,24 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * callback have been dropped; zext_channel_storage_held answers whether it
  * still is.
  *
+ * THE SLOTS. new_in also takes, from the library's payload memory, capacity
+ * slots of element_bytes each (0: the largest element a session delivers),
+ * all or none, and answers ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when that memory has
+ * no room for them. Every element the callback keeps is copied into a free
+ * slot and into no other payload memory; an element the program received
+ * keeps its slot until the program drops it. The slots go back once the
+ * channel is dropped and the last element it kept has been dropped.
+ *
  * THE CALLBACK goes to any function that takes a closure of its kind (a
  * subscriber, a liveliness or advanced subscriber, a queryable, z_get,
  * z_querier_get, z_liveliness_get) or is dropped. Each call keeps a copy of
- * the element it is lent, as z_K_take_from_loaned does, in the next free
- * place; it never waits and calls no code of the program. With every place
- * held, ZEXT_CHANNEL_FULL_REFUSE refuses the newest without copying it and
- * ZEXT_CHANNEL_FULL_DROP_OLDEST drops the oldest held; a copy refused for want
- * of room (a full object pool or payload block)
- * leaves the channel as it was. With max_bytes set, an element whose payload
+ * the element it is lent, as z_K_take_from_loaned does, in a free slot and
+ * the next free place; it never waits and calls no code of the program. With
+ * every place held, or every slot in use by the elements held and the ones the
+ * program holds, ZEXT_CHANNEL_FULL_REFUSE refuses the newest without copying
+ * it and ZEXT_CHANNEL_FULL_DROP_OLDEST drops the oldest held; an element whose
+ * copy is past element_bytes is refused by either policy; a copy refused for
+ * want of room (a full object pool) leaves the channel as it was. With max_bytes set, an element whose payload
  * would take the payload bytes held past it is handled as a full channel's,
  * the ring dropping its oldest until the newest fits, and one whose payload
  * alone is past it is refused by either policy; a program that wants a worker
@@ -311,8 +320,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * A wait on the thread that would deliver (a session's drive thread, a
  * callback) is answered only by its deadline or another thread's put.
  *
- * NO HEAP. new_in, the callback but for its copy, the receives, get_counts
- * and drop allocate nothing. */
+ * NO HEAP. new_in takes its slots from the payload memory, the callback's
+ * copy a slot and an object of the pool, and the receives, get_counts and
+ * drop allocate nothing. */
 typedef uint8_t zext_channel_full_t;
 #define ZEXT_CHANNEL_FULL_REFUSE ((zext_channel_full_t)0) /* the newest
                                                      refused, the held kept */
@@ -320,15 +330,18 @@ typedef uint8_t zext_channel_full_t;
                                                        held dropped for it */
 
 /* Read under SIZED STRUCTS, and written by zext_channel_options_default:
- * zero it and set struct_size before asking for the defaults. 32 bytes on a
- * 64-bit target, 20 on a 32-bit one; one sized before max_bytes has no bound
- * in bytes. */
+ * zero it and set struct_size before asking for the defaults. 40 bytes on a
+ * 64-bit target, 24 on a 32-bit one; one sized before max_bytes has no bound
+ * in bytes, and one sized before element_bytes the largest element. */
 typedef struct zext_channel_options_t {
   size_t struct_size;       /* sizeof this struct, set by the program */
   size_t capacity;          /* elements held at once, at least 1; 256 */
   zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
   uint8_t reserved[7];      /* zero */
   size_t max_bytes;         /* payload bytes held at once; 0, no bound */
+  size_t element_bytes;     /* the most bytes one element's copy holds: its
+                               key, payload, attachment, encoding schema and
+                               source id; 0, the largest a session delivers */
 } zext_channel_options_t;
 
 /* Written by get_counts under SIZED STRUCTS. struct_size is followed by size_t
@@ -340,7 +353,8 @@ typedef struct zext_channel_counts_t {
   size_t held;        /* elements held now */
   size_t most_held;   /* the most held at once */
   uint64_t taken;     /* elements the callback put in */
-  uint64_t refused;   /* refused for want of a place or of max_bytes */
+  uint64_t refused;   /* refused for want of a place, a slot, max_bytes or
+                         element_bytes */
   uint64_t dropped;   /* held ones dropped for a newer */
   uint64_t not_kept;  /* lost because their copy found no room */
   bool closed;        /* the callback has been dropped */
@@ -380,7 +394,7 @@ typedef struct zext_moved_channel_reply_t {
 
 #if defined(ZEXT_FEATURE_PLACED_CHANNELS) && ZEXT_FEATURE_PLACED_CHANNELS == 1
 /* Fill options with the defaults: 256 places, refusing when full, no bound
- * in bytes. Written no further than its struct_size, which is kept; nothing
+ * in bytes, element_bytes 0 (the largest element). Written no further than its struct_size, which is kept; nothing
  * for NULL or a struct_size short of the members before max_bytes.
  * Requires: the placed-channels capability. */
 ZEXT_API void ZEXT_CALL
@@ -401,8 +415,9 @@ ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
  *
  * new_in: the answers of storage_size, and ZEXT_ERR_NULL for a NULL callback,
  * channel or storage; Z_EINVAL for storage not aligned to 16;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under the size. A refused new_in
- * writes nothing at storage and leaves callback and channel null.
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under the size, or for slots the
+ * payload memory has no room for. A refused new_in takes nothing, writes
+ * nothing at storage and leaves callback and channel null.
  *
  * get_counts: Z_OK; ZEXT_ERR_NULL for a NULL channel or out, or the null
  * state; Z_EINVAL for a struct_size short of the struct, out then as it was.

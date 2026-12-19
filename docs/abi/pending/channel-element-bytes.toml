@@ -1,0 +1,7 @@
+summary = '''
+The bytes of a placed channel's element (the placed-channels capability): `zext_channel_options_t`
+appends `element_bytes`, the most bytes one element's copy holds (its key, its payload, its
+attachment, its encoding's schema and its source's id); 0 is the largest element a session
+delivers. A program sized before the member has that default.
+'''
+change = "addition"

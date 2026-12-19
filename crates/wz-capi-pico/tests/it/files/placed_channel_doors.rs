@@ -83,12 +83,17 @@ impl Storage {
     }
 }
 
+/// The bytes of an element the channels here reserve: more than any element they keep holds, and
+/// few enough that their reservations leave the sessions beside them the arena they need.
+const ELEMENT_BYTES: usize = 1024;
+
 unsafe fn options(capacity: usize, full: zext_channel_full_t) -> zext_channel_options_t {
     let mut options: zext_channel_options_t = std::mem::zeroed();
     options.struct_size = std::mem::size_of::<zext_channel_options_t>();
     zext_channel_options_default(&mut options);
     options.capacity = capacity;
     options.full = full;
+    options.element_bytes = ELEMENT_BYTES;
     options
 }
 

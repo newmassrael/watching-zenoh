@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::lent::{Lent, Unfit};
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
-use crate::abi::{closure_make, element_copy_into, obj_drop, obj_null, KeepCopy, TypeFacts};
+use crate::abi::{closure_make, element_copy_in, obj_drop, obj_null, KeepCopy, TypeFacts};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_CLOSED,
@@ -53,6 +53,10 @@ pub const ZEXT_CHANNEL_FULL_DROP_OLDEST: zext_channel_full_t = 1;
 /// (`zenoh/src/api/session.rs` @ `API_DATA_RECEPTION_CHANNEL_SIZE: usize = 256;` at 1.10.2).
 const DEFAULT_CAPACITY: usize = 256;
 
+/// The bytes of an element a channel whose options leave `element_bytes` 0 reserves for each: the
+/// room of the arena's largest block, the largest message a session delivers and its key.
+const DEFAULT_ELEMENT_BYTES: usize = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
+
 /// The alignment the program's storage is held to, as the object pools' region is
 /// (`zext_object_pool_place`).
 const STORAGE_ALIGN: usize = 16;
@@ -70,6 +74,10 @@ pub struct zext_channel_options_t {
     pub reserved: [u8; 7],
     /// The payload bytes held at once; 0, no bound in bytes.
     pub max_bytes: usize,
+    /// The most bytes one element's copy holds (its key, its payload, its attachment, its encoding's
+    /// schema and its source's id), each of `capacity` slots of the channel's reservation holding
+    /// one; 0, the largest element a session delivers.
+    pub element_bytes: usize,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4.
@@ -81,11 +89,12 @@ const _: () = {
     assert!(offset_of!(zext_channel_options_t, full) == 2 * W);
     assert!(offset_of!(zext_channel_options_t, reserved) == 2 * W + 1);
     assert!(offset_of!(zext_channel_options_t, max_bytes) == 2 * W + 8);
-    assert!(size_of::<zext_channel_options_t>() == 3 * W + 8);
+    assert!(offset_of!(zext_channel_options_t, element_bytes) == 3 * W + 8);
+    assert!(size_of::<zext_channel_options_t>() == 4 * W + 8);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
-// refuses, the refusing policy and no bound in bytes).
+// refuses, the refusing policy, no bound in bytes and the largest element).
 unsafe impl SizedIn for zext_channel_options_t {
     const BASE: usize = offset_of!(zext_channel_options_t, max_bytes);
 }
@@ -102,7 +111,8 @@ pub struct zext_channel_counts_t {
     pub most_held: usize,
     /// Elements the callback put in.
     pub taken: u64,
-    /// Elements refused for want of a free place or of room under `max_bytes`.
+    /// Elements refused for want of a free place, a free slot or room under `max_bytes`, or for a
+    /// copy past `element_bytes`.
     pub refused: u64,
     /// Held elements dropped for a newer one.
     pub dropped: u64,
@@ -380,6 +390,9 @@ struct Placed {
     capacity: usize,
     /// The payload bytes held at once; 0, no bound.
     max_bytes: usize,
+    /// The slots every element the channel keeps is laid in, one share of them; ended by
+    /// [`release`].
+    slots: crate::bytes::Reservation,
     state: Mutex<State>,
     not_empty: Condvar,
 }
@@ -458,6 +471,8 @@ struct Shape {
     capacity: usize,
     full: Full,
     max_bytes: usize,
+    /// The bytes each slot of the reservation holds.
+    element_bytes: usize,
     bytes: usize,
 }
 
@@ -483,10 +498,15 @@ unsafe fn shape(options: *const zext_channel_options_t) -> Result<Shape, ZResult
         .and_then(|places| places.checked_add(SLOTS_AT))
         .filter(|bytes| isize::try_from(*bytes).is_ok())
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let element_bytes = match options.element_bytes {
+        0 => DEFAULT_ELEMENT_BYTES,
+        bytes => bytes,
+    };
     Ok(Shape {
         capacity: options.capacity,
         full,
         max_bytes: options.max_bytes,
+        element_bytes,
         bytes,
     })
 }
@@ -514,9 +534,11 @@ unsafe fn storage_size(options: *const zext_channel_options_t, out: *mut usize) 
     }
 }
 
-/// The body of every `zext_channel_*_new_in` door: the channel laid out over the storage, the
-/// callback written as a closure of the kind that puts into it, and the handle. A refusal writes
-/// nothing at `storage` and leaves the callback and the handle null.
+/// The body of every `zext_channel_*_new_in` door: the channel's reservation taken from the arena,
+/// `capacity` slots of `element_bytes` (`crate::bytes::Reservation`), the channel laid out over
+/// the storage, the callback written as a closure of the kind that puts into it, and the handle.
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the arena has no room for the reservation. A refusal takes
+/// nothing, writes nothing at `storage` and leaves the callback and the handle null.
 ///
 /// # Safety
 /// `storage` is null or `len` writable bytes the program hands over; `callback` is null or a
@@ -553,12 +575,17 @@ unsafe fn new_in(
             Err(Unfit::Misaligned) => return Z_EINVAL,
             Err(Unfit::Short) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         }
+        let Some(slots) = crate::bytes::Reservation::reserve(shape.capacity, shape.element_bytes)
+        else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
         let at = lent.span().cast::<Placed>().as_ptr();
         addr_of_mut!((*at).held).write(AtomicBool::new(true));
         addr_of_mut!((*at).kind).write(kind.tag());
         addr_of_mut!((*at).full).write(shape.full.tag());
         addr_of_mut!((*at).capacity).write(shape.capacity);
         addr_of_mut!((*at).max_bytes).write(shape.max_bytes);
+        addr_of_mut!((*at).slots).write(slots);
         mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).state)), |state| {
             state.write(State::OPEN)
         });
@@ -575,7 +602,8 @@ unsafe fn new_in(
     }
 }
 
-/// The callback's call: keep a copy of the lent element in the next free place.
+/// The callback's call: keep a copy of the lent element, laid in a slot of the channel's
+/// reservation, in the next free place.
 ///
 /// # Safety
 /// `context` is the storage of a channel its callback still holds; `element` is null or an
@@ -612,14 +640,46 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
             return;
         }
     }
+    // A slot for the copy: every slot is in use while the elements queued and the ones the program
+    // holds fill them, and a ring drops its oldest, one at a time, until one is free.
+    let mut claim = loop {
+        if let Some(claim) = placed.slots.claim() {
+            break claim;
+        }
+        let mut evicted = Spare::new();
+        {
+            let mut state = placed.state.lock();
+            if !state.taking || state.closed {
+                return;
+            }
+            if full == Full::Refuse || state.len == 0 {
+                state.refused = state.refused.saturating_add(1);
+                return;
+            }
+            // SAFETY: the head is a held place of the storage, and the spare, nulled, takes the
+            // one element it holds.
+            unsafe { evict_oldest(base, placed, &mut state, evicted.at(), kind) };
+        }
+        // SAFETY: the evicted element was moved out of its place here and is held by nothing else;
+        // its drop gives its slot back.
+        unsafe { obj_drop(evicted.at(), kind.facts()) };
+    };
     // The copy is made with the lock let go: a receive is not held up by it.
     let mut copy = Spare::new();
     // SAFETY: the spare holds an element of any kind, aligned for it; `element` is the caller's.
-    if unsafe { element_copy_into(copy.at(), element, kind.facts(), kind.keep()) } != Z_OK {
+    let copied =
+        unsafe { element_copy_in(copy.at(), element, kind.facts(), kind.keep(), &mut claim) };
+    if copied != Z_OK {
         let mut state = placed.state.lock();
-        state.not_kept = state.not_kept.saturating_add(1);
+        if claim.past() {
+            state.refused = state.refused.saturating_add(1);
+        } else {
+            state.not_kept = state.not_kept.saturating_add(1);
+        }
         return;
     }
+    // A copy that took no slot (one more owner of an element kept already) gives the claim back.
+    drop(claim);
     // A ring drops its oldest, one at a time with the lock let go for each drop, until the newest
     // fits: under a byte bound one newcomer may take the room of several.
     loop {
@@ -645,14 +705,7 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
             } else {
                 // SAFETY: the head is a held place of the storage, and the spare, nulled, takes the
                 // one element it holds.
-                unsafe {
-                    obj_null(evicted.at(), kind.facts());
-                    let bytes = move_out(base, state.head, evicted.at(), kind);
-                    state.held_bytes = state.held_bytes.saturating_sub(bytes);
-                }
-                state.head = placed.place_after(state.head, 1);
-                state.len = state.len.saturating_sub(1);
-                state.dropped = state.dropped.saturating_add(1);
+                unsafe { evict_oldest(base, placed, &mut state, evicted.at(), kind) };
                 Step::Evicted
             }
         };
@@ -672,6 +725,29 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
             Step::Evicted => unsafe { obj_drop(evicted.at(), kind.facts()) },
         }
     }
+}
+
+/// Move the oldest held element out into `out` and count it dropped for a newer one.
+///
+/// # Safety
+/// `state` is the guarded state of the channel at `base`, holding at least one element; `out` is
+/// a writable owned element of `kind`.
+unsafe fn evict_oldest(
+    base: *mut c_void,
+    placed: &Placed,
+    state: &mut State,
+    out: *mut u8,
+    kind: Kind,
+) {
+    // SAFETY: the caller's.
+    unsafe {
+        obj_null(out, kind.facts());
+        let bytes = move_out(base, state.head, out, kind);
+        state.held_bytes = state.held_bytes.saturating_sub(bytes);
+    }
+    state.head = placed.place_after(state.head, 1);
+    state.len = state.len.saturating_sub(1);
+    state.dropped = state.dropped.saturating_add(1);
 }
 
 /// What one turn of a put under the channel's lock did with the copy.
@@ -777,8 +853,10 @@ unsafe fn drop_held(base: *mut c_void, placed: &Placed, head: usize, len: usize,
     }
 }
 
-/// Give the storage back: what is still held is dropped, the lock and the condition variable end in
-/// place, and `held` is cleared, after which the library touches nothing there.
+/// Give the storage back: what is still held is dropped, the channel's share of its reservation is
+/// let go (its span goes back to the arena once the elements the program holds are dropped), the
+/// lock and the condition variable end in place, and `held` is cleared, after which the library
+/// touches nothing there.
 ///
 /// # Safety
 /// `base` is a channel's storage that neither holder holds any more, released once.
@@ -799,6 +877,7 @@ unsafe fn release(base: *mut c_void) {
                 drop_held(base, placed, head, len, kind);
             }
         }
+        ptr::drop_in_place(addr_of_mut!((*at).slots));
         ptr::drop_in_place(addr_of_mut!((*at).state));
         ptr::drop_in_place(addr_of_mut!((*at).not_empty));
         (*at).held.store(false, Ordering::Release);
@@ -1260,14 +1339,38 @@ mod tests {
         }
     }
 
+    /// The bytes of an element the tests' channels reserve: more than any element here holds, and
+    /// few enough that the channels of the tests running beside each other fit the arena together.
+    const TEST_ELEMENT_BYTES: usize = 256;
+
     fn options(capacity: usize, full: zext_channel_full_t) -> zext_channel_options_t {
+        sized(capacity, full, TEST_ELEMENT_BYTES)
+    }
+
+    fn sized(
+        capacity: usize,
+        full: zext_channel_full_t,
+        element_bytes: usize,
+    ) -> zext_channel_options_t {
         zext_channel_options_t {
             reserved: [0; 7],
             struct_size: size_of::<zext_channel_options_t>(),
             capacity,
             full,
             max_bytes: 0,
+            element_bytes,
         }
+    }
+
+    /// The bytes `slots` slots of `bytes` take from the arena, as the design states them: the
+    /// span's head and its counts and free bits in whole granules, and each slot its head, its
+    /// bytes in whole granules and a granule for the span's address.
+    fn reserved_bytes(slots: usize, bytes: usize) -> usize {
+        let granule = |n: usize| n.next_multiple_of(16);
+        let word = size_of::<usize>();
+        crate::bytes::HEAD
+            + granule((2 + slots.div_ceil(usize::BITS as usize)) * word)
+            + slots * (crate::bytes::HEAD + granule(bytes) + 16)
     }
 
     fn bounded(
@@ -1291,7 +1394,7 @@ mod tests {
     /// written whole whatever the size, or by another capacity or policy.
     #[test]
     fn the_options_default_writes_no_further_than_its_size() {
-        let defaults = options(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE);
+        let defaults = sized(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE, 0);
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &CHANNEL_DEFAULTS,
             &defaults,
@@ -1300,6 +1403,7 @@ mod tests {
                     && a.capacity == b.capacity
                     && a.full == b.full
                     && a.max_bytes == b.max_bytes
+                    && a.element_bytes == b.element_bytes
             },
             // SAFETY: the helper hands a sized struct of its own, or null.
             |at| unsafe { zext_channel_options_default(at) },
@@ -1851,6 +1955,12 @@ mod tests {
             }
 
             fn bounded(capacity: usize, full: zext_channel_full_t, max_bytes: usize) -> Self {
+                Self::of(&bounded(capacity, full, max_bytes)).expect("a channel")
+            }
+
+            /// A channel of `options`, or the code its `new_in` answered, the storage then left
+            /// as it was.
+            fn of(options: &zext_channel_options_t) -> Result<Self, ZResult> {
                 let mut storage = Storage::boxed();
                 // SAFETY: an all-zero closure is the null one.
                 let mut callback: z_owned_closure_reply_t = unsafe { core::mem::zeroed() };
@@ -1865,15 +1975,22 @@ mod tests {
                         &mut handle,
                         storage.at(),
                         4096,
-                        &bounded(capacity, full, max_bytes),
+                        options,
                     )
                 };
-                assert_eq!(placed, Z_OK);
-                Self {
+                if placed != Z_OK {
+                    assert!(
+                        storage.0.iter().all(|byte| *byte == 0xA5),
+                        "a refused new_in writes nothing at the storage"
+                    );
+                    assert!(callback.call.is_none() && handle.channel.is_null());
+                    return Err(placed);
+                }
+                Ok(Self {
                     storage,
                     callback,
                     handle,
-                }
+                })
             }
 
             /// What the session does with a reply: lend it to the callback.
@@ -1917,6 +2034,21 @@ mod tests {
                         &mut out,
                     );
                     (answer, take_payload(&mut out))
+                }
+            }
+
+            /// The oldest reply, moved out and kept by the caller, which holds its slot until it
+            /// drops it ([`drop_reply`]).
+            fn recv_held(&self) -> z_owned_reply_t {
+                // SAFETY: the handle is live and the out a local.
+                unsafe {
+                    let mut out: z_owned_reply_t = core::mem::zeroed();
+                    let answer = zext_channel_reply_try_recv(
+                        zext_channel_reply_loan(&self.handle),
+                        &mut out,
+                    );
+                    assert_eq!(answer, Z_OK);
+                    out
                 }
             }
 
@@ -2178,16 +2310,130 @@ mod tests {
             }
         }
 
-        /// A reply whose copy finds no room leaves the channel as it was and is counted. Turned
-        /// red by a refused copy put in a place, or lost unseen.
+        /// A reply held by the program, let go.
+        fn drop_reply(mut reply: z_owned_reply_t) {
+            // SAFETY: an owned reply a receive moved out, dropped once.
+            unsafe { z_reply_drop(z_reply_move(&mut reply)) };
+        }
+
+        /// Run `f` with this thread's blocks from an arena of its own of the build's shape, handed
+        /// its free bytes before `f` runs: what the channels in `f` reserve and the arena's free
+        /// bytes `f` reads do not hang on the tests beside it. Every block, a reservation's span
+        /// among them, is given back by the time it returns.
+        fn in_own_arena(f: impl FnOnce(usize)) {
+            crate::bytes::block_tests::blocks_of_an_arena(
+                crate::process_pool::built_arena_bytes(),
+                |_| f(crate::bytes::block_tests::arena_free_bytes()),
+            );
+        }
+
+        /// A reply whose copy is past the channel's element bytes leaves the channel as it was
+        /// and is counted refused, taking nothing of the arena. Turned red by a copy past its slot
+        /// laid in the arena, or a refusal counted as no room for the copy (`put`).
         #[test]
-        fn a_reply_with_no_room_for_its_copy_is_counted() {
-            let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
-            let large = vec![0x5A; crate::process_pool::payload_room() + 1];
-            channel.put(&large);
-            let counts = channel.counts();
-            assert_eq!((counts.not_kept, counts.taken, counts.held), (1, 0, 0));
-            assert_eq!(channel.try_recv(), (Z_RES_CHANNEL_NODATA, None));
+        fn a_reply_past_the_element_bytes_is_refused_and_counted() {
+            in_own_arena(|_| {
+                let channel = Channel::of(&sized(2, ZEXT_CHANNEL_FULL_REFUSE, 64)).expect("room");
+                let free = crate::bytes::block_tests::arena_free_bytes();
+                channel.put(&[0x5A; 100]);
+                assert_eq!(crate::bytes::block_tests::arena_free_bytes(), free);
+                let counts = channel.counts();
+                assert_eq!(
+                    (counts.refused, counts.not_kept, counts.taken, counts.held),
+                    (1, 0, 0, 0)
+                );
+                assert_eq!(channel.try_recv(), (Z_RES_CHANNEL_NODATA, None));
+                channel.put(b"fits");
+                assert_eq!(channel.try_recv(), (Z_OK, Some(b"fits".to_vec())));
+            });
+        }
+
+        /// A channel takes its slots from the arena at its `new_in`, `capacity` of
+        /// `element_bytes` and the default where it is 0, and gives them back at its drop. Turned
+        /// red by a reservation of other bytes, one left to the puts, or one kept past the drop.
+        #[test]
+        fn a_channel_reserves_its_slots_at_new_in_and_gives_them_back_at_its_drop() {
+            for (bytes, reserved) in [(100, 100), (0, DEFAULT_ELEMENT_BYTES)] {
+                in_own_arena(|before| {
+                    let free = crate::bytes::block_tests::arena_free_bytes;
+                    let channel =
+                        Channel::of(&sized(2, ZEXT_CHANNEL_FULL_REFUSE, bytes)).expect("room");
+                    assert_eq!(before - free(), reserved_bytes(2, reserved));
+                    drop(channel);
+                    assert_eq!(free(), before, "the span is given back");
+                });
+            }
+        }
+
+        /// A channel whose slots the arena cannot hold is refused at its `new_in` with
+        /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, taking nothing and writing nothing at the storage. Turned
+        /// red by a channel made that would refuse its elements later, or a reservation taken in
+        /// part.
+        #[test]
+        fn a_channel_the_arena_cannot_hold_is_refused_at_new_in() {
+            in_own_arena(|before| {
+                let capacity = before / reserved_bytes(1, DEFAULT_ELEMENT_BYTES) + 1;
+                let refused = Channel::of(&sized(capacity, ZEXT_CHANNEL_FULL_REFUSE, 0));
+                assert_eq!(refused.err(), Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+                assert_eq!(crate::bytes::block_tests::arena_free_bytes(), before);
+            });
+        }
+
+        /// A full channel refuses or drops by its options with the arena untouched, whether it is
+        /// full of what it queues or of what the program holds: an element the program received
+        /// keeps its slot until it is dropped. Turned red by a put that takes a block of the arena
+        /// when the slots are in use, or a slot freed when its element is received rather than
+        /// dropped.
+        #[test]
+        fn a_full_channel_refuses_or_drops_by_its_options_with_the_arena_untouched() {
+            in_own_arena(|_| {
+                let free = crate::bytes::block_tests::arena_free_bytes;
+                let refusing = Channel::of(&sized(2, ZEXT_CHANNEL_FULL_REFUSE, 64)).expect("room");
+                let reserved = free();
+                refusing.put(b"1");
+                refusing.put(b"2");
+                let held = refusing.recv_held();
+                refusing.put(b"3");
+                assert_eq!(free(), reserved, "the arena untouched");
+                let counts = refusing.counts();
+                assert_eq!((counts.taken, counts.refused, counts.held), (2, 1, 1));
+                drop_reply(held);
+                refusing.put(b"4");
+                assert_eq!(refusing.try_recv(), (Z_OK, Some(b"2".to_vec())));
+                assert_eq!(refusing.try_recv(), (Z_OK, Some(b"4".to_vec())));
+
+                let ring = Channel::of(&sized(2, ZEXT_CHANNEL_FULL_DROP_OLDEST, 64)).expect("room");
+                let reserved = free();
+                ring.put(b"1");
+                ring.put(b"2");
+                let held = ring.recv_held();
+                ring.put(b"3");
+                assert_eq!(free(), reserved, "the arena untouched");
+                let counts = ring.counts();
+                assert_eq!((counts.taken, counts.dropped, counts.held), (3, 1, 1));
+                assert_eq!(ring.try_recv(), (Z_OK, Some(b"3".to_vec())));
+                drop_reply(held);
+            });
+        }
+
+        /// A channel dropped while the program holds what it received keeps its span out of the
+        /// arena until the last of them is dropped, and gives it back then. Turned red by a span
+        /// given back at the channel's drop under the elements that lie in it, or never.
+        #[test]
+        fn the_span_goes_back_when_the_last_element_is_dropped_after_the_channel() {
+            in_own_arena(|before| {
+                let free = crate::bytes::block_tests::arena_free_bytes;
+                let channel = Channel::of(&sized(2, ZEXT_CHANNEL_FULL_REFUSE, 64)).expect("room");
+                channel.put(b"1");
+                channel.put(b"2");
+                let (first, second) = (channel.recv_held(), channel.recv_held());
+                drop(channel);
+                assert!(free() < before, "the elements held keep the span");
+                drop_reply(first);
+                assert!(free() < before, "one element held keeps the span");
+                drop_reply(second);
+                assert_eq!(free(), before, "the span is given back");
+            });
         }
 
         /// The deadline a reading of the monotonic clock `ms` ahead.

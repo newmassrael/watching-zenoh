@@ -527,8 +527,11 @@ pub(crate) unsafe fn empty_cell(cell: *const c_void) -> bool {
 
 /// What keeps a copy of the element the loaned cell at `src` names in a place of its own, and
 /// writes at `dst`, nulled before, the owned cell that holds it: its handle and what a program
-/// reads after it ([`Cell`]). A refusal leaves `dst` null and answers its code.
-pub(crate) type KeepCopy = unsafe fn(*mut u8, *const c_void) -> crate::result::ZResult;
+/// reads after it ([`Cell`]). The bytes it copies are laid in the slot the claim names where it is
+/// handed one (`crate::bytes::Block::laid`), and in the arena where it is not. A refusal leaves
+/// `dst` null and answers its code.
+pub(crate) type KeepCopy =
+    unsafe fn(*mut u8, *const c_void, Option<&mut crate::bytes::Claim>) -> crate::result::ZResult;
 
 /// How a loaned cell holds what its handle names, which decides what a take of it does: zenoh-pico
 /// moves the element out of the loan and leaves the loan empty
@@ -569,7 +572,25 @@ pub(crate) unsafe fn element_copy_into(
     facts: TypeFacts,
     keep: KeepCopy,
 ) -> crate::result::ZResult {
-    copy_into_block(dst, src, usize::from(facts.size), keep)
+    copy_into_block(dst, src, usize::from(facts.size), keep, None)
+}
+
+/// [`element_copy_into`] for an entity that keeps what it copies in a slot of its reservation: the
+/// copy's bytes laid in the slot `into` claimed, which a copy past the slot's bytes leaves claimed
+/// and records ([`crate::bytes::Claim::past`]).
+///
+/// # Safety
+/// As [`element_copy_into`]'s.
+#[cfg(feature = "placed-channels")]
+#[inline(always)]
+pub(crate) unsafe fn element_copy_in(
+    dst: *mut u8,
+    src: *const c_void,
+    facts: TypeFacts,
+    keep: KeepCopy,
+    into: &mut crate::bytes::Claim,
+) -> crate::result::ZResult {
+    copy_into_block(dst, src, usize::from(facts.size), keep, Some(into))
 }
 
 /// [`element_copy_into`]'s body.
@@ -582,6 +603,7 @@ unsafe fn copy_into_block(
     src: *const c_void,
     size: usize,
     keep: KeepCopy,
+    into: Option<&mut crate::bytes::Claim>,
 ) -> crate::result::ZResult {
     if dst.is_null() {
         return crate::result::Z_ERR_NULL;
@@ -593,7 +615,7 @@ unsafe fn copy_into_block(
     if cell_handle(src.cast()).is_null() {
         return crate::result::Z_OK;
     }
-    keep(dst, src)
+    keep(dst, src, into)
 }
 
 /// The one body of every `z_*_take_from_loaned` of a sample, a reply, a reply error and a query:
@@ -650,7 +672,7 @@ unsafe fn take_into_block(
         take_block(dst, src, cell);
         return crate::result::Z_OK;
     }
-    let code = keep(dst, src.cast_const().cast());
+    let code = keep(dst, src.cast_const().cast(), None);
     if code == crate::result::Z_OK && how == Holding::Lends {
         null_block(src, cell);
     }
@@ -1611,7 +1633,11 @@ mod tests {
 
     /// The copy a test's `keep` makes of the cell at `src`: its handle plus one, written as the
     /// handle at `dst`, or a refusal for a handle of 1.
-    unsafe fn keep_plus_one(dst: *mut u8, src: *const c_void) -> crate::result::ZResult {
+    unsafe fn keep_plus_one(
+        dst: *mut u8,
+        src: *const c_void,
+        _into: Option<&mut crate::bytes::Claim>,
+    ) -> crate::result::ZResult {
         let handle = src.cast::<usize>().read();
         if handle == 1 {
             return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
