@@ -440,13 +440,18 @@ mod tests {
             .expect("the driver ran to its end");
     }
 
+    /// A socket pair whose peer the test writes as a file, by `write(2)` on its descriptor: a
+    /// `UnixStream` writes with `send(2)`, which the interpreter has not for a socket of a pair,
+    /// and the input the reactor sees is the same.
+    fn pair_written_as_a_file() -> (UnixStream, std::fs::File) {
+        let (mine, peer) = UnixStream::pair().expect("a pair");
+        (mine, std::fs::File::from(std::os::fd::OwnedFd::from(peer)))
+    }
+
     /// Drive `session` while the test writes on `peer` once the first wait is under way: the turn
     /// after it comes by the readiness the write makes, before the long bound, and no turn came
-    /// before the write but the first. The byte goes by `write(2)` on the peer's descriptor: a
-    /// `UnixStream` sends with `send(2)`, which the interpreter has not for a socket of a pair,
-    /// and the input the reactor sees is the same.
-    fn wait_ends_by_a_write(session: Session, peer: UnixStream) {
-        let mut peer = std::fs::File::from(std::os::fd::OwnedFd::from(peer));
+    /// before the write but the first.
+    fn wait_ends_by_a_write(session: Session, mut peer: std::fs::File) {
         on_tokio(async {
             let driving = tokio::spawn(read_turns(session.clone(), RUN, LONG_MS));
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -470,7 +475,7 @@ mod tests {
     /// for room alone.
     #[test]
     fn a_wait_ends_once_its_socket_holds_input() {
-        let (mine, peer) = UnixStream::pair().expect("a pair");
+        let (mine, peer) = pair_written_as_a_file();
         let waits = vec![DriveHandle::Socket {
             handle: handle(&mine),
             room: false,
@@ -482,7 +487,7 @@ mod tests {
     /// what a wait registers (`asked_of`).
     #[test]
     fn a_wait_ends_once_the_wake_is_made_ready() {
-        let (mine, peer) = UnixStream::pair().expect("a pair");
+        let (mine, peer) = pair_written_as_a_file();
         let waits = vec![DriveHandle::Wake {
             handle: handle(&mine),
         }];
@@ -494,7 +499,7 @@ mod tests {
     /// millisecond. Turned red by a wait that registers each entry (`asked_of`'s merge).
     #[test]
     fn a_descriptor_named_twice_is_waited_on_once() {
-        let (mine, peer) = UnixStream::pair().expect("a pair");
+        let (mine, peer) = pair_written_as_a_file();
         let waits = vec![
             DriveHandle::Socket {
                 handle: handle(&mine),
@@ -736,7 +741,7 @@ mod tests {
     /// set left out of what a wait registers (`asked_of`), or an owner kept past its end.
     #[test]
     fn an_owners_turns_wait_on_its_set_and_end_when_it_ends() {
-        let (mine, mut peer) = UnixStream::pair().expect("a pair");
+        let (mine, mut peer) = pair_written_as_a_file();
         let (written, turns, dropped) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
