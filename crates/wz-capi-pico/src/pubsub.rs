@@ -2491,7 +2491,7 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
         payload: &[u8],
-        mut opts: Option<&mut PublishOptions<'a>>,
+        opts: Option<&mut PublishOptions<'a>>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // A put or a delete on a publisher whose session was closed, or whose close has begun,
@@ -2503,45 +2503,36 @@ impl PlainPublisher {
         if refused != Z_OK {
             return refused;
         }
+        // A bare write is the row's facts, which the engine reads how it rides by before it takes
+        // anything, and sends the general way by where it is not plain on the node. One whose
+        // publisher carries more than those facts (its record, the session's time) is sent with
+        // all of it, over what every put starts from.
+        let mut bare;
         // Held until the write is sent.
-        let _lending = match opts.as_deref_mut() {
-            Some(opts) => {
-                let lending = match self.apply(engine, opts) {
+        let _lending;
+        let write = match (opts, self.facts(engine)) {
+            (None, Some(facts))
+                if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() =>
+            {
+                FilteredWrite::Bare(facts)
+            }
+            (opts, _) => {
+                let opts = match opts {
+                    Some(opts) => opts,
+                    None => {
+                        bare = put_options();
+                        &mut bare
+                    }
+                };
+                _lending = match self.apply(engine, opts) {
                     Ok(lending) => lending,
                     Err(code) => return code,
                 };
                 if let Some(stated) = stated {
                     stated.apply(opts);
                 }
-                Some(lending)
+                FilteredWrite::Options(opts)
             }
-            None => None,
-        };
-        // A bare write is the row's facts, which the engine reads how it rides by before it takes
-        // anything, and sends the general way by where it is not plain on the node. One whose
-        // publisher carries more than those facts (its record, the session's time) is sent with
-        // all of it.
-        let none;
-        let general;
-        let _general_lending;
-        let write = match opts.as_deref() {
-            Some(opts) => FilteredWrite::Options(opts),
-            None => match self.facts(engine) {
-                Some(facts) if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() => {
-                    FilteredWrite::Bare(facts)
-                }
-                _ => {
-                    // SAFETY: null options, which hold nothing.
-                    none = unsafe { SendParts::of(core::ptr::null(), &PUBLISHER_PUT_SEND) };
-                    let mut bare = none.options(SampleKind::Put);
-                    _general_lending = match self.apply(engine, &mut bare) {
-                        Ok(lending) => lending,
-                        Err(code) => return code,
-                    };
-                    general = bare;
-                    FilteredWrite::Options(&general)
-                }
-            },
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
