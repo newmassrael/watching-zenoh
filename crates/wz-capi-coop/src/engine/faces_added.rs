@@ -27,11 +27,14 @@ pub(super) enum Besides {
     /// The endpoints besides the one the dial role's face settles on are owed their faces once it
     /// is up or held.
     Owed,
-    /// They were dialled, every endpoint but the one in row `settled`, of whose faces those whose
-    /// rows `up` holds came up.
+    /// They are dialled, every endpoint but the one in row `settled` given a face in the order of
+    /// the rows as the session has a place for one, of whose faces those whose rows `up` holds
+    /// came up.
     Dialled {
         /// The row of the endpoint the dial role's face settled on, the one it dials from then on.
         settled: u16,
+        /// The first row not given its face yet: the rows below it were, the settled one apart.
+        next: u16,
         /// The rows whose faces came up, a bit each: a face that comes up again after its link
         /// was lost is the row it was, so it is counted once.
         up: RowsUp,
@@ -73,7 +76,7 @@ impl Besides {
     /// dialled: each row below `dials` but the settled one whose face came up counts once, and
     /// no other row, so a face counted twice or a row of no endpoint can not stand for one missed.
     pub(super) fn short_of(self, dials: usize) -> bool {
-        let Self::Dialled { settled, up } = self else {
+        let Self::Dialled { settled, up, .. } = self else {
             return false;
         };
         // A byte of rows at a time: the rows below `dials` but the settled one are owed a face, and
@@ -95,6 +98,27 @@ impl Besides {
     /// `phase`: it stands up or held, and they were not dialled yet.
     fn owes_at(self, phase: LinkPhase) -> bool {
         matches!(self, Self::Owed) && matches!(phase, LinkPhase::Up | LinkPhase::Held)
+    }
+
+    /// The row of the next endpoint to be given its face, of the `dials` the session dials, the
+    /// settled one passed over. `None` once each was given one, and before they are dialled.
+    fn next_row(self, dials: usize) -> Option<u16> {
+        let Self::Dialled { settled, next, .. } = self else {
+            return None;
+        };
+        let row = if next == settled {
+            next.saturating_add(1)
+        } else {
+            next
+        };
+        (usize::from(row) < dials).then_some(row)
+    }
+
+    /// Note that the endpoint in `row`, the next one ([`Self::next_row`]), was given its face.
+    fn seated(&mut self, row: u16) {
+        if let Self::Dialled { next, .. } = self {
+            *next = row.saturating_add(1);
+        }
     }
 
     /// Where a session that dials `dials` endpoints, held as `set` says, stands at its open.
@@ -152,13 +176,14 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// Read once nothing is pending (`Self::besides_pending`).
     fn besides_short(&self) -> bool;
 
-    /// Mark the endpoints besides the one the dial role's face settled on as dialled, once they are
-    /// owed their faces now (`Besides::owes_at`): the row of the settled one and what is left of the
-    /// dial role's retry, which each of the others is dialled again while it lasts, as
-    /// zenoh-pico's peer adds every connect locator still pending with what its first walk left of
-    /// its timeout (`vendor/zenoh-pico/src/net/session.c` @
-    /// `pending_peers._timeout_ms = remaining_timeout_ms;`). `None` where they are not owed now.
-    fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)>;
+    /// The row of the next endpoint besides the one the dial role's face settled on to be given a
+    /// face, and what is left of the dial role's retry, which it is dialled again while it lasts,
+    /// as zenoh-pico's peer adds every connect locator still pending with what its first walk left
+    /// of its timeout (`vendor/zenoh-pico/src/net/session.c` @
+    /// `pending_peers._timeout_ms = remaining_timeout_ms;`). They are dialled from the first call
+    /// that finds them owed their faces (`Besides::owes_at`). `None` where they are not owed now,
+    /// and once each was given its face.
+    fn next_beside(&mut self) -> Option<(u16, OpenRetry)>;
 
     /// Dial the endpoint `named`, named apart from the config (`Session::attach_face`, the gossip),
     /// as a face of its own beside the dial role's at the free place `given` names, its link made in
@@ -265,7 +290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.faces.placed().any(|(_, place)| {
                 place.id != DIAL_FACE
                     && match place.life.phase() {
-                        // Idle until its first look opens it (`Session::add_face`).
+                        // Idle until its first look opens it (`Session::seat_besides`).
                         LinkPhase::Idle
                         | LinkPhase::Dialing { .. }
                         | LinkPhase::Handshaking { .. } => true,
@@ -283,20 +308,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .short_of(self.engine.transport.endpoints.dials())
     }
 
-    fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)> {
+    fn next_beside(&mut self) -> Option<(u16, OpenRetry)> {
         let life = &self.faces.get(0)?.life;
-        if !self.engine.besides.owes_at(life.phase()) {
-            return None;
+        if self.engine.besides.owes_at(life.phase()) {
+            self.engine.besides = Besides::Dialled {
+                // A row is below MAX_STATIC_CONNECT, far below the bound.
+                settled: u16::try_from(life.endpoint_row()).unwrap_or(u16::MAX),
+                next: 0,
+                up: [0; core::mem::size_of::<RowsUp>()],
+            };
         }
-        let now_us = self.now_us();
-        let (settled, retry) = (life.endpoint_row(), life.retry_left(now_us));
-        // A row is below MAX_STATIC_CONNECT, far below the bound.
-        let row = u16::try_from(settled).unwrap_or(u16::MAX);
-        self.engine.besides = Besides::Dialled {
-            settled: row,
-            up: [0; core::mem::size_of::<RowsUp>()],
-        };
-        Some((settled, retry))
+        let row = self
+            .engine
+            .besides
+            .next_row(self.engine.transport.endpoints.dials())?;
+        Some((row, life.retry_left(self.now_us())))
     }
 
     fn dial_named(
@@ -569,28 +595,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(id)
     }
 
-    /// Give the session's endpoint in `row` a face of its own beside the dial role's, its life
-    /// dialling it again while `retry` lasts (`LinkRole::Added`). Its first look opens that life
-    /// (`Self::look_input`), which dials the endpoint as the dial role's dials its own. No face
-    /// where the session has no place for one (`Self::free_place`).
-    pub(super) fn add_face(&self, core: &mut EngineState<L, C, Abi>, row: usize, retry: OpenRetry) {
-        let Some((held, _)) = self.free_place(core) else {
-            return;
-        };
-        let at = held.at();
-        let life = (
-            LinkTimes {
-                open_retry: retry,
-                ..core.link_times()
-            },
-            // A row is below MAX_STATIC_CONNECT, far below the bound.
-            LinkRole::Added {
-                row: u16::try_from(row).unwrap_or(u16::MAX),
-            },
-            core.engine.transport.endpoints.dials(),
-        );
-        if core.push_face(held, life, super::link_sets::attached()) {
-            self.hold_dialled(at);
+    /// Give each of the session's endpoints besides the dial role's that has no face yet a face of
+    /// its own, in the order of their rows while the session has a place for one
+    /// (`Self::free_place`), its life dialling it again while the retry lasts (`LinkRole::Added`):
+    /// an endpoint past the places waits for one, which the face of an endpoint that refused its
+    /// dial leaves it. The face's first look opens that life (`Self::look_input`), which dials the
+    /// endpoint as the dial role's dials its own.
+    pub(super) fn seat_besides(&self, core: &mut EngineState<L, C, Abi>) {
+        while let Some((row, retry)) = core.next_beside() {
+            let Some((held, _)) = self.free_place(core) else {
+                return;
+            };
+            core.engine.besides.seated(row);
+            let at = held.at();
+            let life = (
+                LinkTimes {
+                    open_retry: retry,
+                    ..core.link_times()
+                },
+                LinkRole::Added { row },
+                core.engine.transport.endpoints.dials(),
+            );
+            if core.push_face(held, life, super::link_sets::attached()) {
+                self.hold_dialled(at);
+            }
         }
     }
 
@@ -679,6 +707,7 @@ mod tests {
         assert!(!Besides::Owed.short_of(3), "nothing dialled yet");
         let mut besides = Besides::Dialled {
             settled: 1,
+            next: 0,
             up: NONE_UP,
         };
         assert!(besides.short_of(3), "none came up");
@@ -695,6 +724,7 @@ mod tests {
         assert!(!besides.short_of(3), "both came up");
         let mut alone = Besides::Dialled {
             settled: 0,
+            next: 0,
             up: NONE_UP,
         };
         assert!(!alone.short_of(1), "one endpoint, none besides");
@@ -703,6 +733,7 @@ mod tests {
             alone,
             Besides::Dialled {
                 settled: 0,
+                next: 0,
                 up: NONE_UP
             },
             "a row past the bits"
@@ -720,6 +751,7 @@ mod tests {
             assert!(!Besides::Unowed.owes_at(settled), "{settled:?}");
             let dialled = Besides::Dialled {
                 settled: 1,
+                next: 0,
                 up: NONE_UP,
             };
             assert!(!dialled.owes_at(settled), "{settled:?}");
@@ -732,6 +764,35 @@ mod tests {
         ] {
             assert!(!Besides::Owed.owes_at(under_way), "{under_way:?}");
         }
+    }
+
+    /// The endpoints besides the settled one are given their faces in the order of their rows, each
+    /// once and the settled one never, wherever it lies, and none before they are dialled. Turned
+    /// red by a walk that gives the settled row a face (`next_row`'s step past it), that stays on
+    /// a row seated (`seated`), or that goes past the last row dialled.
+    #[test]
+    fn each_endpoint_besides_the_settled_one_is_seated_once_in_order() {
+        for (settled, rows) in [(0, [1, 2]), (1, [0, 2]), (2, [0, 1])] {
+            let mut besides = Besides::Dialled {
+                settled,
+                next: 0,
+                up: NONE_UP,
+            };
+            for row in rows {
+                assert_eq!(besides.next_row(3), Some(row), "settled {settled}");
+                assert_eq!(
+                    besides.next_row(3),
+                    Some(row),
+                    "a row not seated stays next"
+                );
+                besides.seated(row);
+            }
+            assert_eq!(besides.next_row(3), None, "settled {settled}");
+        }
+        let mut owed = Besides::Owed;
+        owed.seated(0);
+        assert_eq!((owed, owed.next_row(3)), (Besides::Owed, None));
+        assert_eq!(Besides::Unowed.next_row(3), None);
     }
 
     /// The dial role's face dials any of the session's endpoints until the endpoints besides the
@@ -748,6 +809,7 @@ mod tests {
         }
         let dialled = Besides::Dialled {
             settled: 1,
+            next: 0,
             up: NONE_UP,
         };
         assert!(

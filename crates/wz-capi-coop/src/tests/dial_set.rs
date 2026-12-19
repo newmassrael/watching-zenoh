@@ -131,6 +131,80 @@ fn a_peer_with_no_face_to_spare_opens_on_its_dial_alone() {
     });
 }
 
+/// The endpoint beside the dial role's is dialled before a read that waits: the step after the one
+/// that brought the dial role's link up asks its wait to bound nothing and dials, whatever bound
+/// the program gave it, as nothing but that dial brings the next event. CONTROL: the endpoint was
+/// not dialled before that step. Turned red by a face given to an endpoint with no time of its own
+/// to be looked at (`Session::hold_dialled` arming no entry of its life).
+#[test]
+fn an_endpoint_beside_the_dial_role_is_dialled_before_a_read_waits() {
+    /// A bound no step of this test is to wait out.
+    const LONG_MS: u32 = 10_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open_begun(both(&sim, DialSet::Every));
+        sim.steps_until(&engine, 0, "the dial role's face up", || {
+            engine.besides_were_dialled()
+        });
+        assert_eq!(
+            sim.addressed_to(SECOND_AT),
+            0,
+            "CONTROL: seed {seed:#x}: the endpoint is not dialled yet"
+        );
+        #[cfg(any(feature = "threads", feature = "push", feature = "query"))]
+        sim.take_waits();
+        wz_capi_port::SessionDrive::step_once(&*engine, LONG_MS)
+            .expect("a session without its read task steps");
+        assert!(
+            sim.addressed_to(SECOND_AT) > 0,
+            "seed {seed:#x}: the step dials the endpoint"
+        );
+        #[cfg(any(feature = "threads", feature = "push", feature = "query"))]
+        assert!(
+            sim.take_waits()
+                .first()
+                .is_none_or(|bound_us| *bound_us == 0),
+            "seed {seed:#x}: no wait before the dial"
+        );
+    });
+}
+
+/// An endpoint whose dial is refused at once holds no other back: with room for one face beside
+/// the dial role's, the place the refused endpoint's face leaves is given to the next endpoint,
+/// which comes up. CONTROL: the refused endpoint was dialled. Turned red by endpoints given their
+/// places once, each one past the room never dialled.
+#[test]
+fn an_endpoint_refused_at_once_leaves_its_place_to_the_next() {
+    /// Where nothing listens, whose dial the network refuses as it begins.
+    const NOBODY_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 7447);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _third = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                dial_set: DialSet::Every,
+                whatami: WhatAmI::Peer,
+                max_faces: 1,
+                ..config
+            })
+            .dial(vec![
+                format!("udp/{STAND_IN_AT}"),
+                format!("tcp/{NOBODY_AT}"),
+                format!("udp/{SECOND_AT}"),
+            ]);
+        let engine = sim.open_ip(config);
+        assert!(
+            sim.addressed_to(NOBODY_AT) > 0,
+            "CONTROL: seed {seed:#x}: the second endpoint was dialled"
+        );
+        assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
 /// An endpoint that refuses its dial is passed over twice: the dial role's link goes on to the
 /// next endpoint, and the refused one, dialled again beside it once that link is up, as
 /// zenoh-pico's peer adds every connect locator still pending, takes its face with its refusal

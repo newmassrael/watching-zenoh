@@ -12333,17 +12333,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The endpoints besides the one the dial role's face settled on are given their faces by
             // the look that found that face up or held, under the hold it has, as zenoh-pico adds
             // its peers once its first transport stands: no turn of the session's own entry
-            // is owed for them, and each face's first look dials. A face makes a free place's row and
-            // asks no read slot, so the dial role's slot held here holds back none of them.
+            // is owed for them, and each face's first look dials. One past the session's places is
+            // given its face by the look that takes another out. A face makes a free place's row
+            // and asks no read slot, so the slot held here holds back none of them.
             #[cfg(feature = "listen")]
-            if dials && !ended && self.begins_dials() {
-                if let Some((settled, retry)) = core.besides_dialled() {
-                    for row in
-                        (0..core.engine.transport.endpoints.dials()).filter(|row| *row != settled)
-                    {
-                        self.add_face(core, row, retry);
-                    }
-                }
+            if !ended && self.begins_dials() {
+                self.seat_besides(core);
             }
             // A life standing by is not at rest: it dials again once no other face holds its
             // node, which only a look at it reads.
@@ -13708,7 +13703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What a look at the life of `face` reads at `now_us`: the open, where the life was not
     /// opened yet and is owed it (`UnicastLink::owes_open`), the dial role's while the session's
     /// open is not over, which is over before any look of a session that dials nothing, and that
-    /// of a face given to an endpoint beside it (`Self::add_face`), a face attached or taken being
+    /// of a face given to an endpoint beside it (`Self::seat_besides`), a face attached or taken being
     /// opened or taken where it is placed and a group's life reading its own
     /// (`DirectFace::next_input`);
     /// else what the link brings (`DirectFace::next_input`); where the last look left the placing
