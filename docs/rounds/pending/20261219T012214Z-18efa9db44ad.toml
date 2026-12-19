@@ -1,0 +1,16 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"]
+decision = '''
+One session can listen on several local addresses at once (capability listen-set, off by default, implies peer). Each listener entry of the zext document names its endpoint, the local addresses it binds and, if it states one, its own budget of pending handshakes; entries that state none share the session's. A build with listen-set admits as many listen addresses as it admits admin locators; a build without it admits one, as before, and refuses a second at open.
+'''
+changes = '''
+- crates/wz-session-core and crates/wz-capi-pico: listen-entries in the config document, one listener per entry, accept budgets per entry or shared
+- deploy: listen-set capability, enabled on the host peer presets with admin; ship row at +17732 flash, RAM 0
+- tests: listen-set open, config listen-entries, peers and sockets over several addresses
+'''
+verification = '''
+- size-verdict at 4dbc47b4e5: nostd, pdef, api +0 flash and RAM; ship with listen-set off -16, on +17732 flash, RAM 0
+- named tests pass: listen_set_open 3, listen_entries 4, listen_set_peers 2, listen_set_sockets 2, device_requires, tls_config, link_settings; clippy -D warnings on wz-session-core and wz-capi-pico in their forms
+'''
+carry = '''
+- the config generator puts a capability's limit rows into builds without that capability; a lane makes it emit them under the capability alone
+'''
