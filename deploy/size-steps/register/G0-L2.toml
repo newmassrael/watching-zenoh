@@ -8,6 +8,8 @@ cases = ["pico-api-coop-nostd"]
 # branch is taken by cherry-pick.
 owner = "group-join-open-1219"
 # GroupNotes::answer_owed 1,465 B whole at 7fa31a59d7, of it the shared answer walk (1,085) stays.
+# The body is out of the case's image since group-answer-resume, off by default, holds it: what is
+# left of the estimate is in the builds that turn the switch on.
 estimate = [300, 800]
 deletes = ["GroupNotes::answer_owed"]
 after = ["G0-L"]

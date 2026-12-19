@@ -628,7 +628,8 @@ commit that lands as it is ready and whose image change goes on the register row
 3. The transport made once: the group's `MulticastParams`, its stated values and its member cap
    read at the open where its plan is (`plan_group`, read once, not again by `set_plan`), and
    the join reduced to the row's placing G0-e made the link's and the first JOIN. Goes:
-   `settle_groups`'s second reading of the plan and `join_group`'s making of the parameters.
+   `settle_groups`'s second reading of the plan. The parameters are made at the join again
+   (section 2.10): made at the open they were kept until it.
 
 The MCU images open their group in `wz-session-mcu` over their own stacks and parse its endpoint
 with `parse_group_locator`: walk 1 is read on them and must not grow them; walks 2 and 3 do not
@@ -966,6 +967,30 @@ face's sink. `pdef` moves as `api`. `nostd` builds no group and reads 0. The MCU
    same way.
 3. **G0-L3, the replies.** A member's query is replied through the face's `ResponseSink` over
    the group's send.
+
+### 2.10 G0-j: what a group's join and open held twice, or at one value
+
+Read by the line table of `pico-api-coop-nostd` at `189f264aa9`, each cut measured as a ceiling
+before it was made. A part went where the build holds one value of it, where it is derived from
+another, or where the group held it twice; two bodies merged that still held such a value gave
+back little (group-declare-writer, section 3).
+
+| what was held | now | api |
+|---|---|---:|
+| a batch window opened at a join | a window opens when the session asks for one | not read alone |
+| the group's parameters, read off its plan at the open and kept until the join | read where the join is made, from the plan it is handed | -472 |
+| where a join stands, in the life and beside it | in the life | -220 |
+| `HostGroupTransport`'s receive half, held by a transport used whole | the halves alone: `HostGroupTransport` sends, `HostGroupReceive` reads (`SplitGroup`) | -392 |
+| the egress and the hop limit of a link's joined socket, and the hop limit in its plan | set on the socket that sends; a scouting socket answers by the one it hears with and keeps both | -784 |
+| the dialect a group is told in (`GroupDeclarations`), in a build that states one | `GroupDeclarations::in_build`, the others behind `group-dialects` | -1,480 |
+
+The second line takes back part of walk 3 (section 2.4): the parameters were read at the open so
+that the join made none, and a copy of them waited in the plan for it. The rest of walk 3, the
+plan read once, stands.
+
+zenoh-pico sets the egress on the socket it sends on (`_z_open_udp_multicast`) and none on the one
+it joins (`_z_listen_udp_multicast`), as a link's two sockets are here. The joined socket keeps
+`IP_MULTICAST_LOOP`, which Windows reads on the receiver for IPv4.
 
 ## 3. The withdrawn steps, judged again under G0
 
