@@ -243,18 +243,11 @@ impl PosixTcpSocket {
         wait_us: u64,
     ) -> Result<Self, PosixNetError> {
         let mut this = Self::connect_started_with(to, buffers, keepalive)?;
-        let started = crate::PosixClock.now_us();
-        loop {
-            if this.connected()? {
-                return Ok(this);
-            }
-            let spent = crate::PosixClock.now_us().saturating_sub(started);
-            match wait_us.checked_sub(spent) {
-                Some(left) if left > 0 => {
-                    poll_writable(this.fd, left);
-                }
-                _ => return Err(PosixNetError::Connect(libc::ETIMEDOUT)),
-            }
+        // The connect's end is the one event waited for, so one wait of the whole time tells it.
+        if poll_writable(this.fd, wait_us) && this.connected()? {
+            Ok(this)
+        } else {
+            Err(PosixNetError::Connect(libc::ETIMEDOUT))
         }
     }
 
