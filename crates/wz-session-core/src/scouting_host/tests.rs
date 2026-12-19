@@ -328,6 +328,44 @@ fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
     }
 }
 
+/// A heap list records a staged Hello only once the machine takes it: one staged and not taken is
+/// read by no reader and let go of by the next stage, and the dial target is the first locator of
+/// the first Hello taken. Turned red by a list whose readers see the staged Hello, or that keeps
+/// one the machine did not take.
+#[test]
+fn a_heap_list_records_a_staged_hello_once_it_is_taken() {
+    use self::hello_list::HelloList;
+    use self::window::HelloRecord;
+
+    let first = hello_wire(0x01, &[0x0A], &["tcp/10.0.0.1:7447"]);
+    let second = hello_wire(0x02, &[0x0B], &["tcp/10.0.0.2:7447"]);
+    let mut list = HelloList::new();
+    assert!(list.stage(&first, false), "CONTROL: the Hello is staged");
+    assert!(list.hellos().is_empty(), "staged, not taken");
+    assert_eq!(list.discovered_locator(), None);
+    assert!(list.stage(&second, false));
+    list.commit();
+    list.commit();
+    let zids: Vec<Vec<u8>> = list
+        .hellos()
+        .iter()
+        .map(|hello| hello.zid.to_vec())
+        .collect();
+    assert_eq!(zids, vec![vec![0x0B]], "the one taken, recorded once");
+    assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.2:7447"));
+    assert!(list.stage(&first, false));
+    let kept: Vec<Vec<u8>> = list
+        .into_hellos()
+        .iter()
+        .map(|hello| hello.zid.to_vec())
+        .collect();
+    assert_eq!(
+        kept,
+        vec![vec![0x0B]],
+        "a staged Hello not taken is let go of"
+    );
+}
+
 /// Without the verdicts a window keeps one count of what it did not take, read as the total.
 /// Turned red by a count that loses a datagram.
 #[cfg(not(feature = "scout-rx-verdicts"))]
