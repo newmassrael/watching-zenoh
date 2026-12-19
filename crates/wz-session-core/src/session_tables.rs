@@ -5210,10 +5210,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
                     .links()
                     .admits(FaceLink::UNNAMED)
             })
-            .map(|found| LentDeclaration {
-                handle: found.handle,
-                count: found.count,
-            });
+            .map(|found| (found.handle, found.count));
         // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
         // the row keeps it, and the row holds the declaration, for as long as the row stands.
         unsafe { row.loan().lend(key.text(), held) };
@@ -7022,7 +7019,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         .admit(filters, filters_lend, key, form)?;
         #[cfg(feature = "alloc")]
-        let plain = plain.map(|(params, named)| PlainWay::of(params, named, key));
+        let levels = plain.map_or(0, |(levels, _)| levels.to_bits());
+        #[cfg(feature = "alloc")]
+        let plain = plain.and_then(|(levels, named)| PlainWay::of(levels, named, key));
+        #[cfg(not(feature = "alloc"))]
+        let levels = 0;
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
             named: match name.map(|name| HeldInterest {
@@ -7046,8 +7047,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_peers: Cell::new(count_peers),
             owner,
             listeners: 0,
-            loan: KeyLoan::zero(),
-            facts: FilterFacts::of(entity),
+            words: FilterWords {
+                loan: KeyLoan::zero(),
+                facts: FilterFacts::of(entity, levels),
+            },
             schema,
             #[cfg(feature = "filter-room")]
             room: FilterRoom::none(),
