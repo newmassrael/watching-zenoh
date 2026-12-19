@@ -94,11 +94,14 @@ impl Cells {
 
     /// The address of the run of `len` bytes from `at`, inside the storage.
     fn run(&self, at: usize, len: usize) -> Option<NonNull<u8>> {
-        if at.checked_add(len)? > self.len {
+        if at.checked_add(len)? > self.len || at >= self.len {
             return None;
         }
+        // Made from the storage's base and not from the cell at `at`: a pointer made from one
+        // cell reaches that byte alone, and the run is read whole through this one.
+        // SAFETY: `at` is below the length, so the address is inside the allocation.
         // `UnsafeCell<u8>` has the layout of `u8`.
-        self.cell(at).map(|cell| NonNull::from(cell).cast::<u8>())
+        Some(unsafe { self.base.add(at) }.cast::<u8>())
     }
 }
 
