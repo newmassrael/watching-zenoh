@@ -13654,6 +13654,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "tracing-spans")]
+        let _demux = super::routing_spans::demux(&held.0.engine.transport.wire_zid);
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,

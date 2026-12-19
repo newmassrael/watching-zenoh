@@ -160,14 +160,18 @@ neither body is in it, and every count reads 0.
 
 ### The one place the cooperative engine opens them
 
-**One body.** The spans and the event are written once, in the router core's `routing_spans`,
-which both engines already link where they route. The session-level span becomes one more
-function there, written from the functions that are there now: `demux`, then the register span,
-then `Held::returned`. It takes the node's zid, the plane and the resolved key. Then:
+**One body.** The spans and the event are written once, in the router core's `routing_spans`
+(`crates/wz-router-core/src/routing_spans.rs`). The module moves out of the router forwarder to
+the crate root, so a build of either engine without the router links it, and each of its public
+functions has one signature with or without the feature. Beside the router's `demux` and register
+spans it holds two session-level functions written from them: `registered_north` (the register
+span in the north hat, then `Held::returned`) and `session_registered` (`demux` round
+`registered_north`). Then:
 
-- `session_spans::registered` keeps only its sinks and calls that function. Its own
-  `debug_span!` lines are deleted.
-- The cooperative engine calls the same function. Nothing about a span is written in it.
+- `session_spans` keeps only its sinks, which call `session_registered`. Its own `debug_span!`
+  lines are deleted.
+- The cooperative engine calls `demux` and `registered_north`. Nothing about a span is written
+  in it.
 
 **A node on the cooperative engine** runs the router core's router
 (`crates/wz-capi-coop/src/engine/router_role.rs`). Its faces are read by that router, which opens
@@ -177,22 +181,28 @@ line of the engine changes for it.
 
 **A session that is no node** gets its peers' declarations into the remote tables of
 `App` (`crates/wz-capi-coop/src/engine/registry.rs:1603`), whose sinks are typed by
-`CoopSinks` (`registry.rs:1548`). The one observer type there today is the declaration watch's
-`WatchObserver` (`crates/wz-capi-coop/src/engine/decl_watch.rs:1184`), installed by
+`CoopSinks` (`registry.rs:1548`). The one observer type there before this was the declaration
+watch's `WatchObserver` (`crates/wz-capi-coop/src/engine/decl_watch.rs:1184`), installed by
 `decl_watch::install` (`decl_watch.rs:1221`).
 
-The one place is a span observer installed in the same lists, once per session, at the open. It
-is a second variant of `CoopSinks::Declared`, present only under the feature, and it calls the
-router core's function with the session's zid. It is not opened in
-`ControlParts::dispatch_declare_record` (`registry.rs:1768`, its one caller
-`crates/wz-capi-coop/src/engine/direct.rs:13645`). That call sees the wire key before the face's
-mapping resolves it and before the table decides to register it. The observer sees both after
-the fact, as the tokio sink does.
+The one place is a span observer installed in the same lists, once per session, at the open, on a
+session that states no node (`crates/wz-capi-coop/src/engine/routing_spans.rs`, `Spans`). It is
+the declared observer of `CoopSinks` under the feature: the declaration watch's observer beside
+two variants that hold nothing, one per plane, which call `registered_north` with the key the
+table registered. Holding nothing, it takes the room of the watch's observer in a row of the list,
+which the arena lays out for a boxed observer.
 
-**A build without the feature.** The variant, its install and the router core's functions are all
-gone, so `Declared` keeps one variant and every image keeps its size. The feature is off in
-every product build, the facade's cooperative arm being the one that turns it on. Its size
-verdict should read 0 on nostd, pdef, api and ship.
+The observer holds no zid. The dispatch of a Declare (`Dispatch::dispatch_declare` in
+`crates/wz-capi-coop/src/engine/direct.rs`) opens `demux` of the session's zid round it, and the
+observer's span opens inside, as upstream's hat registers inside the `demux` of the message. The
+registration is not opened at the dispatch: that call sees the wire key before the face's mapping
+resolves it and before the table decides to register it. The observer sees both after the fact,
+as the tokio sink does.
+
+**A build without the feature.** The variant, its install, the dispatch's `demux` and the router
+core's bodies are all gone, so `Declared` keeps its one type and every image keeps its size. The
+feature is off in every product build, the facade's cooperative arm being the one that turns it
+on. Its size verdict should read 0 on nostd, pdef, api and ship.
 
 ## 3. Deterministic tests
 
@@ -212,13 +222,14 @@ it red.
      and `faces_up` stays 1.
    - CONTROL: a peer that G's south filter places south is taken.
    - Red by: the `refuses_face` call in `hold_in_router`.
-4. Span counts, under the feature: two peers in the simulated world, one of which declares a
-   subscriber and a queryable.
+4. Span counts, under the feature: a client in the simulated world dials a peer that is no node
+   and declares a subscriber and a queryable.
    - A capture subscriber reads exactly one event under
-     `register_subscriber{self=north, res=k}` inside `demux{zid=<the other peer>}`, and one
-     under `register_queryable`.
-   - A router node over two clients reads the same through the router core.
-   - Red by: the install of the span observer, and the facade's feature line.
+     `register_subscriber{self=north, res=k}` inside `demux{zid=<the peer>}`, and one under
+     `register_queryable`; none in the client's.
+   - The router core's own test reads `session_registered` the same way.
+   - Red by: the install of the span observer, and the dispatch's `demux`. The facade's feature
+     line is read by the lane's `regions`.
 
 How the lane confirms it: Layer Z8c's `regions`. Scenario 1 should then end its put loops, with
 the counts still at 0 until section 2 lands. After section 2, the row moves from `unmeasured` to

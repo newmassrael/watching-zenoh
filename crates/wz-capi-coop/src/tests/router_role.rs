@@ -5491,3 +5491,188 @@ fn a_client_node_refuses_a_second_north_bound_remote() {
         }
     });
 }
+
+/// The spans of upstream's routing that a session that is no node opens round what its link
+/// declares, read by a subscriber of the test's as upstream's test of its regions reads them.
+#[cfg(all(feature = "tracing-spans", feature = "queryable"))]
+mod spans {
+    use super::*;
+    use std::cell::RefCell;
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    /// The key the client's queryable is declared on.
+    const ASKED: &str = "demo/asked/**";
+
+    /// A span as the subscriber recorded it: its name and its fields as text.
+    type Told = (String, Vec<(String, String)>);
+
+    /// A subscriber that records every span it is asked to open and, for every event, the spans it
+    /// was made in on its thread.
+    #[derive(Clone, Default)]
+    struct Recorded(Arc<Mutex<Recording>>);
+
+    #[derive(Default)]
+    struct Recording {
+        spans: Vec<Told>,
+        events: Vec<Vec<Told>>,
+    }
+
+    std::thread_local! {
+        /// The spans entered on this thread, innermost last, by their place in `Recording::spans`.
+        static ENTERED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Default)]
+    struct Fields(Vec<(String, String)>);
+
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+    }
+
+    impl Subscriber for Recorded {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &Attributes<'_>) -> Id {
+            let mut fields = Fields::default();
+            span.record(&mut fields);
+            let mut record = self.0.lock().unwrap();
+            record
+                .spans
+                .push((span.metadata().name().to_owned(), fields.0));
+            Id::from_u64(record.spans.len() as u64)
+        }
+
+        fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, _event: &Event<'_>) {
+            let mut record = self.0.lock().unwrap();
+            let within = ENTERED.with_borrow(|entered| {
+                entered
+                    .iter()
+                    .map(|at| record.spans[at - 1].clone())
+                    .collect()
+            });
+            record.events.push(within);
+        }
+
+        fn enter(&self, span: &Id) {
+            let at = usize::try_from(span.into_u64()).expect("a span's place");
+            ENTERED.with_borrow_mut(|entered| entered.push(at));
+        }
+
+        fn exit(&self, _span: &Id) {
+            ENTERED.with_borrow_mut(|entered| entered.pop());
+        }
+    }
+
+    impl Recorded {
+        /// How many events were made inside `demux` of the node `zid` and inside the span `kind`
+        /// of the north hat on `key`: the count upstream's test of its regions reads
+        /// (`zenoh/tests/regions/main.rs` @ `pub mod predicates_ext {`).
+        fn registered(&self, zid: &str, kind: &str, key: &str) -> usize {
+            let has = |within: &[Told], name: &str, fields: &[(&str, &str)]| {
+                within.iter().any(|(span, told)| {
+                    span == name
+                        && fields.iter().all(|(field, value)| {
+                            told.iter().any(|(f, v)| f == field && v == value)
+                        })
+                })
+            };
+            self.0
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter(|within| {
+                    has(within, "demux", &[("zid", zid)])
+                        && has(within, kind, &[("self", "north"), ("res", key)])
+                })
+                .count()
+        }
+    }
+
+    /// The environment variable that tells a re-executed test binary it is the child of
+    /// [`a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat`].
+    const RECORDING_CHILD: &str = "WZ_COOP_ROUTING_SPANS_RECORDING_CHILD";
+
+    /// A peer that is no node registers the subscriber and the queryable a client declares to it
+    /// once each, inside `demux` of its own zid and the registration of the key in its north hat;
+    /// the client, told nothing, registers nothing. Upstream's test of its regions counts these
+    /// (`zenoh/tests/regions/main.rs` @ `pub mod predicates_ext {`). Turned red by a session that
+    /// installs no observer of the spans at its open (`Session::open_routing_spans`), and by a
+    /// Declare dispatched outside the session's `demux` (`routing_spans::demux` in
+    /// `Dispatch::dispatch_declare`).
+    ///
+    /// The recording runs in a child process that runs this test alone: whether a subscriber wants
+    /// a callsite is cached for the whole process, and another test's thread registering one of
+    /// these callsites before the recorder is installed would leave it unwanted, as the router
+    /// core's test of its spans says (`wz_router_core::routing_spans`).
+    #[test]
+    fn a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat() {
+        if std::env::var_os(RECORDING_CHILD).is_none() {
+            let exe = std::env::current_exe().expect("this test binary's own path");
+            let out = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "--test-threads=1",
+                    "--nocapture",
+                    "tests::router_role::spans::a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat",
+                ])
+                .env(RECORDING_CHILD, "1")
+                .output()
+                .expect("re-exec this test binary in child mode");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "the child that records the spans failed or ran no test ({}):\n{stdout}\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let recorded = Recorded::default();
+        tracing::subscriber::set_global_default(recorded.clone())
+            .expect("the child's one subscriber");
+        each_seed(|seed| {
+            recorded.0.lock().unwrap().events.clear();
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let client = client(&sim, 5, 0xc5, &hub_at);
+            sim.turns_until("the hub to hold the client", || hub.faces_up() == 1);
+            let _heard = hearing(&client, KEY);
+            client
+                .declare_entity_on_wire(
+                    ASKED,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(client.holder(), |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let (hub_zid, client_zid) = ("a1a1a1a1", "c5c5c5c5");
+            assert_eq!(
+                [
+                    recorded.registered(hub_zid, "register_subscriber", KEY),
+                    recorded.registered(hub_zid, "register_queryable", ASKED),
+                    recorded.registered(client_zid, "register_subscriber", KEY),
+                    recorded.registered(client_zid, "register_queryable", ASKED),
+                ],
+                [1, 1, 0, 0],
+                "(the hub's subscriber and queryable registrations, the client's)"
+            );
+        });
+    }
+}
