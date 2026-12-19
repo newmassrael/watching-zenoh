@@ -246,7 +246,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
         keyexpr,
         own: OwnPrefix::Whole,
         held: None,
-        announced_on: Some(WireKey::literal()),
+        announced: true,
         retracts_naming_key: true,
         links: links.into(),
         order: wz_capi_port::EntityOrder::subscriber(
@@ -313,7 +313,7 @@ fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() 
         keyexpr,
         own: OwnPrefix::Whole,
         held: None,
-        announced_on: Some(WireKey::literal()),
+        announced: true,
         retracts_naming_key: true,
         links: slots([DIALLED]).into(),
         order: wz_capi_port::EntityOrder::subscriber(
