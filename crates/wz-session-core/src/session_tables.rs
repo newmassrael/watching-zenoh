@@ -1030,8 +1030,10 @@ pub enum Retraction {
 #[derive(Debug)]
 pub struct EntityKey<Key> {
     key: Key,
+    /// The declaration the key was named by as the entity was made: named while it stands and is
+    /// told, held by its own holders and not by the row ([`Self::holds`]).
     prefix: Option<KeyexprHandle>,
-    /// The declaration of the entity's own key, which the row holds as it holds `prefix`: the one
+    /// The declaration of the entity's own key, the one the row holds where it has one: the one
     /// the form states, or else the one a named retraction names, which the entity's retraction
     /// names after every other holder may have let it go.
     named: Option<KeyexprHandle>,
@@ -1091,13 +1093,13 @@ impl<Key> EntityKey<Key> {
         }
     }
 
-    /// The declarations the row holds, each once: the one the key is named by, and the one of the
-    /// entity's own key when that is another.
-    pub fn holds(&self) -> HeldKeyexprs {
-        (
-            self.prefix,
-            self.named.filter(|&named| Some(named) != self.prefix),
-        )
+    /// The one declaration the row holds: the entity's own key's where it has one, else the one
+    /// its key is named by, as zenoh-pico's subscription holds its own declared key alone and reads
+    /// the caller's only to announce it (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(keyexpr, _Z_RC_IN_VAL(zn));`).
+    /// Its key's other declaration is named while it stands and held by its own holders.
+    pub fn holds(&self) -> Option<KeyexprHandle> {
+        self.named.or(self.prefix)
     }
 }
 
@@ -4006,8 +4008,8 @@ pub struct RowGone<T, K> {
     /// The Interest of the write filter that went with the row, the row's own or the one a
     /// matching listener declared on a key owned.
     pub interest: Option<InterestEnded>,
-    /// The key expression declarations the row held last, in the order their retractions go.
-    pub keys: [Option<KeyexprGone>; 2],
+    /// The key expression declaration the row held last.
+    pub key: Option<KeyexprGone>,
 }
 
 /// The Interest of a write filter that went ([`RowGone::interest`]).
@@ -4035,7 +4037,7 @@ impl<T, K> RowGone<T, K> {
             facts: None,
             tells: false,
             interest: None,
-            keys: [None, None],
+            key: None,
         }
     }
 }
@@ -4869,10 +4871,6 @@ impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
     }
 }
 
-/// The declarations a row holds, each once: the one its key is named by, and the one of the
-/// entity's own key when that is another ([`EntityKey::holds`]).
-pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
-
 /// A key expression declaration that went with the last hold of it, as its retraction is told:
 /// its id and the links it was told to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5064,7 +5062,7 @@ impl<'a, P: Storage> Declaring<'a, P> {
             ids: next_entity,
             id: admitted.id,
             key: admitted.key,
-            holds: admitted.holds,
+            hold: admitted.hold,
             found: admitted.found,
         })
     }
@@ -5079,14 +5077,14 @@ struct FoundDeclaration<'a> {
 }
 
 /// An entity's key as its admission kept it ([`admit_key`]), the id left for it (`0` for a row
-/// numbered by none), and the declarations it names whose holds the row is to take: none of one
-/// the caller handed the row its hold of, and each once, each with room for it.
+/// numbered by none), and the one declaration the row holds ([`EntityKey::holds`]), with room
+/// for its hold, which the row takes unless the caller handed the row its hold of it.
 struct KeyAdmitted<'a, Key> {
     key: EntityKey<Key>,
     id: EntityId,
-    holds: [Option<FoundDeclaration<'a>>; 2],
-    /// The declarations the key names, held or not: the one it is lent with is among them.
-    found: [Option<FoundDeclaration<'a>>; 2],
+    hold: Option<FoundDeclaration<'a>>,
+    /// The declaration the row holds, its hold taken or handed: the one the key is lent with.
+    found: Option<FoundDeclaration<'a>>,
 }
 
 /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
@@ -5127,21 +5125,13 @@ fn admit_key<'a, P: Storage>(
             }
             _ => None,
         });
-    // The holds the row takes, the prefix's first: each declaration once, and none of the one whose
-    // hold the caller handed the row, which counts it already. A row that named a declaration
-    // whose count is full while holding nothing would name one its last counted holder's going
-    // retracts, so it is refused here, before anything is kept.
-    let mut taken = [form.handed(), None];
-    let holds = [prefix, named].map(|found| {
-        let found = found.filter(|found| !taken.contains(&Some(found.handle)))?;
-        taken[1] = Some(found.handle);
-        Some(found)
-    });
-    if holds
-        .iter()
-        .flatten()
-        .any(|found| !found.count.has_room(found.handle))
-    {
+    // The one hold the row takes ([`EntityKey::holds`]), none where the caller handed it the hold,
+    // which counts it already. A row that named a declaration whose count is full while holding
+    // nothing would name one its last counted holder's going retracts, so it is refused here,
+    // before anything is kept.
+    let found = named.or(prefix);
+    let hold = found.filter(|found| Some(found.handle) != form.handed());
+    if hold.is_some_and(|found| !found.count.has_room(found.handle)) {
         return Err(RegisterError::KeyexprHoldsFull);
     }
     let key = KeyMaker::key(keys, text).map_err(unkept)?;
@@ -5163,12 +5153,12 @@ fn admit_key<'a, P: Storage>(
             proven,
         },
         id,
-        holds,
-        found: [prefix, named],
+        hold,
+        found,
     })
 }
 
-/// The id `id` spent from `ids` where the row spends one, and a hold of each of `holds`: what a
+/// The id `id` spent from `ids` where the row spends one, and the row's hold `hold`: what a
 /// put does before its row is written, whatever the row, past every refusal. Each count was found
 /// with room at the admission, under the same lock, and a holder without the lock leaves a count's
 /// last hold to the tables ([`KeyexprCount::retain`]), so no hold is refused here; a declaration
@@ -5176,15 +5166,11 @@ fn admit_key<'a, P: Storage>(
 // Out of line: it is the same for every kind of row, so each kind a build links adds only the write
 // of its own row (`EntityPlace::put`), not another copy of the numbering and the holds.
 #[inline(never)]
-fn number_and_hold(
-    ids: Option<&mut EntityIds>,
-    id: EntityId,
-    holds: [Option<FoundDeclaration<'_>>; 2],
-) {
+fn number_and_hold(ids: Option<&mut EntityIds>, id: EntityId, hold: Option<FoundDeclaration<'_>>) {
     if let Some(ids) = ids {
         ids.spend(id);
     }
-    for found in holds.into_iter().flatten() {
+    if let Some(found) = hold {
         let held = found.count.hold(found.handle);
         debug_assert_ne!(
             held,
@@ -5195,17 +5181,17 @@ fn number_and_hold(
 }
 
 /// An entity admitted to its table ([`Declaring::admit`]): its key, the slot its row is written
-/// in, the ids it is numbered from and the one left for it, and the declarations the key names,
-/// which its put holds. Dropped unput, the slot is free again and the key let go of, and nothing
+/// in, the ids it is numbered from and the one left for it, and the one declaration the row holds,
+/// whose hold its put takes. Dropped unput, the slot is free again and the key let go of, and nothing
 /// was held or numbered.
 struct EntityPlace<'a, K, R, P: Storage> {
     vacant: Vacant<'a, K, R>,
     ids: Option<&'a mut EntityIds>,
     id: EntityId,
     key: EntityKey<P::Key>,
-    holds: [Option<FoundDeclaration<'a>>; 2],
-    /// The declarations the key names ([`KeyAdmitted::found`]), the row's loan is written with.
-    found: [Option<FoundDeclaration<'a>>; 2],
+    hold: Option<FoundDeclaration<'a>>,
+    /// The declaration the row holds ([`KeyAdmitted::found`]), the row's loan is written with.
+    found: Option<FoundDeclaration<'a>>,
 }
 
 impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
@@ -5232,19 +5218,16 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             ids,
             id,
             key,
-            holds,
+            hold,
             found,
         } = self;
-        number_and_hold(ids, id, holds);
+        number_and_hold(ids, id, hold);
         let (handle, row) = vacant.insert(make(id, key));
         let key = row.row_key();
-        // The declaration the key is lent with is the one the row names it by, held by the row;
-        // one on a set names the key only on the links of its set, so the program, which may name
-        // the key on any link, is lent the text alone.
+        // The declaration the key is lent with is the one the row holds; one on a set names the
+        // key only on the links of its set, so the program, which may name the key on any link,
+        // is lent the text alone.
         let held = found
-            .into_iter()
-            .flatten()
-            .find(|found| key.held == Some(found.handle))
             // SAFETY: a found declaration's count is one a row's head leads, in a table of this
             // storage, and the row stands under the borrow the place was found in.
             .filter(|found| {
@@ -6479,12 +6462,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The id of the entity `row` names and the declarations its row holds, the one its key is
-    /// named by and the one of its own key ([`EntityKey::holds`]): read before it is undeclared,
+    /// The id of the entity `row` names and the one declaration its row holds
+    /// ([`EntityKey::holds`]): read before it is undeclared,
     /// for a caller that tells the peers of a row of any kind by one body. `None` for a row that
     /// stands no more, a row of a table the tables do not keep, and a row of a table that holds
     /// no entity (the key expressions, the write filters).
-    pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, HeldKeyexprs)> {
+    pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, Option<KeyexprHandle>)> {
         let found = self.entity_row(row)?;
         Some((found.id, found.key.holds()))
     }
@@ -6673,36 +6656,37 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(not(feature = "carries-zenoh-session-rules"))]
         let keeps = false;
         let mut gone = RowGone::nothing();
-        let mut holds = (None, None);
         // The write filter that goes: the row's own, or the one a matching listener owns, which
         // holds no declaration of its key.
         let mut filter = None;
-        match row.table {
-            DeclaredTable::Keyexprs => holds.0 = Some(KeyexprHandle::from_bits(row.row)?),
+        let holds = match row.table {
+            DeclaredTable::Keyexprs => Some(KeyexprHandle::from_bits(row.row)?),
             DeclaredTable::Interests => {
                 let handle = WriteFilterHandle::from_bits(row.row)?;
                 if let Some(listener) = self.listener_on(handle) {
                     return Some(Undone::Watched(listener));
                 }
-                holds.0 = self.kept_write_filter(handle)?.own;
                 filter = Some(handle);
+                self.kept_write_filter(handle)?.own
             }
-            _ => (holds, filter) = self.end_entity(row, tell, keeps, &mut gone)?,
-        }
+            _ => {
+                let holds;
+                (holds, filter) = self.end_entity(row, tell, keeps, &mut gone)?;
+                holds
+            }
+        };
         if let Some(filter) = filter {
             gone.interest = self.end_filter(filter);
         }
-        for (held, key) in [holds.0, holds.1].into_iter().zip(&mut gone.keys) {
-            if let Some(held) = held {
-                *key = self.let_go_of_keyexpr(held, KeyGoes::AsRuled);
-            }
+        if let Some(held) = holds {
+            gone.key = self.let_go_of_keyexpr(held, KeyGoes::AsRuled);
         }
         Some(Undone::Gone(gone))
     }
 
     /// The entity's step of [`Self::undeclare`]: its row, read in one look, retired and taken out
     /// of its slot, what the caller drops and what its retraction is told by written into `gone`,
-    /// and its hold of each declaration its key names ([`EntityKey::holds`]) handed to the caller,
+    /// and its hold of its one declaration ([`EntityKey::holds`]) handed to the caller,
     /// with the write filter a matching listener owns, which goes with it.
     /// The row's key goes to the retraction: moved out of a row that leaves its slot now, held once
     /// more for one a call of which runs, which keeps its key in its slot until that call ends.
@@ -6715,7 +6699,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         tell: bool,
         keeps: bool,
         gone: &mut RowGone<TakenRow<F>, P::Key>,
-    ) -> Option<(HeldKeyexprs, Option<WriteFilterHandle>)> {
+    ) -> Option<(Option<KeyexprHandle>, Option<WriteFilterHandle>)> {
         let kind = row.table.listener()?;
         let keeps = keeps && kept_at_close(kind);
         // A kind the tables keep no row of names none, read before the table is.
@@ -6795,7 +6779,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let owned = listens.and_then(|(filter, owned)| owned.then_some(filter));
         // A row the close keeps holds its declarations on, as its loan names them.
-        Some((if keeps { (None, None) } else { holds }, owned))
+        Some((holds.filter(|_| !keeps), owned))
     }
 
     /// Settle what [`Self::undeclare`] answered of the row `row` named, once the caller told the
