@@ -170,7 +170,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * and each other group is an unnamed row; a build without it refuses
  * zext/groups and, as above, a listen/endpoints of more than one. In a
  * build with the listen-set capability (since revision
- * @abi-revision(listen-set)) listen/endpoints names up to MAX_LISTENS
+ * @abi-revision(listen-set)) listen/endpoints names up to MAX_ADMIN_LOCATORS
  * unicast locators, each a value of Z_CONFIG_LISTEN_KEY in the list's
  * order that the session listens on, and zext/listen-entries, a list of
  * { endpoint, binds, accept-pending }, gathers addresses into an entry:
@@ -178,13 +178,13 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * scheme, bound after it, and accept-pending (1 to MAX_ACCEPT_PENDING) is
  * how many links taken on the entry's addresses may be in their handshake
  * at once; every entry that states none shares
- * transport/unicast/accept_pending. More addresses than MAX_LISTENS, an
+ * transport/unicast/accept_pending. More addresses than MAX_ADMIN_LOCATORS, an
  * address twice, a bind of another scheme or that is a group, and an
  * endpoint the list does not hold or two entries name answer
  * ZEXT_ERR_CONFIG_INVALID_VALUE; a build without it refuses
  * zext/listen-entries. z_open applies the listen timeout and exit-on-failure
- * to each address on its own, and refuses more addresses than the session's
- * MAX_LISTENS (zext/limits) as zenoh-pico refuses a second one. */
+ * to each address on its own, and refuses more addresses than the build's
+ * MAX_ADMIN_LOCATORS as zenoh-pico refuses a second one. */
 #if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_policy(z_loaned_config_t *config, const char *policy,

@@ -588,15 +588,15 @@ pub const MAX_ADMIN_LOCATORS: usize = generated::MAX_ADMIN_LOCATORS;
 
 /// The local addresses a session listens on, counted over every listener entry of its config
 /// (the pico ABI's `listen-set`): a config naming more is refused at its door, and an open whose
-/// listen addresses are more is refused before anything is bound.
-pub const MAX_LISTENS: usize = generated::MAX_LISTENS;
-
-// Every address is a port row of the engine's table and a locator the admin space reports, whose
-// rows `MAX_ADMIN_LOCATORS` sizes.
-const _: () = assert!(
-    MAX_LISTENS <= MAX_ADMIN_LOCATORS,
-    "MAX_LISTENS is past MAX_ADMIN_LOCATORS, the listening locators a node reports"
-);
+/// listen addresses are more is refused before anything is bound. With `listen-set` it is
+/// [`MAX_ADMIN_LOCATORS`], as every address is a locator the admin space reports; without it,
+/// one, as zenoh-pico's open refuses a second listen locator. Derived rather than declared, so a
+/// build without `listen-set` holds no row of it in the tables of declared limits.
+pub const MAX_LISTENS: usize = if cfg!(feature = "listen-set") {
+    MAX_ADMIN_LOCATORS
+} else {
+    1
+};
 
 /// Maximum number of links one admin `sessions[]` row lists (the deploy
 /// `session_pool.process.admin_session_links` key). A unicast transport has one;

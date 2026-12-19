@@ -1597,7 +1597,7 @@ pub(crate) enum OpenRefused {
     /// endpoint left to connect to.
     Endpoint(ZResult),
     /// More listen locators than the open takes ([`OpenConfig::listens`]): a second, or in a build
-    /// with `listen-set` more than the session's `MAX_LISTENS`.
+    /// with `listen-set` more than the build's `MAX_LISTENS`.
     Listens,
     /// A value of the keys of how pico's open goes on past an endpoint it could not open that
     /// pico's reading refuses ([`open_persistence`]).
@@ -1844,10 +1844,10 @@ pub(crate) fn read_open<'cfg>(
     if open.listens > 1 {
         return Err(OpenRefused::Listens);
     }
-    // A listen list is bound by the session's `MAX_LISTENS`, which a config may state below the
-    // build's that the document door held it to.
+    // A listen list is bound by the build's `MAX_LISTENS`, the rows a session's list is laid out
+    // in, which the document door held it to.
     #[cfg(feature = "listen-set")]
-    if !stated.limits.max_listens().admits(open.listens) {
+    if open.listens > wz_session_core::caps::MAX_LISTENS {
         return Err(OpenRefused::Listens);
     }
     // The groups the config's rows join beside the group the keys name, judged against it and the
@@ -3005,7 +3005,6 @@ mod listen_set_open_tests {
     };
     use crate::result::{Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK};
     use wz_session_core::caps;
-    use wz_session_core::limit_binding::Quota;
 
     const FIRST: &str = "tcp/127.0.0.1:7447";
     const SECOND: &str = "tcp/127.0.0.1:7448";
@@ -3035,44 +3034,40 @@ mod listen_set_open_tests {
         cfg
     }
 
-    /// What `z_open`'s reading of `cfg` refuses it with, the session's `MAX_LISTENS` at
-    /// `max_listens` where it is stated.
-    fn refused(cfg: &ConfigState, max_listens: Option<usize>) -> Option<OpenRefused> {
+    /// What `z_open`'s reading of `cfg` refuses it with.
+    fn refused(cfg: &ConfigState) -> Option<OpenRefused> {
         let mut stated = crate::config_limits::Stated::OPENING;
-        if let Some(most) = max_listens {
-            stated
-                .limits
-                .select_max_listens(Quota::at_most(most))
-                .expect("the build's domain holds it");
-        }
         read_open(cfg, &mut stated).err()
     }
 
     /// Two listen addresses open in a build whose `MAX_LISTENS` admits them, each read in the
-    /// list's order, and a session that states a `MAX_LISTENS` of 1 refuses them as pico refuses
-    /// a second. Turned red by the `listens > 1` refusal kept, or the session's limit not read.
+    /// list's order, and more addresses than it admits are refused as pico refuses a second.
+    /// Turned red by the `listens > 1` refusal kept, or the build's bound not read.
     #[test]
-    fn two_listen_addresses_open_and_a_session_limit_of_one_refuses_them() {
+    fn two_listen_addresses_open_and_more_than_the_build_admits_are_refused() {
         let cfg = listening(&[FIRST, SECOND]);
         let open = open_config(&cfg).expect("a peer");
         assert_eq!(open.listens, 2);
         assert_eq!(open.listen, Some(FIRST));
         assert_eq!(open.listen_each().collect::<Vec<_>>(), [FIRST, SECOND]);
-        if caps::MAX_LISTENS < 2 {
-            assert_eq!(refused(&cfg, None), Some(OpenRefused::Listens));
-            return;
-        }
         assert_eq!(
-            refused(&cfg, None),
-            None,
-            "the build's MAX_LISTENS admits two"
+            refused(&cfg),
+            (caps::MAX_LISTENS < 2).then_some(OpenRefused::Listens),
+            "the build's MAX_LISTENS admits two or refuses them"
         );
-        assert_eq!(refused(&cfg, Some(2)), None, "CONTROL: a limit of two");
-        assert_eq!(refused(&cfg, Some(1)), Some(OpenRefused::Listens));
+        let past: Vec<String> = (0..=caps::MAX_LISTENS)
+            .map(|port| format!("tcp/127.0.0.1:{}", 7450 + port))
+            .collect();
+        let past: Vec<&str> = past.iter().map(String::as_str).collect();
         assert_eq!(
-            refused(&listening(&[FIRST]), Some(1)),
+            refused(&listening(&past)),
+            Some(OpenRefused::Listens),
+            "one address past the build's"
+        );
+        assert_eq!(
+            refused(&listening(&past[..caps::MAX_LISTENS])),
             None,
-            "CONTROL: one address under a limit of one"
+            "CONTROL: as many as the build admits"
         );
     }
 
@@ -3087,7 +3082,7 @@ mod listen_set_open_tests {
         let open = open_config(&cfg).expect("a peer");
         assert_eq!(open.listens, 1);
         assert_eq!(open.listen_each().collect::<Vec<_>>(), [FIRST]);
-        assert_eq!(refused(&cfg, None), None);
+        assert_eq!(refused(&cfg), None);
     }
 
     /// Each address is judged on its own under the session's one flag: an address pico's reading

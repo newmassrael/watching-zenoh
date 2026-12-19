@@ -121,7 +121,7 @@ fn refused(why: OpenRefused) -> Refused {
         }
         OpenRefused::Listens => {
             if cfg!(feature = "listen-set") {
-                "it states more locators to listen on than the session's MAX_LISTENS"
+                "it states more locators to listen on than the build's MAX_ADMIN_LOCATORS"
             } else {
                 "it states more than one locator to listen on"
             }
