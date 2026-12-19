@@ -1545,6 +1545,7 @@
   ],
   "carried": [
     {"value": "wz-capi-coop::engine::group::RowCells", "within": ["wz-capi-coop::engine::group::GroupRow"], "why": "the cells each join writes again; GroupRow.cells alone holds them by value"},
-    {"value": "wz-capi-coop::engine::group::GroupRow", "within": ["wz-capi-coop::engine::group::GroupSlot"], "why": "the half of the group's row that names no Abi (GroupTx and the face table's row name it); GroupSlot.row alone holds it by value"}
+    {"value": "wz-capi-coop::engine::group::GroupRow", "within": ["wz-capi-coop::engine::group::GroupSlot"], "why": "the half of the group's row that names no Abi (GroupTx and the face table's row name it); GroupSlot.row alone holds it by value"},
+    {"value": "wz-session-core::interest_build::InterestAsk", "within": ["wz-session-core::reconnect::CachedDeclaration"], "why": "what a session of the second engine (SessionLinkActions, crates/wz-session-core/src/session_actions.rs:1030) asked in an interest it sent, kept for its replay as zenoh-pico's _declaration_cache keeps a _Z_N_INTEREST (`vendor/zenoh-pico/src/net/session.c` @ `void _z_cache_declaration(`); that engine holds no SessionTables, so this is its one copy, deleted with it when the tokio runtime leaves and the MCU slot moves to the coop engine"}
   ]
 }
