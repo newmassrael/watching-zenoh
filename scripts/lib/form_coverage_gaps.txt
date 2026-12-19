@@ -14,6 +14,7 @@ crates/wz-fuzz/pico-ext clock-source off
 crates/wz-fuzz/pico-ext e2e-sender-demux off
 crates/wz-fuzz/pico-ext event-ring off
 crates/wz-fuzz/session-heap * built
+crates/wz-fuzz/session-slot * built
 crates/wz-msvc-asan-probe * built
 crates/wz-runtime-tokio-test-support sessions off
 deploy/host-slot-node listen on

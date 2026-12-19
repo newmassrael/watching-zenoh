@@ -65,9 +65,10 @@ little-endian length, as a stream link frames them:
 | `ingress_frames` | `wz-fuzz` | `wz-session-core` with no session: each unit walked message by message (`parse_inbound_consuming`, its observer form and its form over a unit that can be shared), each Frame's records walked strict, best-effort, as a rejoined chain and as a lowlatency unit, and read again with each network message's lent codec, and each Fragment handed to a reassembly Router, lending or borrowing its completed chains |
 | `codec_roundtrip` | `wz-fuzz` | the generated codecs of the network messages (Push, Request, Response, ResponseFinal, Declare, Interest, Oam), each value read from a peer's bytes held to its round trip |
 | `session_unicast` | `wz-fuzz-session-heap` | a unicast session of the heap profile, driven by the cooperative runtime's pump through the copying receive and the reassembly, into an application layer with a subscriber and a queryable on every key |
+| `slot_session` | `wz-fuzz-session-slot` | a session of the per-session slot profile (the MCU client node's), read in place, with the session shell's slot application layer on its events |
 | `coop_read` | `wz-fuzz-coop-engine` | the cooperative engine behind the C ABI (`wz-capi-coop`), read as a C program reads it, with a subscriber and a queryable on every key |
 
-The two session targets open their session to a far end the harness plays:
+The three session targets open their session to a far end the harness plays:
 it answers the session's dial with the hand-written InitAck and OpenAck of
 `wz-session-wire-fixtures`, and every unit of the input reaches the session
 after that, as a datagram from that peer. No socket is opened: the link is the
@@ -88,9 +89,9 @@ and its pump cell back.
 ## Why several packages
 
 Cargo unifies the features of the packages one invocation builds. The session
-targets build the session shell on two profiles (the heap profile and the C
-ABI's engine), which must meet neither each other nor the dissector's
-selection, so each is a package of its own and
+targets build the session shell on three profiles (the heap profile, the
+per-session slot profile, the C ABI's engine), which must meet neither each
+other nor the dissector's selection, so each is a package of its own and
 `fuzz.sh build` builds each package in an invocation of its own
 (`scripts/lib/fuzz_seeds.py --packages` names the package of each target).
 
@@ -122,7 +123,7 @@ holds no capture of a session.
 ```
 bash scripts/fuzz.sh lint                        # every package through clippy
 bash scripts/fuzz.sh regress ingress_frames      # every seed and reproducer once
-bash scripts/fuzz.sh run coop_read 600 2         # fuzz for ten minutes, two workers
+bash scripts/fuzz.sh run slot_session 600 2      # fuzz for ten minutes, two workers
 ```
 
 A crash is written to `target/fuzz/artifacts/<target>/`; the commit

@@ -153,6 +153,11 @@ pub const ALLOWED: &[Site] = &[
         "creator: the harness makes the session it feeds over the build defaults, a fuzz target of the build",
     ),
     Site::new(
+        "crates/wz-fuzz/session-slot/fuzz_targets/slot_session.rs",
+        "params",
+        "creator: the harness makes the session it feeds over the build defaults, a fuzz target of the build",
+    ),
+    Site::new(
         "crates/wz-footprint-probe/src/main.rs",
         "run",
         "creator: the probe opens the one session it is measured by over the build defaults, a program of the build that reads no document",
