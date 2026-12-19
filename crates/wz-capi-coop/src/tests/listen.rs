@@ -1234,22 +1234,44 @@ fn a_port_held_right_after_the_seat_is_handed_on_is_left_out_of_the_next_wait() 
 
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
-/// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
-/// the ports that does not read the session's role (`AddedFaces::hold_ports_while_handshaking`).
+/// peer's port takes it and lets it go at that bound. A client that is a node, the gateway of what
+/// its south partition places south, takes it as the peer does. CONTROL: the peer. Turned red by a
+/// hold of the ports that does not read the session's role, or that holds a client node's
+/// (`AddedFaces::hold_ports_while_handshaking`).
 #[test]
 fn a_clients_port_is_bound_and_takes_no_connection() {
+    #[allow(unused_mut)]
+    let mut rows = vec![
+        (WhatAmI::Peer, false, true),
+        (WhatAmI::Client, false, false),
+    ];
+    #[cfg(feature = "router")]
+    rows.push((WhatAmI::Client, true, true));
     each_seed(|seed| {
-        for (whatami, takes) in [(WhatAmI::Peer, true), (WhatAmI::Client, false)] {
+        for &(whatami, node, takes) in &rows {
             let sim = Sim::new(seed);
             let (listener, endpoint) = world_listening(&sim, |config| {
                 config.whatami = whatami;
                 config.timeouts.accepting_inactivity_ms = 300;
+                #[cfg(feature = "router")]
+                if node {
+                    config.node = Some(crate::NodeAsk {
+                        south: wz_session_core::region_partition::SouthPartition::Auto,
+                        timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                        runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                        drop_future_timestamp: false,
+                        interest_timeout: None,
+                        link_weights: Default::default(),
+                    });
+                }
+                #[cfg(not(feature = "router"))]
+                let _ = node;
             });
             let waiting = raw_dial(&endpoint, 3);
             if takes {
                 sim.turns_with_time(
                     10,
-                    "CONTROL: the peer's port to take it and let it go",
+                    "the port of a peer or of a client node to take it and let it go",
                     || closed_by_peer(&waiting),
                 );
             } else {
@@ -1263,7 +1285,11 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
                     "a connection to a client's port waits on it, never taken"
                 );
             }
-            assert_eq!(listener.faces_up(), 0, "{whatami:?}: no face stands");
+            assert_eq!(
+                listener.faces_up(),
+                0,
+                "{whatami:?} (a node: {node}): no face stands"
+            );
         }
     });
 }
