@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One wait for a session's turn (one-drive step 1a): the kept seat and its second wait path are deleted; every wait is written under its take of the session lock.
+'''
+changes = '''
+wz-runtime-coop and wz-capi-coop: SeatWaits, faces::seat_wait, LinkSupervisor::seat_waits/entries_moves/hold_owed, seat_wait_room, SeatTarget's Kept, Timing::seat_moved, DueInputs.seat, EngineHalf.seat_at, gather, finish_wait, count_port and ports_moves deleted; a wait is bounded by the due word where the session owes no turn. RD-1, G0-f, G0-s2 and the ONE-link drive rows fold into the one-drive register row.
+'''
+verification = '''
+size-verdict against merge-base 8e04a749b5: nostd +0, pdef -2416, api -2736, ship -3704, RAM +0 in all four. Named tests: wz-runtime-coop 7/7, wz-capi-coop default 3/3, quic/tls/app/serial/unixpipe form 24/24, listen/query/queryable/udp-listen form 18/19; the one red (a_udp_source_arriving_during_a_quiet_read_is_taken_at_once) is the same on the base 41700eb83e. clippy -D warnings rc 0 in three forms; static gates rc 0.
+'''
+carry = '''
+The udp-listen quiet-read test is red on the base too and is its own item. The leaders form takes the session lock once more per wait; its speed is read by the next opcount.
+'''

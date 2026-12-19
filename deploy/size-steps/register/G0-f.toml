@@ -1,7 +1,8 @@
 title = "a group's step made by the face walk, the group's receive a face's"
 design = "docs/size/steps/group-one-face.md"
 section = "2.5"
-status = "not-started"
+status = "folded"
+into = ["one-drive"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 # A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
