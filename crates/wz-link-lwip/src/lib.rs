@@ -1296,14 +1296,19 @@ impl<const N: usize, const Q: usize> LwipUdpSocket<N, Q> {
             return Err(LinkError::NoInterface);
         }
         text[..name.len()].copy_from_slice(name.as_bytes());
+        let Some(([letter0, letter1], num)) = netif_key(&text) else {
+            return Err(LinkError::NoInterface);
+        };
         let mut bound = 0;
-        // SAFETY: the pcb is valid for the socket's life (removed in Drop), `text` is
-        // NUL-terminated and `bound` writable for the call, under the NO_SYS single-thread
-        // contract every caller of this crate is already bound by.
+        // SAFETY: the pcb is valid for the socket's life (removed in Drop) and `bound` writable
+        // for the call, under the NO_SYS single-thread contract every caller of this crate is
+        // already bound by.
         let answer = unsafe {
             lwip_sys::wz_lwip_udp_bind_netif(
                 self.inner.pcb.as_ptr(),
-                text.as_ptr().cast(),
+                letter0,
+                letter1,
+                num,
                 &mut bound,
             )
         };
@@ -1676,6 +1681,62 @@ pub fn netif_names_of(addr: u32, each: &mut dyn FnMut(&str)) -> bool {
         }
     }
     true
+}
+
+/// The two letters and the number a netif's name says, as lwIP's `netif_find` reads them
+/// (`num = (u8_t)atoi(&name[2]);`): its first two bytes, and the number C's `atoi` reads after
+/// them cut to a byte; `None` where that number is 0 and the name does not say `0` there, which
+/// `netif_find` answers with no netif. Read here, so the stack finds the netif by its own fields
+/// and an image with no C library links none for a name.
+fn netif_key(text: &[u8]) -> Option<([u8; 2], u8)> {
+    let byte = |at: usize| text.get(at).copied().unwrap_or(0);
+    let mut at = 2;
+    while matches!(byte(at), b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        at += 1;
+    }
+    let negative = byte(at) == b'-';
+    if matches!(byte(at), b'+' | b'-') {
+        at += 1;
+    }
+    let mut value: u32 = 0;
+    while byte(at).is_ascii_digit() {
+        value = value
+            .wrapping_mul(10)
+            .wrapping_add(u32::from(byte(at) - b'0'));
+        at += 1;
+    }
+    if negative {
+        value = value.wrapping_neg();
+    }
+    let num = value as u8;
+    if num == 0 && byte(2) != b'0' {
+        return None;
+    }
+    Some(([byte(0), byte(1)], num))
+}
+
+#[cfg(test)]
+mod netif_key_tests {
+    use super::netif_key;
+
+    /// A name is read as `netif_find` reads it: two letters and the number after them, past
+    /// leading blanks and a sign, cut to a byte, and up to the first byte that is no digit. A name
+    /// whose number reads 0 without saying `0` names no netif. Turned red by a number read past
+    /// its digits, one not cut to a byte, or a refusal of `0` written out.
+    #[test]
+    fn a_netif_name_is_read_as_netif_find_reads_it() {
+        std::assert_eq!(netif_key(b"lo0\0\0\0"), Some(([b'l', b'o'], 0)));
+        std::assert_eq!(netif_key(b"en12"), Some(([b'e', b'n'], 12)));
+        std::assert_eq!(netif_key(b"en0x"), Some(([b'e', b'n'], 0)));
+        std::assert_eq!(netif_key(b"en 7"), Some(([b'e', b'n'], 7)));
+        std::assert_eq!(netif_key(b"en+3"), Some(([b'e', b'n'], 3)));
+        std::assert_eq!(netif_key(b"en-1"), Some(([b'e', b'n'], 255)));
+        std::assert_eq!(netif_key(b"en257"), Some(([b'e', b'n'], 1)));
+        std::assert_eq!(netif_key(b"en256"), None);
+        std::assert_eq!(netif_key(b"en"), None);
+        std::assert_eq!(netif_key(b"enx"), None);
+        std::assert_eq!(netif_key(b""), None);
+    }
 }
 
 #[cfg(test)]
