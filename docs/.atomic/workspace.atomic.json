@@ -11940,6 +11940,21 @@
       "carry_forward_bullets": [
         "The gate_ledger selftest red on main (verify-once.sh:246) is a separate repayment."
       ]
+    },
+    "Round 6456": {
+      "decision_summary": "Defect fix: a node in the router role could hand a get's replies to the application out of order, and a get's Final before its last reply (the node_advanced replay test lost a sample about once in 50 runs). Two reads emptied the router's queue for the session at once (the seated read and a read that stood up both call carry_router); each popped in order, but their callbacks ran side by side outside the lock. One read now hands out at a time: one atomic word on RouterRole (none, handing, owed); a read that finds another at work marks it owed and returns, and the working read empties samples, queries and told replies again until no mark is left, so nothing queued is left behind. Upstream zenoh calls the session inside the link's receive task, so it keeps link order; here the order is kept per session.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/router_role.rs (the handing word and its loop in hand_routed); crates/wz-capi-coop/src/tests/router_role.rs (the order test)."
+      ],
+      "verification_bullets": [
+        "Lane: tests::router_role::routed_queries::a_routed_gets_replies_are_handed_in_order_whichever_read_hands_them 1 passed (--features router,queryable,query --lib) on the fix and on its merge with origin/main 664eed661b; with the mark removed it fails as [1,2,3,4,5,6,7,0]. node_advanced replay test 200 runs through bx: 200 passed, 0 failed (before the fix 1 failure in 50). clippy wz-capi-coop default and router,queryable,query rc 0; static gates 14 rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Events the router hands a session are called back on one thread per session (upstream: per link); a callback that blocks holds back later events of other links too, as pico's single read task does."
+      ]
     }
   },
   "inventory_entries": {
