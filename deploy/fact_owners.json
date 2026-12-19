@@ -1538,7 +1538,6 @@
         "wz-capi-pico::bytes::Flat",
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
-        "wz-capi-pico::get::ReplyParts",
         "wz-capi-pico::pubsub::Moved",
         "wz-capi-pico::pubsub::SampleParts",
         "wz-capi-pico::query::EscapedParts"
