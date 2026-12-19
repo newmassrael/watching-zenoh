@@ -1296,7 +1296,7 @@ impl Storage for Lent {
 /// a peer writes keeps its rows inline at its build capacity, as the static policy's do: the
 /// region holds one face, so there is no pool to share. A key composed while a peer's message is
 /// delivered is composed in a row inline in the table, the session's one as the region holds one
-/// face ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)).
+/// face (`ComposeInline`).
 pub struct Region;
 
 impl Storage for Region {
@@ -3360,7 +3360,7 @@ pub unsafe fn write_laid_out(base: NonNull<u8>, laid: &[LaidLine], rows: NonNull
 }
 
 /// Commit the rows `laid` lends its sets, by `walk`, which has walked to the first of them: each
-/// column whose rows may be committed late ([`SeqPlace::late`]) its first `kept` rows and what it
+/// column whose rows may be committed late (`SeqPlace::late`) its first `kept` rows and what it
 /// keeps of the rest written beside its span, every other column whole, and each in its place, so
 /// the walk is at the last late column's end. `false`, the walk stopped there, when the memory has no
 /// page to give. Run once after [`write_laid_out`], before any table makes a slot.

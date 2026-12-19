@@ -141,7 +141,7 @@ pub(in crate::engine) struct Lent<
     /// session's life (`direct::ReaderOwn`): over rows of the arena where it holds the tables,
     /// which the image gives back with them, and over `wait_rows` where they take their memory on
     /// use.
-    pub(in crate::engine) room: WaitRoom,
+    pub(in crate::engine) room: WaitRows,
     /// The block of the heap the room's rows lie in, taken before the image where the tables take
     /// their memory on use, held by the reader beside the room and given back when it goes.
     #[cfg(wz_on_use)]

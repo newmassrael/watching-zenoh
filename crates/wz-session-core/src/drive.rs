@@ -2716,7 +2716,7 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
 /// R77/R84 — compare the session's lease baseline against `params.lease` and
 /// end the link when the window has elapsed, told as the lease's timeout: by
 /// `link.failing` where the session owes its peer a Close(EXPIRED), and by the
-/// quiet `link.lost` where it does not ([`failing_event`]).
+/// quiet `link.lost` where it does not (`failing_event`).
 /// Generic over `R: SessionRuntime` so the AP tokio loop and the lwIP MCU sync
 /// loop share one lease comparator (Stage 4 SSOT). The two baseline stamps are
 /// read through `R::with_mutex_mut` — the AP `std::sync::Mutex` and the MCU

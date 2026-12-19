@@ -14,7 +14,7 @@ use crate::policy::SessionPolicy;
 pub enum OutboundKeyGate {
     /// A key not in canon form is refused, as zenoh refuses one where a key is made, and so is a
     /// canon key a zenoh-pico peer's canonizer aborts on
-    /// ([`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`]).
+    /// (`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`).
     Canon,
     /// Every key is sent as the program holds it, as zenoh-pico sends the text its key holds.
     AsHeld,

@@ -1523,18 +1523,22 @@ mod tests {
         );
     }
 
-    /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names what
-    /// the failed call set. Turned red by a wake made of the failure and let go of, whose close of a
-    /// descriptor below zero sets `EBADF`.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_wake_whose_eventfd_failed_closes_nothing() {
-        // SAFETY: the calling thread's own `errno`, written once here.
-        unsafe { *libc::__errno_location() = libc::EMFILE };
-        assert!(FdWake::of_event(-1).is_none());
-        assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
-        let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
-        assert!(made.read >= 0 && made.read == made.write);
+    // A session's wake is a seam of the heap profile alone: a build that unifies the slot profile
+    // in has no wake to make.
+    wz_runtime_coop::with_heap_link_seams! {
+        /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names
+        /// what the failed call set. Turned red by a wake made of the failure and let go of, whose
+        /// close of a descriptor below zero sets `EBADF`.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_wake_whose_eventfd_failed_closes_nothing() {
+            // SAFETY: the calling thread's own `errno`, written once here.
+            unsafe { *libc::__errno_location() = libc::EMFILE };
+            assert!(FdWake::of_event(-1).is_none());
+            assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
+            let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
+            assert!(made.read >= 0 && made.read == made.write);
+        }
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no

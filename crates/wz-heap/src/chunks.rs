@@ -46,7 +46,7 @@
 //! # Chunks that wait for their pages
 //!
 //! A table over a block its memory reserved and has not committed whole (`commit-rows`,
-//! [`ChunkTable::commit`]) hands out the chunks committed so far, and commits the next of them
+//! `ChunkTable::commit`) hands out the chunks committed so far, and commits the next of them
 //! where a take finds no other free: the one step the pages are asked at, so a take that finds a
 //! chunk free costs nothing more. The chunks that wait are free and count as such; a take whose
 //! pages are refused is refused as one of a full pool is.

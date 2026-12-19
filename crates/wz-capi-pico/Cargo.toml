@@ -1710,7 +1710,7 @@ transmit-hold = ["multi-thread", "testing-doors", "wz-capi-coop?/transmit-hold"]
 # declarations as one step, so each link's first telling of the session's declarations carries
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
 # engine opens such a session.
-open-declared = []
+open-declared = ["wz-capi-coop?/close-undeclarations"]
 # `close-keep-closing`: `zext_close` with `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) and a
 # `timeout_ms` other than 0, a close that waits for its session's threads under one deadline over
 # every call of it and leaves the session closing where they have not ended (`wz-capi-coop`'s

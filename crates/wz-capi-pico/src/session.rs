@@ -910,7 +910,7 @@ impl PicoSessionHandle {
             if let Err(refused) = crate::session_ext::PicoSessionExt::make_in(
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).ext)),
                 ext,
-                #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+                #[cfg(any(feature = "connectivity", wz_session_value))]
                 drive.engine_hold(),
             ) {
                 return Err((refused, drive));

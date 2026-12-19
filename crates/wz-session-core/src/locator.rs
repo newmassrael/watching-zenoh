@@ -2280,6 +2280,17 @@ mod tests {
             let parsed = parse_serial_locator(&locator).unwrap_or_else(|e| {
                 panic!("the rendered locator {locator:?} must parse back, got {e:?}")
             });
+            // A build without a `serial/` link reads the address and `tout`, the one key every
+            // build reads, and none of the serial keys the text was written with.
+            #[cfg(not(feature = "transport-link-serial"))]
+            let endpoint = SerialEndpoint {
+                baudrate: SERIAL_DEFAULT_BAUDRATE,
+                options: SerialOptions {
+                    timeout_us: endpoint.options.timeout_us,
+                    ..SerialOptions::default()
+                },
+                ..endpoint
+            };
             assert_eq!(
                 parsed, endpoint,
                 "render -> parse must be lossless for {locator:?}"
@@ -3008,11 +3019,21 @@ mod tests {
         // moved from a missing baudrate (now a defaulted one, so no longer an
         // error at all) to a malformed one, which is still refused; what this
         // arm grades is the COMPOSITION, so it needs any surviving leaf error.
+        let bad_rate = parse_any_locator("serial//dev/ttyUSB0#baudrate=fast");
+        #[cfg(feature = "transport-link-serial")]
         assert_eq!(
-            parse_any_locator("serial//dev/ttyUSB0#baudrate=fast"),
+            bad_rate,
             Err(AnyLocatorError::Serial(SerialLocatorError::BadNumber(
                 "fast".to_string()
             )))
+        );
+        // A build without a `serial/` link reads no rate, a malformed one neither.
+        #[cfg(not(feature = "transport-link-serial"))]
+        assert_eq!(
+            bad_rate,
+            Ok(AnyLocator::Serial(
+                parse_serial_locator("serial//dev/ttyUSB0").unwrap()
+            ))
         );
     }
 
@@ -3196,11 +3217,22 @@ mod tests {
 
     // ─── serial locator leaf (relocated from serial_link in R311ny) ───
 
+    /// The baud rate a `serial/` text stating `rate` is read at: that rate where the build has a
+    /// `serial/` link, and upstream's default where it has none, as such a build reads no key of
+    /// a `serial/` text (`locator_grammar::SERIAL_KEYS`).
+    fn rate_read(rate: u32) -> u32 {
+        if cfg!(feature = "transport-link-serial") {
+            rate
+        } else {
+            SERIAL_DEFAULT_BAUDRATE
+        }
+    }
+
     #[test]
     fn parses_serial_device() {
         let ep = parse_serial_locator("serial//dev/ttyUSB0#baudrate=115200").expect("device");
         assert_eq!(ep.target, SerialTarget::Device("/dev/ttyUSB0".to_string()));
-        assert_eq!(ep.baudrate, 115200);
+        assert_eq!(ep.baudrate, rate_read(115200));
     }
 
     #[test]
@@ -3245,21 +3277,24 @@ mod tests {
         );
     }
 
+    /// A build without a `serial/` link reads no rate, so a malformed one is no refusal there.
     #[test]
     fn rejects_bad_baudrate() {
-        assert_eq!(
-            parse_serial_locator("serial//dev/ttyUSB0#baudrate=fast"),
-            Err(SerialLocatorError::BadNumber("fast".to_string()))
-        );
+        let read = parse_serial_locator("serial//dev/ttyUSB0#baudrate=fast");
+        #[cfg(feature = "transport-link-serial")]
+        assert_eq!(read, Err(SerialLocatorError::BadNumber("fast".to_string())));
+        #[cfg(not(feature = "transport-link-serial"))]
+        assert_eq!(read.map(|ep| ep.baudrate), Ok(SERIAL_DEFAULT_BAUDRATE));
     }
 
     #[test]
     fn rejects_zero_baudrate_like_pico() {
         // pico's `_z_serial_parse_u32` rejects 0 (serial_protocol.c:62).
-        assert_eq!(
-            parse_serial_locator("serial//dev/ttyUSB0#baudrate=0"),
-            Err(SerialLocatorError::BadNumber("0".to_string()))
-        );
+        let read = parse_serial_locator("serial//dev/ttyUSB0#baudrate=0");
+        #[cfg(feature = "transport-link-serial")]
+        assert_eq!(read, Err(SerialLocatorError::BadNumber("0".to_string())));
+        #[cfg(not(feature = "transport-link-serial"))]
+        assert_eq!(read.map(|ep| ep.baudrate), Ok(SERIAL_DEFAULT_BAUDRATE));
     }
 
     #[test]
@@ -3376,7 +3411,7 @@ mod tests {
             parse_serial_locator("serial//dev/ttyUSB0?meta=x#baudrate=115200"),
             Ok(SerialEndpoint {
                 target: SerialTarget::Device("/dev/ttyUSB0".to_string()),
-                baudrate: 115200,
+                baudrate: rate_read(115200),
                 options: SerialOptions::default(),
                 qos: None,
             })
@@ -3399,6 +3434,8 @@ mod tests {
         // ...and the ANTI-VACUITY half: a MALFORMED value is still refused, so
         // the default above cannot be read as "wz stopped parsing the key".
         // zenoh-pico refuses this one too; see `locator_grammar::baudrate`.
+        // Read where the build has a `serial/` link, which reads the rate.
+        #[cfg(feature = "transport-link-serial")]
         assert!(matches!(
             parse_serial_locator("serial//dev/ttyUSB0#baudrate=115.200"),
             Err(SerialLocatorError::BadNumber(_))
@@ -3413,12 +3450,14 @@ mod tests {
             "serial//dev/ttyUSB0#baudrate=115200;exclusive=false;tout=1000;release_on_close=false",
         )
         .expect("the four-key locator parses");
+        // `tout` is read in every build; the other two where the build has a `serial/` link.
+        let serial = cfg!(feature = "transport-link-serial");
         assert_eq!(
             parsed.options,
             SerialOptions {
-                exclusive: false,
+                exclusive: !serial,
                 timeout_us: 1_000,
-                release_on_close: false,
+                release_on_close: !serial,
             }
         );
         // Upstream reads each as `from_str(..).unwrap_or(DEFAULT)`, so an

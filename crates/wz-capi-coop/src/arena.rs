@@ -2503,15 +2503,15 @@ impl PlaceRows {
     /// open takes nothing of the heap for it, and the session's image holds it for the session's
     /// life.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn wait_room_from(&self, laid: &Laid) -> wz_runtime_coop::faces::WaitRoom {
+    pub(crate) fn wait_room_from(&self, laid: &Laid) -> wz_runtime_coop::faces::WaitRows {
         let bytes = self
             .waits
             .saturating_mul(core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>());
         let rows = laid.span(self.waits_at, bytes).cast();
         // SAFETY: the plan laid the span out for the waits alone, `waits` rows of their size on an
         // arena's alignment, which is a wait's; it is the arena's, which the session's image holds
-        // past its reader and every wait gathered in the room, and nothing else is lent of it.
-        unsafe { wz_runtime_coop::faces::WaitRoom::over(rows, self.waits) }
+        // past its reader and every wait made in the rows, and nothing else is lent of it.
+        unsafe { wz_runtime_coop::faces::WaitRows::over(rows, self.waits) }
     }
 
     /// Where the plan laid the runtime's span out.

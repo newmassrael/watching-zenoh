@@ -886,7 +886,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
 /// CONTROL is the face found quiet beside the group, which a look refused while any group was
 /// joined. Turned red by a look that refuses a face for a joined group
 /// (`Session::turn_rows`), or a wait that leaves the group's input out
-/// (`Timing::seat_waits`), whose datagrams would then wait for the face's deadline.
+/// (`Timing::own_waits`), whose datagrams would then wait for the face's deadline.
 #[cfg(all(
     feature = "threads",
     feature = "listen",

@@ -62,10 +62,12 @@ static TEST_SETS_BLOCK: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^(?:test-sets ran|test-sets closed): ", pyre::NONE));
 /// The decline vocabulary: the one token `run-ci.sh` writes.
 static DECLINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
-/// libtest's summary, `--quiet` included.
+/// libtest's summary, `--quiet` included: its passed and its failed tests, each of them selected
+/// and executed. A lane that quotes the tail of each failed run of a test held alone prints only
+/// summaries of `0 passed; 1 failed`, and those are tests.
 static LIBTEST: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"^\s*test result: (?:ok|FAILED)\.\s+(\d+)\s+passed\b",
+        r"^\s*test result: (?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed\b",
         pyre::NONE,
     )
 });
@@ -122,13 +124,14 @@ fn classify(slice_text: &str) -> (&'static str, String) {
     let summaries: Vec<u64> = lines
         .iter()
         .filter_map(|l| {
-            LIBTEST
-                .match_(l)
-                .map(|m| m.g(1).parse().unwrap_or(u64::MAX))
+            LIBTEST.match_(l).map(|m| {
+                let count = |group: usize| m.g(group).parse::<u64>().unwrap_or(u64::MAX);
+                count(1).saturating_add(count(2))
+            })
         })
         .collect();
-    let passed: u64 = summaries.iter().fold(0u64, |a, b| a.saturating_add(*b));
-    if !summaries.is_empty() && passed == 0 {
+    let executed: u64 = summaries.iter().fold(0u64, |a, b| a.saturating_add(*b));
+    if !summaries.is_empty() && executed == 0 {
         return (
             "ZEROTEST",
             format!(
@@ -347,6 +350,12 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "   Compiling wz-session-core\ntest result: ok. 0 passed; 0 failed; 2 ignored\n",
         "ZEROTEST",
         "ZEROTEST outranks WORKED -- work lines do not hide it",
+    ),
+    (
+        "failed_tests_ran",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 125 filtered out\n",
+        "WORKED",
+        "a test that failed was executed: summaries of failures alone are work",
     ),
     (
         "tests_ran",
