@@ -145,6 +145,29 @@ fn the_holders_bits_are_not_the_size() {
     assert_eq!(free_blocks(&tlsf), [(0, area)]);
 }
 
+/// A block taken holding the holder's bits carries them beside its room, and only them: bits
+/// below the top [`HOLDER_BITS`] that the holder names are not written, so neither the allocator's
+/// flags nor the size are the holder's to set. Turned red by a take that drops the holder's bits,
+/// or one that writes every bit the holder names.
+#[test]
+fn a_block_taken_holding_bits_carries_only_the_holders_bits() {
+    let (_memory, at) = span(2048);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 2048) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let holder = 0b1001usize << (usize::BITS - HOLDER_BITS);
+    let (place, bytes) = tlsf
+        .take_holding(48, holder | FREE | PREV_FREE | 0x100)
+        .expect("a block");
+    // SAFETY: the size word of a block this test holds, given back once.
+    unsafe {
+        let word = place.as_ptr().add(SIZE_WORD_AT).cast::<usize>();
+        assert_eq!(word.read(), holder | (bytes - GRANULE));
+        assert!(tlsf.give(place).is_some());
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+}
+
 /// A held block's size word is marked when the block before it is given back, its holder's bits
 /// and its room left as they are, and the mark joins the two when it comes back too. Turned red by
 /// a mark that writes the whole word, or a give that does not read the mark.

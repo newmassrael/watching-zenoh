@@ -164,9 +164,9 @@ struct BlockHead {
     /// The holders of the block.
     refs: AtomicUsize,
     /// The bytes after the head, with [`ALIAS`] set when they hold an [`Alias`]: the size word of
-    /// the payload arena's block (`wz_heap::tlsf`), which writes it when the block is taken and
-    /// marks it in its low bits ([`ARENA_BITS`]) when the block before it is given back, so every
-    /// access is an atomic one.
+    /// the payload arena's block (`wz_heap::tlsf`), which writes it with the holder's bits when the
+    /// block is taken ([`Block::with_room`]) and marks it in its low bits ([`ARENA_BITS`]) when the
+    /// block before it is given back, so a holder only reads it, as an atomic one.
     room: AtomicUsize,
 }
 
@@ -213,17 +213,17 @@ struct Alias {
     _release: Release,
 }
 
-/// A block of at least `bytes` bytes aligned to 16 from the pools of payload blocks,
-/// and the bytes it has; `None` when the area has no free block that large.
-fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+/// A block of at least `bytes` bytes aligned to 16 from the payload arena, marked with `kind`,
+/// and the bytes it has; `None` when the arena has no free block that large.
+fn take_block(bytes: usize, kind: usize) -> Option<(NonNull<u8>, usize)> {
     #[cfg(test)]
     match block_tests::BLOCKS.get() {
         block_tests::Blocks::Pools => {}
         block_tests::Blocks::Refused => return None,
-        block_tests::Blocks::Own => return block_tests::own_block(bytes),
-        block_tests::Blocks::Arena => return block_tests::arena_block(bytes),
+        block_tests::Blocks::Own => return block_tests::own_block(bytes, kind),
+        block_tests::Blocks::Arena => return block_tests::arena_block(bytes, kind),
     }
-    crate::process_pool::take_block(bytes)
+    crate::process_pool::take_block(bytes, kind)
 }
 
 /// Give back a block [`take_block`] handed out.
@@ -343,12 +343,14 @@ unsafe impl Send for Block {}
 unsafe impl Sync for Block {}
 
 impl Block {
-    /// A block with room for `room` bytes of its own after its head, this its one holder; `None`
-    /// when there is no such block. Never inlined: every block a door makes is taken here, and
-    /// the pools' lock and walk inlined at each door is several times the call.
+    /// A block with room for `room` bytes of its own after its head, marked with `kind` (`0`,
+    /// [`ALIAS`] or [`TABLE`]), this its one holder; `None` when there is no such block. The
+    /// mark is written with the room when the arena hands the block out, as the arena may mark the
+    /// same word later. Never inlined: every block a door makes is taken here, and the pools' lock
+    /// and arena inlined at each door is several times the call.
     #[inline(never)]
-    fn with_room(room: usize) -> Option<Self> {
-        let (at, _) = take_block(HEAD.checked_add(room)?)?;
+    fn with_room(room: usize, kind: usize) -> Option<Self> {
+        let (at, _) = take_block(HEAD.checked_add(room)?, kind)?;
         let head = at.cast::<BlockHead>();
         // SAFETY: the block is aligned to 16, its holders' word nobody else's; its room the arena
         // wrote when it handed the block out, and may mark meanwhile, so it is left as it is.
@@ -358,7 +360,7 @@ impl Block {
 
     /// A block holding a copy of `bytes`; `None` when there is no room for one.
     fn copy_of(bytes: &[u8]) -> Option<Self> {
-        let mut block = Self::with_room(bytes.len())?;
+        let mut block = Self::with_room(bytes.len(), 0)?;
         // SAFETY: a new block, of one holder, with room for the bytes.
         unsafe { block.write(0, bytes) };
         Some(block)
@@ -375,7 +377,7 @@ impl Block {
         let room = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
-        let block = Self::with_room(room)?;
+        let block = Self::with_room(room, 0)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
             let place = block.contents().wrapping_add(at);
@@ -396,7 +398,7 @@ impl Block {
             .try_fold(usize::from(terminated), |sum, part| {
                 sum.checked_add(part.len())
             })?;
-        let mut block = Self::with_room(room)?;
+        let mut block = Self::with_room(room, 0)?;
         let mut at = 0usize;
         for part in parts {
             // SAFETY: a new block, of one holder, with room for every part after the ones before.
@@ -414,7 +416,7 @@ impl Block {
     /// returns.
     #[cfg(feature = "admin-space")]
     fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
-        let block = Self::with_room(len)?;
+        let block = Self::with_room(len, 0)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
         // written before they are read and lent only for the call, which the block outlives.
         let area = unsafe {
@@ -430,10 +432,9 @@ impl Block {
     /// # Safety
     /// As [`ByteBuf::aliased`].
     unsafe fn alias(start: *const u8, len: usize, release: Release) -> Result<Self, Release> {
-        let Some(block) = Self::with_room(core::mem::size_of::<Alias>()) else {
+        let Some(block) = Self::with_room(core::mem::size_of::<Alias>(), ALIAS) else {
             return Err(release);
         };
-        block.head().room.fetch_or(ALIAS, Ordering::Relaxed);
         block.contents().cast::<Alias>().write(Alias {
             start,
             len,
@@ -478,12 +479,9 @@ impl Block {
     /// `None` when there is no such block. Its own room is a count word, the count of its pieces, and
     /// the pieces after it.
     fn table_for(pieces: usize) -> Option<Self> {
-        let block = Self::with_room(pieces.checked_mul(PIECE)?.checked_add(WORD)?)?;
+        let block = Self::with_room(pieces.checked_mul(PIECE)?.checked_add(WORD)?, TABLE)?;
         // SAFETY: a new block, of one holder, with room for the count word, aligned for it.
-        unsafe {
-            block.head().room.fetch_or(TABLE, Ordering::Relaxed);
-            block.count_word().write(0);
-        }
+        unsafe { block.count_word().write(0) };
         Some(block)
     }
 
@@ -1077,7 +1075,7 @@ impl ByteBuf {
         if len == 0 {
             return Ok(Self::new());
         }
-        let block = Block::with_room(len).ok_or(NoRoom)?;
+        let block = Block::with_room(len, 0).ok_or(NoRoom)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, apart from
         // this payload's.
         let copied = unsafe { self.copy_to(at, block.contents(), len) };
@@ -1347,7 +1345,7 @@ impl ChainWriter {
         }
         let full = (self.room != CLOSED).then(|| self.last_len().saturating_add(self.room));
         let cut = Self::cut(full, held, left).ok_or(NoRoom)?;
-        let piece = ByteBuf::over(Block::with_room(cut).ok_or(NoRoom)?, 0);
+        let piece = ByteBuf::over(Block::with_room(cut, 0).ok_or(NoRoom)?, 0);
         if held == 0 {
             self.chain = piece;
         } else {
@@ -1465,7 +1463,7 @@ impl ChainWriter {
         let held = self.chain.piece_bufs().len();
         let table = self.chain.own_table(held)?;
         let (at, count) = (table.pieces_at(), table.count_word());
-        let mut block = Block::with_room(room).ok_or(NoRoom)?;
+        let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
         let (mut filled, mut next) = (0usize, first);
         while next < held && filled < room {
             // SAFETY: a piece the table's count names; the table is this writer's alone.
@@ -3322,8 +3320,8 @@ mod block_tests {
     }
 
     /// A block of at least `bytes` bytes from this thread's own arena ([`blocks_of_an_arena`]).
-    pub(super) fn arena_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        ARENA.with_borrow_mut(|own| own.as_mut()?.arena.take(bytes))
+    pub(super) fn arena_block(bytes: usize, kind: usize) -> Option<(NonNull<u8>, usize)> {
+        ARENA.with_borrow_mut(|own| own.as_mut()?.arena.take_holding(bytes, kind))
     }
 
     /// Give `at` back to this thread's own arena; `false` when it lies in none.
@@ -3340,7 +3338,7 @@ mod block_tests {
 
     /// A block of the size the arena would hand for `bytes`, from the heap, its room word written
     /// as the arena writes it.
-    pub(super) fn own_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+    pub(super) fn own_block(bytes: usize, kind: usize) -> Option<(NonNull<u8>, usize)> {
         let size = bytes
             .checked_next_multiple_of(wz_heap::tlsf::GRANULE)?
             .max(wz_heap::tlsf::LEAST_BLOCK);
@@ -3351,7 +3349,7 @@ mod block_tests {
         // SAFETY: the block's head is its own, its room word the second, aligned to a word.
         unsafe {
             core::ptr::addr_of_mut!((*at.cast::<BlockHead>().as_ptr()).room)
-                .write(AtomicUsize::new(size - HEAD))
+                .write(AtomicUsize::new((size - HEAD) | kind))
         };
         Some((at, size))
     }

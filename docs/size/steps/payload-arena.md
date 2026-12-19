@@ -497,8 +497,9 @@ sizes kept, and each reports the arena's blocks whose bytes its size is the smal
 largest's past them all), so the kinds, the door's numbers and the reports are unchanged until
 PA-5. A block's room word (`BlockHead::room`) is the arena's size word: the arena writes it when
 it hands the block out and marks the free block before it in its low four bits while the block is
-held, so the word is atomic, `with_room` writes only the holders' word, flags are set with
-`fetch_or` and `room` reads the word past those four bits (a receive cell's, which no arena
+held, so the word is atomic, `with_room` writes only the holders' word, the holder's flags are
+written with the room when the arena hands the block out (`Tlsf::take_holding`) and `room` reads
+the word past those four bits (a receive cell's, which no arena
 marks, whole). With `commit-rows` the arena lies in the span the region commits whole. The trace
 from a real image is not recorded here: recording it runs an image, which is the measurement
 lane's; PA-3 carries it.

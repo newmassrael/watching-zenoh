@@ -26,10 +26,11 @@
 //! of one granule. The head's second word ([`SIZE_WORD_AT`]) is the block's size less its head,
 //! in bytes: the room a holder has after the head, so a holder that keeps its room in that word
 //! reads it there. Its low bits are the allocator's two flags (the block is free; the block
-//! before it is free) and its top [`HOLDER_BITS`] bits its holder's, which the allocator never
-//! reads and clears when the block comes back. The word is read and written as an atomic one: the
-//! allocator marks a held block's word when the block before it is given back, while the block's
-//! holder may be setting its own bits in it. The head's first word and everything after the head are the holder's. A free
+//! before it is free) and its top [`HOLDER_BITS`] bits its holder's, written with the size when
+//! the block is taken ([`Tlsf::take_holding`]), never read by the allocator and cleared when the
+//! block comes back. The word is read and written as an atomic one: the allocator marks a held
+//! block's word when the block before it is given back, while the block's holder may be reading
+//! it. The head's first word and everything after the head are the holder's. A free
 //! block holds the two links of its list after its head and its size again in its last word, the
 //! tag the block after it reads to join it, so a held block carries nothing past its head and no
 //! two free blocks ever touch.
@@ -157,10 +158,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             unsafe { tlsf.control.as_ptr().add(word).write(value) };
         }
         // SAFETY: the whole area as one block, no block before or after it.
-        unsafe {
-            tlsf.write_free(0, granules);
-            tlsf.insert(0, granules);
-        }
+        unsafe { tlsf.lay_free(0, granules) };
         Some(tlsf)
     }
 
@@ -177,6 +175,13 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// A block of at least `bytes` bytes, its head among them, and the bytes it has; `None`
     /// exactly when no free block holds them, and for no bytes.
     pub fn take(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        self.take_holding(bytes, 0)
+    }
+
+    /// [`Self::take`], the block's size word written with the holder's bits `holder` beside its
+    /// size, so a holder that marks what it keeps in the block never writes the word the
+    /// allocator marks too. Bits outside the top [`HOLDER_BITS`] are not written.
+    pub fn take_holding(&mut self, bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
         if bytes == 0 {
             return None;
         }
@@ -197,13 +202,9 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         // SAFETY: as above.
         unsafe { self.remove(block, had) };
         let held = if had - granules >= LEAST {
-            let rest = block + granules;
             // SAFETY: the rest is inside the block taken, its own block from here; the block
             // before it is held.
-            unsafe {
-                self.write_free(rest, had - granules);
-                self.insert(rest, had - granules);
-            }
+            unsafe { self.lay_free(block + granules, had - granules) };
             granules
         } else {
             // SAFETY: the block after a free one is held, its head written.
@@ -213,8 +214,10 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         // SAFETY: the block's head; the block before a free block is held, and no holder has the
         // block yet.
         unsafe {
-            self.size_word(block)
-                .store(room_of(held), Ordering::Relaxed)
+            self.size_word(block).store(
+                room_of(held) | (holder & !(usize::MAX >> HOLDER_BITS)),
+                Ordering::Relaxed,
+            )
         };
         Some((self.place(block), held as usize * GRANULE))
     }
@@ -260,8 +263,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
                 self.remove(start, before);
                 total += before;
             }
-            self.write_free(start, total);
-            self.insert(start, total);
+            self.lay_free(start, total);
         }
         Some(granules as usize * GRANULE)
     }
@@ -434,6 +436,20 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
                 .cast::<usize>()
                 .write(bytes);
             self.set_prev_free(block + granules, true);
+        }
+    }
+
+    /// Make the `granules` granules at `block` a free block on its list: one body for the
+    /// area laid, the rest of a block split and a block joined, out of line.
+    ///
+    /// # Safety
+    /// As [`Self::write_free`]'s; the block is on no list.
+    #[inline(never)]
+    unsafe fn lay_free(&mut self, block: u32, granules: u32) {
+        // SAFETY: the caller's.
+        unsafe {
+            self.write_free(block, granules);
+            self.insert(block, granules);
         }
     }
 

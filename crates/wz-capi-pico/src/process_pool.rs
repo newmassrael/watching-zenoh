@@ -1152,9 +1152,14 @@ impl Pools {
 
     /// A block of at least `bytes` bytes from the payload arena, and the bytes it has; `None`
     /// exactly when no free block holds them. Either is counted in the pool of payload blocks whose
-    /// size the block's bytes, or the refused bytes, fall in ([`Self::payload_home`]).
-    fn take_payload(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        match self.arena.as_mut().and_then(|arena| arena.take(bytes)) {
+    /// size the block's bytes, or the refused bytes, fall in ([`Self::payload_home`]). Its head's
+    /// second word carries `holder`'s bits ([`wz_heap::tlsf::Tlsf::take_holding`]).
+    fn take_payload(&mut self, bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
+        match self
+            .arena
+            .as_mut()
+            .and_then(|arena| arena.take_holding(bytes, holder))
+        {
             Some((block, size)) => self
                 .counted(self.payload_home(size), size, Some(block))
                 .map(|block| (block, size)),
@@ -2376,10 +2381,11 @@ pub(crate) fn payload_room() -> usize {
 
 /// A payload block of at least `bytes` bytes, aligned to 16, and the bytes it has, from the payload
 /// arena; `None`, counted, exactly when no free block holds them. Its head's second word is its
-/// bytes less the head, the arena's (`wz_heap::tlsf`). Given back as any slot is ([`give_back`]).
-/// The arena lies in the region, which a block taken first reserves, as an object does ([`take`]).
-pub(crate) fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-    RESERVED.with(|reserved| reserved.region()?.take_payload(bytes))
+/// bytes less the head and `holder`'s bits, the arena's (`wz_heap::tlsf`), written while the
+/// region is held. Given back as any slot is ([`give_back`]). The arena lies in the region, which a
+/// block taken first reserves, as an object does ([`take`]).
+pub(crate) fn take_block(bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
+    RESERVED.with(|reserved| reserved.region()?.take_payload(bytes, holder))
 }
 
 /// The limits every session of this ABI opens under before its config states any: the snapshot
@@ -3696,7 +3702,7 @@ mod tests {
             [(32, 2), (64, 1), (128, 1)],
         );
         let arena = pools.arena.as_ref().expect("an arena").area_bytes();
-        let (small, bytes) = pools.take_payload(20).expect("a block");
+        let (small, bytes) = pools.take_payload(20, 0).expect("a block");
         assert_eq!(bytes, 32, "the least block");
         assert!(pools.lies_in_payloads(small));
         assert!(
@@ -3704,12 +3710,14 @@ mod tests {
             "after the kinds' slots"
         );
         let (large, bytes) = pools
-            .take_payload(150)
+            .take_payload(150, 0)
             .expect("past the largest stated block, within the arena");
         assert_eq!(bytes, 160);
         assert!(pools.give_back(small), "the block goes back to the arena");
         assert!(pools.give_back(large));
-        let (whole, bytes) = pools.take_payload(arena).expect("the arena joined whole");
+        let (whole, bytes) = pools
+            .take_payload(arena, 0)
+            .expect("the arena joined whole");
         assert_eq!((whole, bytes), (small, arena));
         assert_eq!(pools.held(), 1);
         assert!(pools.give_back(whole));
@@ -3729,12 +3737,12 @@ mod tests {
         let mut pools = payload_pools(&mut memory, &[], [(32, 2), (64, 1), (128, 2)]);
         let arena = pools.arena.as_ref().expect("an arena").area_bytes();
         let mut held = alloc::vec::Vec::new();
-        while let Some((block, _)) = pools.take_payload(32) {
+        while let Some((block, _)) = pools.take_payload(32, 0) {
             held.push(block);
         }
         assert_eq!(held.len(), arena / 32, "the arena cut in least blocks");
         assert_eq!(pools.pool_report(KINDS).refused, 1, "the last take's");
-        assert_eq!(pools.take_payload(100), None);
+        assert_eq!(pools.take_payload(100, 0), None);
         assert_eq!(
             pools.pool_report(KINDS + 2).refused,
             1,
@@ -3742,12 +3750,12 @@ mod tests {
         );
         assert!(pools.give_back(held[0]) && pools.give_back(held[2]));
         assert_eq!(
-            pools.take_payload(48),
+            pools.take_payload(48, 0),
             None,
             "two free blocks apart hold no 48 bytes"
         );
         assert!(pools.give_back(held[1]));
-        let (joined, bytes) = pools.take_payload(96).expect("the three joined");
+        let (joined, bytes) = pools.take_payload(96, 0).expect("the three joined");
         assert_eq!((joined, bytes), (held[0], 96));
         assert_eq!(pools.pool_report(KINDS + 2).in_use, 1);
         assert!(pools.give_back(joined));
@@ -3826,7 +3834,7 @@ mod tests {
                 }
             }
             if pools.arena.is_some() {
-                let (block, _) = pools.take_payload(1).expect("a block of the region");
+                let (block, _) = pools.take_payload(1, 0).expect("a block of the region");
                 assert!(pools.lies_in(block));
                 assert!(pools.give_back(block));
             }
@@ -4836,11 +4844,11 @@ mod tests {
     fn a_payload_is_counted_in_the_smallest_pool_that_holds_it() {
         let mut memory = Memory([0; 512]);
         let mut pools = payload_pools(&mut memory, &[], [(32, 1), (64, 1), (128, 1)]);
-        let (small, _) = pools.take_payload(32).expect("a block");
-        let (middle, _) = pools.take_payload(33).expect("a block");
+        let (small, _) = pools.take_payload(32, 0).expect("a block");
+        let (middle, _) = pools.take_payload(33, 0).expect("a block");
         assert_eq!(pools.pool_report(KINDS).in_use, 1);
         assert_eq!(pools.pool_report(KINDS + 1).in_use, 1);
-        assert_eq!(pools.take_payload(1000), None);
+        assert_eq!(pools.take_payload(1000, 0), None);
         assert_eq!(
             pools.pool_report(KINDS + 2).refused,
             1,
