@@ -95,7 +95,7 @@ impl Layout {
         unsafe {
             NonNull::new_unchecked(
                 span.contents()
-                    .add(self.first + index * self.stride)
+                    .add(self.first.wrapping_add(index.wrapping_mul(self.stride)))
                     .cast::<BlockHead>(),
             )
         }
@@ -122,11 +122,11 @@ impl Reservation {
             counts.add(1).write(bytes);
             let free = counts.add(COUNTS).cast::<AtomicUsize>();
             for word in 0..slots.div_ceil(BITS) {
-                let past = slots - word * BITS;
+                let past = slots.wrapping_sub(word.wrapping_mul(BITS));
                 let bits = if past >= BITS {
                     usize::MAX
                 } else {
-                    (1 << past) - 1
+                    (1usize << past).wrapping_sub(1)
                 };
                 free.add(word).write(AtomicUsize::new(bits));
             }
@@ -150,7 +150,7 @@ impl Reservation {
                     Ordering::Relaxed,
                 ) {
                     Ok(_) => {
-                        let index = word * BITS + bit;
+                        let index = word.wrapping_mul(BITS).wrapping_add(bit);
                         let Some(span) = self.span.share() else {
                             free_slot(&self.span, &layout, index);
                             return None;
@@ -215,7 +215,7 @@ impl Claim {
                 .write(AtomicUsize::new(layout.room | RESERVED));
             head.as_ptr()
                 .cast::<u8>()
-                .add(HEAD + layout.room)
+                .add(HEAD.wrapping_add(layout.room))
                 .cast::<NonNull<BlockHead>>()
                 .write(span.head);
         }
@@ -241,7 +241,9 @@ impl Drop for Claim {
 /// Set the free bit of slot `index` of `span`, with a release: what its last holder wrote comes
 /// before the next claim's writes.
 fn free_slot(span: &Block, layout: &Layout, index: usize) {
-    layout.free(span)[index / BITS].fetch_or(1 << (index % BITS), Ordering::Release);
+    if let Some(bits) = layout.free(span).get(index / BITS) {
+        bits.fetch_or(1 << (index % BITS), Ordering::Release);
+    }
 }
 
 /// Give the slot `slot`, whose last holder has let go, back to its reservation, and let go of the
@@ -258,15 +260,19 @@ pub(super) unsafe fn give_back(slot: &Block) {
                 .head
                 .as_ptr()
                 .cast::<u8>()
-                .add(HEAD + slot.room())
+                .add(HEAD.wrapping_add(slot.room()))
                 .cast::<NonNull<BlockHead>>()
                 .read(),
         }
     };
     let layout = Layout::read(&span);
-    let index =
-        (slot.head.as_ptr() as usize - span.contents() as usize - layout.first) / layout.stride;
-    free_slot(&span, &layout, index);
+    // A slot lies `first` and a whole number of strides past the span's contents.
+    let past_first = (slot.head.as_ptr() as usize)
+        .wrapping_sub(span.contents() as usize)
+        .wrapping_sub(layout.first);
+    if let Some(index) = past_first.checked_div(layout.stride) {
+        free_slot(&span, &layout, index);
+    }
 }
 
 #[cfg(test)]
