@@ -860,9 +860,15 @@ impl<F: CellFlag> HeapByteCells<F> {
     /// is out or the allocator refuses the room.
     pub fn claim(&self) -> Option<OwnBuf<F>> {
         let cells = self.cells();
-        // Counted before the room is taken, so claims made at once never pass the count together.
-        if cells.lent.add() >= cells.count {
-            cells.lent.sub();
+        // An atomic count is counted before the room is taken, so claims made at once never pass
+        // the count together; one task's is read and counted once the room is taken.
+        let atomic = <F::Count as CountCell>::ATOMIC;
+        if atomic {
+            if cells.lent.add() >= cells.count {
+                cells.lent.sub();
+                return None;
+            }
+        } else if cells.lent.get(Ordering::Relaxed) >= cells.count {
             return None;
         }
         let mut bytes = alloc::vec::Vec::new();
@@ -871,8 +877,13 @@ impl<F: CellFlag> HeapByteCells<F> {
         #[cfg(not(feature = "growing-chains"))]
         let room = cells.size;
         if bytes.try_reserve_exact(room).is_err() {
-            cells.lent.sub();
+            if atomic {
+                cells.lent.sub();
+            }
             return None;
+        }
+        if !atomic {
+            cells.lent.add();
         }
         Some(OwnBuf {
             bytes,
@@ -908,7 +919,7 @@ impl<F: CellFlag> Clone for HeapByteCells<F> {
 impl<F: CellFlag> Drop for HeapByteCells<F> {
     fn drop(&mut self) {
         let holders = &self.cells().holders;
-        if holders.sub() != 1 {
+        if holders.sub() > 1 {
             return;
         }
         // The last holder: every other holder's let-go came before this read.
@@ -1024,6 +1035,40 @@ impl<F: CellFlag> OwnBuf<F> {
     }
 }
 
+/// What a [`KeptBytes`] of the form `F` holds of the allocator's ([`CellFlag::Own`]): an
+/// [`OwnBuf`], or a value none can make in a form whose build lends no heap buffer of that form,
+/// whose chains are then handed borrowed.
+#[cfg(feature = "alloc")]
+pub trait KeptOwn<F: CellFlag>: Sized {
+    /// The bytes held.
+    fn kept(&self) -> &[u8];
+
+    /// `buf` kept, or handed back where the form keeps none.
+    fn keep(buf: OwnBuf<F>) -> Result<Self, OwnBuf<F>>;
+}
+
+#[cfg(feature = "alloc")]
+impl<F: CellFlag> KeptOwn<F> for OwnBuf<F> {
+    fn kept(&self) -> &[u8] {
+        self.as_slice()
+    }
+
+    fn keep(buf: OwnBuf<F>) -> Result<Self, OwnBuf<F>> {
+        Ok(buf)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<F: CellFlag> KeptOwn<F> for core::convert::Infallible {
+    fn kept(&self) -> &[u8] {
+        match *self {}
+    }
+
+    fn keep(buf: OwnBuf<F>) -> Result<Self, OwnBuf<F>> {
+        Err(buf)
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl<F: CellFlag> Drop for OwnBuf<F> {
     fn drop(&mut self) {
@@ -1132,7 +1177,7 @@ enum Held<F: CellFlag> {
     Cell { buf: ByteBuf<F>, len: usize },
     /// A buffer of the allocator a table lent, as long as what it keeps.
     #[cfg(feature = "alloc")]
-    Own(OwnBuf<F>),
+    Own(F::Own),
 }
 
 impl<F: CellFlag> KeptBytes<F> {
@@ -1147,7 +1192,7 @@ impl<F: CellFlag> KeptBytes<F> {
     /// The bytes of `bytes`, kept where they lie: the buffer moves in, not its bytes, and stays
     /// out of its table until this drops.
     #[cfg(feature = "alloc")]
-    pub fn own(bytes: OwnBuf<F>) -> Self {
+    pub fn own(bytes: F::Own) -> Self {
         Self {
             held: Held::Own(bytes),
         }
@@ -1158,7 +1203,7 @@ impl<F: CellFlag> KeptBytes<F> {
         match &self.held {
             Held::Cell { buf, len } => buf.as_slice().get(..*len).unwrap_or_default(),
             #[cfg(feature = "alloc")]
-            Held::Own(bytes) => bytes.as_slice(),
+            Held::Own(bytes) => bytes.kept(),
         }
     }
 }

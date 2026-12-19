@@ -310,6 +310,10 @@ mod modelled {
     impl CellFlag for AtomicBool {
         type Count = AtomicUsize;
         type Word = AtomicU64;
+        #[cfg(all(feature = "alloc", feature = "growing-chains"))]
+        type Own = crate::byte_cells::OwnBuf<Self>;
+        #[cfg(all(feature = "alloc", not(feature = "growing-chains")))]
+        type Own = core::convert::Infallible;
         type Head = wz_heap::chunks::NativeHead;
 
         // As the core's: one exchange, its `Acquire` ordering the claim after the last holder's
@@ -451,7 +455,7 @@ impl WordCell for Cell<u64> {
 ///
 /// [`LentByteCells`]: crate::byte_cells::LentByteCells
 /// [`CountedByteCells`]: crate::byte_cells::CountedByteCells
-pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
+pub trait CellFlag: FlagCell + ZeroEmpty + 'static + Sized {
     /// The count of the holders of a buffer of a [`CountedByteCells`] table of this form: a cell
     /// where one task holds and lets go, an atomic where the last holder may let go on any thread.
     ///
@@ -461,6 +465,14 @@ pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
     /// A word of this form, written through a shared reference: a cell where one task reaches
     /// it, an atomic where any thread may.
     type Word: WordCell;
+
+    /// What a kept chain of this form may hold of the allocator's
+    /// ([`KeptBytes`](crate::byte_cells::KeptBytes)): the heap table's buffer in the form of one
+    /// task, and in an atomic form where the build's chains grow with its peers, the one build
+    /// whose heap tables are of an atomic form; elsewhere nothing, so no delivery of an atomic
+    /// form carries the drop of a heap buffer it never holds.
+    #[cfg(feature = "alloc")]
+    type Own: crate::byte_cells::KeptOwn<Self>;
 
     /// The head of the free list a table of byte cells of this form lends its cells from
     /// ([`LentByteCells`]): a cell where one task claims and releases, the target's atomic word
@@ -476,6 +488,8 @@ pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
 impl CellFlag for Cell<bool> {
     type Count = Cell<usize>;
     type Word = Cell<u64>;
+    #[cfg(feature = "alloc")]
+    type Own = crate::byte_cells::OwnBuf;
     type Head = Cell<u32>;
 
     #[inline]
@@ -492,6 +506,10 @@ impl CellFlag for Cell<bool> {
 impl CellFlag for AtomicBool {
     type Count = AtomicUsize;
     type Word = AtomicWord;
+    #[cfg(all(feature = "alloc", feature = "growing-chains"))]
+    type Own = crate::byte_cells::OwnBuf<Self>;
+    #[cfg(all(feature = "alloc", not(feature = "growing-chains")))]
+    type Own = core::convert::Infallible;
     type Head = wz_heap::chunks::NativeHead;
 
     #[inline]

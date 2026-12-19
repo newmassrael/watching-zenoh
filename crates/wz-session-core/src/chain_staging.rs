@@ -52,7 +52,7 @@
 
 use crate::byte_cells::{ByteBuf, CellFlag, KeptBytes, LentByteCells};
 #[cfg(feature = "alloc")]
-use crate::byte_cells::{HeapByteCells, OwnBuf};
+use crate::byte_cells::{HeapByteCells, KeptOwn, OwnBuf};
 use core::cell::Cell;
 
 /// A completed chain's bytes, as a staging hands them to their delivery, whatever rejoined them:
@@ -902,10 +902,17 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
 
     /// The chain's buffer, taken out of the staging with what was staged in it: the chain's place
     /// is free at once, and the buffer is its table's again when the keeper drops it, so a chain
-    /// started meanwhile takes another of the table's buffers.
+    /// started meanwhile takes another of the table's buffers. A form that keeps no heap buffer
+    /// ([`CellFlag::Own`]) hands the chain back, read where it lies.
     fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes<F>, Self::Chain> {
-        self.held = self.held.saturating_sub(1);
-        Ok(KeptBytes::own(chain.buf))
+        let OwnChain { buf, reserved } = chain;
+        match <F::Own as KeptOwn<F>>::keep(buf) {
+            Ok(kept) => {
+                self.held = self.held.saturating_sub(1);
+                Ok(KeptBytes::own(kept))
+            }
+            Err(buf) => Err(OwnChain { buf, reserved }),
+        }
     }
 
     /// The chain's buffer, moved into shared storage with no copy: the reassembled bytes are the
