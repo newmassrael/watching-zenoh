@@ -4897,6 +4897,36 @@
       "carry_forward_bullets": [
         "The remaining link-life bodies (drain_closes, end_links, dial::begin, stop_reader, leave_group_rows) exist once each in the api image."
       ]
+    },
+    "Round 6517": {
+      "decision_summary": "A get reads a moved payload where it lies, as a put does: the second body that copied a borrowed value into the get's own block is deleted (ONE-query door step 1).",
+      "changes_bullets": [
+        "crates/wz-capi-pico: MovedBytes::kept, SentBytes::kept and Flat::try_clone deleted; take_moved_bytes stays one out-of-line body without the copy; z_get and z_querier_get forward to their substr doors. docs/design/door-get-one-read.md and register row ONE-query-door-1."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base c1914c8de9: nostd +0, pdef -144, api -208, ship -176, RAM +0. clippy wz-capi-pico -D warnings rc 0; three named tests passed, one new test asserts a borrowed payload is not copied; static gates rc 0; fact_owner_gate --entities query GREEN."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "keep_query, SampleParts::write_kept, lend_runs and send_reply are the door's next steps, each beside its pico body in the note."
+      ]
+    },
+    "Round 6518": {
+      "decision_summary": "Repay main's reds: the Windows pico DLL package job's input reads, the Cortex-M0 build of the allocator, lwIP's atoi dependency, the slot querier, frt2's spawn arguments, and five static-gate jobs.",
+      "changes_bullets": [
+        "scripts/lib/build_inputs.py dep_info_reads reads a dep-info directory as a tree; crates/wz-heap/src/tlsf.rs uses load and store where the M0 has no fetch_or/fetch_and; crates/lwip-sys/shim.c finds a netif by its two letters and number without netif_find; slot_querier.rs, frt2 scenarios, self_report wording, artifact_root and root_relative fixes."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base f312f7492f: nostd +0, pdef +0, api +0, ship -16, RAM +0. thumbv6m check rc 0; tlsf tests 11 passed; lwip netif tests 5 passed; clippy -D warnings rc 0 over the touched crates; static gates and wz-verify gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "mcu-noheap-probe, the frt stack and zephyr slot records, and the multicast-e2e text growth stay open."
+      ]
     }
   },
   "inventory_entries": {
