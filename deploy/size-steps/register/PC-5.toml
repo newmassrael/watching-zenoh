@@ -1,0 +1,11 @@
+title = "the table held under the platform's lock with no TableCall layer, one crossing per side of a link"
+design = "docs/design/pass-cost.md"
+section = "3.5"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "coop-perpass-1219"
+# put/8 -2,900 Ir, recv/8 -800 Ir estimated (note 3.5).
+estimate = [300, 1500]
+deletes = ["TableCall", "TableLock", "LockedCall", "Once", "PortLock", "Held::flush's settle", "AppWaits::wait's settle", "AppWaits::any_ready's settle", "Held::tell_drained's crossing", "AppLinkTable::holds_remainder's crossing"]
+after = ["PC-2"]

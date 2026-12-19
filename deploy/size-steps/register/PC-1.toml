@@ -1,0 +1,11 @@
+title = "the transport's table answers by handle and by count: no walk to find a row or a due"
+design = "docs/design/pass-cost.md"
+section = "3.1"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "coop-perpass-1219"
+# Bytes removed; the step is judged on instructions per operation (pico-ir): put/8 -2,630 Ir,
+# recv/8 -460 Ir estimated (note 3.1). The place decoding adds code, Row::lent's walk goes.
+estimate = [-300, 200]
+deletes = ["Rows::find's walk", "Rows::find_mut's walk", "AppLinkTable::owes_calls's walk", "AppLinkTable::take_drained's walk", "AppLinkTable::next_due_where's empty walks", "AppLinkTable::wait_link's accepted walk", "AppLinkTable::free_if_done's second search", "Row::lent"]

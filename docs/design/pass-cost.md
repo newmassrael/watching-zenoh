@@ -1,0 +1,219 @@
+# pass-cost: the fixed cost of an engine pass, per operation of the pico C library
+
+Kind: structural replacement `pass-cost`, step 0 of 5 (this note and its register rows; no code).
+Lane: `coop-perpass-1219`. Register rows: `deploy/size-steps/register/PC-1.toml` to `PC-5.toml`.
+
+The pico C library over the cooperative engine executes about 2.75 times the instructions of
+zenoh-pico for one small put and one small receive. Both operations run two engine passes, and
+the gap is a fixed cost paid at every pass, not the work of the message: walks of the transport's
+table, takes of the session's lock that do nothing, readings of the clock, a layer of calls in
+front of the table and three bodies that each walk the faces. This note reads that cost with its
+counts, names the structure that pays each part once per pass or not at all, every wz body each
+step deletes, the estimate of each step and the floor the design reaches.
+
+The unit is the instruction count Cachegrind reads (Ir per operation), not bytes: the board is
+`pico-ir` of `deploy/perf_goals.json`, read by `scripts/pico-compare.sh opcount`
+(docs/pico-perf-matrix.md section 3.1). Bytes are measured per step all the same, and recorded in
+the step's register row.
+
+## 1. The reading
+
+Read at core `946d475d81` (60 commits behind this note's base `13619cd1a8`), the two-session
+harness, an 8-byte payload. Lines cited below are of `13619cd1a8`.
+
+| case | wz Ir/op | zenoh-pico Ir/op | ratio | engine passes per op |
+|---|---:|---:|---:|---:|
+| put/8 | 24,254 | 8,821 | 2.75 | 2 |
+| recv/8 | 11,948 | 4,254 | 2.81 | 2 |
+
+The contributors, each a cost paid at every pass:
+
+| # | part | Ir/op (put) | Ir/op (recv) | calls/op (put) | where |
+|---:|---|---:|---:|---|---|
+| 1 | the table's linear searches | 3,050 | 612 | `Walk::step` 224 (2,192 Ir: `TableCall::run` 168, `wait_link` 56); `Rows::find` 40 (858 Ir, 21 each) | `crates/wz-session-core/src/app_link_table/rows.rs:87`, `:151` |
+| 2 | locks | 2,923 | 1,838 | `RawLock` 112 takes, 117 lets; `PortLock::lock_with` 55 (555 Ir); `CoreGuard` drop 34 (1,240 Ir, 36 each) | `crates/wz-capi-coop/src/program_port.rs:191`, `crates/wz-capi-coop/src/engine.rs:4884` |
+| 3 | the clock | 956 | 475 | `TimeBase::now_ns` 19, `now_us` 18 (`seat_wait` 8, `step_reported` 4, `lead_read` 4, `session_turn` 2) | `crates/wz-node-time/src/time_base.rs:585` |
+| 4 | the turn's bodies | ~4,300 | ~2,743 | `lead_read` 1,204, `seat_wait` 892, `row_turn` 604, `session_turn` 524, `walk_dues` 306, `step_once` 294, `walk_lent_legs` 258, `walk_read` 206 | `crates/wz-capi-coop/src/engine/direct.rs` |
+| 5 | the transport's crossings | ~2,438 | - | `TableCall::run` ~1,700, `Ports::settle` 416, `accept_at` 322 | `crates/wz-session-core/src/app_transport.rs:257`, `crates/wz-runtime-coop/src/app_link.rs` |
+| | sum of the five | ~13,667 | ~5,668 | | |
+| | the rest | ~10,587 | ~6,280 | | other bodies of the pass, and the message's own work |
+
+The message's own work is a small part of the rest: the comparison lane's reading of the same run
+puts what a put must do at about 640 Ir (its encoding and write: `push_within`, `put_on_links`,
+the copy) and the socket's write, beside the harness's 746 Ir and one turn. Most of the rest is
+the pass's too, which is why section 4's floor is well below zenoh-pico's figure.
+
+The `CoreGuard` drop costs 36 Ir each without writing anything: `letting_go` compares the
+verdicts' inputs (`let_go_unmoved`, engine.rs:4733, and `filters_left_unasked` behind it) and
+marks the key arena let go (`owner_lock_released`). During a put `let_go_moved` runs 0 times: 17
+holds per pass are taken and let go of having moved nothing (`LiveCore` 18 per op, `step_once` 8,
+`ReaderSeat::sit` 4, `lead_read` 4).
+
+## 2. zenoh-pico's operation
+
+zenoh-pico's put is one call chain under one lock: `z_put` encodes and hands the network message
+to `_z_send_n_msg` (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`z_result_t _z_send_n_msg(`), which takes the transport's tx mutex once
+(`vendor/zenoh-pico/src/transport/common/tx.c` @
+`static z_result_t _z_transport_tx_send_n_msg(`), writes the batch and sends it on the socket the transport holds.
+Its receive is one task, `_zp_unicast_read_task_fn`
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`_z_fut_fn_result_t _zp_unicast_read_task_fn(`), run by the executor (`executor_run` 408 Ir/op), which reads its
+peer's socket and hands each message to `_z_handle_network_message`; the subscriber's callback
+runs from there (the listener tasks, ~1,300 Ir/op). Eight mutex pairs per operation, no table of
+links: the transport holds its socket, and no clock is read but the lease task's own.
+
+## 3. The steps
+
+Each step is one structure that replaces several bodies, lands on its own with its tests green,
+and leaves no old path beside the new one. The estimate is Ir per put/8 and recv/8 removed.
+
+### 3.1 PC-1: the table answers by handle and by count
+
+Today every question of the table by handle walks its rows (`Rows::find`, `Rows::find_mut`), and
+every question of what is due walks them all (`owes_calls`, `next_due_where` up to three times,
+`take_drained`, `wait_link`'s look for links accepted on the link asked about). A pass asks these
+at every crossing (section 3.5), so a table of a few rows costs 3,050 Ir per put.
+
+The structure:
+
+1. **A handle names its row's place.** The handle's low bits hold where its row lies (the heap's
+   index, or a lent run's tag and index); its high bits stay the count of links ever named, so a
+   handle is still never 0 and never reused. The table reaches the row at once and checks it holds
+   the handle; a row a withdraw moved to the heap (`Rows::withdraw`) is the one case found by the
+   walk, which no pass takes. `free_if_done`'s two searches and its run lookup become one reach.
+2. **What is due is counted where it is made.** The table keeps how many closes, drained and wakes
+   its rows hold, written by the one body that sets or clears each (a link's `drive`, `wake` and
+   `note_read`, and the table's `next_due_where`, `release`, `close_done`, `withdraw`). The
+   flags stay in the rows, the one record of which link owes what; the counts answer "anything?",
+   so `owes_calls` and `take_drained` are one load and `next_due_where` walks only when one is
+   there and stops at it.
+3. **Links waiting on a listener are counted.** `wait_link` and `next_accepted` walk for links
+   accepted on the link asked only while the table holds one not taken yet.
+4. **A row's lender is its place.** `Row::lent` repeats which run a row lies in; the walk knows
+   it. The field goes, which pays the counts' bytes back (8 B a row against 16 B a table).
+
+Deletes: the linear search of `Rows::find` and `Rows::find_mut`, `AppLinkTable::owes_calls`'s
+walk, `take_drained`'s walk, the walks of `next_due_where` that find nothing, `wait_link`'s walk
+while no accepted link waits, `free_if_done`'s second search, `Row::lent`.
+
+Estimate: put 3,050 to ~420 (-2,630); recv 612 to ~150 (-460).
+
+### 3.2 PC-2: one hold of the session per pass
+
+The pass takes the session's lock once, at its start, and hands the hold down to every body that
+takes it today (`LiveCore` from `Session::live`, `step_once`, `ReaderSeat::sit`, `lead_read`);
+the let-go's comparison runs once per pass. A body that must let the session go (a call into the
+program that may re-enter, a wait) lets it go and takes it again as the one hold, which is what
+`CoreGuard::wait` does already.
+
+Deletes: the takes of `Session::live` inside a pass, the per-body `CoreGuard` of `step_once`,
+`ReaderSeat::sit` and `lead_read`, and the let-go comparison of each.
+
+Estimate: 34 holds per put (1,240 Ir of drops, ~600 Ir of takes) to 4 (two sessions, two passes):
+put -1,600; recv -1,000.
+
+### 3.3 PC-3: the clock read once per pass
+
+The pass reads the clock once, at its start (`PassReading`, direct.rs:10785, which exists), and
+every body below takes that reading: `step_reported`, `session_turn`'s `core.now_us()`, the
+second reading `lead_read` makes after a turn (direct.rs:9479, 9529). A wait that blocks reads it
+again once, after it wakes. `seat_wait`'s readings go with `seat_wait` (one-drive, section 6).
+
+Deletes: the readings of `now_us` below a pass's own; `Session::now_us`'s callers in a pass.
+
+Estimate: 19 readings per put (~50 Ir each) to 4 to 6: put -700; recv -325.
+
+### 3.4 PC-4: one turn: `lead_read`, `seat_wait` and `row_turn` as one body
+
+A pass today is three bodies that each walk the faces: `lead_read` (direct.rs:8437 and :8878, by
+form) chooses the faces it owns and turns each, `seat_wait` (direct.rs:10812) walks them again for
+the wait and the dues, and `row_turn` (direct.rs:12063) steps one row, with `step_once`,
+`walk_lent_legs` and `walk_read` between them. One turn function makes the pass: it waits once,
+walks the rows the wait found once and steps each where it lies, the session's dues served in the
+same walk, as zenoh-pico's read task is one body (`executor_run` 408 Ir/op and the listener tasks
+~1,300). wz goes below zenoh-pico's figure only with this step: the three bodies are ~2,700 Ir per
+put by themselves.
+
+Deletes: `lead_read`'s own walk and gate of each face, `seat_wait` (one-drive deletes it in its
+form; this step takes what one-drive leaves of it), `step_once`, `walk_lent_legs` as a walk of
+its own, `walk_read` as a body apart from the turn, `session_turn` and `walk_dues` where
+one-drive has not. Named exactly when one-drive has landed and this step is read again on it.
+
+Estimate: ~4,300 to ~1,000 (-3,300 put), recv ~2,743 to ~800 (-1,900); one-drive takes
+`seat_wait`'s, `session_turn`'s and `walk_dues`' part of it (-1,722 put) where it lands first.
+
+### 3.5 PC-5: the `TableCall` layer gone, one crossing per side of a link per pass
+
+Each crossing into the transport's table goes through a layer of its own: `AppTransport::with`
+builds a `Once`, calls the boxed `TableLock` (`PortLock::lock_with`), which calls the
+`TableCall` back through its table of methods (app_transport.rs:107 to :132, program_port.rs:188
+to :194); ~1,700 Ir per put are this layer's alone. Every ABI makes the table's lock the
+platform's (`wz_platform::sync::Lock`, program_port.rs:92), so the transport holds the table under
+that lock itself and a crossing is a take of it and the table's method, with no trait object
+between.
+
+A link's write today crosses seven times (`flush`'s `settle` and `offer_remainder`,
+`holds_remainder`, `send_once`'s gate, the call's mark in and out, `send_answered`), a read four
+(`flush`, `read_stream` with `end_cause`, `tell_drained`), a wait two per link (`settle`,
+`owes_program` with `wait_link`): 55 crossings per put. The program's due calls are made once per
+pass (`settle` at the pass's start, not at every flush, read and wait); a read takes its bytes, its
+end and what it drained in one crossing; a write asks the gate and holds what was not taken in one.
+
+Deletes: `TableCall`, `TableLock`, `LockedCall`, `Once`, `PortLock`; `settle` in
+`Held::flush`, `AppWaits::wait` and `AppWaits::any_ready` (one at the pass's start stays);
+`Held::tell_drained`'s crossing; `holds_remainder` as a crossing of its own.
+
+Estimate: the layer ~1,700 to 0 and 55 crossings to ~16: put -2,900; recv -800.
+
+## 4. Targets and the floor
+
+| after | put/8 Ir/op | ratio | recv/8 Ir/op | ratio |
+|---|---:|---:|---:|---:|
+| reading | 24,254 | 2.75 | 11,948 | 2.81 |
+| PC-1 | 21,624 | 2.45 | 11,488 | 2.70 |
+| PC-3 | 20,924 | 2.37 | 11,163 | 2.62 |
+| PC-2 | 19,324 | 2.19 | 10,163 | 2.39 |
+| PC-5 | 16,424 | 1.86 | 9,363 | 2.20 |
+| PC-4 | 13,124 | 1.49 | 7,463 | 1.75 |
+
+The table's searches, the holds and the clock's repeats alone leave wz near 2x (about 18k per
+put by the comparison lane's reading, 19.3k by the estimates above). The rows above are made only
+of the contributors section 1 names, each replaced by its step's measurement as it lands. Below
+zenoh-pico's figure (put 8,821, recv 4,254) takes the two structural steps, PC-4's one turn and
+PC-5's table with no `TableCall` layer, and then what the measurement after them shows of section
+1's rest, most of which is the pass's too: the step after PC-4 reads it and names its bodies.
+
+The floor: what a put must do is its encoding and write (~640 Ir), the socket's write, the
+harness's 746 and one turn; the comparison lane reads it at about 4,000 to 5,000 Ir per put (half
+of zenoh-pico's) and 2,000 to 2,500 per receive. A pass reaches it as one hold, one reading of the
+clock, one turn function and one crossing per side of a link; each step here is one of those four.
+
+## 5. Bytes and RAM
+
+PC-1 adds three counts and a listener count to a table (16 B per transport, of the heap) and takes
+`Row::lent` out of every row (8 B a row): no image's RAM grows. Each step's bytes are measured and
+recorded in its register row; the code each step deletes is larger than what it adds except
+PC-1's place decoding (estimated +100 to +300 B of code).
+
+## 6. Order and the other lanes
+
+- one-drive (`docs/design/one-drive.md`, lane `one-drive-1219`) deletes `seat_wait`,
+  `session_turn` and `walk_dues` and keeps `row_turn`; PC-3's readings in those bodies and PC-4
+  follow it (`after` in PC-3's and PC-4's rows).
+- The lane changing `end_pass` and `turn_sorted` in direct.rs: each step fetches main before it
+  starts and is kept small, so the two meet at most in one step.
+- Order: PC-1 (the table, no engine body), PC-3, PC-2, PC-5 (the `TableCall` layer, no engine
+  body), PC-4 (after one-drive).
+
+## 7. Risks
+
+- PC-1 changes what a handle reads as; the C ABIs hand it on as a `uint64_t` and no program of
+  the tree reads a handle as an index. The table's model (`docs/formal/app-transport`,
+  `OneCallPerLink`, `FreeWhenNoCallOut`) is unchanged: the counts summarize the flags, which stay
+  the record, and the table's tests recount them after every call they make.
+- PC-2 keeps the session held across bodies that today let it go between them; a call into the
+  program made under it must not re-enter the session (`AppTransport::in_program_call`), and a
+  wait lets it go as today.
+- PC-5 takes the lock out of the ABIs' hands; a test lock in session-core's tests
+  (app_transport.rs:548, :1197) that counts or blocks becomes a test of the platform lock's form.
