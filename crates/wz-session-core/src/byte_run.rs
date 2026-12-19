@@ -527,15 +527,13 @@ mod tests {
     /// payload of pieces may be put in any. Turned red by a put's run that holds no rest, or a
     /// rest of more than one word.
     #[test]
-    fn a_run_holds_its_rest_in_one_word_or_in_none() {
-        assert!(RunRef::LENDS_REST);
+    fn a_put_run_holds_its_rest_in_one_word() {
         let slice = core::mem::size_of::<&[u8]>();
-        let rest = if RunRef::LENDS_REST {
-            core::mem::size_of::<usize>()
-        } else {
-            0
-        };
-        assert_eq!(core::mem::size_of::<RunRef<'_>>(), slice + rest);
+        let word = core::mem::size_of::<usize>();
+        assert_eq!(core::mem::size_of::<RunRef<'_>>(), slice + word);
+        let pieces = Pieces(&[&b"b"[..]]);
+        let rest = Rest::walked(&pieces);
+        assert!(RunRef::along(b"a", &rest).is_some(), "a rest lent");
     }
 
     /// A reply's run holds a word for its rest only where a cache's chain lends one: a build of
