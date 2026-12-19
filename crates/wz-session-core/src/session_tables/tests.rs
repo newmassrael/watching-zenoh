@@ -4379,7 +4379,10 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             );
         }
         let keys = lent_keys(&get.held);
-        let timeout = get.timeout_reply().map(|reply| reply.payload == b"Timeout");
+        // What zenoh's reply of a timeout carries: the text, under `zenoh/string` with no schema.
+        let timeout = get
+            .timeout_reply()
+            .map(|reply| reply.payload == b"Timeout" && reply.encoding == Some((2, None)));
         taken.push((get.handle, get.end, get.told, keys, timeout, get.more));
         tables.give_held_back(get.held);
     }
