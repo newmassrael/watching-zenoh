@@ -1709,6 +1709,13 @@ mod tests {
         fn takes_another(&mut self) -> bool {
             self.takes()
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// One step at `now_ms` of the session `step` keeps over `dispatcher` and `wire`, made of its
@@ -1890,6 +1897,13 @@ mod tests {
         fn owes_turn(&mut self, now_us: u64) -> bool {
             now_us >= self.owed_at
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// One step of a session at `since_us` whose reads are one run from there up to
@@ -2346,6 +2360,13 @@ mod tests {
                 self.0 = has.saturating_sub(1);
                 has > 0
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
@@ -2422,6 +2443,13 @@ mod tests {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {
                 self.0.borrow_mut().push("record");
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let log = RefCell::new(Vec::new());
