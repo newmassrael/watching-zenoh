@@ -116,6 +116,15 @@
 # of the feature for the limit's to depend on, so the build is where a configuration without it is
 # refused.
 #
+# `capability` names the capability a limit belongs to: only a build with that capability has the
+# limit. Every item generated of it (its value, its binding, its type, its row in a table and its id
+# there) is compiled under the capability's cargo feature of the crate it is generated into, named
+# as the capability is, so a build without it carries no byte of the limit and a document that
+# states it there names no limit the build has. Its symbol in `deploy/Kconfig.limits` depends on the
+# capability's, and a build without the feature whose environment states the limit does not
+# compile. Such a limit names no reader besides (`read_by`, `read_by_feature`), and a limit whose
+# default is taken or derived from it belongs to the same capability.
+#
 # `[limit.upstream]` names what the limit is in upstream zenoh. `zenoh` is the key of zenoh's
 # configuration that states the same number, as a path in its DEFAULT_CONFIG.json5, which
 # `wz_config.py` finds in wz-zenoh's byte copy of that file; `cite` is the upstream code that

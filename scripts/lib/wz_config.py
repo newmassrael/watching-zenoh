@@ -217,7 +217,9 @@ limit and binds the name the code uses to the generated value.
  10. Each capability a limit is read by (`read_by`), and each cargo feature whose code alone
      reads one (`read_by_feature`), is a feature of the crate the limit snapshots are generated
      into (wz-session-core): the limit's generated `READ_FROM_SNAPSHOT` reads that feature there,
-     and a crate without it would read the limit in no build.
+     and a crate without it would read the limit in no build. Each capability a limit belongs to
+     (`capability`) is a feature of each crate the limit is generated into (wz-session-core, and
+     its `crate`): every item of the limit is compiled under that feature there.
  11. Each capability a policy turns on (`capability`) has the feature `carries-<capability>` in
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
      it: the policy's generated domain reads it, and allows upstream's value alone without it. So
@@ -760,6 +762,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_layers(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
+    out += validate_limit_capabilities(data)
     symbols = [c["kconfig"] for c in data["capability"]] + [l["kconfig"] for l in data["limit"]]
     for pol in data.get("policy", []):
         symbols += policy_symbols(pol)
@@ -2142,7 +2145,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from", "layers_owed"}
+              "derived", "opening", "no_os", "default_from", "layers_owed", "capability"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2160,6 +2163,15 @@ LIMIT_READ_BUILD = "build"
 # names the feature instead (`read_by_feature`): the snapshot reads it and the build refuses it as
 # for `read_by`, and Kconfig, which has no symbol of the feature to depend on, leaves the refusal
 # of a configuration without it to the build.
+# A limit may belong to a capability (`capability`): only a build with that capability has it. Every
+# item generated of it (its value, its binding, its type, its row in a table and its name there) is
+# compiled under the capability's cargo feature of the crate it is generated into, named as the
+# capability is, as for `read_by` (`limit_cfg`), so a build without the capability carries no byte
+# of it and a reader of a document finds no such limit there. Its Kconfig symbol depends on the
+# capability's, and a build without the feature whose environment states it does not compile
+# (`rust_absent_assert`). Its readers are the capability's code, so it names none besides
+# (`read_by`, `read_by_feature`), and a limit that takes its value from it belongs to the same
+# capability (`validate_limit_capabilities`).
 # A limit's counterpart in upstream zenoh (`[limit.upstream]`): `zenoh`, the key of zenoh's
 # configuration that states the same number, or `none`; `cite`, the upstream code that reads the
 # key; `reason`, why no key does. The zenoh-pico counterpart is the value switch whose
@@ -2919,6 +2931,52 @@ def validate_limit_readers(data: dict) -> list[str]:
             out.append(f"{where}: only a limit read from the snapshot names the capability whose "
                        "machines read it (`read_by`); one read from the build is read from no "
                        "snapshot in any build")
+    return out
+
+
+def limit_capability(lim: dict) -> str | None:
+    """The capability `lim` belongs to (`capability`), whose build alone has it; None for a limit
+    every build has."""
+    return lim.get("capability")
+
+
+def limit_value_sources(lim: dict) -> list[str]:
+    """The limits whose value `lim`'s is made from where the build states none: the one its default
+    is taken from (`default_from`) and those it is derived from (`[limit.derived]`)."""
+    sources = [lim["default_from"]] if isinstance(lim.get("default_from"), str) else []
+    rule = lim.get("derived")
+    if isinstance(rule, dict):
+        if isinstance(rule.get("per"), str):
+            sources.append(rule["per"])
+        if isinstance(rule.get("max_of"), list):
+            sources += [source for source in rule["max_of"] if isinstance(source, str)]
+    return sources
+
+
+def validate_limit_capabilities(data: dict) -> list[str]:
+    """A limit's `capability` names a declared capability, and the limit names no reader besides:
+    the capability's code is what reads it. A limit whose value is made from one that belongs to a
+    capability (`limit_value_sources`) belongs to the same one, as a build without it has no value
+    to make it from."""
+    caps = {c.get("id") for c in data["capability"]}
+    by_id = {lim.get("id"): lim for lim in data["limit"]}
+    out: list[str] = []
+    for lim in data["limit"]:
+        where = f"limit `{lim.get('id', '?')}`"
+        if "capability" in lim:
+            cid = lim["capability"]
+            if not isinstance(cid, str) or cid not in caps:
+                out.append(f"{where}: `capability` is {cid!r}, which names no declared capability")
+            if "read_by" in lim or "read_by_feature" in lim:
+                out.append(f"{where}: it belongs to a capability, whose code alone reads it, so it "
+                           "names no other reader (`read_by`, `read_by_feature`)")
+        for source in limit_value_sources(lim):
+            other = by_id.get(source)
+            if other is None or "capability" not in other:
+                continue
+            if other["capability"] != lim.get("capability"):
+                out.append(f"{where}: its value is made from `{source}`, which only a build with "
+                           f"{other['capability']} has, so it belongs to {other['capability']} too")
     return out
 
 
@@ -5798,11 +5856,13 @@ def emit_kconfig_capabilities(decl: dict) -> str:
 
 
 def limit_reader_symbol(decl: dict, lim: dict) -> str | None:
-    """The Kconfig symbol of the capability whose machines alone read `lim` (`read_by`), which the
-    limit's own symbol depends on; None for a limit every build that has it reads."""
-    if "read_by" not in lim:
+    """The Kconfig symbol of the capability whose machines alone read `lim` (`read_by`), or that it
+    belongs to (`capability`), which the limit's own symbol depends on; None for a limit every build
+    reads."""
+    cid = lim.get("read_by", limit_capability(lim))
+    if cid is None:
         return None
-    return decl["caps"][lim["read_by"]]["kconfig"]
+    return decl["caps"][cid]["kconfig"]
 
 
 def limit_presets_by_default() -> bool:
@@ -5855,8 +5915,9 @@ def emit_kconfig_limits(decl: dict) -> str:
         out.append(f'\tint "{lim["id"]}"')
         reader = limit_reader_symbol(decl, lim)
         if reader is not None:
-            # A configuration without the capability reads the limit nowhere, so there the symbol
-            # has no value: an assignment is refused, and the build's environment states none.
+            # A configuration without the capability reads the limit nowhere, or has none, so there
+            # the symbol has no value: an assignment is refused, and the build's environment states
+            # none.
             out.append(f"\tdepends on {reader}")
         if lim["kind"] == "parameter":
             # The range the code runs with, so menuconfig refuses what the build would.
@@ -5922,6 +5983,82 @@ def rust_unread_assert(lim: dict, feature: str) -> list[str]:
         f'    "{lid} is stated for a build without {feature}, which reads it nowhere"',
         ");",
     ]
+
+
+def cfg_any(features: list[str]) -> str:
+    """The `cfg` predicate that holds in a build with any of `features`."""
+    named = [f'feature = "{feature}"' for feature in features]
+    return named[0] if len(named) == 1 else f"any({', '.join(named)})"
+
+
+def limit_cfg(lim: dict) -> list[str]:
+    """The `#[cfg]` line every item generated of `lim` is compiled under where it belongs to a
+    capability (`capability`): the capability's cargo feature, named as it is, of the crate the item
+    is generated into; none for a limit every build has."""
+    cid = limit_capability(lim)
+    return [f"#[cfg({cfg_any([cid])})]"] if cid is not None else []
+
+
+def users_predicate(users: list[dict]) -> str | None:
+    """The `cfg` predicate of an item only the items of `users` read (a helper, an import): where
+    each of them belongs to a capability, a build with one of those, as a build with none of them
+    would hold the item and no reader of it; None where one of them is in every build."""
+    cids = [limit_capability(lim) for lim in users]
+    if not cids or None in cids:
+        return None
+    return cfg_any(sorted({cid for cid in cids if cid is not None}))
+
+
+def users_cfg(users: list[dict]) -> list[str]:
+    """The `#[cfg]` line of `users_predicate`, or none."""
+    predicate = users_predicate(users)
+    return [f"#[cfg({predicate})]"] if predicate is not None else []
+
+
+# The start of an item at the top level of a generated module: its first attribute, or its keyword
+# where it has none.
+RUST_ITEM_START_RE = re.compile(r"(?:pub[ (]|use |const |static |impl[ <]|unsafe impl|struct |type |fn |#\[)")
+
+
+def gate_items(lines: list[str], cfg: list[str]) -> list[str]:
+    """`lines`, items at the top level of a module and the comments between them, with `cfg` before
+    each item: before its first attribute, after its documentation. `lines` as they are where
+    `cfg` is empty."""
+    if not cfg:
+        return lines
+    out: list[str] = []
+    in_attributes = False
+    for line in lines:
+        if RUST_ITEM_START_RE.match(line) and not in_attributes:
+            out += cfg
+        in_attributes = line.startswith("#[")
+        out.append(line)
+    return out
+
+
+def rust_absent_assert(lim: dict) -> list[str]:
+    """For a limit that belongs to a capability (`capability`), the refusal its Kconfig symbol's
+    `depends on` gives, made by the compiler for a build whose environment no Kconfig wrote: a build
+    without the capability's feature has no such limit, so one whose environment states it does not
+    compile, rather than take a value it reads nowhere."""
+    cid, lid = lim["capability"], lim["id"]
+    return [
+        f"// Only a build with {cid} has it: one without it states none.",
+        f"#[cfg(not({cfg_any([cid])}))]",
+        "const _: () = assert!(",
+        f'    option_env!("{lim["kconfig"]}").is_none(),',
+        f'    "{lid} is stated for a build without {cid}, which has no such limit"',
+        ");",
+    ]
+
+
+def rust_limit_value(lim: dict, lines: list[str]) -> list[str]:
+    """`lines`, the items of one limit's value in a module that reads it from the build's environment,
+    compiled where the build has the limit (`limit_cfg`), and the refusal of a statement of it where
+    the build has none (`rust_absent_assert`)."""
+    if limit_capability(lim) is None:
+        return lines
+    return gate_items(lines, limit_cfg(lim)) + rust_absent_assert(lim)
 
 
 def default_source(decl: dict, lim: dict) -> dict | None:
@@ -6090,7 +6227,7 @@ def emit_rust_crate_limits(decl: dict, crate: str) -> str:
         default: object = lim["default"]
         if "default_from" in lim:
             default = lim["default_from"]
-        out += rust_limit_const(lim["id"], lim["kconfig"], default)
+        out += rust_limit_value(lim, rust_limit_const(lim["id"], lim["kconfig"], default))
     return "\n".join(out) + "\n"
 
 
@@ -6107,18 +6244,29 @@ def emit_rust_limits(decl: dict) -> str:
     ]
     bare = no_os_defaults(decl["limits"])
     presets = limit_presets(decl["limits"])
+    # The helper each limit's default is made with: a zenoh preset's value first, then the one for
+    # no operating system, then the pico preset. A helper only limits of capabilities read is
+    # compiled where the build has one of them.
+    made_by = {lim["id"]: "zenoh" if lim["id"] in zenoh else "no_os" if lim["id"] in bare
+               else "pico" if lim["id"] in presets else None for lim in decl["limits"]}
+
+    def users(helper: str) -> list[dict]:
+        return [lim for lim in decl["limits"] if made_by[lim["id"]] == helper]
+
     if zenoh:
-        out += rust_zenoh_or()
+        out += gate_items(rust_zenoh_or(), users_cfg(users("zenoh")))
     if presets:
-        out += rust_pico_or()
+        out += gate_items(rust_pico_or(), users_cfg(users("pico")))
     if bare:
-        out += rust_no_os_or()
-    if any("derived" in lim for lim in decl["limits"]):
-        out += rust_raised_fn()
+        out += gate_items(rust_no_os_or(), users_cfg(users("no_os")))
+    derived = [lim for lim in decl["limits"] if "derived" in lim]
+    if derived:
+        out += gate_items(rust_raised_fn(), users_cfg(derived))
     for lim in decl["limits"]:
         default: object = lim["default"]
+        lines: list[str] = []
         if lim["id"] in zenoh:
-            out += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
+            lines += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
                 else rust_zenoh_build_note(lim)
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
@@ -6128,14 +6276,15 @@ def emit_rust_limits(decl: dict) -> str:
         elif "default_from" in lim:
             default = lim["default_from"]
         if "derived" in lim:
-            out += rust_raised(lim, default)
+            lines += rust_raised(lim, default)
             default = f"{lim['id']}_UNSTATED"
-        out += rust_limit_const(lim["id"], lim["kconfig"], default)
+        lines += rust_limit_const(lim["id"], lim["kconfig"], default)
         reader = limit_reader_feature(lim)
         if reader:
-            out += rust_unread_assert(lim, reader)
+            lines += rust_unread_assert(lim, reader)
         if "derived" in lim:
-            out += rust_floor_asserts(lim)
+            lines += rust_floor_asserts(lim)
+        out += rust_limit_value(lim, lines)
     return "\n".join(out) + "\n"
 
 
@@ -6162,14 +6311,19 @@ def emit_rust_limit_bindings(decl: dict) -> str:
     ]
     if decl["limits"]:
         names = ["Binding", "LimitBinding", "LimitKind", "Scope", "Storage", "Wire"]
-        if any(lim["kind"] == "bound" for lim in decl["limits"]):
+        bound = [lim for lim in decl["limits"] if lim["kind"] == "bound"]
+        # A name only limits of capabilities read is imported where the build has one of them.
+        driven = users_cfg(bound)
+        if bound and not driven:
             names.insert(1, "Driven")
         line = "use crate::policy_binding::{" + ", ".join(names) + "};"
         if len(line) <= RUST_MAX_WIDTH:
-            out += ["", line]
+            out += [""] + gate_items([line], users_cfg(decl["limits"]))
         else:
-            out += ["", "use crate::policy_binding::{",
-                    "    " + ", ".join(names) + ",", "};"]
+            out += [""] + gate_items(["use crate::policy_binding::{",
+                                      "    " + ", ".join(names) + ",", "};"], users_cfg(decl["limits"]))
+        if bound and driven:
+            out += ["", *driven, "use crate::policy_binding::Driven;"]
     for lim in decl["limits"]:
         scopes = [f"Scope::{camel(s)}" for s in limit_scopes(lim)]
         if len(", ".join(scopes)) <= RUST_ARRAY_WIDTH:
@@ -6185,13 +6339,14 @@ def emit_rust_limit_bindings(decl: dict) -> str:
             least, most = lim["range"]
             kind = ["    kind: LimitKind::Parameter,", "    driven: None,",
                     f"    range: Some(({least}, {most})),"]
-        out += ["", f"/// Where [`super::{lim['id']}`] is bound.",
-                f"pub const {lim['id']}: LimitBinding = LimitBinding {{"] + kind + [
-                f"    storage: Storage::{camel(lim['storage'])},"] + scope + [
-                f"    binding_heap: {rust_stage(lim['binding_heap'])},",
-                f"    binding_fixed: {rust_stage(lim['binding_fixed'])},",
-                f"    wire: Wire::{camel(lim['wire'])},",
-                "};"]
+        out += [""] + gate_items([
+            f"/// Where [`super::{lim['id']}`] is bound.",
+            f"pub const {lim['id']}: LimitBinding = LimitBinding {{"] + kind + [
+            f"    storage: Storage::{camel(lim['storage'])},"] + scope + [
+            f"    binding_heap: {rust_stage(lim['binding_heap'])},",
+            f"    binding_fixed: {rust_stage(lim['binding_fixed'])},",
+            f"    wire: Wire::{camel(lim['wire'])},",
+            "};"], limit_cfg(lim))
     return "\n".join(out) + "\n"
 
 
@@ -6367,7 +6522,10 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
     is more than one value, so two snapshots compare as one slice; its build defaults, an accessor
     and a `select_*` per limit, the `LimitField` impl that states which word keeps each limit,
     and the table a reader that names a limit by its id dispatches on, which its `Debug` reads
-    the limits' names from."""
+    the limits' names from. Each item of a limit that belongs to a capability, its row and its id
+    among them, is compiled where the build has the capability (`limit_cfg`): the limits after it
+    keep their words after those it keeps there (its `_WORD_END`), and the table's length counts
+    it there alone."""
     table = {"SessionLimits": "SESSION_LIMITS", "RuntimeLimits": "RUNTIME_LIMITS"}[snapshot]
     prefix = table[:-len('LIMITS')]
     count = f"{prefix}LIMIT_COUNT"
@@ -6391,18 +6549,34 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
                               "the rest, so two snapshots compare as one slice.", "")
     out += ["#[derive(Clone, Copy, PartialEq, Eq)]", "#[non_exhaustive]", "#[repr(transparent)]",
             f"pub struct {snapshot} {{", f"    words: [usize; {words}],", "}", ""]
+    # The word each limit keeps its value in: after the words of the limit before it, which for a
+    # limit that belongs to a capability are where the build has it, and nowhere where it does not.
+    word_of: dict[str, str] = {}
+    after = "0"
+    for lim in lims:
+        word_of[lim["id"]] = after
+        if limit_capability(lim) is None:
+            after = f"word_after::<{camel_limit(lim['id'])}, {snapshot}>()"
+        else:
+            after = f"{lim['id']}_WORD_END"
+    # A helper every limit reads, where each of them belongs to a capability.
+    every = users_cfg(lims)
     out += [f"/// How many words [`{snapshot}`] keeps its values in."]
-    if lims:
-        last = camel_limit(lims[-1]["id"])
-        out.append(f"const {words}: usize = word_after::<{last}, {snapshot}>();")
-    else:
-        out.append(f"const {words}: usize = 0;")
+    out.append(f"const {words}: usize = {after};")
     out += ["", f"impl {snapshot} {{",
             "    /// The build defaults: each limit's value as the build states it ([`LimitSpec::DEFAULT`]).",
             "    pub const fn from_build() -> Self {"]
     if lims:
-        out += ["        let mut limits = Self {", f"            words: [0; {words}],", "        };"]
-        out += [keep("limits", f"&{camel_limit(lim['id'])}Held::build_default()") for lim in lims]
+        empty = [f"            words: [0; {words}],", "        };"]
+        if every:
+            # A build with none of the capabilities keeps nothing.
+            out += [f"        {every[0]}", "        let mut limits = Self {", *empty,
+                    f"        #[cfg(not({users_predicate(lims)}))]", "        let limits = Self {", *empty]
+        else:
+            out += ["        let mut limits = Self {", *empty]
+        for lim in lims:
+            out += [f"        {line}" for line in limit_cfg(lim)]
+            out.append(keep("limits", f"&{camel_limit(lim['id'])}Held::build_default()"))
         out.append("        limits")
     else:
         out += ["        Self {", f"            words: [0; {words}],", "        }"]
@@ -6417,20 +6591,22 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
             "        Self::BUILD",
             "    }"]
     if lims:
+        gate = [f"    {line}" for line in every]
         out += ["",
-                "    /// The limit `L` as the snapshot's words keep it ([`LimitField::WORD`]).",
+                "    /// The limit `L` as the snapshot's words keep it ([`LimitField::WORD`]).", *gate,
                 "    const fn limit<L: LimitField<Self>, const HELD: usize>(&self) -> Limited<L, HELD> {",
                 "        Limited::in_words(&self.words, L::WORD)",
                 "    }",
                 "",
-                "    /// Keeps `held` in the snapshot's words, in the word of its limit.",
+                "    /// Keeps `held` in the snapshot's words, in the word of its limit.", *gate,
                 "    const fn keep<L: LimitField<Self>, const HELD: usize>(&mut self, held: &Limited<L, HELD>) {",
                 "        held.keep_in(&mut self.words, L::WORD);",
                 "    }"]
     for lim in lims:
         field = lim["id"].lower()
         ty = "Quota" if lim["kind"] == "bound" else "usize"
-        out += ["", f"    /// `{lim['id']}` as this snapshot holds it.",
+        gate = [f"    {line}" for line in limit_cfg(lim)]
+        out += ["", f"    /// `{lim['id']}` as this snapshot holds it.", *gate,
                 f"    pub const fn {field}(&self) -> {ty} {{", f"        self.{field}_held().get()", "    }"]
         name = camel_limit(lim["id"])
         if lim["kind"] == "bound":
@@ -6439,13 +6615,14 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
         else:
             out += ["", f"    /// `{lim['id']}` as the snapshot keeps it, for a machine that keeps the value beside",
                     "    /// its own state: in no byte where the build allows one value."]
+        out += gate
         held = f"    pub const fn {field}_held(&self) -> {name}Held {{"
         if len(held) <= RUST_MAX_WIDTH:
             out.append(held)
         else:
             out += [f"    pub const fn {field}_held(", "        &self,", f"    ) -> {name}Held {{"]
         out += ["        self.limit()", "    }"]
-        out += ["", f"    /// Selects `{lim['id']}`, when the build's domain holds `value`."]
+        out += ["", f"    /// Selects `{lim['id']}`, when the build's domain holds `value`.", *gate]
         one = f"    pub fn select_{field}(&mut self, value: {ty}) -> Result<(), OutsideLimitDomain> {{"
         if len(one) <= RUST_MAX_WIDTH:
             out.append(one)
@@ -6463,29 +6640,36 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
     # A word's index, not a function per limit: every entry of the table selects and reads through
     # the one body of `LimitEntry`, so the table links nothing per limit. Each limit's word follows
     # those of the limit before it, so a limit the build fixes takes none.
-    previous = None
     for lim in lims:
         name = camel_limit(lim["id"])
         out += ["", f"// SAFETY: `{snapshot}` is transparent over its words, and this limit's word follows",
-                f"// those of the limit before it, inside `{words}`.",
+                f"// those of the limit before it, inside `{words}`.", *limit_cfg(lim),
                 f"unsafe impl LimitField<{snapshot}> for {name} {{"]
-        word = "0" if previous is None else f"word_after::<{previous}, {snapshot}>()"
-        out += rust_assoc_const("WORD", "usize", word)
+        out += rust_assoc_const("WORD", "usize", word_of[lim["id"]])
         out.append("}")
-        previous = name
+        cid = limit_capability(lim)
+        if cid is not None:
+            end = f"{lim['id']}_WORD_END"
+            out += [""] + rust_doc(f"The word after those of `{lim['id']}` in [`{snapshot}`]: after the "
+                                   f"words it keeps where the build has {cid}, and the word it would keep "
+                                   "its value in where it does not.", "")
+            out += [*limit_cfg(lim)] + rust_const(end, f"word_after::<{name}, {snapshot}>()", visibility="")
+            out += [f"#[cfg(not({cfg_any([cid])}))]"] + rust_const(end, word_of[lim["id"]], visibility="")
+    flags, number = gated_count_rust(f"{prefix}LIMIT", table, lims)
+    out += flags
     out += ["", f"/// How many limits [`{snapshot}`] holds: the length of [`{table}`].",
-            f"pub const {count}: usize = {len(lims)};", ""]
+            f"pub const {count}: usize = {number};", ""]
     # The ids as a constant, not a static: the text a row of the table finds its id in is joined
     # from them when the build is compiled, so the table's rows hold no pointer.
     out += rust_doc(f"The id of every limit of [`{snapshot}`], in the order of [`{table}`]: the text "
                     "each row of the table finds its id in is joined from them when the build is "
                     "compiled, so no row holds a pointer to its id.", "")
-    out += rust_static_array(f"pub const {prefix}LIMIT_IDS: [&str; {count}] =",
-                             [rust_word(lim["id"]) for lim in lims])
+    out += gated_array_rust(f"pub const {prefix}LIMIT_IDS: [&str; {count}] =",
+                            [(lim, rust_word(lim["id"])) for lim in lims])
     out += ["", f"/// Every limit of [`{snapshot}`] as a reader that names it by its id sees it, in the order of",
             "/// its words."]
-    rows = [f"LimitEntry::of::<{camel_limit(lim['id'])}>()" for lim in lims]
-    return out + rust_static_array(f"pub static {table}: [LimitEntry<{snapshot}>; {count}] =", rows)
+    rows = [(lim, f"LimitEntry::of::<{camel_limit(lim['id'])}>()") for lim in lims]
+    return out + gated_array_rust(f"pub static {table}: [LimitEntry<{snapshot}>; {count}] =", rows)
 
 
 def emit_rust_limit_snapshots(decl: dict) -> str:
@@ -6527,13 +6711,15 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         'const DEFAULTS_ONLY: bool = limit_defaults_only(option_env!("WZ_LIMIT_DOMAINS"));',
         "",
     ]
-    if any(lim.get("open_count") is True for lim in lims):
-        out += [
+    # A helper only limits of capabilities read is compiled where the build has one of them.
+    counted = [lim for lim in lims if lim.get("open_count") is True]
+    if counted:
+        out += gate_items([
             "/// Whether a count the open reserves memory for keeps only the build's value as well: nothing",
             "/// after the build states a limit.",
             'const UNSELECTED: bool = crate::limit_binding::limits_unselected(option_env!("WZ_LIMIT_DOMAINS"));',
             "",
-        ]
+        ], users_cfg(counted))
     out += [
         "/// The capacity of a limit the fixed storage profile sizes storage by and the heap profile",
         "/// does not: `value` where the build's tables are fixed in size, none where they grow.",
@@ -6545,8 +6731,9 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "    }",
         "}",
     ]
-    if any(limit_capacity_rust(lim).startswith("lent_capacity(") for lim in lims):
-        out += [
+    lent = [lim for lim in lims if limit_capacity_rust(lim).startswith("lent_capacity(")]
+    if lent:
+        out += gate_items([
             "",
             "/// The capacity of a limit whose rows or bytes a session's arena lends when it opens, under the",
             "/// build's value: `value` where the build's tables are fixed in size or its engine lends from",
@@ -6559,14 +6746,17 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
             "        None",
             "    }",
             "}",
-        ]
+        ], users_cfg(lent))
     # A zenoh preset's build opens a parameter with an opening at upstream's own value of it.
     zenoh = {lid: value for lid, value in zenoh_build_defaults(lims).items()
              if any(lim["id"] == lid and "opening" in lim for lim in lims)}
     if zenoh:
-        out += [""] + rust_zenoh_or()[:-1]
+        out += [""] + gate_items(rust_zenoh_or()[:-1],
+                                 users_cfg([lim for lim in lims if lim["id"] in zenoh]))
+    if any(limit_capability(lim) is not None for lim in decl["limits"]):
+        out += [""] + rust_count_set()
     for lim in lims:
-        out += [""] + limit_spec_rust(lim, zenoh.get(lim["id"]))
+        out += [""] + gate_items(limit_spec_rust(lim, zenoh.get(lim["id"])), limit_cfg(lim))
     out += [""] + limit_snapshot_rust("SessionLimits", session, "a session holds")
     out += [""] + limit_snapshot_rust("RuntimeLimits", runtime, "a node or runtime holds")
     out += [""] + capacity_limits_rust(decl)
@@ -6579,19 +6769,19 @@ def capacity_limits_rust(decl: dict) -> list[str]:
     leaves out), so a reader that names a limit by its id tells a limit only the build decides from
     one the build does not have, and refuses each by its own reason, while a reading of what the
     build reserves counts the capacities alone; and `PROCESS_OPEN_COUNTS`, those capacities whose
-    count the first open's config states (`process_open_count`)."""
+    count the first open's config states (`process_open_count`). A limit that belongs to a
+    capability is named where the build has the capability alone (`gated_array_rust`)."""
     capacities = [lim for lim in decl["limits"] if lim["storage"] == "capacity"]
-    ids = [rust_word(lim["id"]) for lim in capacities]
-    constants = [rust_word(lim["id"]) for lim in decl["limits"]
-                 if lim["storage"] == LIMIT_BUILD_CONSTANT]
-    counted = [rust_word(lim["id"]) for lim in capacities
-               if lim.get("process_open_count") is True]
-    return [
+    constants = [lim for lim in decl["limits"] if lim["storage"] == LIMIT_BUILD_CONSTANT]
+    counted = [lim for lim in capacities if lim.get("process_open_count") is True]
+    flags, number = gated_count_rust("PROCESS_OPEN_COUNTS", "PROCESS_OPEN_COUNTS", counted)
+    length = "PROCESS_OPEN_COUNTS_LEN" if flags else number
+    out = [
         "/// Every limit that is a capacity alone, by its id: the build sizes storage by it, so neither",
         "/// snapshot holds it and a document that states it is refused by name. The build's value is",
         "/// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the",
         "/// most the process reserves.",
-    ] + packed_names_rust("CAPACITY_LIMITS", "CAPACITY_LIMIT_IDS", ids) + [
+    ] + packed_names_rust("CAPACITY_LIMITS", "CAPACITY_LIMIT_IDS", capacities) + [
         "",
         "/// Every limit that is a constant of the build, by its id: a number the code runs with that",
         "/// sizes no storage and only the build decides, so neither snapshot holds it, a document that",
@@ -6601,19 +6791,87 @@ def capacity_limits_rust(decl: dict) -> list[str]:
         "/// The capacities of the process pools whose count the config of the process's first open",
         "/// states, each up to the build's value, after which the pools are fixed: the build's value is",
         "/// the most the process reserves, and the first open's config the count it does reserve.",
-    ] + rust_static_array(f"pub static PROCESS_OPEN_COUNTS: [&str; {len(counted)}] =", counted)
+    ] + gated_array_rust(f"pub static PROCESS_OPEN_COUNTS: [&str; {length}] =",
+                         [(lim, rust_word(lim["id"])) for lim in counted])
+    if flags:
+        out += ["", "/// How many limits [`PROCESS_OPEN_COUNTS`] names in this build.",
+                f"const {length}: usize = {number};"] + flags
+    return out
 
 
-def packed_names_rust(name: str, list_name: str, items: list[str]) -> list[str]:
-    """The `static` `name`, the Rust words `items` packed (`wz_codecs::packed_names`), after its
+def packed_names_rust(name: str, list_name: str, lims: list[dict]) -> list[str]:
+    """The `static` `name`, the ids of `lims` packed (`wz_codecs::packed_names`), after its
     doc comment, and the list `list_name` it is made of: a table a shared library reads in place,
-    which a table of the words' addresses is not, its loader relocating that in every process."""
-    head = f"pub static {name}: PackedNames<{len(items)}, {{ packed_len(&{list_name}) }}> ="
+    which a table of the words' addresses is not, its loader relocating that in every process. The
+    id of a limit that belongs to a capability is in the list where the build has the capability
+    alone, and the count of the list, `<list>_COUNT`, counts it there alone (`gated_count_rust`)."""
+    stem = list_name.removesuffix("_IDS")
+    flags, number = gated_count_rust(stem, name, lims)
+    count = f"{stem}_COUNT" if flags else number
+    head = f"pub static {name}: PackedNames<{count}, {{ packed_len(&{list_name}) }}> ="
     tail = f"PackedNames::new({list_name});"
     one = f"{head} {tail}"
-    static = [one] if len(one) <= RUST_MAX_WIDTH else [head, f"    {tail}"]
-    return static + ["", f"/// The words [`{name}`] packs, in its order."] + rust_static_array(
-        f"const {list_name}: [&str; {len(items)}] =", items)
+    if len(one) <= RUST_MAX_WIDTH:
+        static = [one]
+    elif len(head) <= RUST_MAX_WIDTH:
+        static = [head, f"    {tail}"]
+    else:
+        # Past the line: rustfmt breaks the type's arguments one a line.
+        static = [f"pub static {name}: PackedNames<", f"    {count},",
+                  f"    {{ packed_len(&{list_name}) }},", f"> = {tail}"]
+    out = static + ["", f"/// The words [`{name}`] packs, in its order."] + gated_array_rust(
+        f"const {list_name}: [&str; {count}] =", [(lim, rust_word(lim["id"])) for lim in lims])
+    if flags:
+        out += ["", f"/// How many limits [`{name}`] names in this build.",
+                f"const {count}: usize = {number};"] + flags
+    return out
+
+
+def rust_count_set() -> list[str]:
+    """`count_set`, which the length of a table some of whose rows belong to a capability reads
+    (`gated_count_rust`)."""
+    return ["/// How many of `flags` are set.",
+            "const fn count_set(flags: &[bool]) -> usize {",
+            "    let mut count: usize = 0;",
+            "    let mut rest = flags;",
+            "    while let [flag, tail @ ..] = rest {",
+            "        if *flag {",
+            "            // At most `flags.len()`, so the sum never meets the bound.",
+            "            count = count.saturating_add(1);",
+            "        }",
+            "        rest = tail;",
+            "    }",
+            "    count",
+            "}"]
+
+
+def gated_count_rust(stem: str, table: str, lims: list[dict]) -> tuple[list[str], str]:
+    """How many of `lims` the table `table` names in a build: their number where none belongs to a
+    capability, else as many as belong to none and those of the others whose capability the build
+    has, read from `<stem>_CAPABILITIES`; and the lines that declare that, each after a blank line,
+    or none."""
+    gated = [lim for lim in lims if limit_capability(lim) is not None]
+    if not gated:
+        return [], str(len(lims))
+    flags = f"{stem}_CAPABILITIES"
+    lines = ["", f"/// Whether the build has the capability of each limit of [`{table}`] that belongs to one,",
+             "/// in its order: a limit the build does not have is not there."] + rust_static_array(
+        f"const {flags}: [bool; {len(gated)}] =",
+        [f"cfg!({cfg_any([limit_capability(lim)])})" for lim in gated])
+    rest = len(lims) - len(gated)
+    return lines, f"{rest} + count_set(&{flags})" if rest else f"count_set(&{flags})"
+
+
+def gated_array_rust(head: str, rows: list[tuple[dict, str]]) -> list[str]:
+    """`<head> [<rows>];` as `rust_static_array` lays it out, each row with the limit it is of; a row
+    of a limit that belongs to a capability is compiled where the build has it (`limit_cfg`), and
+    rustfmt keeps such an array one row a line."""
+    if not any(limit_cfg(lim) for lim, _ in rows):
+        return rust_static_array(head, [row for _, row in rows])
+    out = [f"{head} ["]
+    for lim, row in rows:
+        out += [f"    {line}" for line in limit_cfg(lim)] + [f"    {row},"]
+    return out + ["];"]
 
 
 def first_sentence(text: str) -> str:
@@ -9497,6 +9755,26 @@ def check_limit_reader_features(decl: dict, feats: dict) -> list[str]:
             for feature in [limit_reader_feature(lim)] if feature and feature not in feats]
 
 
+def check_limit_capability_features(decl: dict, features_of) -> list[str]:
+    """Each capability a limit belongs to (`capability`) against the `[features]` of each crate the
+    limit is generated into (`features_of(manifest)`): the session core, and the crate below it that
+    reads it (`crate`). Every item of the limit is compiled under that feature there, and a crate
+    without it would have the limit in no build."""
+    out: list[str] = []
+    for lim in decl["limits"]:
+        cid = limit_capability(lim)
+        if cid is None:
+            continue
+        manifests = [LIMIT_SNAPSHOTS_MANIFEST]
+        if lim.get("crate") in LIMIT_CRATES:
+            manifests.append(LIMIT_CRATES[lim["crate"]].parents[1] / "Cargo.toml")
+        for manifest in manifests:
+            if cid not in features_of(manifest):
+                out.append(f"limit `{lim['id']}`: it belongs to `{cid}`, which is no feature of "
+                           f"{manifest.relative_to(ROOT)}, so no build would have the limit")
+    return out
+
+
 # ---------------------------------------------------------------------------------------------
 # presets: resolved by the pinned Kconfig interpreter
 # ---------------------------------------------------------------------------------------------
@@ -9752,6 +10030,8 @@ def resolved_limit_env(decl: dict, kconf) -> list[str]:
     nothing."""
     out: list[str] = []
     for lim in decl["limits"]:
+        if not kconf.syms[lim["kconfig"]].str_value:
+            continue
         value = resolved_limit(kconf, lim)
         if value != lim["default"] or "pico_preset" in lim:
             out.append(f"{lim['kconfig']}={value}")
@@ -10803,6 +11083,7 @@ def cmd_check() -> int:
     try:
         core_feats = manifest_features(LIMIT_SNAPSHOTS_MANIFEST)
         findings += check_limit_reader_features(decl, core_feats)
+        findings += check_limit_capability_features(decl, manifest_features)
         findings += check_policy_carriers(
             decl, core_feats,
             {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
@@ -14736,6 +15017,132 @@ Close early.
            and '#[cfg(not(feature = "tx-expiry-run"))]\nconst _: () = assert!(\n'
            "    TX_EXPIRY_CLOSE_AFTER == 0,\n" in emit_rust_limits(shipped))
 
+    # A limit that belongs to a capability (`capability`): only a build with it has the limit.
+    def sample_limit(lid: str, default: int, extra: str = "", storage: str = "both") -> str:
+        heap = 'on_heap = "advisory"\n' if storage == "both" else ""
+        read = 'read = "snapshot"\n' if storage == "both" else ""
+        return (f'\n[[limit]]\nid = "{lid}"\nkconfig = "WZ_LIMIT_{lid}"\ndefault = {default}\n'
+                f'kind = "bound"\ndriven = "remote"\n{heap}storage = "{storage}"\nscope = "session"\n'
+                f'binding_heap = "open"\nbinding_fixed = "build"\n{read}wire = "none"\n{extra}'
+                "help = '''\nA table.\n'''\n\n[limit.upstream]\nzenoh = \"none\"\n"
+                'reason = "A sample table upstream has no key for."\n')
+
+    owned = (SAMPLE + sample_limit("MAX_B", 2, 'capability = "a"\n') + sample_limit("MAX_C", 5)
+             + sample_limit("MAX_D", 3, 'capability = "a"\n', storage="capacity"))
+    expect("limits that belong to a declared capability validate, beside limits every build has",
+           validate_decl(read_decl_toml(owned)) == [])
+    expect("a limit that belongs to a capability the declaration does not have is refused",
+           limit_refused(owned.replace('capability = "a"\nhelp', 'capability = "zz"\nhelp', 1),
+                         "limit `MAX_B`: `capability` is 'zz', which names no declared capability"))
+    expect("a limit that belongs to a capability and names a reader besides is refused",
+           limit_refused(owned.replace('capability = "a"\n', 'capability = "a"\nread_by = "a"\n', 1),
+                         "limit `MAX_B`: it belongs to a capability, whose code alone reads it")
+           and limit_refused(owned.replace('capability = "a"\n',
+                                           'capability = "a"\nread_by_feature = "codec"\n', 1),
+                             "limit `MAX_B`: it belongs to a capability, whose code alone reads it"))
+    expect("a limit whose default is taken from one that belongs to a capability belongs to it too, "
+           "and one of the same capability validates",
+           limit_refused(owned.replace('id = "MAX_C"\n', 'id = "MAX_C"\ndefault_from = "MAX_B"\n'),
+                         "limit `MAX_C`: its value is made from `MAX_B`, which only a build with a "
+                         "has, so it belongs to a too")
+           and not limit_refused(owned.replace('id = "MAX_C"\n',
+                                               'id = "MAX_C"\ndefault_from = "MAX_B"\ncapability = "a"\n'),
+                                 "its value is made from"))
+    owned_decl = decl_of(read_decl_toml(owned))
+    osnap, ocaps = emit_rust_limit_snapshots(owned_decl), emit_rust_limits(owned_decl)
+    expect("the value of a limit of a capability is compiled with the capability, and a build without "
+           "it whose environment states the limit does not compile",
+           '#[cfg(feature = "a")]\npub(super) const MAX_B: usize = limit(option_env!("WZ_LIMIT_MAX_B"), 2);\n'
+           "// Only a build with a has it: one without it states none.\n"
+           '#[cfg(not(feature = "a"))]\nconst _: () = assert!(\n'
+           '    option_env!("WZ_LIMIT_MAX_B").is_none(),\n'
+           '    "MAX_B is stated for a build without a, which has no such limit"\n);\n' in ocaps
+           and '\npub(super) const MAX_C: usize = limit(option_env!("WZ_LIMIT_MAX_C"), 5);\n' in ocaps
+           and '#[cfg(feature = "a")]\npub(super) const MAX_C' not in ocaps)
+    expect("the binding of a limit of a capability is compiled with it, and every other's in every build",
+           '#[cfg(feature = "a")]\npub const MAX_B: LimitBinding = LimitBinding {\n'
+           in emit_rust_limit_bindings(owned_decl)
+           and '\n\n/// Where [`super::MAX_C`] is bound.\npub const MAX_C: LimitBinding'
+           in emit_rust_limit_bindings(owned_decl))
+    expect("the type of a limit of a capability, its field and its row are compiled with it",
+           '#[cfg(feature = "a")]\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct MaxB;\n' in osnap
+           and '#[cfg(feature = "a")]\nimpl LimitSpec for MaxB {\n' in osnap
+           and '#[cfg(feature = "a")]\nconst _: LimitDomain = MaxB::DOMAIN;\n' in osnap
+           and '    #[cfg(feature = "a")]\n    pub const fn max_b(&self) -> Quota {\n' in osnap
+           and '    #[cfg(feature = "a")]\n    pub fn select_max_b(' in osnap
+           and '        #[cfg(feature = "a")]\n        limits.keep(&MaxBHeld::build_default());\n' in osnap
+           and '    #[cfg(feature = "a")]\n    "MAX_B",\n    "MAX_C",\n];\n' in osnap
+           and '    #[cfg(feature = "a")]\n    LimitEntry::of::<MaxB>(),\n    LimitEntry::of::<MaxC>(),\n];\n'
+           in osnap
+           and "\nimpl LimitSpec for MaxC {\n" in osnap and "\npub struct MaxC;\n" in osnap)
+    expect("a limit after one of a capability keeps its word after the words that one keeps where the "
+           "build has it, and where it does not after those before it",
+           "unsafe impl LimitField<SessionLimits> for MaxB {\n"
+           "    const WORD: usize = word_after::<MaxA, SessionLimits>();\n}\n" in osnap
+           and '#[cfg(feature = "a")]\nconst MAX_B_WORD_END: usize = word_after::<MaxB, SessionLimits>();\n'
+           '#[cfg(not(feature = "a"))]\nconst MAX_B_WORD_END: usize = word_after::<MaxA, SessionLimits>();\n'
+           in osnap
+           and "unsafe impl LimitField<SessionLimits> for MaxC {\n    const WORD: usize = MAX_B_WORD_END;\n"
+           in osnap
+           and "const SESSION_LIMIT_WORDS: usize = word_after::<MaxC, SessionLimits>();\n" in osnap)
+    expect("a table counts a limit of a capability where the build has it alone",
+           "const SESSION_LIMIT_CAPABILITIES: [bool; 1] = [cfg!(feature = \"a\")];\n" in osnap
+           and "pub const SESSION_LIMIT_COUNT: usize = 2 + count_set(&SESSION_LIMIT_CAPABILITIES);\n" in osnap
+           and "const fn count_set(flags: &[bool]) -> usize {\n" in osnap
+           and "pub const RUNTIME_LIMIT_COUNT: usize = 0;\n" in osnap)
+    expect("a capacity of a capability is named where the build has it alone",
+           "pub static CAPACITY_LIMITS: PackedNames<CAPACITY_LIMIT_COUNT, { packed_len(&CAPACITY_LIMIT_IDS) }> =\n"
+           "    PackedNames::new(CAPACITY_LIMIT_IDS);\n" in osnap
+           and 'const CAPACITY_LIMIT_IDS: [&str; CAPACITY_LIMIT_COUNT] = [\n    #[cfg(feature = "a")]\n'
+           '    "MAX_D",\n];\n' in osnap
+           and "const CAPACITY_LIMIT_COUNT: usize = count_set(&CAPACITY_LIMIT_CAPABILITIES);\n" in osnap
+           and "const BUILD_CONSTANT_LIMIT_IDS: [&str; 0] = [];\n" in osnap)
+    expect("a limit of a capability has a Kconfig value only with the capability, and one every build "
+           "has depends on nothing",
+           'config WZ_LIMIT_MAX_B\n\tint "MAX_B"\n\tdepends on WZ_CAP_A\n\tdefault 2\n'
+           in emit_kconfig_limits(owned_decl)
+           and 'config WZ_LIMIT_MAX_C\n\tint "MAX_C"\n\tdefault 5\n' in emit_kconfig_limits(owned_decl)
+           and 'config WZ_LIMIT_MAX_D\n\tint "MAX_D"\n\tdepends on WZ_CAP_A\n' in emit_kconfig_limits(owned_decl))
+    plain_decl = decl_of(read_decl_toml(SAMPLE + sample_limit("MAX_C", 5)))
+    expect("limits every build has are generated as they were: no cfg, no count of capabilities",
+           all("#[cfg(" not in text and "count_set" not in text and "_WORD_END" not in text
+               for text in (emit_rust_limit_snapshots(plain_decl), emit_rust_limits(plain_decl),
+                            emit_rust_limit_bindings(plain_decl)))
+           and "pub const SESSION_LIMIT_COUNT: usize = 2;\n" in emit_rust_limit_snapshots(plain_decl)
+           and all("count_set" not in text for text in (emit_rust_limit_snapshots(shipped),
+                                                        emit_rust_limits(shipped))))
+    expect("an item every reader of which is of a capability is compiled with one of them, and one a "
+           "limit of every build reads in every build",
+           users_cfg(owned_decl["limits"][1:2]) == ['#[cfg(feature = "a")]']
+           and users_cfg([dict(owned_decl["limits"][1], capability="b"), owned_decl["limits"][1]])
+           == ['#[cfg(any(feature = "a", feature = "b"))]']
+           and users_cfg(owned_decl["limits"][:2]) == [] and users_cfg([]) == [])
+    expect("an item's cfg goes before its first attribute and after its documentation, once per item",
+           gate_items(["/// D.", "#[derive(Clone)]", "pub struct S;", "", "impl T for S {", "    const X: u8 = 1;",
+                       "}"], ['#[cfg(feature = "a")]'])
+           == ["/// D.", '#[cfg(feature = "a")]', "#[derive(Clone)]", "pub struct S;", "",
+               '#[cfg(feature = "a")]', "impl T for S {", "    const X: u8 = 1;", "}"]
+           and gate_items(["const A: u8 = 1;"], []) == ["const A: u8 = 1;"])
+    only_owned = decl_of(read_decl_toml(SAMPLE.replace('wire = "none"\n', 'wire = "none"\ncapability = "a"\n')))
+    only_snap = emit_rust_limit_snapshots(only_owned)
+    expect("a snapshot every limit of which is of a capability keeps nothing, mutably, where the build "
+           "has none of them, and its helpers are compiled with one of them",
+           '        #[cfg(feature = "a")]\n        let mut limits = Self {\n' in only_snap
+           and '        #[cfg(not(feature = "a"))]\n        let limits = Self {\n' in only_snap
+           and '    #[cfg(feature = "a")]\n    const fn keep<' in only_snap
+           and "pub const SESSION_LIMIT_COUNT: usize = count_set(&SESSION_LIMIT_CAPABILITIES);\n" in only_snap
+           and 'use crate::policy_binding::Driven;' in emit_rust_limit_bindings(only_owned)
+           and '#[cfg(feature = "a")]\nuse crate::policy_binding::{Binding, LimitBinding'
+           in emit_rust_limit_bindings(only_owned))
+    expect("the capability a limit belongs to is a feature of each crate it is generated into, and one "
+           "a crate lacks is a finding naming the limit, the capability and the crate",
+           check_limit_capability_features(owned_decl, lambda manifest: {"a": []}) == []
+           and check_limit_capability_features(owned_decl, lambda manifest: {})
+           == [f"limit `{lid}`: it belongs to `a`, which is no feature of "
+               f"{LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)}, so no build would have the limit"
+               for lid in ("MAX_B", "MAX_D")]
+           and check_limit_capability_features(plain_decl, lambda manifest: {}) == [])
+
     class Symbol:
         """The one attribute of a kconfiglib symbol a limit's resolution reads."""
 
@@ -14755,6 +15162,12 @@ Close early.
            and resolved_limit_env(by_decl, Resolved("")) == []
            and resolved_limit(Resolved("6"), by_limit) == 6
            and resolved_limit_env(by_decl, Resolved("6")) == ["WZ_LIMIT_MAX_A=6"])
+    preset_decl = {"limits": [{**by_limit, "pico_preset": {"value": 2, "reason": "r"}}]}
+    expect("a limit with a pico preset whose symbol a configuration gives no value states nothing to "
+           "the build's environment, which has no such limit or does not read it, and one with a "
+           "value states it",
+           resolved_limit_env(preset_decl, Resolved("")) == []
+           and resolved_limit_env(preset_decl, Resolved("4")) == ["WZ_LIMIT_MAX_A=4"])
 
     def caps_refused(old: str, new: str, words: str) -> bool:
         return any(words in p for p in validate_decl(read_decl_toml(SAMPLE.replace(old, new))))
