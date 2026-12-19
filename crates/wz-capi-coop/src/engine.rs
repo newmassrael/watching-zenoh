@@ -9644,7 +9644,10 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
 /// (`Session::has_transport`): a peer's stands past its last link once one came up, a client's
 /// is its link's. The faces are read by the count of those that stand (`FacesStanding`), which
 /// each move of a face's facts keeps, so no reader walks them.
-#[inline(always)]
+// Out of line where ports or groups are read for it, which each take that asks carried whole; the
+// count of the faces alone is less than a call.
+#[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
+#[cfg_attr(not(any(feature = "listen", feature = "group")), inline(always))]
 fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
