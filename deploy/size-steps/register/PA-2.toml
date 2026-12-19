@@ -10,7 +10,11 @@ owner = "capi-pico-arena-design-1218"
 # Replacement PA, step 2 of 5: the same bytes and the same five limits, one allocator; the
 # allocator linked (+1,000 to +1,500 est.), the pools' payload walk deleted (-200 to -300 est.).
 # RAM 0: the arena is the bytes the three pools had, its control carved from them.
+# Measured at 7acf63aadc (note 5.2): text +2,144 and rodata +48 in nostd, RAM 0 in all three;
+# ship not measured, its build machine failed to start its container. The commit after it lays
+# a free block in one body (est. -250 to -350).
 estimate = [-1300, -700]
-deletes = ["process_pool::payload_block_of", "the walk of Pools::take_payload over the three pools"]
-adds = ["Tlsf::take", "Tlsf::give"]
+measured = ["nostd=+2192", "pdef=+2176", "api=+2176"]
+deletes = ["process_pool::payload_block_of"]
+adds = ["Tlsf::remove", "Tlsf::lay_free"]
 after = ["PA-1"]

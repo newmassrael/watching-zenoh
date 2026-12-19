@@ -503,6 +503,37 @@ marks, whole). With `commit-rows` the arena lies in the span the region commits 
 from a real image is not recorded here: recording it runs an image, which is the measurement
 lane's; PA-3 carries it.
 
+Measured (tip `7acf63aadc`, base its merge-base with main; ship not measured, the build machine
+failed to start its container): nostd +2,192 (text +2,144, rodata +48), pdef +2,176, api +2,176;
+RAM 0 in all three. By symbol:
+
+| part | symbols | nostd | pdef, api |
+|---|---|---:|---:|
+| TLSF take (search, list walk, split, the rest laid free) and the count by its home pool, inlined into the one body every door takes through | `Block::with_room` | +709 | +703 |
+| TLSF give (both joins, the block laid free) and the count, inlined | `process_pool::give_back` | +650 | +655 |
+| the arena laid with the region (control written, the area laid free) and the stated counts kept | `Reserved::region` | +326 | +326 |
+| a list's removal, out of line | `Tlsf::remove` | +203 | +203 |
+| the holder's flags set by an atomic read-modify-write | `ByteBuf::aliased`, `ByteBuf::own_table` | +60 | +72 |
+| the room read past the arena's bits, with the receive cell's branch, at each reader | 13 readers, +3 to +19 each | +125 | +112 |
+| the payload pools' take, left to the kinds' pools | `chunks::take` | -12 | -12 |
+| symbols together (the rest of text is alignment) | | +2,061 | +2,059 |
+
+Why it is past the estimate of 3.9 (+700 to +1,300): the deletion it counted (-200 to -300) was
+not there to take, as the payload pools' walk was the chunk table's take, which the kinds' pools
+keep (-12); the allocator came to about 1,890 bytes, not 1,000 to 1,500, because the free block's
+laying (its head and tag, the next block's mark, the list and the bitmaps) was inlined at each of
+its three places; and the holder's side, the atomic flags and the masked room at every reader
+(about 185 to 200), was not in the estimate. The commit after this paragraph lays the free block
+in one body (`Tlsf::lay_free`, est. -250 to -350) and writes the holder's flags with the room
+when the arena hands the block out (`Tlsf::take_holding`), so the holder no longer writes the
+word (est. 0 to -60); the receive cell's branch in `room` (about 110 to 125) is the one left,
+as a receive cell's room is its cell's size, which no granule bounds.
+
+Where this leaves the replacement: the target at PA-5 is the net of 3.9, -300 to +1,450 in each
+image; from +2,192 now, this step's commit, PA-3 (-700 to -1,200), PA-4 (+300 to +700) and PA-5
+(-100 to +150) put the finish at about +800 to +1,900, within the target only at its better half,
+so PA-3 is also held to taking the receive branch of `room` or an equal cost out.
+
 ### 5.3 PA-3: chains bounded by the memory alone
 
 The writer's cut is pico's, unclamped, refused when no free block holds it; a table grows by
