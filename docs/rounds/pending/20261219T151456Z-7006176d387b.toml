@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration tells its peers by writing the caller's record as it goes, and the layer that carried the same facts up is deleted.
+'''
+changes = '''
+wz-session-core and wz-capi-coop: ListenerFacts, NotDeclared, Made's told, interest and listener, Made::past_take, SessionTables::untell and ListenerAsk::carrying are gone; what is to be told is written straight to the caller's KeyTold. A step refused after it made a key declaration takes that declaration away with its row, which no peer had heard of. Refusals and the order of sends are unchanged. Design: docs/design/one-decl-layer.md, step 1 of 5.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3, with items 3086 and 3094 in it: nostd -2448, pdef -2732, api -2928, ship -2788, RAM +0 in all four; this step alone: nostd -864, pdef -1052, api -1200, ship -1712. Named tests: session_tables 304/304 and the two wz-capi-coop tests of the told order 2/2. clippy --all-targets rc 0 in five forms of three crates; static gates rc 0.
+'''
+carry = '''
+The pico C ABI's integration tests and the gateway lane through zenohd were not run for this step. Steps 2 to 5 are open in the register.
+'''
