@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! An answer the group's socket refuses part of, under the policy that keeps a datagram the socket
+//! refused (`multicast-send-hold`, on): what a member is answered is owed, never queued, and gone
+//! on with by a later walk from where it stopped, its `DeclareFinal` last; a Final a query owes
+//! stays in its query's row. Member 1's stack refuses datagrams as its [`Gate`] says, and no read
+//! task runs: the test reads the session itself, in every form of the engine's calls.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, Weak};
+
+use wz_capi_port::SessionDrive;
+use wz_runtime_posix::host;
+use wz_session_core::app_link_table::{
+    AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
+};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+#[cfg(feature = "queryable")]
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::policy::MulticastSendHold;
+
+use crate::tests::app_links;
+use crate::tests::group_said::{
+    ask, declarations, read_until, said, said_in, subscribe, subscribers_on, Said,
+};
+#[cfg(feature = "queryable")]
+use crate::tests::group_said::{beacon, walk_datagram};
+#[cfg(any(feature = "queryable", feature = "group-answer-resume"))]
+use crate::tests::group_said::{hand_in, ASKING};
+use crate::tests::group_stack::{member_config, Engine, MemberStack, Network, Table, GROUP};
+use crate::EngineHold;
+
+/// The group socket of member 1's stack: it takes every datagram until the one that
+/// carries the `fill_at`th declaration answering `interest` (from 1; none at `0`), which
+/// fills it, and takes none while it is full, answering would-block.
+#[derive(Default)]
+struct Gate {
+    interest: u64,
+    fill_at: usize,
+    answered: AtomicUsize,
+    full: AtomicBool,
+    link: Mutex<Option<LinkHandle>>,
+}
+
+impl Gate {
+    /// Count the declarations answering the gate's Interest that `bytes` carries, and say
+    /// whether this datagram is the one that fills the socket.
+    fn fills(&self, bytes: &[u8]) -> bool {
+        let mut said = Vec::new();
+        said_in(bytes, Some(self.interest), &mut said);
+        let answers = declarations(&said).len();
+        let before = self.answered.fetch_add(answers, SeqCst);
+        answers > 0 && before < self.fill_at && self.fill_at <= before + answers
+    }
+}
+
+/// Member 1's stack behind its [`Gate`].
+struct Refusing {
+    stack: MemberStack,
+    gate: Arc<Gate>,
+}
+
+impl AppPort for Refusing {
+    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+        let opened = self.stack.open(link, kind, locator);
+        if opened == ProgramOpen::Up {
+            *self.gate.link.lock().unwrap() = Some(link);
+        }
+        opened
+    }
+
+    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        if !self.gate.full.load(SeqCst) && self.gate.fills(bytes) {
+            self.gate.full.store(true, SeqCst);
+        }
+        if self.gate.full.load(SeqCst) {
+            return ProgramSend::WouldBlock;
+        }
+        self.stack.send(link, bytes)
+    }
+
+    fn close(&self, link: LinkHandle) {
+        self.stack.close(link);
+    }
+}
+
+/// A session of member 1, telling the group its entities, over a stack behind `gate`,
+/// whose group keeps what its full socket refuses; and its transport.
+fn open_refusing(
+    network: &Arc<Network>,
+    gate: &Arc<Gate>,
+) -> (EngineHold<Engine>, Arc<AppTransport>) {
+    let own = Arc::new(Mutex::new(Weak::new()));
+    let transport = Arc::new(AppTransport::new(
+        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        Box::new(Refusing {
+            stack: MemberStack {
+                network: Arc::clone(network),
+                member: 1,
+                transport: Arc::clone(&own),
+            },
+            gate: Arc::clone(gate),
+        }),
+    ));
+    *own.lock().unwrap() = Arc::downgrade(&transport);
+    let config: crate::tests::Stated = member_config(1, GROUP);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_multicast_send_hold(MulticastSendHold::On)
+        .expect("the build carries the hold");
+    let engine = Engine::open_stated_under(
+        app_links(SessionTransport::new(
+            Arc::clone(&transport),
+            &config.limits,
+        )),
+        host::Clock,
+        host::Entropy,
+        config,
+        policy,
+    )
+    .expect("the member joins");
+    (engine, transport)
+}
+
+/// The socket behind `gate` takes datagrams again, and `transport` is told so.
+fn writable(gate: &Gate, transport: &AppTransport) {
+    gate.full.store(false, SeqCst);
+    let link = gate.link.lock().unwrap().expect("the group was joined");
+    let _ = transport.event(link, ProgramEvent::Writable);
+}
+
+/// A few reads past what a test waited for: what a read that owed more would send.
+fn read_on(session: &Engine) {
+    for _ in 0..4 {
+        SessionDrive::read(session, false).expect("the session reads");
+    }
+}
+
+/// A member's Interest whose second declaration the socket refuses is owed, with no Final
+/// sent; once the socket takes datagrams again, the refused declaration leaves from where
+/// the group kept it, and the next walk goes on with the answer from where it stopped, as
+/// a link's does: no declaration told twice, its one Final last. Nothing of it is counted
+/// as dropped. CONTROL: the first declaration left before the socket filled. Turned red by
+/// an answer that sends its Final past the refusal (`MemberAnswer::stopped`), by an owed
+/// answer no walk goes on with (`GroupNotes::answer_owed`), by one written again from its
+/// first row, or by a refusal counted as a drop.
+#[cfg(feature = "group-answer-resume")]
+#[test]
+fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
+    const INTEREST: u64 = 11;
+    let network = Arc::new(Network::default());
+    let gate = Arc::new(Gate {
+        interest: INTEREST,
+        fill_at: 2,
+        ..Gate::default()
+    });
+    let (session, transport) = open_refusing(&network, &gate);
+    let _first = subscribe(&session, "demo/owed/a");
+    let _second = subscribe(&session, "demo/owed/b");
+    let since = network.datagrams.lock().unwrap().len();
+    let drops = session.group_drops();
+    ask(&network, subscribers_on(INTEREST, "demo/owed/**"));
+    read_until(
+        &session,
+        "the socket to refuse the second declaration",
+        || gate.full.load(SeqCst),
+    );
+    read_on(&session);
+    assert_eq!(
+        declarations(&said(&network, since, Some(INTEREST))),
+        [Said::Subscriber],
+        "CONTROL: the first declaration, and no Final while the answer is owed"
+    );
+    writable(&gate, &transport);
+    read_until(&session, "the answer's Final", || {
+        said(&network, since, Some(INTEREST)).contains(&Said::Final)
+    });
+    read_on(&session);
+    assert_eq!(
+        declarations(&said(&network, since, Some(INTEREST))),
+        [Said::Subscriber, Said::Subscriber, Said::Final],
+        "the refused declaration as the socket took it, then the rest, one Final"
+    );
+    assert_eq!(
+        session.group_drops(),
+        drops,
+        "nothing of the answer was dropped"
+    );
+    SessionDrive::close(&*session);
+}
+
+/// A second member's Interest that comes while the first's answer is owed goes on with the
+/// owed answer first; still refused, the second is answered with nothing, no declaration
+/// and no Final, and counted as one dropped reply, so a group row owes one answer at most.
+/// The first goes on from where it stopped once the socket takes datagrams again, each
+/// declaration told once. Turned red by a second answer written past the owed one, by one
+/// kept beside it, by a drop left uncounted (`GroupNotes::answer_member`), or by an owed
+/// answer written again from its first row.
+#[cfg(feature = "group-answer-resume")]
+#[test]
+fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    const FIRST: u64 = 12;
+    const SECOND: u64 = 13;
+    let network = Arc::new(Network::default());
+    let gate = Arc::new(Gate {
+        interest: FIRST,
+        fill_at: 2,
+        ..Gate::default()
+    });
+    let (session, transport) = open_refusing(&network, &gate);
+    let _first = subscribe(&session, "demo/owed/a");
+    let _second = subscribe(&session, "demo/owed/b");
+    let since = network.datagrams.lock().unwrap().len();
+    let drops = session.group_drops();
+    ask(&network, subscribers_on(FIRST, "demo/owed/**"));
+    read_until(&session, "the socket to refuse the first answer", || {
+        gate.full.load(SeqCst)
+    });
+    hand_in(
+        &network,
+        1,
+        ASKING,
+        &encode_frame_with_interest(1, subscribers_on(SECOND, "demo/owed/**"), true),
+    );
+    read_until(&session, "the second Interest's answer dropped", || {
+        session.group_drops() > drops
+    });
+    read_on(&session);
+    assert_eq!(
+        session.group_drops(),
+        drops + 1,
+        "one drop: the second answer"
+    );
+    writable(&gate, &transport);
+    read_until(&session, "the first answer's Final", || {
+        said(&network, since, Some(FIRST)).contains(&Said::Final)
+    });
+    read_on(&session);
+    assert_eq!(
+        declarations(&said(&network, since, Some(FIRST))),
+        [Said::Subscriber, Said::Subscriber, Said::Final],
+        "the first went on from where it stopped once the socket took datagrams"
+    );
+    assert_eq!(
+        declarations(&said(&network, since, Some(SECOND))),
+        [],
+        "the second answered with nothing, no Final"
+    );
+    assert_eq!(session.group_drops(), drops + 1, "no other drop");
+    SessionDrive::close(&*session);
+}
+
+/// Without `group-answer-resume`, as zenoh-pico answers on its multicast transport: a
+/// member's Interest whose second declaration the socket refuses has its answer stop
+/// there. Once the socket takes datagrams again the refused declaration leaves from where
+/// the group's send kept it, and nothing after it: no third declaration, no Final, on any
+/// later walk, and nothing counted as dropped. CONTROL: the first declaration left before
+/// the socket filled. Turned red by an answer kept past the call that began it
+/// (`GroupNotes::answer_member`, `KEEPS_ANSWERS`), by a walk that goes on with it
+/// (`GroupNotes::owes_answer`), or by a Final sent past the refusal.
+#[cfg(not(feature = "group-answer-resume"))]
+#[test]
+fn an_answer_the_socket_refuses_part_of_stops_there_with_no_final() {
+    const INTEREST: u64 = 14;
+    let network = Arc::new(Network::default());
+    let gate = Arc::new(Gate {
+        interest: INTEREST,
+        fill_at: 2,
+        ..Gate::default()
+    });
+    let (session, transport) = open_refusing(&network, &gate);
+    let _first = subscribe(&session, "demo/cut/a");
+    let _second = subscribe(&session, "demo/cut/b");
+    let _third = subscribe(&session, "demo/cut/c");
+    let since = network.datagrams.lock().unwrap().len();
+    let drops = session.group_drops();
+    ask(&network, subscribers_on(INTEREST, "demo/cut/**"));
+    read_until(
+        &session,
+        "the socket to refuse the second declaration",
+        || gate.full.load(SeqCst),
+    );
+    read_on(&session);
+    assert_eq!(
+        declarations(&said(&network, since, Some(INTEREST))),
+        [Said::Subscriber],
+        "CONTROL: the first declaration, and no Final"
+    );
+    writable(&gate, &transport);
+    read_until(&session, "the refused declaration to leave", || {
+        declarations(&said(&network, since, Some(INTEREST))).len() > 1
+    });
+    read_on(&session);
+    assert_eq!(
+        declarations(&said(&network, since, Some(INTEREST))),
+        [Said::Subscriber, Said::Subscriber],
+        "the refused declaration as the socket took it, and nothing after it"
+    );
+    assert_eq!(
+        session.group_drops(),
+        drops,
+        "nothing of the answer was counted as dropped"
+    );
+    SessionDrive::close(&*session);
+}
+
+/// How many `ResponseFinal`s member 1 sent from datagram `since` on.
+#[cfg(feature = "queryable")]
+fn finals(network: &Network, since: usize) -> usize {
+    let datagrams = network.datagrams.lock().unwrap();
+    let mut finals = 0;
+    for (_, datagram) in datagrams[since..].iter().filter(|(from, _)| *from == 1) {
+        walk_datagram(datagram, |message| {
+            if matches!(message, Some(NetworkMessage::ResponseFinal(_))) {
+                finals += 1;
+            }
+        });
+    }
+    finals
+}
+
+/// The Final a member's query is owed, which the session has no queryable for, finds the
+/// group's socket refusing a put the group keeps: it stays in its query's row, as a link's
+/// Final with no room does, nothing of it sent or counted as dropped, and leaves by the
+/// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
+/// socket refuses. Turned red by a group's Final the records answer at once
+/// (`keep_final`), by one no walk sends again
+/// (`Session::write_owed`), or by one sent twice.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
+    use wz_capi_port::WireKey;
+    use wz_session_core::frame_encode::encode_frame_with_request;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::request_build::build_request_query;
+
+    let network = Arc::new(Network::default());
+    let gate = Arc::new(Gate::default());
+    let (session, transport) = open_refusing(&network, &gate);
+    let since = network.datagrams.lock().unwrap().len();
+    let drops = session.group_drops();
+    gate.full.store(true, SeqCst);
+    session
+        .publish_on_wire_all(
+            "demo/owed/put",
+            &WireKey::literal(),
+            b"kept",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("the group keeps the put its socket refused");
+    let request = build_request_query(
+        5,
+        wz_session_core::wire_key::WireKey::from_parts(0, Some("demo/unserved/x")).expect("a key"),
+    )
+    .expect("a query");
+    let mut datagram = beacon(ASKING);
+    datagram.extend_from_slice(&encode_frame_with_request(0, request, true));
+    hand_in(&network, 1, ASKING, &datagram);
+    read_until(&session, "the Final kept in its query's row", || {
+        session.finals_left_unsent()
+    });
+    read_on(&session);
+    assert!(
+        session.finals_left_unsent(),
+        "CONTROL: kept while the socket refuses"
+    );
+    assert_eq!(finals(&network, since), 0, "no Final left");
+    writable(&gate, &transport);
+    read_until(&session, "the Final to leave", || {
+        finals(&network, since) > 0
+    });
+    read_on(&session);
+    assert_eq!(finals(&network, since), 1, "the Final left once");
+    assert!(!session.finals_left_unsent(), "its row let go of");
+    assert_eq!(session.group_drops(), drops, "the Final was not dropped");
+    SessionDrive::close(&*session);
+}
