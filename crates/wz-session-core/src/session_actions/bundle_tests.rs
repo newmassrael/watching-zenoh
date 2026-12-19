@@ -5619,8 +5619,7 @@ mod chain_cut_without_a_stop_fragment {
         // The peer rejoins its fragments in its face's own buffers, its chains read under the
         // start and drop markers.
         let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
-        peer.core
-            .peer
+        peer.kernel_peer()
             .read_chains_at(crate::extpatch::CURRENT_PATCH);
         assert!(
             long < CAP && long <= peer.params.link_rx.max_message_size,
