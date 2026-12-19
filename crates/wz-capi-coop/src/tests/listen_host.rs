@@ -974,6 +974,40 @@ fn a_datagram_sorted_behind_a_claimed_step_is_read_before_the_next_wait() {
     assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
 }
 
+/// A `udp/` listener whose face's read takes a new source's `InitSyn` off the socket the face
+/// shares with the port asks the port for that source at once, though the reader's seat kept the
+/// port's entries from before, waiting on the socket the source is no longer on: the read tells
+/// the session, whose next wait writes the entries anew (`Session::port_wake_raw`), and the
+/// source's session opens. The passes mark nothing their waits find of the port
+/// (`Takes::ports_kept_out`), so only the tell has the port asked. CONTROL: a read told of a new
+/// source. Turned red by a sort that wakes no listener (`UdpPort::sort`), or a wait that keeps
+/// the seat's entries past the tell (`Session::seat_wait`): the second client's open then goes
+/// unanswered.
+#[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+#[test]
+fn a_source_a_faces_read_takes_off_the_port_is_taken_at_once() {
+    let (listener, endpoint) = listening(|config| {
+        config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
+        config.max_faces = 2;
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 240_000;
+    });
+    let _heard = hearing(&listener);
+    let first = client(&endpoint, 0xc1);
+    until("the first client's face", || listener.faces_up() == 1);
+    until_known(&first);
+    let takes = &listener.takes;
+    let told = takes.ports_told.load(Ordering::SeqCst);
+    takes.ports_kept_out.store(true, Ordering::SeqCst);
+    let second = client(&endpoint, 0xc2);
+    takes.ports_kept_out.store(false, Ordering::SeqCst);
+    until("the second client's face", || listener.faces_up() == 2);
+    let told = takes.ports_told.load(Ordering::SeqCst) - told;
+    drop(second);
+    drop(first);
+    assert!(told > 0, "CONTROL: no read told of the new source");
+}
+
 /// A listener of two `udp/` faces on a loopback port, whose reads wait 10 s and whose faces' leases
 /// fall due past the test.
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
@@ -3645,7 +3679,11 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
-#[cfg(any(wz_owners, all(feature = "udp-listen", wz_leaders)))]
+#[cfg(any(
+    wz_owners,
+    all(feature = "udp-listen", wz_leaders),
+    all(feature = "std", feature = "threads", feature = "udp-listen")
+))]
 fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();

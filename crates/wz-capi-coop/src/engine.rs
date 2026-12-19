@@ -1935,13 +1935,21 @@ pub enum SessionSampleJudge {}
 /// session empties first ([`PortWakeOwner`]); a wake after that reaches nothing.
 #[cfg(all(
     feature = "threads",
-    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    any(
+        feature = "quic",
+        all(feature = "listen", feature = "serial-host"),
+        feature = "udp-listen"
+    )
 ))]
 struct PortWake(wz_host_sync::in_place::Mutex<Option<core::task::Waker>>);
 
 #[cfg(all(
     feature = "threads",
-    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    any(
+        feature = "quic",
+        all(feature = "listen", feature = "serial-host"),
+        feature = "udp-listen"
+    )
 ))]
 impl alloc::task::Wake for PortWake {
     fn wake(self: alloc::sync::Arc<Self>) {
@@ -1958,13 +1966,21 @@ impl alloc::task::Wake for PortWake {
 /// The session's hold of its [`PortWake`], which empties it as it is dropped.
 #[cfg(all(
     feature = "threads",
-    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    any(
+        feature = "quic",
+        all(feature = "listen", feature = "serial-host"),
+        feature = "udp-listen"
+    )
 ))]
 struct PortWakeOwner(alloc::sync::Arc<PortWake>);
 
 #[cfg(all(
     feature = "threads",
-    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    any(
+        feature = "quic",
+        all(feature = "listen", feature = "serial-host"),
+        feature = "udp-listen"
+    )
 ))]
 impl PortWakeOwner {
     /// The cell of `wake`'s waker.
@@ -1984,11 +2000,24 @@ impl PortWakeOwner {
     fn waker(&self) -> core::task::Waker {
         core::task::Waker::from(alloc::sync::Arc::clone(&self.0))
     }
+
+    /// Have the cell wake `waker` from now on in place of the session's wake: one that tells the
+    /// session its ports' entries are to be written anew as it rings that wake
+    /// (`direct::Session::port_wake_raw`).
+    #[cfg(feature = "udp-listen")]
+    fn wake_instead(&self, waker: core::task::Waker) {
+        let was = self.0 .0.lock().replace(waker);
+        drop(was);
+    }
 }
 
 #[cfg(all(
     feature = "threads",
-    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    any(
+        feature = "quic",
+        all(feature = "listen", feature = "serial-host"),
+        feature = "udp-listen"
+    )
 ))]
 impl Drop for PortWakeOwner {
     fn drop(&mut self) {
@@ -3843,6 +3872,10 @@ pub(crate) struct Takes {
     /// for it (`direct`).
     #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
     pub(crate) ports_kept_out: core::sync::atomic::AtomicBool,
+    /// Tells a link's read left that it took a new source off a `udp/` port's socket
+    /// (`direct::Session::port_wake_raw`).
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    pub(crate) ports_told: core::sync::atomic::AtomicUsize,
     /// Whether a pass was held so (`Takes::holds_input_passes`).
     #[cfg(all(
         feature = "std",
@@ -8098,7 +8131,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// declared before `wake`, so they let go of its waker before the wake closes its handles.
     #[cfg(all(
         feature = "threads",
-        any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        any(
+            feature = "quic",
+            all(feature = "listen", feature = "serial-host"),
+            feature = "udp-listen"
+        )
     ))]
     port_wake: Option<PortWakeOwner>,
     /// The session's wake, made by the links' stack at the open, which every read waits on beside
@@ -11661,7 +11698,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the session's reader: given before the first port and the first dial.
         #[cfg(all(
             feature = "threads",
-            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            any(
+                feature = "quic",
+                all(feature = "listen", feature = "serial-host"),
+                feature = "udp-listen"
+            )
         ))]
         if let Some(owner) = self.engine.port_wake.as_ref() {
             let waker = owner.waker();
@@ -15381,7 +15422,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
         #[cfg(all(
             feature = "threads",
-            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            any(
+                feature = "quic",
+                all(feature = "listen", feature = "serial-host"),
+                feature = "udp-listen"
+            )
         ))]
         let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
@@ -15635,7 +15680,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).plane).write(());
             #[cfg(all(
                 feature = "threads",
-                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+                any(
+                    feature = "quic",
+                    all(feature = "listen", feature = "serial-host"),
+                    feature = "udp-listen"
+                )
             ))]
             addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -15802,7 +15851,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             feature = "threads",
                             any(
                                 feature = "quic",
-                                all(feature = "listen", feature = "serial-host")
+                                all(feature = "listen", feature = "serial-host"),
+                                feature = "udp-listen"
                             )
                         ))]
                             port_wake: _,

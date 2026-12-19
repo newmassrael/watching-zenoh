@@ -107,6 +107,20 @@ const SORT_TELL_BIT: u64 = 0b100_0000;
 const _: () =
     assert!(SORT_TELL_BIT & (SEND_TELL_BIT | OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
 
+/// The bit of the marks word a read sets on the table's first row when it took a new source off the
+/// socket a `udp/` link shares with its port, which the port's entries the reader's seat keeps
+/// wait on no longer ([`FaceMarks::leave_port_tell`], [`FaceMarks::take_port_tell`]): the next
+/// wait writes them anew. Set and cleared by any thread with no lock held, as the send lock's tell
+/// is.
+const PORT_TELL_BIT: u64 = 0b1000_0000;
+
+// The tell lies in the same word as the table's other marks, apart from every bit of them.
+const _: () = assert!(
+    PORT_TELL_BIT
+        & (SORT_TELL_BIT | SEND_TELL_BIT | OWES_PARTS_BIT | RESTS_BIT | KIND_BITS | MADE_BIT)
+        == 0
+);
+
 /// The bit of the marks word set once the row it lies in is made whole ([`FaceMarks::made`]): a
 /// row laid in zeroed memory reads its word zero, unmade and holding nothing, until its maker sets
 /// it, so a table whose rows lie in such memory keeps no column of its own saying which are made.
@@ -230,6 +244,26 @@ impl<W: WordCell> FaceMarks<W> {
     #[inline(always)]
     pub fn take_sort_tell(&self) -> bool {
         self.take_tell(SORT_TELL_BIT)
+    }
+
+    /// Leave a tell on the table's first row that a read took a new source off a `udp/` port's
+    /// socket ([`PORT_TELL_BIT`]). With no lock held.
+    pub fn leave_port_tell(&self) {
+        self.leave_tell(PORT_TELL_BIT);
+    }
+
+    /// Whether a tell of a new source taken off a port's socket is left on the table's first row,
+    /// the tell kept.
+    #[inline(always)]
+    pub fn port_told(&self) -> bool {
+        self.marks.load(Ordering::Acquire) & PORT_TELL_BIT != 0
+    }
+
+    /// Take the tell of a new source taken off a port's socket off the table's first row: whether
+    /// this call cleared it. One load where none is left.
+    #[inline(always)]
+    pub fn take_port_tell(&self) -> bool {
+        self.take_tell(PORT_TELL_BIT)
     }
 
     /// Set `bit`, a tell any thread leaves with no lock held, the word's other bits kept.
@@ -425,6 +459,48 @@ mod tests {
         sort_tell_keeps_apart::<Cell<u64>>();
         #[cfg(target_has_atomic = "64")]
         sort_tell_keeps_apart::<core::sync::atomic::AtomicU64>();
+    }
+
+    fn port_tell_keeps_apart<W: WordCell>() {
+        let dial = FaceMarks::<W>::new(RowKind::Face, true);
+        assert!(!dial.port_told(), "no port is told on a new table");
+        dial.leave_port_tell();
+        dial.leave_port_tell();
+        assert!(dial.port_told(), "a tell left is told");
+        assert!(dial.port_told(), "a look at the tell keeps it");
+        assert!(
+            !dial.sort_told() && !dial.take_send_tell(),
+            "a port's tell is neither a sort's nor the send lock's"
+        );
+        dial.leave_sort_tell();
+        dial.set_owes_parts(true);
+        dial.set_rests(false);
+        dial.set_made();
+        assert!(
+            dial.take_port_tell(),
+            "the marks and the tells written beside it keep it"
+        );
+        assert!(!dial.take_port_tell(), "a port's tell is taken once");
+        assert!(!dial.port_told(), "a tell taken is no longer told");
+        assert!(
+            dial.take_sort_tell()
+                && dial.owes_parts()
+                && !dial.rests()
+                && dial.made()
+                && dial.kind() == RowKind::Face,
+            "the take leaves the sort's tell and the row's marks"
+        );
+    }
+
+    /// The tell of a new source a read took off a port's socket is a bit of the table's first row
+    /// apart from the other tells and the row's marks, left twice and taken once. Turned red by a
+    /// port tell that shares a bit with another mark (`PORT_TELL_BIT`), or a take that clears the
+    /// word.
+    #[test]
+    fn a_ports_tell_is_apart_from_the_other_tells_and_the_rows_marks() {
+        port_tell_keeps_apart::<Cell<u64>>();
+        #[cfg(target_has_atomic = "64")]
+        port_tell_keeps_apart::<core::sync::atomic::AtomicU64>();
     }
 
     /// A row's made mark is a bit of its marks word apart from every other: a zero word reads

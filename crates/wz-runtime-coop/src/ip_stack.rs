@@ -1518,6 +1518,12 @@ where
         !self.port.holds_fresh()
     }
 
+    // A link's read that takes a new source off the socket it shares with the port wakes the
+    // owner, whose wait on the socket no longer finds the source.
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        self.port.wake_listener_with(waker);
+    }
+
     // The timer of the socket's own layer (a DTLS port's handshakes under way) bounds the owner's
     // wait on the port.
     #[cfg(feature = "dtls")]

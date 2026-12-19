@@ -3548,9 +3548,13 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     ports: Ports<L::Listener, S>,
     /// What each port is given to wake when work of its own moves where no wait on it finds it
     /// ([`Self::wake_links_with`]): the session's wake, once its owner gave it. Only a port whose
-    /// own work moves apart from its wait (a QUIC endpoint's, a serial line a link gives back)
-    /// takes it, so a build with none holds no waker.
-    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    /// own work moves apart from its wait (a QUIC endpoint's, a serial line a link gives back, a
+    /// `udp/` socket a link's read takes a new source off) takes it, so a build with none holds no
+    /// waker.
+    #[cfg(all(
+        feature = "listen",
+        any(feature = "quic", feature = "serial", feature = "udp-listen")
+    ))]
     port_waker: Option<core::task::Waker>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
@@ -3655,7 +3659,10 @@ impl<
             links,
             #[cfg(feature = "listen")]
             ports: Ports::over(ports.0),
-            #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+            #[cfg(all(
+                feature = "listen",
+                any(feature = "quic", feature = "serial", feature = "udp-listen")
+            ))]
             port_waker: None,
             next_face: 1,
             moves: 0,
@@ -4057,7 +4064,7 @@ impl<
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         self.port_moved();
-        #[cfg(any(feature = "quic", feature = "serial"))]
+        #[cfg(any(feature = "quic", feature = "serial", feature = "udp-listen"))]
         if let Some(waker) = &self.port_waker {
             listener.wake_on_progress(waker);
         }
@@ -4107,11 +4114,17 @@ impl<
     /// (`SessionLinks::wake_on_progress`). The session's wake is what its owner gives, before
     /// it dials: a wait that finds it gathers the session's wait anew, which asks each port how
     /// it stands and reads each link's stack.
-    #[cfg(any(feature = "quic", all(feature = "listen", feature = "serial")))]
+    #[cfg(any(
+        feature = "quic",
+        all(feature = "listen", any(feature = "serial", feature = "udp-listen"))
+    ))]
     pub fn wake_links_with(&mut self, waker: core::task::Waker) {
         #[cfg(feature = "quic")]
         self.links.wake_on_progress(&waker);
-        #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+        #[cfg(all(
+            feature = "listen",
+            any(feature = "quic", feature = "serial", feature = "udp-listen")
+        ))]
         {
             for listener in self
                 .held_ports()

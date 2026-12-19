@@ -1352,6 +1352,9 @@ pub(crate) struct PortBook<F: CellFlag, P: PortSource<F>> {
     rows: PortRows<P::Rows, <P::Rx as PortStore>::Held>,
     reads: P::Reads,
     next: u32,
+    /// What wakes the listener of the stack's ports when a link's read takes a new source off the
+    /// socket the link shares with its port ([`UdpPort::wake_listener_with`]).
+    wake: Option<core::task::Waker>,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -1388,6 +1391,7 @@ pub(crate) fn shared_book<N: CountKind, P: PortSource<N::Flag>>(
             rows,
             reads,
             next: 0,
+            wake: None,
         }),
     )
     .map(Some)
@@ -1598,6 +1602,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                 // (`PortPeer::holds_port_source`).
                 if taken {
                     self.fresh.store(true, Ordering::Release);
+                    // The listener's wait is on the socket, which the source is no longer on.
+                    if reader.is_some() {
+                        woken = book.wake.clone();
+                    }
                 }
                 taken
             } else {
@@ -1637,6 +1645,16 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// Whether a datagram taken for `peer` waits to be read.
     fn holds_for(&self, peer: SocketAddr) -> bool {
         self.with_book(|book| book.rows.holds_for(self.id, peer))
+    }
+
+    /// Keep `waker`, what wakes the listener of the stack's ports as a link's read takes a new
+    /// source off the socket the link shares with its port (`LinkListener::wake_on_progress`): a listener given
+    /// it while a source waits is woken at once.
+    pub(crate) fn wake_listener_with(&self, waker: &core::task::Waker) {
+        self.with_book(|book| book.wake = Some(waker.clone()));
+        if self.holds_fresh() {
+            waker.wake_by_ref();
+        }
     }
 
     /// Keep `waker`, what wakes the reader of `peer`'s link ([`DatagramSocket::wake_on_input`]).
@@ -2897,6 +2915,49 @@ mod tests {
         queued_at(&port.socket, b"five", STRANGER);
         assert!(stranger.try_recv(&mut buf).is_ok_and(|got| got.is_some()));
         assert_eq!(wakes.made(), 3, "its own read wakes nobody");
+    }
+
+    /// A port's links share its one socket, so a link's read may take a new source's `InitSyn` off
+    /// it, which no wait of the listener on the socket finds then: the sort wakes the listener,
+    /// once for the source and not for what follows it, and not for a source its own look takes. A
+    /// listener given its waker while a source waits is woken at once. Turned red by a sort that
+    /// wakes no listener, or wakes it for its own look (`UdpPort::sort`), or by a waker kept with no
+    /// look at the word (`UdpPort::wake_listener_with`).
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_new_source_a_links_read_takes_wakes_the_listener() {
+        let port = shared(
+            HeapPort::new(Loop::default(), HeapPorts::sized(2, 4, 64)).expect("the heap has room"),
+        );
+        let wakes = std::sync::Arc::new(Wakes::default());
+        port.wake_listener_with(&core::task::Waker::from(wakes.clone()));
+        assert_eq!(wakes.made(), 0, "no source waits");
+        queued_at(&port.socket, SYN, PEER);
+        let peer = UdpPort::take_fresh(&port)
+            .expect("the socket reads")
+            .expect("the share of the source");
+        assert_eq!(wakes.made(), 0, "the listener's own look tells nobody");
+        let mut buf = [0u8; 64];
+        assert!(peer.try_recv(&mut buf).is_ok_and(|got| got.is_some()));
+
+        queued_at(&port.socket, SYN, STRANGER);
+        assert_eq!(peer.try_recv(&mut buf), Ok(None), "none of its own");
+        assert!(port.holds_fresh(), "CONTROL: the read sorted the source");
+        assert_eq!(wakes.made(), 1, "the link's read tells the listener");
+        queued_at(&port.socket, b"more", STRANGER);
+        assert_eq!(peer.try_recv(&mut buf), Ok(None));
+        assert_eq!(wakes.made(), 1, "what follows the source is no new source");
+
+        let later = std::sync::Arc::new(Wakes::default());
+        port.wake_listener_with(&core::task::Waker::from(later.clone()));
+        assert_eq!(
+            later.made(),
+            1,
+            "a listener given its waker while a source waits"
+        );
+        assert!(UdpPort::take_fresh(&port)
+            .expect("the socket reads")
+            .is_some());
     }
 
     /// A link over a socket of its own and one over a port's peer's share are one driver type
