@@ -3266,11 +3266,7 @@ mod tests {
         let links = AppLinks::new(session(&transport, 64));
         let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
         assert!(matches!(listener.accepted(), Ok(None)));
-        let listening = transport.with(|table| {
-            (1..=8)
-                .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
-                .expect("the listener's link")
-        });
+        let listening = listener.port.held.handle;
         transport
             .accepted(listening, "tcp/198.51.100.3:50000")
             .unwrap();
@@ -4631,11 +4627,7 @@ mod tests {
                 let links = AppLinks::new(session(&transport, 64)).waited_by_owner();
                 let waits = links.waits();
                 let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
-                let listening = transport.with(|table| {
-                    (1..=8)
-                        .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
-                        .expect("the listener's link")
-                });
+                let listening = listener.port.held.handle;
                 let ready = [LinkWait::input(
                     listener.input_wait().expect("a wait for the owner"),
                 )];
@@ -4976,11 +4968,7 @@ mod tests {
                             .expect("a datagram link"),
                     ];
                     let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
-                    let listening = transport.with(|table| {
-                        (1..=16)
-                            .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
-                            .expect("the listener's link")
-                    });
+                    let listening = listener.port.held.handle;
                     transport
                         .accepted(listening, "tcp/198.51.100.3:50000")
                         .unwrap();
