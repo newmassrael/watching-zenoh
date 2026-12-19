@@ -2756,17 +2756,11 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
     })
 }
 
-/// The refusal of an open whose heap had no room for `bytes` it takes there (the admission's rows,
-/// the ports' book, the groups' tables, and the entropy's cell and the engine's own allocation
+/// The refusal of an open whose heap had no room for `bytes` it takes there (the ports' book, the
+/// groups' tables, and the admission's rows, the entropy's cell and the engine's own allocation
 /// where the tables take their memory on use). A build that takes none of them of the heap at its
 /// open refuses none this way.
-#[cfg(any(
-    wz_on_use,
-    test,
-    feature = "link-admission",
-    feature = "udp-listen",
-    feature = "group"
-))]
+#[cfg(any(wz_on_use, test, feature = "udp-listen", feature = "group"))]
 #[inline(always)]
 pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
     ArenaRefused::NoMemory { bytes }
