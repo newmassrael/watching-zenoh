@@ -16,7 +16,7 @@
 //! range or name no node.
 //!
 //! No allocation and no feature gate: the fixed-memory profile keeps the same
-//! sixteen bytes and length in the session's own storage.
+//! sixteen bytes in the session's own storage.
 
 /// The longest zid on the wire, in bytes.
 pub const ZID_MAX: usize = 16;
