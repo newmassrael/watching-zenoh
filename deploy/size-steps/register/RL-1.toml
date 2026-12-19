@@ -11,3 +11,7 @@ owner = "reloc-free-1219"
 # .rela.dyn), .rodata +456 B (the table of marks). A static image: .rodata -1,664 B.
 estimate = [1500, 1700]
 deletes = ["ConstantView", "ConstantView::of", "ConstantView::loaned", "VIEWS"]
+measured = ["nostd=-1824", "pdef=-1952", "api=-1984", "ship=-1888"]
+# Measured at 50e6512ab1 against 13619cd1a8 (size-verdict): RAM +0 on each image; data.rel.ro
+# -2,120 and rodata +456 in nostd, pdef and api, rodata -1,664 in ship. The common-row shared
+# library: .data.rel.ro -2,112, .rela.dyn -1,272, .rodata +448, .text -288, data, bss and got 0.
