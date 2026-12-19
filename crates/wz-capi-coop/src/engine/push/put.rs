@@ -2170,19 +2170,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// would have sent it.
     ///
     /// # Safety
-    /// Where every face shares the send lock, the caller holds it: the prepared puts are written
-    /// and read under it (`held::HeldPuts`).
-    #[cfg(wz_prepared_puts)]
+    /// None of its own; it is `unsafe` as the read of the slots is.
+    #[cfg(all(wz_prepared_puts, wz_face_places))]
     #[inline(always)]
     unsafe fn prepared_of<'p>(&self, put: &PutOn<'p>) -> Option<PreparedPut<'p>> {
         let PutBy::Bare(_) = put.by else {
             return None;
         };
-        // Where each face's place is apart the door asked already (`Self::put_prepared`).
-        #[cfg(all(feature = "group", wz_send_lock))]
-        if self.joins_groups {
-            return None;
-        }
         let filter = row_of(put.filter()?)?;
         // A prepared put is forgotten only as a hold lets go, so a put on a thread that held the
         // session would read one kept before a write of that same hold standing. The lock is not
@@ -2286,7 +2280,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
-    /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`) where every face shares
+    /// `put`'s legs sent as its plan prepared them (`HeldPuts::read`) where every face shares
     /// the session's send lock: that lock taken as a take's put takes it (`Self::send_to_publish`)
     /// and nothing of the session beside it, the faces the take that kept the put reached sent it
     /// under the lock, as zenoh-pico's put takes its transmit lock alone, by the walk a take's put
@@ -2306,7 +2300,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups {
             return None;
         }
-        if !self.prepared.marked(row_of(put.filter()?)?) {
+        let filter = row_of(put.filter()?)?;
+        if !self.prepared.marked(filter) {
             return None;
         }
         let droppable = self.drops_put(&put.by);
@@ -2334,9 +2329,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         };
-        // SAFETY: the send lock is held. One forgotten since the mark was read lets the lock go,
-        // and a take sends the put.
-        let prepared = unsafe { self.prepared_of(put) }?;
+        // A put on a thread that held the session would read one kept before a write of that same
+        // hold standing; the lock is not reentrant and no callback runs under it, so none does.
+        debug_assert_ne!(
+            wz_platform::sync::SessionHeld::held_on_this_thread(core::ptr::from_ref(self).cast()),
+            Some(true),
+            "a prepared put is read on a thread that holds its session"
+        );
+        // SAFETY: the send lock is held, and the filter stands across its entity's put
+        // (`Self::row_key`). One forgotten since the mark was read lets the lock go, and a take
+        // sends the put.
+        let prepared = unsafe { self.prepared.read(filter) }?;
         let body = Self::prepared_body(put, &prepared);
         let leg = LinkLeg {
             put: &body,
