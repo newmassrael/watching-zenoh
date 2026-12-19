@@ -1,0 +1,14 @@
+title = "the get door reads what it is moved as the put does, its kept copy and NUL doors gone"
+design = "docs/design/door-get-one-read.md"
+section = "4"
+status = "branch"
+branch = "one-door-get-1219"
+change = "I62d959c9f5114d3c4a167fc9579afde83539f162"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Step 1 of the door's part of ONE-query (the third axis): a get's moved payload and attachment
+# read for the call where they lie, by the put's body, and the NUL-string get doors delegating to
+# their substring twins. Judged with the replacement, at ONE-query.
+estimate = [250, 450]
+deletes = ["take_moved_bytes", "MovedBytes::kept", "SentBytes::kept", "Flat::try_clone"]
