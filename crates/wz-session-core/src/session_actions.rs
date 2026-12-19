@@ -6199,22 +6199,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
-        let mut batch = 0;
-        // The reliable class last: the batch the loop leaves is the link's negotiated one.
-        for class in [
-            crate::reliability::Reliability::BestEffort,
-            crate::reliability::Reliability::Reliable,
-        ] {
-            batch = self.batch_mtu_for(peer, class);
-            let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-            self.link.tx_limits.settle(class, budget, ring);
-        }
+        self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
+        // The reliable class's batch is the link's negotiated one.
+        let batch = self.settle_class(peer, crate::reliability::Reliability::Reliable, ring);
         let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
         self.tx.shape_lanes(shape);
         shape
+    }
+
+    /// Settle the send limits of one reliability class of this link at `ring`
+    /// ([`TxLimits`]), and answer the batch they were settled from.
+    #[cfg(wz_data_send)]
+    // Out of line: the two classes of `Self::settle_tx_limits` each inlined the formula whole.
+    #[inline(never)]
+    fn settle_class(
+        &self,
+        peer: Option<PeerInitCaps>,
+        class: crate::reliability::Reliability,
+        ring: u8,
+    ) -> usize {
+        let batch = self.batch_mtu_for(peer, class);
+        let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
+        self.link.tx_limits.settle(class, budget, ring);
+        batch
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -6480,9 +6490,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> usize {
         let own = self.own_batch_advertisement() as usize;
         let link = self.link.tx.facts().mtu_for(class);
-        // A peer not heard from bounds nothing. One formula with no branch on the caps: a branch
-        // here is a condition the caller's loop over the classes is unswitched on, which writes
-        // the whole loop out once for each arm.
+        // A peer not heard from bounds nothing.
         let peer = peer.map_or(usize::MAX, |p| usize::from(p.batch_size));
         own.min(peer).min(link)
     }
@@ -11815,6 +11823,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-request", feature = "storage-profile"),
         )
     ))]
+    // Out of line: each sender of an express message inlined the walk and the answer whole.
+    #[inline(never)]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
         let band =
             crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
