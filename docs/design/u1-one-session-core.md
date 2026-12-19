@@ -1025,7 +1025,7 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   whose slot it is (`read`, the read half, and `row_due`, the row's due word), so its methods could
   write the row's words without the row. They are gone: every method that writes the row's words
   takes the row (`DirectFace`), whose fields a holder of the slot reaches as it reaches the slot
-  (`drop_pump`, `drop_link`, `let_go`, `let_go_receive`, `owes_placing`, `clear`, `seat_group`,
+  (`drop_pump`, `drop_link`, `let_go`, `owes_placing`, `clear`, `seat_group`,
   `next_input`, `wait_due`, `group_turn`). The slot's own drop drops the pump alone
   (`drop_receive`): the row, dropped with it, ends what its words held. Next, S1g-4b: the slot's
   columns move into the row's read column type, one per lock (TL4 below), and `DirectSlot` goes.
