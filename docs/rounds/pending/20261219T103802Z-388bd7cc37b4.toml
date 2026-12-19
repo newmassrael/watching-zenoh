@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Send a key's canon form only where the build carries outbound-key-canon: pico sends a key as the program gave it, so the pico preset's api image no longer rewrites keys before declare, get and put.
+'''
+changes = '''
+wz-capi-pico keyexpr.rs SENDS_CANON_FORM gates declared_form and with_sent_key; wz-capi-coop engine.rs carried_form keeps declare_row and issue_order from reading the dialect without the feature. The existing outbound-key-canon switch carries it (on in ship). Policy help text in deploy/wz-config.toml and Kconfig.policies, contract-switches C32.
+'''
+verification = '''
+size-verdict against merge-base f312f7492f: nostd -2368, pdef -3584, api -4064, ship +0, RAM +0. Named tests: pico default 2, pico+outbound-key-canon 2, pico door_tests 1, coop default 2, coop+query 2, all passed; three new tests fail if the gate is removed. clippy -D warnings rc 0; static gates rc 0.
+'''
+carry = '''
+The with-outbound-key-canon ratchet row is expected unchanged and is read by the next ratchet run.
+'''
