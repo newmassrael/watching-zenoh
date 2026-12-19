@@ -476,9 +476,6 @@ pub enum PartsForm {
     Canonized,
     /// Only a text that is its own canonical form is a key: concatenation, which rewrites nothing.
     AsGiven,
-    /// Every text is a key as it is written, in canon form or not, as zenoh-pico's owned key
-    /// copies its text unjudged: only the room's bound and UTF-8 are held to it.
-    Verbatim,
 }
 
 /// Why [`canonize_parts_as`] made no key of its parts.
@@ -502,34 +499,11 @@ pub fn canonize_parts_as<'o>(
     dialect: KeyexprDialect,
     form: PartsForm,
 ) -> Result<&'o str, PartsRefusal> {
-    if form == PartsForm::Verbatim {
-        return verbatim_parts(parts, out);
-    }
     let canon = canonize_parts_uninit(parts, out, dialect).map_err(PartsRefusal::Canon)?;
     if form == PartsForm::AsGiven && !spelled_by(parts, canon) {
         return Err(PartsRefusal::NotAsGiven);
     }
     core::str::from_utf8(canon).map_err(|_| PartsRefusal::NotText)
-}
-
-/// The text `parts` make, written one after another into `out` and taken as it is
-/// ([`PartsForm::Verbatim`]): refused for a text longer than `out` holds, as the canonizer refuses
-/// a form past its room, and for one that is not UTF-8.
-fn verbatim_parts<'o>(
-    parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
-) -> Result<&'o str, PartsRefusal> {
-    if parts.iter().map(|part| part.len()).sum::<usize>() > out.len() {
-        return Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity));
-    }
-    let mut at = 0usize;
-    for part in parts {
-        at = at.saturating_add(write_bytes(out.get_mut(at..).unwrap_or_default(), part));
-    }
-    // SAFETY: the bytes of `out` before `at` were each written above, from its first byte on
-    // with no gap; the slice borrows `out` for as long as it is read.
-    let written = unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), at) };
-    core::str::from_utf8(written).map_err(|_| PartsRefusal::NotText)
 }
 
 /// Whether `form` is the text `parts` make, read part by part where each lies, so the text is
@@ -1688,45 +1662,6 @@ mod tests {
                 &mut room,
                 KeyexprDialect::Pico,
                 PartsForm::Canonized
-            ),
-            Err(PartsRefusal::NotText)
-        );
-    }
-
-    /// Under `Verbatim` a key of parts is their text as written, whether or not it is in canon
-    /// form, or has one; it is refused only past the room and where it is not UTF-8. Turned red by
-    /// a `Verbatim` that canonizes, judges the text, or writes a part over the one before it.
-    #[test]
-    fn a_key_of_parts_taken_verbatim_is_their_text() {
-        let mut room = [MaybeUninit::<u8>::uninit(); 32];
-        for (parts, text) in [
-            ([b"a/**".as_slice(), b"/**/b"], "a/**/**/b"),
-            ([b"a/", b"$*"], "a/$*"),
-            ([b"a", b"//b"], "a//b"),
-            ([b"a/b", b"/"], "a/b/"),
-            ([b"a/b", b"/c"], "a/b/c"),
-        ] {
-            assert_eq!(
-                canonize_parts_as(&parts, &mut room, KeyexprDialect::Pico, PartsForm::Verbatim),
-                Ok(text)
-            );
-        }
-        let mut tight = [MaybeUninit::<u8>::uninit(); 4];
-        assert_eq!(
-            canonize_parts_as(
-                &[b"a/b".as_slice(), b"/c"],
-                &mut tight,
-                KeyexprDialect::Pico,
-                PartsForm::Verbatim
-            ),
-            Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity))
-        );
-        assert_eq!(
-            canonize_parts_as(
-                &[b"a/\xff".as_slice()],
-                &mut room,
-                KeyexprDialect::Pico,
-                PartsForm::Verbatim
             ),
             Err(PartsRefusal::NotText)
         );

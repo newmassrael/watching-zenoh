@@ -1481,11 +1481,10 @@ macro_rules! or_answer {
 /// Where the get is asked from is read next, once. A get of the session has its node and its set
 /// of links admitted before the session is read, as the zenoh-c ABI's statement doors answer
 /// theirs; a closed session issues no get; a query's congestion is admitted by the session's
-/// policy; a key the session's gate refuses, or with no canon form within the bound, is refused up
-/// front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
+/// policy; a key the session's gate refuses is refused up front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
 /// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
 /// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
-/// liveliness snapshot, and a key asked in its canon form, name it whole. The session is held last,
+/// liveliness snapshot names it whole. The session is held last,
 /// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
 /// callback, so the session's close waits for the closure to finish and be dropped. A querier's
 /// get is asked under the querier's key, query and encoding, as the owner the querier's release
@@ -1593,7 +1592,6 @@ pub(crate) unsafe fn order_get(
     let held;
     let engine: &EngineHold;
     let keyexpr: &str;
-    let canon;
     let wire;
     let then;
     let mut owner = None;
@@ -1620,10 +1618,8 @@ pub(crate) unsafe fn order_get(
             keyexpr = or_answer!(unsafe {
                 crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())
             });
-            // SAFETY: as above; `keyexpr` is its text.
-            canon = or_answer!(unsafe { crate::keyexpr::declared_form(on.keyexpr, keyexpr) });
             engine = crate::session::engine_held(handle);
-            wire = if canon.is_none() && !tokens {
+            wire = if !tokens {
                 // SAFETY: the caller's: a live loan.
                 unsafe { wire_key_of(on.keyexpr, EngineHold::as_ref(engine)) }
             } else {
@@ -1638,8 +1634,6 @@ pub(crate) unsafe fn order_get(
             held = or_answer!(handle.asked());
             engine = &held;
             keyexpr = handle.keyexpr();
-            // The querier's key was declared in its canon form.
-            canon = None;
             // SAFETY: the querier stands for the call, on the session `engine` holds.
             wire = unsafe { handle.wire(engine) };
             // The engine's row of the get holds the closure, whatever the querier does.
@@ -1718,7 +1712,7 @@ pub(crate) unsafe fn order_get(
     let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
     let order = wz_capi_port::GetOrder {
         keyexpr,
-        canon,
+        canon: None,
         wire: &wire,
         of,
         links: order_links,
