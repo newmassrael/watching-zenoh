@@ -414,11 +414,17 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         // SAFETY: the caller's.
         let word = unsafe { self.size_word(block) };
         // The block may be held: only the allocator's bit is changed, its holder's left as they are.
-        if free {
-            word.fetch_or(PREV_FREE, Ordering::Relaxed);
-        } else {
-            word.fetch_and(!PREV_FREE, Ordering::Relaxed);
-        }
+        // The allocator is the word's one writer (a holder only reads it), so a load and a store
+        // mark it as a read-modify-write would, on a core that has none (Cortex-M0).
+        let held = word.load(Ordering::Relaxed);
+        word.store(
+            if free {
+                held | PREV_FREE
+            } else {
+                held & !PREV_FREE
+            },
+            Ordering::Relaxed,
+        );
     }
 
     /// Write a free block's head and tag, and tell the block after it; the block before it is held.
