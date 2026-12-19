@@ -620,6 +620,19 @@ default; -78 at `new_in` with nothing taken; a reply past e refused and counted;
 refusing or dropping by its options with the arena untouched, a received reply keeping its slot;
 the span given back when the last reply the program held after the channel's drop is dropped.
 
+Measured at edd7457066 (base 1d93e91be7): nostd 0, pdef +16, api +64, ship +1,604; RAM 0 in all
+four. pdef and api leave `placed-channels` off, so their bytes were the claim's argument and its
+branch, kept by every copy where no claim is ever made (`keep_sample` +11, `keep_reply_into` +6,
+`take_into_block` +2; in api also `write_kept` +8, `keep_query` +6, `lend_runs` +3). Where a
+kept copy lays its bytes is now `bytes::LayIn`, of no size where `placed-channels` is off, so
+those copies pass and test nothing for it. Of ship's +1,604, the anonymous constants of the
+rodata are the same sizes under the crate's new hash (+25,012 and -25,012, paired one for one),
+so none of the growth is data: it is `placed_channel` (+843 net: `put`, `new_in`, `release`
+and `evict_oldest` over the old `handle_drop` and `callback_dropped`), the slot's give-back in
+`Block`'s drop (+224), the slot in `Block::laid` (+199), the claim's drop (+93), the copies'
+claim (+130, the `z_*_clone` and `take_from_loaned` doors and the copies above), and 24 of unwind
+tables.
+
 ### 5.5 PA-5: one limit
 
 `HELD_PAYLOAD_BYTES` (default 137,024) replaces the five limits of section 4 in Kconfig,

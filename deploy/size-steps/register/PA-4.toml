@@ -9,6 +9,9 @@ cases = ["*"]
 owner = "capi-pico-arena-design-1218"
 # Replacement PA, step 4 of 5, its first part: the reservation (one span of slots, each a block
 # with the span's address past its room) and a zext channel's capacity x element bytes taken at
-# new_in, -78 there; each kept copy laid in a claimed slot. Not measured yet.
+# new_in, -78 there; each kept copy laid in a claimed slot. Measured at edd7457066 (base
+# 1d93e91be7), RAM 0 in all four; pdef and api were the claim's argument where placed-channels
+# is off, made of no size since (bytes::LayIn); ship is the reservation itself (note 5.4).
 estimate = [-350, -150]
+measured = ["nostd=+0", "pdef=+16", "api=+64", "ship=+1604"]
 after = ["PA-3"]
