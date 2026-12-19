@@ -378,3 +378,14 @@ Instructions an operation, of one operation each:
 
 Reading the front again costs a received declaration nothing that shows: the second build reads
 26.2 fewer. The answering side reads 7.0 more.
+
+### 8.4 What a link holds beside its flow
+
+Read by `size_of` on a 64-bit host, and held by every link of a build that names the feature. Neither
+is in an image of the zenoh-pico preset, and neither is taken up here.
+
+| feature | held by | bytes a link | what |
+|---|---|---:|---|
+| `ws` | every link over streams, a `tcp/` one too | 368 | `WsFraming` in `StreamFraming`: mask keys, control frame, opening key |
+| `link-interfaces` | every link | 504 | `LinkSubject`: the names of its interfaces, as many as the build's limit says |
+| `transport-qos` | every link | 168 | ten records of 24 B in its ring's book for three |
