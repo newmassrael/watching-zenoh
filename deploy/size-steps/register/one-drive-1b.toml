@@ -1,0 +1,14 @@
+title = "one read, step 1b: every read's wait put in the reader's rows in place"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-1b"
+change = "I8f52f2f386fe82114ad5f034114d44f1f108355f"
+families = ["read-turn", "peers", "lease", "multicast", "rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+estimate = [500, 2500]
+# Step 1b: the rows form puts its wait in the reader's rows as the one-face form does, the wait a
+# value of neither form; both read the session's half through one body.
+deletes = ["IdleWait", "IdleWait::wait", "WaitRoom", "WaitRoom::put_back", "FacesWaited", "face_waits", "SessionLooks", "SeatHead", "lost_buffer", "head_wait", "LinkSupervisor::seat_into", "Timing::seat_waits"]
+after = ["one-drive"]
