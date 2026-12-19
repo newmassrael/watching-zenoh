@@ -1659,7 +1659,7 @@ impl Drop for TestSpan {
 
 /// A row of the table: a link and its storage. A row whose link has gone keeps the storage and
 /// is free (handle 0) for the next link that fits it. Whose storage it is, a session's that lent
-/// it or the heap's, is where it lies ([`Rows::placed_mut`]).
+/// it or the heap's, is where it lies ([`Rows::region_mut`]).
 struct Row {
     handle: LinkHandle,
     link: Link,
@@ -1840,10 +1840,9 @@ impl AppLinkTable {
     /// storage goes back to whoever gave it.
     pub(crate) fn withdraw(&mut self, lender: Lender) {
         // A free row of the lender's goes with what it holds due: the wakes a link left in it.
-        let owed = &mut self.owed;
-        for (_, held_by, row) in self.rows.placed_mut() {
-            if held_by == Some(lender) && row.handle == 0 {
-                owed.take_away(row.link.owed());
+        if let Some((_, rows)) = self.rows.region_mut(Some(lender)) {
+            for row in rows.iter().filter(|row| row.handle == 0) {
+                self.owed.take_away(row.link.owed());
             }
         }
         self.rows.withdraw(lender);
@@ -2005,17 +2004,16 @@ impl AppLinkTable {
         // takes it.
         let per_link = lender.and_then(|lender| self.rows.memory_of(lender));
         // The smallest that fits: a listener takes a row of no queue where one is free.
-        let free = self
-            .rows
-            .placed_mut()
-            .filter(|(_, held_by, row)| {
-                row.handle == 0
-                    && *held_by == lender
-                    && (per_link.is_some() || row.link.fits(kind, queue))
+        let (tag, rows) = self.rows.region_mut(lender)?;
+        let free = rows
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.handle == 0 && (per_link.is_some() || row.link.fits(kind, queue))
             })
-            .min_by_key(|(_, _, row)| row.link.rx.capacity());
+            .min_by_key(|(_, row)| row.link.rx.capacity());
         let (place, row) = match free {
-            Some((place, _, row)) => (place, row),
+            Some((index, row)) => (Place::at(tag, index), row),
             None if lender.is_some() => return None,
             None => self.rows.push(Row {
                 handle: 0,

@@ -42,7 +42,7 @@ fn tag_of(lender: Lender) -> u32 {
 pub(super) struct Place(u32);
 
 impl Place {
-    fn at(tag: u32, index: usize) -> Self {
+    pub(super) fn at(tag: u32, index: usize) -> Self {
         match u32::try_from(index) {
             Ok(index) if index < 1 << INDEX_BITS => Self((tag << INDEX_BITS) | index),
             _ => Self(NO_PLACE),
@@ -253,28 +253,23 @@ impl Rows {
         (unsafe { row.as_ref() }.handle == handle).then_some(row)
     }
 
-    /// Every row, where it lies and the lender of the run it lies in (`None` for the heap's): the
-    /// heap's, then each lent run's, the latest first, as [`Self::iter_mut`] walks them.
-    pub(super) fn placed_mut(&mut self) -> impl Iterator<Item = (Place, Option<Lender>, &mut Row)> {
-        let heap = self.heap.as_mut_ptr();
-        let heap_rows = (0..self.heap.len()).map(move |index| {
-            // SAFETY: `index` is below the heap's length; `&mut self` is the one reach of the rows
-            // for as long as it is borrowed, and each index is handed out once.
-            let row = unsafe { &mut *heap.add(index) };
-            (Place::at(HEAP_TAG, index), None, row)
-        });
-        let lent_rows = Self::runs(self.lent).flat_map(|run| {
+    /// The rows `lender` lent (the heap's for `None`) and the tag that names their place in a
+    /// handle (`Place::at`): `None` for a lender whose run is not linked. A row of a link lies in
+    /// its lender's rows alone, so a new link's row is looked for there and nowhere else.
+    pub(super) fn region_mut(&mut self, lender: Option<Lender>) -> Option<(u32, &mut [Row])> {
+        let Some(lender) = lender else {
+            return Some((HEAP_TAG, self.heap.as_mut_slice()));
+        };
+        let run = Self::runs(self.lent).find(|run| {
             // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until its
-            // withdraw unlinks it, and reaching its rows.
-            let (lender, len, rows) =
-                unsafe { (run.as_ref().lender, run.as_ref().len, Run::rows(run)) };
-            (0..len).map(move |index| {
-                // SAFETY: `index` is below the run's length, each handed out once, as above.
-                let row = unsafe { &mut *rows.as_ptr().add(index) };
-                (Place::at(tag_of(lender), index), Some(lender), row)
-            })
-        });
-        heap_rows.chain(lent_rows)
+            // withdraw unlinks it.
+            unsafe { run.as_ref() }.lender == lender
+        })?;
+        // SAFETY: as above; the run's storage reaches its `len` written rows, and `&mut self` is
+        // the one reach of them for as long as the slice is borrowed.
+        let rows =
+            unsafe { core::slice::from_raw_parts_mut(Run::rows(run).as_ptr(), run.as_ref().len) };
+        Some((tag_of(lender), rows))
     }
 
     /// The free rows of the heap: no link holds them, and any link of no lender may take one.
