@@ -21,7 +21,9 @@ std::thread_local! {
     static OPENS: Cell<bool> = const { Cell::new(true) };
     /// The sockets open now.
     static LIVE: Cell<usize> = const { Cell::new(0) };
-    /// The Scouts sent.
+    /// Whether a Scout handed to the socket is sent.
+    static SENDS: Cell<bool> = const { Cell::new(true) };
+    /// The Scouts handed to the socket.
     static SENT: Cell<usize> = const { Cell::new(0) };
     /// The last Scout sent.
     static LAST_SCOUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -47,7 +49,7 @@ impl LookupSockets for Held {
     fn send(&mut self, scout: &[u8]) -> bool {
         SENT.with(|sent| sent.set(sent.get() + 1));
         LAST_SCOUT.with(|last| *last.borrow_mut() = scout.to_vec());
-        true
+        SENDS.with(Cell::get)
     }
 
     fn drain(&mut self, buffer: &mut [u8], taker: &mut crate::scout_port::Taker<'_>) {
@@ -101,6 +103,7 @@ impl Place {
 fn reset() {
     OPENS.with(|opens| opens.set(true));
     LIVE.with(|live| live.set(0));
+    SENDS.with(|sends| sends.set(true));
     SENT.with(|sent| sent.set(0));
     INBOX.with(|inbox| inbox.borrow_mut().clear());
     LOST.with(|lost| lost.set(false));
@@ -249,6 +252,34 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
         assert_eq!(sent(), scouts, "asks again: {asks_again}");
         assert_eq!(live(), 0);
     }
+}
+
+/// What arrives in a window whose Scout could not be sent is no answer to the Scout of the next
+/// one, however many datagrams it is: a Hello names no Scout it answers, so each is read and let go
+/// before the next window opens. The CONTROL is the Hello that arrives after that Scout, which the
+/// look takes. Turned red by a step that reads one datagram of such a window and leaves the rest.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn what_arrives_before_a_scout_is_sent_is_no_answer_to_it() {
+    reset();
+    let ask = ask(3000, true);
+    let mut place = Place::FREE;
+    let mut lookup = lookup(&mut place);
+    SENDS.with(|sends| sends.set(false));
+    assert!(lookup.begin(&ask, None, 0));
+    answer(0x11, "tcp/10.0.0.1:7447");
+    answer(0x22, "tcp/10.0.0.2:7447");
+    assert_eq!(lookup.step(1_000), LookStep::Waiting);
+
+    SENDS.with(|sends| sends.set(true));
+    assert_eq!(lookup.step(1_000_000), LookStep::Waiting);
+    assert_eq!(sent(), 2, "the next window's Scout");
+    assert_eq!(lookup.step(1_001_000), LookStep::Waiting, "no answer to it");
+
+    answer(0x33, "tcp/10.0.0.3:7447");
+    assert_eq!(lookup.step(1_002_000), LookStep::Found, "CONTROL");
+    assert_eq!(lookup.write_rows(|_| true), 1);
+    assert_eq!(lookup.found(), Some(node(0x33)));
 }
 
 /// A look whose socket does not open ends at once with no node; one whose socket is lost while it

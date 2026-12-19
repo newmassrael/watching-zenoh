@@ -377,7 +377,7 @@ impl Scouting {
                 read: false,
             };
             at.drain(room, &mut taker);
-            if !taker.read || self.window.resolved() {
+            if !taker.read || self.answered() {
                 break;
             }
         }
@@ -399,13 +399,26 @@ impl Scouting {
         }
     }
 
+    /// Whether the window took the Hello it ends at. A scout that asks again reads on past a window
+    /// over for another cause, so that what arrived before its next Scout is no answer to it; a
+    /// scout of one window ends with it, whatever ended it.
+    fn answered(&self) -> bool {
+        #[cfg(feature = "scout-survey")]
+        {
+            self.window.params().exit_on_first && self.window.trace().record_hello != 0
+        }
+        #[cfg(not(feature = "scout-survey"))]
+        {
+            self.window.resolved()
+        }
+    }
+
     /// Open the next window of a scout that asks again, its last one over at `now_ms`: whether the
     /// scout goes on, which one that took the Hello it ends at, asks once or is past its budget does
     /// not.
     #[cfg(feature = "scout-survey")]
     fn asks_again(&mut self, at: &PortPlace, now_ms: u64) -> bool {
-        let answered = self.window.params().exit_on_first && self.window.trace().record_hello != 0;
-        if answered || !self.again || now_ms >= self.until_ms {
+        if self.answered() || !self.again || now_ms >= self.until_ms {
             return false;
         }
         // A window ends early only where its Scout could not be sent; the next Scout still waits
