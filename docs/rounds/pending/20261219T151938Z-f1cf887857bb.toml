@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A chain of lent slots lies over the same span columns as a region's rows, and a lookup reads its span itself.
+'''
+changes = '''
+wz-session-core slot_map: ChainSlots is kept over SpanCols, so the second path that added a slot is deleted (grow_lent_slot, RowColumn::lent_rows, push_erased, first_erased, both as_lent, find_in); a chain's head holds its column's address; SpanCols::find and next read the span in place and hand it to find_row and next_row, whose copies inside them are deleted.
+'''
+verification = '''
+size-verdict against merge-base 0d886102a7, with items 3095 and 3100 in it: nostd -1840, pdef -2736, api -3279, ship -4952, RAM +0 in all four; past item 3100 alone: nostd -96, pdef -224, api -735, ship -352. Instructions an operation of the host-peer-all library, item 3100 to this tip: declare-qbl 22309.6 to 21866.0, declare-sub 21584.4 to 21252.2, get 18593.7 to 18401.4, its answering side 15428.0 to 15396.0. Named tests: slot_map, row_pool, peer_tables, bounded and session_tables 550/550, with commit-rows 250/250. Rows that hold a handle measure the same on 64 bits before and after; KeyexprRef is 8 bytes for 6. clippy rc 0 in both forms; static gates rc 0.
+'''
+carry = '''
+The pico C ABI's and wz-capi-coop's tests were not run for this step.
+'''
