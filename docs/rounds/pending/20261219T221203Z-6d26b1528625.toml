@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay two main reds of wz-session-lwip tx_allocations whose expectations went stale: a Close is written from the stack on every profile since dfaea0cff1, and the Close closes the send gate since 1aac4eb70a, so a Put after it is TransportUnavailable.
+'''
+changes = '''
+- a_close_and_a_keep_alive_are_sent_without_the_heap holds both Close sends to zero allocations on either profile; the file head names send_close_bytes.
+- The refusal test refuses the Close last and holds that a refused Close is not sent again once slots return, the pinned pico's one-try contract (_z_unicast_send_close, lease.c then clears the transport). No code changed.
+'''
+verification = '''
+- Lane: the close test in the heap and tx-lend-only forms 1 passed each (FAILED before); the refusal test in tx-lend-only 1 passed (FAILED at :869 before); clippy of wz-session-lwip in both forms; static gates rc 0.
+- size: tests only, no image changes.
+'''
+carry = '''
+- none
+'''
