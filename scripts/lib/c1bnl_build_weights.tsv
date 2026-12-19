@@ -12,23 +12,66 @@
 # hosted run 48298372495 built before its eight shards were cancelled at 30 minutes, at that run's
 # times: about twice the build machine's on the 17 keys both measured, and 34 s at the median.
 lwip-sys:f4e618b0 0
+lwip-sys:tcp_smoke:::7c44ebf4 0 lwip-sys:f4e618b0
+wz-admin:*:76dbd8ec 15 wz-admin:1ec12a1c
+wz-admin:*:cbabfdf7 15 wz-admin:3e791ae2
+wz-admin:*:d473a624 16 wz-admin:81c1f278
+wz-admin:*:ed73d755 20 wz-admin:14f9c354
 wz-admin:14f9c354 7
 wz-admin:ef1c2852 7
+wz-ap-demo-app:--test=switchboard_on_session:4317469c 54 wz-ap-demo-app:63e09e1e
+wz-ap-demo:*:c1ddd554 81 wz-ap-demo:fa99a99c
 wz-ap-demo:818f20e8 50
+wz-ap-demo:args::stock_config_tests:::dbf99876 61 wz-ap-demo:cf0c20cf
+wz-ap-demo:args::stock_config_tests:::f1f88273 33 wz-ap-demo:ba004431
 wz-ap-demo:ba004431 17
+wz-app-frame:*:006e5c43 13 wz-app-frame:90ee47d8
+wz-app-frame:*:205477c9 10 wz-app-frame:8e3c17d1
+wz-app-frame:*:53dd6c90 2 wz-app-frame:360bf845
 wz-app-frame:360bf845 2
 wz-app-frame:42878b2a 2
 wz-app-frame:70a3a348 2
 wz-app-frame:8e3c17d1 7
 wz-app-frame:90ee47d8 1
+wz-app-frame:e2e_optional_rules_tests:::b67a9f39 14 wz-app-frame:fb5d14cd
+wz-app-frame:message_payload_tests:::f3894933 17 wz-app-frame:70a3a348
+wz-app-schema:*:006e5c43 12 wz-app-schema:d94adc93
+wz-app-schema:*:5b3a6297 15 wz-app-schema:440668ca
 wz-app-schema:18721788 0
 wz-app-schema:440668ca 1
 wz-app-schema:d94adc93 1
+wz-app-schema:message_catalog_table:::43253f51 9 wz-app-schema:18721788
+wz-auth:pubkey:::711afbe4 19 wz-auth:f9a6a0d2
+wz-capi-c:*:262a6fb0 59 wz-capi-c:5160d58f
+wz-capi-c:*:ad9df26f 52 wz-capi-c:64ec5fa8
+wz-capi-c:--test=session_roles:3bd2a72b 48 wz-capi-c:b95dd9d4
 wz-capi-c:29f911dd 30
 wz-capi-c:2e8ed813 31
 wz-capi-c:30ba2d52 21
 wz-capi-c:6b1f8698 27
+wz-capi-c:config::tests::wz_member:::821ad718 55 wz-capi-c:ea27de3e
 wz-capi-c:fbcb5121 8
+wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 42 wz-capi-c:70aaf891
+wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c 51 wz-capi-c:2848363a
+wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
+wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
+wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff 40 wz-capi-c:fececa9f
+wz-capi-c:time_base:0a17fd74 46 wz-capi-c:cba372aa
+wz-capi-coop:*:65147ded 33 wz-capi-coop:533ac636
+wz-capi-coop:*:6788cc2e 43 wz-capi-coop:0dd52448
+wz-capi-coop:*:749d0e91 39 wz-capi-coop:06c82b0f
+wz-capi-coop:*:7ceb4a1c 52 wz-capi-coop:7d2f052a
+wz-capi-coop:*:7edfaf4e 22 wz-capi-coop:27c34c71
+wz-capi-coop:*:8dc7a778 47 wz-capi-coop:a0e1d85d
+wz-capi-coop:*:92d6c0a2 46 wz-capi-coop:f2135022
+wz-capi-coop:*:aaf27c13 45 wz-capi-coop:6a8879c3
+wz-capi-coop:*:b233b309 39 wz-capi-coop:939ce762
+wz-capi-coop:*:d49e6bfe 26 wz-capi-coop:b13923dc
+wz-capi-coop:*:d4d9e385 56 wz-capi-coop:62945bbb
+wz-capi-coop:*:e2cf5b5a 11 wz-capi-coop:ebd0a0bc
+wz-capi-coop:*:e6c8b0f6 40 wz-capi-coop:05d2d017
+wz-capi-coop:--test=no_engine_rows:8c0048c7 30 wz-capi-coop:feb3bb13
+wz-capi-coop:--test=tls_provider:9e6f03b1 22 wz-capi-coop:db08b256
 wz-capi-coop:003ae397 37
 wz-capi-coop:004d9ac7 32
 wz-capi-coop:006eb2d2 36
@@ -124,6 +167,7 @@ wz-capi-coop:993e6c27 53
 wz-capi-coop:9aabdf7b 17
 wz-capi-coop:9d758dcc 34
 wz-capi-coop:9e103337 18
+wz-capi-coop:_heap:::977d9828 42 wz-capi-coop:6980bd0d
 wz-capi-coop:a360ab5e 35
 wz-capi-coop:a518b5c5 15
 wz-capi-coop:a5deab64 56
@@ -140,8 +184,11 @@ wz-capi-coop:ab6ea7be 37
 wz-capi-coop:abe7bb5e 36
 wz-capi-coop:ac4feed6 8
 wz-capi-coop:ad8e65cd 35
+wz-capi-coop:advertised:::7142bed0 30 wz-capi-coop:7e2a8f0c
 wz-capi-coop:af27e1ce 35
 wz-capi-coop:af514f4b 48
+wz-capi-coop:aggregation:::7a4598e8 76 wz-capi-coop:47d40554
+wz-capi-coop:arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them:8ddc8707 12 wz-capi-coop:b8afa555
 wz-capi-coop:b00a00dc 78
 wz-capi-coop:b1f4816c 19
 wz-capi-coop:b58ec8ca 31
@@ -171,6 +218,7 @@ wz-capi-coop:ca570edf 42
 wz-capi-coop:cb952e95 15
 wz-capi-coop:cbcfe529 14
 wz-capi-coop:cc2cf64e 34
+wz-capi-coop:clock_moves_tests:::0a17fd74 36 wz-capi-coop:6c6951d4
 wz-capi-coop:d0a93e8f 16
 wz-capi-coop:d0fc4d08 34
 wz-capi-coop:d2e1a5ef 50
@@ -195,22 +243,240 @@ wz-capi-coop:e8d2b8d0 12
 wz-capi-coop:ecc74a5e 31
 wz-capi-coop:ee4da311 35
 wz-capi-coop:efba0b10 37
+wz-capi-coop:engine::decl_watch:::6863d900 33 wz-capi-coop:7fd3d2aa
+wz-capi-coop:engine::decl_watch:::f9ff2633 34 wz-capi-coop:cf8fb8c3
+wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 36 wz-capi-coop:aea562b2
+wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241 33 wz-capi-coop:9c95ef46
+wz-capi-coop:engine::filter_scope::query_fallback_tests:::8d95ab2a 36 wz-capi-coop:0435436c
+wz-capi-coop:engine::filter_scope::query_tests:::81d94584 28 wz-capi-coop:3daa776f
+wz-capi-coop:engine::filter_scope::tests:::d050a176 18 wz-capi-coop:8d5458d8
+wz-capi-coop:engine::held:::7f5c1497 33 wz-capi-coop:2c65bd54
+wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 11 wz-capi-coop:f22eeab0
+wz-capi-coop:engine::link_report:::23dcb923 35 wz-capi-coop:04e167ca
+wz-capi-coop:engine::link_report:::c26276dc 45 wz-capi-coop:d27c8bef
+wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 35 wz-capi-coop:c8bf1a0c
+wz-capi-coop:engine::owners:::171274a2 47 wz-capi-coop:70f9cce6
+wz-capi-coop:engine::path_task_admission:::269711be 43 wz-capi-coop:1478bb4f
+wz-capi-coop:engine::path_task_admission:::714e0762 32 wz-capi-coop:586f6385
+wz-capi-coop:engine::path_task_admission:::b4ccfa8c 32 wz-capi-coop:5f887d91
+wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 46 wz-capi-coop:7bc555d8
+wz-capi-coop:engine::reach::tests:::277e4e1f 29 wz-capi-coop:015e4cb0
+wz-capi-coop:engine::registry::counted:::b791bf90 43 wz-capi-coop:2b0fd1f2
+wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 53 wz-capi-coop:18a46d20
+wz-capi-coop:engine::replay::tests:::92baa355 27 wz-capi-coop:abaa3976
+wz-capi-coop:engine::seat::tests:::0eda59a7 34 wz-capi-coop:8187c1fe
+wz-capi-coop:engine::seat::tests:::34595c67 29 wz-capi-coop:c013ee26
 wz-capi-coop:f108d882 33
 wz-capi-coop:f20e41fe 52
 wz-capi-coop:f26f71ca 55
 wz-capi-coop:f2c495fe 34
 wz-capi-coop:f3f08c73 17
 wz-capi-coop:f59390aa 15
+wz-capi-coop:fallback_tests:::29f8f58a 33 wz-capi-coop:497dcdf7
 wz-capi-coop:fbcfd76c 44
 wz-capi-coop:fd023e63 35
 wz-capi-coop:fe501784 32
 wz-capi-coop:feb3bb13 9
+wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a 20 wz-capi-coop:27557c6e
+wz-capi-coop:gossip:::b38b3a6d 32 wz-capi-coop:2c92aec3
+wz-capi-coop:host_group:::14795f1d 29 wz-capi-coop:b38683ef
+wz-capi-coop:host_group:::3861fcfd 37 wz-capi-coop:0e0da298
+wz-capi-coop:host_group:::5b3688d1 39 wz-capi-coop:e1995117
+wz-capi-coop:host_group:::6f78c9de 36 wz-capi-coop:0a9bcde3
+wz-capi-coop:host_group:::ca30cd31 36 wz-capi-coop:4325ce67
+wz-capi-coop:link_sets:::18a66220 27 wz-capi-coop:88b1279e
+wz-capi-coop:link_sets:::232a6708 48 wz-capi-coop:a87946cf
+wz-capi-coop:link_sets:::86f5cf76 47 wz-capi-coop:e360a1ea
+wz-capi-coop:link_sets:::cbe86916 42 wz-capi-coop:158fa20e
+wz-capi-coop:link_sets:::e25902b5 21 wz-capi-coop:bb150739
+wz-capi-coop:listener_heap:::9e662599 29 wz-capi-coop:cc1a32d2
+wz-capi-coop:look_up::tests:::f7c60ffa 39 wz-capi-coop:78f95002
+wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 62 wz-capi-coop:0e6ef4b5
+wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd 44 wz-capi-coop:5ddce162
+wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1 40 wz-capi-coop:01c00a96
+wz-capi-coop:quic::tests:::1ed0b3c0 33 wz-capi-coop:eff0c551
+wz-capi-coop:scout::tests:::9cdf9a9d 37 wz-capi-coop:221e91ea
+wz-capi-coop:searches:::ef0eca03 45 wz-capi-coop:af621d40
+wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35 17 wz-capi-coop:52a1442a
+wz-capi-coop:tests::access_rules:::d913e1c5 36 wz-capi-coop:f78421a7
+wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 42 wz-capi-coop:a5d90aed
+wz-capi-coop:tests::access_rules_host:::5eda4f99 51 wz-capi-coop:a889b117
+wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b 8 wz-capi-coop:12939382
+wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 49 wz-capi-coop:56cbaee1
+wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 32 wz-capi-coop:270115fb
+wz-capi-coop:tests::arena:5b89fa93 32 wz-capi-coop:65bac82a
+wz-capi-coop:tests::arena:::3eccc9ea 17 wz-capi-coop:dd61e952
+wz-capi-coop:tests::arena:::dd31a97f 32 wz-capi-coop:e0158589
+wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 33 wz-capi-coop:fbef02cf
+wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf 38 wz-capi-coop:08e6e103
+wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 41 wz-capi-coop:6dd5a48a
+wz-capi-coop:tests::compression:::259c0c9b 43 wz-capi-coop:b099fdfd
+wz-capi-coop:tests::congestion:::21519900 16 wz-capi-coop:c4ac7950
+wz-capi-coop:tests::congestion::stalled_link:::68dd05fd 34 wz-capi-coop:ac30bd63
+wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 39 wz-capi-coop:cec48b19
+wz-capi-coop:tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate_limit_once:e417e2a3 31 wz-capi-coop:b5196a8b
+wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 38 wz-capi-coop:21fd70a0
+wz-capi-coop:tests::declare_on_interest:::a6b8099a 35 wz-capi-coop:b63db6ca
+wz-capi-coop:tests::declare_on_use:::6e77cc47 32 wz-capi-coop:ec071c7f
+wz-capi-coop:tests::direct_receive:::74c98ed0 30 wz-capi-coop:d145e61b
+wz-capi-coop:tests::ends_in_the_call:::34d2097d 39 wz-capi-coop:0508085f
+wz-capi-coop:tests::ends_in_the_call:::688f24e7 28 wz-capi-coop:8035b36c
+wz-capi-coop:tests::ends_in_the_call:::d6b26028 33 wz-capi-coop:30605832
+wz-capi-coop:tests::entity_change:::637b7127 34 wz-capi-coop:750497ef
+wz-capi-coop:tests::entity_tables:::7ccedec6 47 wz-capi-coop:31d721b2
+wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 32 wz-capi-coop:6d47c1b9
+wz-capi-coop:tests::face_routers:::083bb48b 35 wz-capi-coop:764e3f4d
+wz-capi-coop:tests::face_routers:::233058fa 42 wz-capi-coop:fcb57084
+wz-capi-coop:tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link:dd858408 36 wz-capi-coop:81343e2f
+wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 26 wz-capi-coop:b73c18d6
+wz-capi-coop:tests::filter_scope:::da050f60 44 wz-capi-coop:e68e7c6e
+wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc 34 wz-capi-coop:47092542
+wz-capi-coop:tests::group:::273be786 67 wz-capi-coop:30cf8528
+wz-capi-coop:tests::group:::321a6a5d 46 wz-capi-coop:43e293f7
+wz-capi-coop:tests::group:::3e3eb178 52 wz-capi-coop:98271a2a
+wz-capi-coop:tests::group:::65bc6508 48 wz-capi-coop:7be5dcae
+wz-capi-coop:tests::group:::7d3386d5 52 wz-capi-coop:ba4e3aea
+wz-capi-coop:tests::group:::a2b75760 60 wz-capi-coop:cfd95af8
+wz-capi-coop:tests::group:::fe4785fc 39 wz-capi-coop:f768d49b
+wz-capi-coop:tests::group::a_bare_put_on_a_group_session:3e02e966 30 wz-capi-coop:b74e4c6e
+wz-capi-coop:tests::group::a_bare_put_on_a_group_session:7932563d 41 wz-capi-coop:2af1f955
+wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 31 wz-capi-coop:65051cc0
+wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed 42 wz-capi-coop:1704fa26
+wz-capi-coop:tests::group::asked::a_gets_report_names_each_member_of_its_group_where_asked:64d630f6 35 wz-capi-coop:ef99f2f9
+wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a 38 wz-capi-coop:5d54b692
+wz-capi-coop:tests::group::shared_memory:::4415e362 60 wz-capi-coop:d2931852
+wz-capi-coop:tests::group::shared_memory:::9edda0e8 50 wz-capi-coop:2188d8a1
+wz-capi-coop:tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again:76fc4fcc 42 wz-capi-coop:9e61c5e6
+wz-capi-coop:tests::group_congested:::44fe9c7e 62 wz-capi-coop:4c06bd4f
+wz-capi-coop:tests::group_congested:::cdabcb8c 37 wz-capi-coop:e2b30d67
+wz-capi-coop:tests::group_rules:::8eb0dba0 28 wz-capi-coop:78876e1b
+wz-capi-coop:tests::handshake_axes:::11e4169d 35 wz-capi-coop:e2f85171
+wz-capi-coop:tests::held_close:::e007d0b8 33 wz-capi-coop:1acb8619
+wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 43 wz-capi-coop:2f260914
+wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 20 wz-capi-coop:720f1c75
+wz-capi-coop:tests::host_quic:::b127c5cb 27 wz-capi-coop:2a6ba446
+wz-capi-coop:tests::host_serial:::b124630a 40 wz-capi-coop:a04f6315
+wz-capi-coop:tests::host_tls:::61073df5 49 wz-capi-coop:64062847
+wz-capi-coop:tests::host_tls:::b127c5cb 36 wz-capi-coop:4499b5da
+wz-capi-coop:tests::host_unixpipe:::16b630d7 41 wz-capi-coop:9b829a00
+wz-capi-coop:tests::in_place:::04c1d766 29 wz-capi-coop:657e2d78
+wz-capi-coop:tests::in_place:::627b7fd3 35 wz-capi-coop:bcef0609
+wz-capi-coop:tests::in_place:::f39242fc 29 wz-capi-coop:21139d92
+wz-capi-coop:tests::key_set:::86cab9f8 23 wz-capi-coop:67abbb41
+wz-capi-coop:tests::key_table:::038b7548 24 wz-capi-coop:cd33658f
+wz-capi-coop:tests::link_accessors:fe7ffef6 40 wz-capi-coop:9e9b24ec
+wz-capi-coop:tests::link_facts:::dd3f2373 38 wz-capi-coop:7ce2856d
+wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 52 wz-capi-coop:c7e8225b
+wz-capi-coop:tests::link_facts_host:::dd3f2373 31 wz-capi-coop:4c92bce9
+wz-capi-coop:tests::link_peer:::0a35d6ac 42 wz-capi-coop:f6656328
+wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e 40 wz-capi-coop:4de77f4f
+wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 46 wz-capi-coop:f6ccd189
+wz-capi-coop:tests::listen_host:::c7670c96 41 wz-capi-coop:9f8120f6
+wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb 42 wz-capi-coop:b4963c80
+wz-capi-coop:tests::local:::89862d80 26 wz-capi-coop:937ac70c
+wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb 57 wz-capi-coop:8417baa4
+wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 60 wz-capi-coop:0b3bc121
+wz-capi-coop:tests::multilink_join:::38d3bbf4 46 wz-capi-coop:1aba64e2
+wz-capi-coop:tests::multilink_join:::47c847bd 56 wz-capi-coop:c6fb5728
+wz-capi-coop:tests::multilink_join:::e962b14e 45 wz-capi-coop:00a88c4f
+wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:490f18f0 57 wz-capi-coop:0514ab8a
+wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:d20155fe 37 wz-capi-coop:0fbaa45c
+wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee 38 wz-capi-coop:a9e603fb
+wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb 32 wz-capi-coop:de562d3a
+wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a 46 wz-capi-coop:3e4d7f4d
+wz-capi-coop:tests::namespace:::85532859 34 wz-capi-coop:65a0f071
+wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef 32 wz-capi-coop:52176297
+wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 34 wz-capi-coop:44a26422
+wz-capi-coop:tests::one_group:::4bd89ace 39 wz-capi-coop:c0b42eaa
+wz-capi-coop:tests::one_thread::group:::a05824e1 24 wz-capi-coop:84585fce
+wz-capi-coop:tests::one_thread::listen:::e4671599 30 wz-capi-coop:05666bfd
+wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde 30 wz-capi-coop:1ae90c03
+wz-capi-coop:tests::plain_put:::1473579a 40 wz-capi-coop:9e6179bd
+wz-capi-coop:tests::plain_put:::511e2576 31 wz-capi-coop:030d0445
+wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 32 wz-capi-coop:0df266c8
+wz-capi-coop:tests::publish_fallback:::88fb8192 41 wz-capi-coop:65997383
+wz-capi-coop:tests::push_runs:::18853f5c 41 wz-capi-coop:88fde2ae
+wz-capi-coop:tests::push_runs:::496f3f71 45 wz-capi-coop:78dddae7
+wz-capi-coop:tests::put_targets:::ca9cb1ab 40 wz-capi-coop:77113210
+wz-capi-coop:tests::reader_room:::00c7a85d 28 wz-capi-coop:a97ac6e5
+wz-capi-coop:tests::redial_heap:::53dc657c 31 wz-capi-coop:ffa5b05c
+wz-capi-coop:tests::router_group:::70a0d5ca 59 wz-capi-coop:904c3313
+wz-capi-coop:tests::router_group::key_ids:::50a0b38c 52 wz-capi-coop:fcdb0a4f
+wz-capi-coop:tests::router_links:::025a8c60 74 wz-capi-coop:f3d33cb9
+wz-capi-coop:tests::router_role:::240be29a 89 wz-capi-coop:5901d569
+wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 63 wz-capi-coop:c37be833
+wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 55 wz-capi-coop:0c3f7816
+wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec 53 wz-capi-coop:cc3a5c8d
+wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 59 wz-capi-coop:5ee7a0e6
+wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f 50 wz-capi-coop:98042b3c
+wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 68 wz-capi-coop:6e982ddc
+wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 82 wz-capi-coop:43ebc4c0
+wz-capi-coop:tests::rsa_identity:::adb02dca 37 wz-capi-coop:b17b2e25
+wz-capi-coop:tests::sample_verdict:::d095c54c 36 wz-capi-coop:e639a002
+wz-capi-coop:tests::send_lock::runs:::50e0aac3 38 wz-capi-coop:86fe3e56
+wz-capi-coop:tests::session_counts:::21c3a5c7 36 wz-capi-coop:4c737492
+wz-capi-coop:tests::shared_key_ids:::da050f60 44 wz-capi-coop:6b550ae7
+wz-capi-coop:tests::shared_memory:::65ef5be8 50 wz-capi-coop:a20e5724
+wz-capi-coop:tests::shared_memory:::f30da8fd 47 wz-capi-coop:50452611
+wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 42 wz-capi-coop:d3258ae6
+wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 48 wz-capi-coop:dbc365ed
+wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da 31 wz-capi-coop:2857d0d1
+wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 32 wz-capi-coop:97529cee
+wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d 33 wz-capi-coop:745ef17b
+wz-capi-coop:tests::south_bound:::efad5253 41 wz-capi-coop:27f9a2ae
+wz-capi-coop:tests::south_bound:::fe17ec2e 62 wz-capi-coop:9a1badb0
+wz-capi-coop:tests::sync_timeout:::5576e5dd 35 wz-capi-coop:d5d51b52
+wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0 15 wz-capi-coop:2bb647a5
+wz-capi-coop:tests::traffic_rules:::9184561c 45 wz-capi-coop:bf9812af
+wz-capi-coop:tests::transmit_hold:::706d3397 31 wz-capi-coop:12132afe
+wz-capi-coop:tests::transport_mode:::5a689b87 38 wz-capi-coop:3dd5c8b8
+wz-capi-coop:tests::transport_mode:::a3315343 32 wz-capi-coop:98fbb50c
+wz-capi-coop:tests::transport_mode:::e1936ebc 31 wz-capi-coop:d82ccac7
+wz-capi-coop:tests::tx_expiry:::7945033c 50 wz-capi-coop:dd0c508f
+wz-capi-coop:tests::tx_expiry:::fa46bec2 40 wz-capi-coop:78eece7b
+wz-capi-coop:tests::walk_lookup:::b3954f36 35 wz-capi-coop:5841ce79
+wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 46 wz-capi-coop:17dc39f5
+wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 23 wz-capi-coop:cfc0c69d
+wz-capi-coop:tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers:71cd7497 21 wz-capi-coop:9005f861
+wz-capi-coop:tls::tests:::b3d6faca 39 wz-capi-coop:4f557e22
+wz-capi-core:*:262a6fb0 56 wz-capi-core:4c84d218
 wz-capi-core:0246deb8 26
 wz-capi-core:47698830 29
 wz-capi-core:71fb0e11 26
 wz-capi-core:773670bd 35
 wz-capi-core:9dc0f183 33
 wz-capi-core:b10f2e62 18
+wz-capi-core:drive:::67d9b8f3 55 wz-capi-core:511af954
+wz-capi-core:drive::multicast_face_tests:::a128c2a0 58 wz-capi-core:1b07ee88
+wz-capi-core:drive::router_node:::896e84c3 55 wz-capi-core:c0faa221
+wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 59 wz-capi-core:4db1f3a2
+wz-capi-core:faces:::1396b1d4 26 wz-capi-core:59a68b84
+wz-capi-core:faces::declared_key_put_tests:::ae7c9025 51 wz-capi-core:8abefe35
+wz-capi-core:faces::face_reception_tests:::e5734ccf 51 wz-capi-core:30903654
+wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 23 wz-capi-core:da241444
+wz-capi-core:faces::shm_owner_release_tests:::9834b8ee 38 wz-capi-core:18042aea
+wz-capi-pico:*:09c7a5f1 34 wz-capi-pico:49c3d4d5
+wz-capi-pico:*:1261f942 38 wz-capi-pico:445fa6f8
+wz-capi-pico:*:13415961 29 wz-capi-pico:4794a531
+wz-capi-pico:*:24b1f6a5 38 wz-capi-pico:f28a24e9
+wz-capi-pico:*:9a73be3d 18 wz-capi-pico:f5f5c714
+wz-capi-pico:*:a05ceba3 37 wz-capi-pico:4dce148a
+wz-capi-pico:*:ad417909 34 wz-capi-pico:dcc4fd1a
+wz-capi-pico:*:c4075172 31 wz-capi-pico:5241ab63
+wz-capi-pico:*:eaea6203 30 wz-capi-pico:6a03d281
+wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa 22 wz-capi-pico:8dbd881e
+wz-capi-pico:--test=clock_source_stamps:34b17403 25 wz-capi-pico:9748992f
+wz-capi-pico:--test=clock_source_stamps:ddcf0fae 22 wz-capi-pico:f26ef61c
+wz-capi-pico:--test=config_plan_door:0417b25a 21 wz-capi-pico:2b00f61a
+wz-capi-pico:--test=config_plan_door:94cf3325 5 wz-capi-pico:6109b8c5
+wz-capi-pico:--test=memory_provider_doors:7d06827f 4 wz-capi-pico:925c8499
+wz-capi-pico:--test=memory_provider_session_door:2ecee502 27 wz-capi-pico:4b78e375
+wz-capi-pico:--test=no_heap_after_open:50997a15 33 wz-capi-pico:3ea8a738
+wz-capi-pico:--test=object_pool_doors:a031b592 4 wz-capi-pico:8fd71221
+wz-capi-pico:--test=object_pool_doors:d3759313 4 wz-capi-pico:dbd1de6e
+wz-capi-pico:--test=open_scouts_for_a_locator:71be70df 29 wz-capi-pico:2230d2ca
+wz-capi-pico:--test=session_region_door:f1340a37 25 wz-capi-pico:c380d7f7
+wz-capi-pico:--test=subscriber_bound:93e587a6 28 wz-capi-pico:497efe18
 wz-capi-pico:00446912 23
 wz-capi-pico:009eb346 15
 wz-capi-pico:011a8867 27
@@ -321,6 +587,13 @@ wz-capi-pico:aa0833e3 16
 wz-capi-pico:ab4d8930 8
 wz-capi-pico:ab703f12 35
 wz-capi-pico:ad7368bf 30
+wz-capi-pico:additional::tests:::43e412fe 15 wz-capi-pico:8c70af2e
+wz-capi-pico:additional_view_tests:::337b72eb 28 wz-capi-pico:34626a6f
+wz-capi-pico:additional_view_tests:::38c05b16 34 wz-capi-pico:b65d2472
+wz-capi-pico:additional_view_tests:::89c4c275 9 wz-capi-pico:e022a894
+wz-capi-pico:additional_view_tests:::fc6e5d0e 29 wz-capi-pico:2e8e4771
+wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2 30 wz-capi-pico:3be1e9e5
+wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row:194af306 37 wz-capi-pico:94b82e81
 wz-capi-pico:b1147d0d 26
 wz-capi-pico:b147133e 6
 wz-capi-pico:b251bfb3 27
@@ -331,6 +604,7 @@ wz-capi-pico:b740077a 22
 wz-capi-pico:bce34ffe 3
 wz-capi-pico:be4b1ae1 9
 wz-capi-pico:bf6b84a2 8
+wz-capi-pico:bytes::slice_from_tests:::a4953c30 32 wz-capi-pico:3700bfb2
 wz-capi-pico:c127f69d 30
 wz-capi-pico:c145d152 24
 wz-capi-pico:c2152dcc 7
@@ -339,18 +613,39 @@ wz-capi-pico:c2b3b06e 23
 wz-capi-pico:c51f56d3 6
 wz-capi-pico:c579e63f 29
 wz-capi-pico:c602e91a 30
+wz-capi-pico:capability:::50e33f10 10 wz-capi-pico:14581661
+wz-capi-pico:cause_tests:::cebf30f0 15 wz-capi-pico:cac7aa83
 wz-capi-pico:cb7c1fd2 7
 wz-capi-pico:cbb989eb 19
 wz-capi-pico:cdf268cc 12
 wz-capi-pico:ce993c55 5
+wz-capi-pico:config::tests:::40fdf50b 34 wz-capi-pico:e87e54c8
+wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e 33 wz-capi-pico:a35b8c5a
+wz-capi-pico:config_members::tests:::8437c704 39 wz-capi-pico:0e89a3ad
+wz-capi-pico:config_members::tests:::f5c1be69 27 wz-capi-pico:681cc23c
+wz-capi-pico:config_plan:::0bbddb59 33 wz-capi-pico:1f061da5
+wz-capi-pico:config_policy::tests:::40c99008 15 wz-capi-pico:fd27c485
+wz-capi-pico:config_policy::tests:::a6e132d1 28 wz-capi-pico:61fee176
+wz-capi-pico:config_policy::tests::a_runtime_document:ada0dc00 13 wz-capi-pico:f97dfad5
+wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 34 wz-capi-pico:4bec8977
+wz-capi-pico:config_policy::tests::the_document_door_reads_link_sets_as_the_lent_sets_are_judged:6693e228 30 wz-capi-pico:92cf8dc3
+wz-capi-pico:connectivity::history_tests:::50997a15 30 wz-capi-pico:8fa2b320
+wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba 29 wz-capi-pico:cc3df6e3
+wz-capi-pico:coop_host::tests:::0c347e57 24 wz-capi-pico:acd98f03
 wz-capi-pico:d42086e1 29
 wz-capi-pico:d81d97cd 29
 wz-capi-pico:db179c80 34
 wz-capi-pico:db95a2e5 7
 wz-capi-pico:dcb1ceac 27
 wz-capi-pico:de1486a7 11
+wz-capi-pico:device_requires:::ee3ced12 37 wz-capi-pico:e6feff87
+wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03 32 wz-capi-pico:31b7947e
+wz-capi-pico:door_links:::731e8679 28 wz-capi-pico:75ae572e
+wz-capi-pico:door_links:::e51edeb8 13 wz-capi-pico:a3c27db9
+wz-capi-pico:drive_mode::world_tests:::e4da4c78 35 wz-capi-pico:1055210c
 wz-capi-pico:e012ba0b 7
 wz-capi-pico:e18cb8d4 8
+wz-capi-pico:e2e_receiver::tests:::0a0584b7 31 wz-capi-pico:461d7c16
 wz-capi-pico:e38721d0 6
 wz-capi-pico:e3daa8b0 32
 wz-capi-pico:e6f1229e 29
@@ -358,6 +653,12 @@ wz-capi-pico:e7776d23 7
 wz-capi-pico:ebd40e05 4
 wz-capi-pico:ee27405c 32
 wz-capi-pico:ef02cdd8 17
+wz-capi-pico:encoding_parts:::24690ce7 13 wz-capi-pico:1eb578c4
+wz-capi-pico:endpoint::tests:::9a7b8d8f 33 wz-capi-pico:4403e510
+wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1 32 wz-capi-pico:4c5d3d5c
+wz-capi-pico:entropy::tests:::7e19f3c7 35 wz-capi-pico:c00001d3
+wz-capi-pico:ext_interface:::0fab7516 15 wz-capi-pico:ca3caeeb
+wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f 33 wz-capi-pico:03706425
 wz-capi-pico:f0c391de 32
 wz-capi-pico:f423a207 22
 wz-capi-pico:f448b5e4 27
@@ -369,6 +670,66 @@ wz-capi-pico:fae35b77 30
 wz-capi-pico:fc76465b 9
 wz-capi-pico:fcdba5d5 26
 wz-capi-pico:ff446d0c 22
+wz-capi-pico:ffi::tests:::9ec8c2db 31 wz-capi-pico:d4270e01
+wz-capi-pico:files::session_check:::015a9756 24 wz-capi-pico:94d6d880
+wz-capi-pico:files::tls_link_auth_identifier:::6780813d 26 wz-capi-pico:db5c81b3
+wz-capi-pico:get::tests::a_reply_and_its_kept_copy_name_the_link_peer:59875b29 28 wz-capi-pico:d8d359e5
+wz-capi-pico:get_end:::db5e7839 28 wz-capi-pico:6a13c9c0
+wz-capi-pico:gossip:::6a346b52 35 wz-capi-pico:1eceea3c
+wz-capi-pico:key_ids:::821ad718 31 wz-capi-pico:690001c4
+wz-capi-pico:key_ids::forms_tests:::3f354e7c 26 wz-capi-pico:cf945727
+wz-capi-pico:key_ids::forms_tests:::643275c1 33 wz-capi-pico:93a97739
+wz-capi-pico:key_set:::86cab9f8 36 wz-capi-pico:06a93b09
+wz-capi-pico:key_set::tests::sessions:::e80b5dd4 29 wz-capi-pico:573ba60e
+wz-capi-pico:link_facts::world_tests:::d1afda0c 33 wz-capi-pico:1bc55ac5
+wz-capi-pico:link_properties:::6eaadac3 39 wz-capi-pico:303c4c74
+wz-capi-pico:link_reads:::381637ad 34 wz-capi-pico:d4925948
+wz-capi-pico:link_reads::tests::sessions:::2f68e042 30 wz-capi-pico:2ad17402
+wz-capi-pico:link_report:::db5e7839 24 wz-capi-pico:99dcb0c8
+wz-capi-pico:link_report::tests:::a7e129f8 32 wz-capi-pico:3772be62
+wz-capi-pico:link_sets:::e56bee03 31 wz-capi-pico:9836a3e9
+wz-capi-pico:link_table:::24185845 26 wz-capi-pico:3825a8c9
+wz-capi-pico:link_table::tests::sessions:::041e8186 35 wz-capi-pico:0036cfb1
+wz-capi-pico:locality:::988f9d12 25 wz-capi-pico:91b5cd1d
+wz-capi-pico:log_sink:::9fe83a74 30 wz-capi-pico:cd65484d
+wz-capi-pico:memory_provider:::98749472 11 wz-capi-pico:d53d6b1e
+wz-capi-pico:open_declared:::0c666147 29 wz-capi-pico:80be0e96
+wz-capi-pico:open_declared:::d38d1d07 35 wz-capi-pico:7487db59
+wz-capi-pico:peer_slots:::8f3529c2 32 wz-capi-pico:fe81e810
+wz-capi-pico:placed_channel:::fabe1618 30 wz-capi-pico:f12ad841
+wz-capi-pico:publication:::05441e88 36 wz-capi-pico:4b2db5fd
+wz-capi-pico:publication:::66a27bef 25 wz-capi-pico:aeea5cc3
+wz-capi-pico:publication:::d590d835 34 wz-capi-pico:72f3ecb2
+wz-capi-pico:publication::tests::a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call:3b9251b7 27 wz-capi-pico:787a4b0e
+wz-capi-pico:publish_retry:::3fa26c23 26 wz-capi-pico:462ce2b8
+wz-capi-pico:publish_retry:::723c5b9b 30 wz-capi-pico:45801cb1
+wz-capi-pico:publisher_metadata:::31722f2c 33 wz-capi-pico:383e0459
+wz-capi-pico:publisher_record:::3d7ebc6a 32 wz-capi-pico:0882b712
+wz-capi-pico:publisher_settings:::0ff0533a 36 wz-capi-pico:7ff9b2f0
+wz-capi-pico:publisher_settings:::3d7ebc6a 26 wz-capi-pico:798c15e7
+wz-capi-pico:pubsub::tests:::15fa7959 31 wz-capi-pico:ae55c75e
+wz-capi-pico:pubsub::tests::a_publishers_retry_bit_lies_apart_from_its_encoding:46bb95b2 33 wz-capi-pico:e2449089
+wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf 27 wz-capi-pico:95d4f836
+wz-capi-pico:serde:::7a87c73a 27 wz-capi-pico:1911aeee
+wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a 29 wz-capi-pico:a3f2dc2b
+wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a 25 wz-capi-pico:6bca0fda
+wz-capi-pico:session_counts:::c5a16dbd 32 wz-capi-pico:ebd08abe
+wz-capi-pico:session_memory:6df02b3a 27 wz-capi-pico:522ab3e1
+wz-capi-pico:session_memory::tests::the_process_rows:d6a86abf 30 wz-capi-pico:6f6296bd
+wz-capi-pico:session_memory:b337b76f 14 wz-capi-pico:5990c889
+wz-capi-pico:session_state:::7e5ee120 13 wz-capi-pico:cd7c310e
+wz-capi-pico:stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds:2ea68d02 11 wz-capi-pico:966041f7
+wz-capi-pico:time_base:0a17fd74 13 wz-capi-pico:52bb9fe3
+wz-capi-pico:time_base:967b38c0 27 wz-capi-pico:00b72fad
+wz-capi-pico:tls_config::tests::dtls:::3b26d887 28 wz-capi-pico:c3689beb
+wz-capi-pico:tls_config::tests::psk:::71cd7497 32 wz-capi-pico:7b74f0d3
+wz-capi-pico:token_state:::f5cfddca 13 wz-capi-pico:b6880576
+wz-capi-pico:token_state::tests::sessions:::b21f7880 38 wz-capi-pico:e7bb0988
+wz-capi-pico:transfer_endpoint:::6b804ccc 34 wz-capi-pico:bdfd35f5
+wz-capi-pico:transfer_endpoint::binding:::e7e87092 29 wz-capi-pico:399046e2
+wz-capi-pico:transfer_sender:579e5483 10 wz-capi-pico:2fda07e0
+wz-capi-pico:transmit_hold:::1354e915 31 wz-capi-pico:6f4f51c6
+wz-capi-pico:transmit_hold:::706d3397 32 wz-capi-pico:9327aa84
 wz-capi-port:35fd1082 7
 wz-capi-port:47346369 2
 wz-capi-port:6108dbe2 7
@@ -377,22 +738,72 @@ wz-capi-port:6c8433e2 1
 wz-capi-port:7404c905 2
 wz-capi-port:c08a0fbd 2
 wz-capi-port:ea2abec6 9
+wz-capi-port:link_form_tests:::643275c1 16 wz-capi-port:70b02f4b
+wz-capi-port:shared_sink_tests:::7fb7ac9a 12 wz-capi-port:947aad7d
+wz-capi-port:tests:::33190ba2 13 wz-capi-port:791a838a
+wz-capi-port:tests:::a443a241 15 wz-capi-port:67de7d8e
+wz-capi-port:tests::an_engine_that_:731e8679 16 wz-capi-port:7ec44ec3
+wz-capi-port:tests::an_owned_rest_:fcb6305b 15 wz-capi-port:c2a3f629
+wz-capture:*:14ae1d83 56 wz-capture:20ceb7e3
 wz-capture:20ceb7e3 30
 wz-capture:ee6f8154 29
+wz-capture:proto_encode_tests:::9c8c02ac 99 wz-capture:ee6f8154
+wz-capture:transfer_endpoint_tests:::6b804ccc 52 wz-capture:52d9ea26
+wz-cdylib-runtime:panic_report_tests:::cc4a4475 0 wz-cdylib-runtime:b4187dcb
+wz-codecs:crossed_query:::51edde6e 5 wz-codecs:c20ad64e
+wz-ext-pubsub:*:a910869d 23 wz-ext-pubsub:a08bd982
 wz-ext-pubsub:57134d35 2
+wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 21 wz-ext-pubsub:cf15c924
+wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 21 wz-ext-pubsub:d8257e00
+wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2 18 wz-ext-pubsub:5e2623f5
 wz-ext-pubsub:d8257e00 9
+wz-ext-pubsub:group::aggregate::tests:::0a118d86 16 wz-ext-pubsub:3f4d1553
+wz-host-net:*:a358969b 1 wz-host-net:a2ae72ee
+wz-host-net:*:ffffffff 1 wz-host-net:63c249e0
 wz-host-net:a2ae72ee 0
 wz-host-sync:3a1da45b 0
 wz-host-sync:6d7cbd81 1
+wz-host-sync:attributes::tests:::2b630720 1 wz-host-sync:eec4e4cc
+wz-host-sync:models:::e3927ecf 1 wz-host-sync:9c1faec1
+wz-host-sync:pages:::0e9d155a 1 wz-host-sync:0caf4996
+wz-host-sync:tests::one_thread:::064cf814 1 wz-host-sync:3a1da45b
+wz-keyexpr-match:tests::over_depth_key_is_refused_on_the_fixed_backing:856e9da6 2 wz-keyexpr-match:f59864b3
+wz-link-cause:*:2d3220c0 0 wz-link-cause:4acb7ce8
+wz-link-lwip:--test=link_storage_allocations:0b7f5cf9 9 wz-link-lwip:7faccb4e
+wz-link-lwip:--test=link_storage_allocations:b85b4a29 9 wz-link-lwip:7b96a3e0
 wz-link-lwip:577108e0 2
 wz-link-lwip:7b96a3e0 2
 wz-link-lwip:7faccb4e 2
 wz-link-lwip:9ec5e62e 2
+wz-link-lwip:tcp:::0d3a9126 10 wz-link-lwip:577108e0
+wz-link-lwip:tcp:::48b42565 10 wz-link-lwip:9ec5e62e
+wz-mcu-multicast-e2e:*:0022f6e7 20 wz-mcu-multicast-e2e:3fb1e3fb
 wz-mcu-multicast-e2e:3fb1e3fb 8
+wz-mcu-session-acceptor:*:daa6bd9f 21 wz-mcu-session-acceptor:09653d3f
 wz-mcu-session-acceptor:09653d3f 8
+wz-node-time:*:e47ef2e0 9 wz-node-time:1ea6ace6
+wz-node-time:*:ffffffff 12 wz-node-time:22c5d789
 wz-node-time:1ea6ace6 6
+wz-node-time:observation:::fb53488b 13 wz-node-time:c677e8ae
+wz-open-plan:*:ed6c05ae 24 wz-open-plan:01f09fa4
+wz-open-plan:zenoh_config:::f1f88273 15 wz-open-plan:7f4eba25
+wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3 14 wz-open-plan:43c80007
+wz-packet-socket:*:7ff5b2fa 24 wz-packet-socket:b595da82
 wz-packet-socket:b595da82 11
+wz-platform:caller_span:::95a1ff24 4 wz-platform:322280cf
+wz-platform:os::sys::tests:::da6d04f2 1 wz-platform:d160950e
+wz-platform:tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes:de41c958 0 wz-platform:09c2c18d
+wz-rest:*:8749a640 42 wz-rest:d3099d6a
+wz-rest:*:ffffffff 57 wz-rest:6456023c
 wz-rest:d3099d6a 15
+wz-router-core:*:240be29a 33 wz-router-core:c74671c8
+wz-router-core:*:b9786d2c 46 wz-router-core:40f2f4ea
+wz-router-core:*:e2156b51 34 wz-router-core:e96d5658
+wz-router-core:router_forward::routing_spans:::c5eaab5b 35 wz-router-core:495aa817
+wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c 39 wz-router-core:418fabce
+wz-runtime-coop:*:7b47ad05 14 wz-runtime-coop:ed8ddad6
+wz-runtime-coop:*:9cd0d689 14 wz-runtime-coop:bbbfa980
+wz-runtime-coop:*:d530eef8 30 wz-runtime-coop:1df4d82c
 wz-runtime-coop:224e7206 9
 wz-runtime-coop:29cc9fe9 4
 wz-runtime-coop:37e3d319 8
@@ -400,16 +811,67 @@ wz-runtime-coop:38e973d0 13
 wz-runtime-coop:495ce933 7
 wz-runtime-coop:4dfcd3f2 5
 wz-runtime-coop:a01d4cb4 7
+wz-runtime-coop:app_link:::eed4bd40 18 wz-runtime-coop:c15985c6
+wz-runtime-coop:auth:::7f64683a 20 wz-runtime-coop:49a11d3e
+wz-runtime-coop:auth::usrpwd_tests:::b5602303 21 wz-runtime-coop:15f4adc3
 wz-runtime-coop:b604f6a1 11
 wz-runtime-coop:bfa222f9 5
+wz-runtime-coop:cs:::24a8305e 11 wz-runtime-coop:fa66bc1f
+wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b 28 wz-runtime-coop:0826e234
+wz-runtime-coop:dtls_link:::1b1236a8 21 wz-runtime-coop:67654017
+wz-runtime-coop:either_links:::f463bb56 17 wz-runtime-coop:497d1af0
 wz-runtime-coop:f5829f07 10
+wz-runtime-coop:faces::tests:::233372a0 22 wz-runtime-coop:34dab8d5
+wz-runtime-coop:faces::tests:::4444886b 23 wz-runtime-coop:1b72d391
+wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 16 wz-runtime-coop:0dc0b16a
+wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 22 wz-runtime-coop:6b00efa6
+wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb 16 wz-runtime-coop:4c5da5d8
+wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 19 wz-runtime-coop:fddb2b91
+wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 22 wz-runtime-coop:23ef6148
+wz-runtime-coop:link_body::tests:::561b2707 17 wz-runtime-coop:f8bc4b86
+wz-runtime-coop:locator_text::tests:::43f3d306 21 wz-runtime-coop:afd7f77e
+wz-runtime-coop:locator_text::tests:::a2ef859a 21 wz-runtime-coop:c0a94021
+wz-runtime-coop:locator_text::tests::a_quic_text:709699b4 25 wz-runtime-coop:255f0000
+wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b 19 wz-runtime-coop:6df1a7f6
+wz-runtime-coop:locator_text::tests::a_vsock_text_is_read_with_the_kernels_names_and_written_as_numbers:e9a5fd35 23 wz-runtime-coop:461180e7
+wz-runtime-coop:lockset:::8dc40fdd 21 wz-runtime-coop:76538b19
+wz-runtime-coop:peer_links:::c48b87ec 20 wz-runtime-coop:77802768
+wz-runtime-coop:raweth_group:::b89b5f57 26 wz-runtime-coop:c82b04ce
+wz-runtime-coop:reassembly_rx::tests:::d0d5d718 15 wz-runtime-coop:a978527f
+wz-runtime-coop:static_tests:::03fce7ab 19 wz-runtime-coop:c63a1255
+wz-runtime-coop:stream_link::tests:::c4578ed0 16 wz-runtime-coop:fd2a3180
+wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 22 wz-runtime-coop:73878e5c
+wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 18 wz-runtime-coop:935ebd15
+wz-runtime-coop:stream_link::tests::paced_window:::193715cc 18 wz-runtime-coop:19111299
+wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 26 wz-runtime-coop:26e4d8f9
+wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736 23 wz-runtime-coop:294374e7
+wz-runtime-coop:udp_link:::62975aee 16 wz-runtime-coop:c65b31a3
+wz-runtime-coop:ws_link::slot:::f957ffbd 15 wz-runtime-coop:aba472c2
+wz-runtime-core:*:c47c106c 0 wz-runtime-core:894e2577
+wz-runtime-core:*:ffffffff 0 wz-runtime-core:bcee9481
 wz-runtime-core:894e2577 0
+wz-runtime-posix:*:0d4e2cc3 15 wz-runtime-posix:51f6191b
+wz-runtime-posix:*:3861fcfd 14 wz-runtime-posix:3114ffef
+wz-runtime-posix:*:a964664f 14 wz-runtime-posix:b04a22a4
+wz-runtime-posix:*:c61cb023 14 wz-runtime-posix:99794072
+wz-runtime-posix:*:d866f4e4 15 wz-runtime-posix:23a5ed26
 wz-runtime-posix:23a5ed26 7
 wz-runtime-posix:3114ffef 8
 wz-runtime-posix:99794072 2
 wz-runtime-posix:b04a22a4 8
 wz-runtime-posix:f7eaebd9 7
+wz-runtime-posix:interfaces::tests::posix:::5290b278 13 wz-runtime-posix:37c0029c
+wz-runtime-posix:multicast::tests::a_:20b2b541 15 wz-runtime-posix:ab6484a3
+wz-runtime-posix:multicast::tests::a_link_:cb51fec3 19 wz-runtime-posix:df3cd4f8
+wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680 15 wz-runtime-posix:f615049e
+wz-runtime-posix:unixsock:::91e4a3fd 23 wz-runtime-posix:6d2717cd
+wz-runtime-tokio-test-support:*:24a60c91 23 wz-runtime-tokio-test-support:26971d89
 wz-runtime-tokio-test-support:26971d89 9
+wz-runtime-tokio:--test=node_peer_open_e2e:e7991daf 64 wz-runtime-tokio:5cf3f050
+wz-runtime-tokio:--test=session_close_ingress:5a42cb5b 36 wz-runtime-tokio:ce6f6a2f
+wz-runtime-tokio:--test=session_close_query:433b7d03 49 wz-runtime-tokio:68a3f9db
+wz-runtime-tokio:--test=session_program_time:af7d6dfc 16 wz-runtime-tokio:d5444f7e
+wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 32 wz-runtime-tokio:90c94748
 wz-runtime-tokio:05ba8304 24
 wz-runtime-tokio:1518e00e 25
 wz-runtime-tokio:1c8583ac 23
@@ -422,6 +884,20 @@ wz-runtime-tokio:90c94748 17
 wz-runtime-tokio:ce6f6a2f 25
 wz-runtime-tokio:d5444f7e 15
 wz-runtime-tokio:f8d7dc85 27
+wz-runtime-tokio:face_pump::tests:::02dad6f1 66 wz-runtime-tokio:1518e00e
+wz-runtime-tokio:lifecycle_seal:::feee384c 39 wz-runtime-tokio:5f4757e9
+wz-runtime-tokio:multicast_glue:4c31cf14 51 wz-runtime-tokio:05ba8304
+wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 53 wz-runtime-tokio:4bf74d27
+wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa 36 wz-runtime-tokio:f8d7dc85
+wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb 51 wz-runtime-tokio:e8b78544
+wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 40 wz-runtime-tokio:4f60a7a1
+wz-session-control:*:ffffffff 8 wz-session-control:18fc5fc4
+wz-session-control:change::tests:::fc6af907 11 wz-session-control:95fcd8ff
+wz-session-core:*:4ed7e32d 134 wz-session-core:1a3e80b7
+wz-session-core:*:5234544d 34 wz-session-core:7217c33e
+wz-session-core:*:742376dd 53 wz-session-core:d4c6f2b1
+wz-session-core:*:fa60d12c 52 wz-session-core:0c250049
+wz-session-core:--test=zenoh_preset_limits:0fed09ba 11 wz-session-core:61db50ad
 wz-session-core:0367c195 18
 wz-session-core:0968baa9 21
 wz-session-core:0a9dead8 42
@@ -489,27 +965,130 @@ wz-session-core:9b42d26a 21
 wz-session-core:9e4eac81 20
 wz-session-core:a1ef191d 38
 wz-session-core:a946139c 20
+wz-session-core:address_text::tests:::912fb12d 40 wz-session-core:c114dfe4
 wz-session-core:aee87e73 20
+wz-session-core:app_link_table:::eed4bd40 45 wz-session-core:58ea325f
 wz-session-core:b8051fb1 36
 wz-session-core:b82c65f1 17
 wz-session-core:b975cc43 38
 wz-session-core:bd0825b8 23
+wz-session-core:byte_cells::tests:::d0d5d718 35 wz-session-core:bb8570cb
+wz-session-core:byte_run::tests:::2daa451b 43 wz-session-core:33a88451
 wz-session-core:c0c17e2a 47
 wz-session-core:c78072ac 40
 wz-session-core:cfeda31d 20
 wz-session-core:cff02c63 26
+wz-session-core:connect_endpoints:::14392e7c 42 wz-session-core:f69c0ebd
+wz-session-core:credential_identity::tests:::494c216b 40 wz-session-core:eb98b023
+wz-session-core:crossed_body:::b22c9dba 44 wz-session-core:764d5338
 wz-session-core:d495c3f8 34
 wz-session-core:d643ca29 20
 wz-session-core:da59fe87 26
 wz-session-core:dd708964 35
 wz-session-core:dd7da238 25
 wz-session-core:de9cd299 24
+wz-session-core:decl_sink:::30a94b8c 42 wz-session-core:7e8c2d8a
+wz-session-core:declaration_sync::tests:::a6e2b0f8 36 wz-session-core:7ff6e1ea
+wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 42 wz-session-core:5ae25f30
+wz-session-core:declared_keyexprs:::9e6965aa 55 wz-session-core:74459a38
+wz-session-core:delivery_lane::copied:::59875b29 40 wz-session-core:97a46bb2
+wz-session-core:driver_loop::repeats_tests:::192f50a8 44 wz-session-core:efe0aa3a
 wz-session-core:e15bbfe1 21
 wz-session-core:e19c8ee4 25
+wz-session-core:encoded_push:::3b211567 45 wz-session-core:aabb1c72
+wz-session-core:encoded_push:::cdbf744d 49 wz-session-core:0ad9cfc8
+wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:0cdc68d1 38 wz-session-core:8e49c809
+wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f 46 wz-session-core:34ed9d50
+wz-session-core:ext_admit:::08f80a50 53 wz-session-core:f75eeb47
+wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 42 wz-session-core:77fb0e97
+wz-session-core:extshm::tests:::114ae5fa 48 wz-session-core:e7a9c626
 wz-session-core:f0bc438a 26
 wz-session-core:f141e85b 43
 wz-session-core:f183541b 17
 wz-session-core:f1a1a15e 22
+wz-session-core:face_listener_rows::tests:::ee502be6 40 wz-session-core:dec726d6
+wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a 43 wz-session-core:7c02776c
+wz-session-core:group_locator:::4bf4d7a9 41 wz-session-core:49873b18
+wz-session-core:handed:::a443a241 37 wz-session-core:e898ec26
+wz-session-core:handshake_encode:::41cdb491 54 wz-session-core:91038aa9
+wz-session-core:held_slab::tests:::dcf82938 40 wz-session-core:4fda7def
+wz-session-core:held_tick::tests:::dc630f1e 41 wz-session-core:dbe3addd
+wz-session-core:inbound::control_read_tests:::b3e96542 47 wz-session-core:6919c06b
+wz-session-core:initial_sn:::9843d809 35 wz-session-core:4c422fc9
+wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 47 wz-session-core:bb862b22
+wz-session-core:lent_response:::eba6f4e1 38 wz-session-core:6200454a
+wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 100 wz-session-core:476e051d
+wz-session-core:lifecycle_query::tests::sealed:::fb23acb7 44 wz-session-core:ea3c10e0
+wz-session-core:limits::enforcement:::46d5f62f 40 wz-session-core:937e2910
+wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b 33 wz-session-core:e0c48838
+wz-session-core:link::lanes:::ea847d1b 31 wz-session-core:8824c9c6
+wz-session-core:link_gate:::140143c2 39 wz-session-core:cccc1065
+wz-session-core:link_life:::2c0be1b9 40 wz-session-core:bd852522
+wz-session-core:link_report:::434cc4d3 40 wz-session-core:f3148a8f
+wz-session-core:link_restriction:::4cdb5695 38 wz-session-core:e1353f03
+wz-session-core:link_restriction:::731e8679 45 wz-session-core:dd71c8ac
+wz-session-core:listener_set::tests:::4e02029c 38 wz-session-core:c643f3d9
+wz-session-core:multicast_member_scope:::1983b24d 48 wz-session-core:6b03bab7
+wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de 35 wz-session-core:5cfa0b91
+wz-session-core:observer::tests::cross_talk:::31b95dd4 56 wz-session-core:fc259934
+wz-session-core:peer_target:::db463743 42 wz-session-core:c8dfd957
+wz-session-core:peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node:f78f564a 45 wz-session-core:ea5104b8
+wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 40 wz-session-core:92b98eb9
+wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 35 wz-session-core:b358132b
+wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 57 wz-session-core:f81febfc
+wz-session-core:pool_gauge:::b9f8ec49 37 wz-session-core:97241b53
+wz-session-core:process_limits:::0e024cd6 40 wz-session-core:4f583698
+wz-session-core:promise_word::tests:::b94c5a78 43 wz-session-core:529a1571
+wz-session-core:publish_options::plain_put_tests:::29f8f58a 42 wz-session-core:a49bcfb7
+wz-session-core:pubsub::in_place:::794a5576 51 wz-session-core:f99345a1
+wz-session-core:query_options:::9a04c9b0 43 wz-session-core:04d183ab
+wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:d9262e44 46 wz-session-core:c5828b68
+wz-session-core:replay_pacing:::d49e6bfe 29 wz-session-core:c79fdea0
+wz-session-core:scout_initiator:::15a1d1b3 37 wz-session-core:f429ea8a
+wz-session-core:send_place::tests:::03ef4860 56 wz-session-core:4e6a5584
+wz-session-core:send_place::tests:::4b852d7b 70 wz-session-core:44373f13
+wz-session-core:send_place::tests:::55e26e6b 38 wz-session-core:a2ea482d
+wz-session-core:serde_codec:::1940528c 41 wz-session-core:af6082ea
+wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 53 wz-session-core:6776ef11
+wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b 51 wz-session-core:b010f770
+wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a 51 wz-session-core:996edf12
+wz-session-core:session_actions::bundle_tests::action_trace:::1b29a388 32 wz-session-core:e5391a5b
+wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 53 wz-session-core:c06cda99
+wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb 47 wz-session-core:c0585dff
+wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a 44 wz-session-core:f0a47533
+wz-session-core:session_actions::bundle_tests::lent_handshake:::92c76f05 44 wz-session-core:5f5f5305
+wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 56 wz-session-core:ce05770b
+wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 47 wz-session-core:b9c7dd13
+wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 46 wz-session-core:de7e86cb
+wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace 49 wz-session-core:5d1edcfc
+wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:7dcdd725 61 wz-session-core:ad990cd0
+wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 50 wz-session-core:32bbc07d
+wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904 48 wz-session-core:05a873b3
+wz-session-core:session_tables::row_fact:::bf2ca060 47 wz-session-core:3d57cf90
+wz-session-core:session_tables::tests:::2ca7426a 33 wz-session-core:990561a1
+wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 33 wz-session-core:c63633d8
+wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b 37 wz-session-core:cc7ed0ef
+wz-session-core:session_tables::tests::an_aggregate:ab253ff5 47 wz-session-core:2a313fa0
+wz-session-core:session_tables::told::tests::entity_change:::be6e7bab 43 wz-session-core:aa90d514
+wz-session-core:shared_key_ids:::42d6c4ac 40 wz-session-core:48412ed1
+wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 36 wz-session-core:1a57b5c2
+wz-session-core:shared_key_ids::forms_tests:::3f354e7c 29 wz-session-core:f68e1d53
+wz-session-core:shared_key_ids::forms_tests:::643275c1 42 wz-session-core:88bb2638
+wz-session-core:sink::tests:::22f5aa7d 40 wz-session-core:b22dc125
+wz-session-core:slot_map:::fb0f64a2 34 wz-session-core:213ed61a
+wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 52 wz-session-core:38cced65
+wz-session-core:unicast_rx:::4b3857ff 43 wz-session-core:b1049e43
+wz-session-lwip:*:1b9b56e5 24 wz-session-lwip:ae70b418
+wz-session-lwip:*:21cd379b 27 wz-session-lwip:11468dba
+wz-session-lwip:*:9f907cc9 24 wz-session-lwip:f3ce0319
+wz-session-lwip:--test=admin_node_over_tcp:cd6066b6 29 wz-session-lwip:6035b557
+wz-session-lwip:--test=admin_node_slot:518f2df6 24 wz-session-lwip:a5d7bf30
+wz-session-lwip:--test=link_state_allocations:f7fa5f9f 17 wz-session-lwip:dbebe758
+wz-session-lwip:--test=multicast_slot:47e0ffdb 18 wz-session-lwip:8e1f9af1
+wz-session-lwip:--test=session_dial_exhaustion:4fe77093 19 wz-session-lwip:0743febe
+wz-session-lwip:--test=session_ws_slot:4fd13df4 14 wz-session-lwip:d4e066bc
+wz-session-lwip:--test=slot_frames_without_alloc:5abc602c 17 wz-session-lwip:7c97f4a8
+wz-session-lwip:--test=tx_allocations:21b090c5 28 wz-session-lwip:767ca3cf
 wz-session-lwip:0743febe 10
 wz-session-lwip:08fca854 2
 wz-session-lwip:11468dba 3
@@ -525,22 +1104,63 @@ wz-session-lwip:ae70b418 10
 wz-session-lwip:d4e066bc 9
 wz-session-lwip:dbebe758 8
 wz-session-lwip:f3ce0319 9
+wz-session-lwip:stream:::7c44ebf4 2 wz-session-lwip:70a0343c
+wz-session-lwip:stream:::e8fcf5ca 16 wz-session-lwip:433011dd
+wz-session-mcu:*:45f6a7c7 25 wz-session-mcu:99937c0c
+wz-session-mcu:*:4bd92058 23 wz-session-mcu:a146ec73
+wz-session-mcu:*:5e6a1d26 24 wz-session-mcu:2f4c37b8
 wz-session-mcu:24fd25b7 2
 wz-session-mcu:2cc54815 13
 wz-session-mcu:444eb5b7 9
 wz-session-mcu:45b082f8 8
 wz-session-mcu:86d60143 10
 wz-session-mcu:a065cab4 11
+wz-session-mcu:admin_fixed::distinct_commander_tests:::d9e5adeb 20 wz-session-mcu:df434278
 wz-session-mcu:b9895039 9
 wz-session-mcu:bc642a9f 9
 wz-session-mcu:c4c7d99b 12
 wz-session-mcu:d53011b0 13
+wz-session-mcu:dial:::35b2f97e 17 wz-session-mcu:6d4f4577
+wz-session-mcu:group_drive:::7def4fdd 16 wz-session-mcu:aa750a51
+wz-session-mcu:group_drive:::becb3fc6 22 wz-session-mcu:3926e14f
+wz-session-mcu:group_drive:::d0e3933f 15 wz-session-mcu:1aeb1050
+wz-session-mcu:group_drive:::fd0b0502 13 wz-session-mcu:5efeb12d
+wz-session-mcu:group_drive::stage:::514eb56a 18 wz-session-mcu:a49eb49d
+wz-session-mcu:group_drive::stage::tests:::a26ad531 16 wz-session-mcu:8d74693b
+wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4 21 wz-session-mcu:c83094b1
+wz-session-mcu:slot_listener:::21519900 23 wz-session-mcu:e3fbb8ac
+wz-session-mcu:slot_listener:::fb3512d3 11 wz-session-mcu:dfa41f93
+wz-session-mcu:slot_node:::603b4019 15 wz-session-mcu:f788222d
+wz-shm-host:shm_auth_segment:::64318d31 28 wz-shm-host:af612135
+wz-storage-host:*:8338adeb 55 wz-storage-host:31cc3470
+wz-storage-volumes:*:844559f9 14 wz-storage-volumes:05b1b8c6
+wz-storage-volumes:*:ffffffff 15 wz-storage-volumes:7c351cce
+wz-storage:*:b7c4ecc5 17 wz-storage:0176f75a
 wz-storage:0176f75a 6
+wz-tls-mbedtls:*:4058c3e5 28 wz-tls-mbedtls:01400d4b
+wz-tls-mbedtls:*:9a3212b4 29 wz-tls-mbedtls:31e5500a
 wz-tls-mbedtls:01400d4b 11
 wz-tls-mbedtls:31e5500a 4
+wz-tls-mbedtls:datagram::tests:::75d8c82e 26 wz-tls-mbedtls:92c7e4cc
+wz-tls-mbedtls:quic:8d8d19a5 8 wz-tls-mbedtls:ab506798
+wz-tls-mbedtls:tests::dtls:::130c0c15 29 wz-tls-mbedtls:1fcd6b64
+wz-tls-mbedtls:tests::es256:::f2e1c77f 26 wz-tls-mbedtls:212921bd
+wz-tls-rustls:*:43253f51 10 wz-tls-rustls:96aac6a5
+zenoh-codec:*:43253f51 9 zenoh-codec:bba73fd5
+zenoh-config:*:3f76efba 16 zenoh-config:dac40cc8
 zenoh-config:dac40cc8 8
+zenoh-ext:*:3f76efba 52 zenoh-ext:61c650bf
+zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 74 zenoh-ext:a5690a34
+zenoh-ext:members:::2aa40a21 50 zenoh-ext:51336d79
+zenoh-ext:serialization::tests:::7a87c73a 68 zenoh-ext:c1102adb
+zenoh-keyexpr:*:43253f51 3 zenoh-keyexpr:f24022ae
+zenoh-keyexpr:*:9baf38c1 7 zenoh-keyexpr:81d405e4
 zenoh-keyexpr:81d405e4 7
 zenoh-protocol:046310c4 4
+zenoh-protocol:core::endpoint::empty_:a4c83025 8 zenoh-protocol:046310c4
+zenoh:*:9baf38c1 82 zenoh:010583a9
+zenoh:*:b8944e48 64 zenoh:810e60f5
+zenoh:*:bd4b4d4f 62 zenoh:d8fbc5ba
 zenoh:010583a9 74
 zenoh:4d9c0a36 65
 zenoh:5e184710 70
@@ -548,6 +1168,28 @@ zenoh:810e60f5 66
 zenoh:8ce7c095 42
 zenoh:8d55d653 53
 zenoh:a9230d61 48
+zenoh:api::config::tests:::393d45d5 56 zenoh:5e184710
+zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 62 zenoh:fe07958a
+zenoh:api::loader:::8fa37c02 54 zenoh:26e0c2f4
+zenoh:api::plugins:::5b69e0e8 70 zenoh:893ee6d6
+zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
+zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
+zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797
+zenoh:api::session::coop_engine::group::tests:::9aa07ca0 55 zenoh:a9230d61
+zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff 57 zenoh:0301e2e2
+zenoh:api::session::coop_engine::links:::17453042 72 zenoh:f7743964
+zenoh:api::session::coop_engine::links:::323764d9 57 zenoh:543d799a
+zenoh:api::session::coop_engine::links::family_tests:::c507bb3f 45 zenoh:f4065f21
+zenoh:api::session::coop_engine::tests::a_face_:be04c196 47 zenoh:ca69d08d
+zenoh:api::session::coop_engine::tests::gossip:::3057e504 69 zenoh:8d55d653
+zenoh:api::session::coop_engine::tests::handshake:::908a7560 46 zenoh:011e47a7
+zenoh:api::session::coop_engine::tests::links:::5da6be58 53 zenoh:825cf0a2
+zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 59 zenoh:6cda65e2
+zenoh:api::session::span_witness:::95a1ff24 44 zenoh:b7c5abcb
+zenoh:api::session::span_witness:::e90a09c9 63 zenoh:1d67e508
+zenoh:api::session::tests:::393d45d5 47 zenoh:e4d34a3b
+zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 71 zenoh:4d9c0a36
+zenoh:api::time_base::tests:::0a17fd74 50 zenoh:cc4e9841
 zenoh:e4d34a3b 52
 zenoh:f7743964 53
 zenoh:fe07958a 31
