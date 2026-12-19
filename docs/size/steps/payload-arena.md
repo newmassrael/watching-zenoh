@@ -662,7 +662,8 @@ the encoding's views over them before the call (`SampleMarshal::bind_lent`); the
 keeps its schema as a lent payload's words (`EncodingState::schema`). A contiguous copy is made
 only in the program's own call, and its failure is that call's return: `z_bytes_to_slice`, a
 clone or keep (`SampleParts::write_kept` lays each part whole), `z_encoding_to_string`,
-`z_encoding_clone` and `zext_publisher_set_metadata` (the schema joined, -78 without room);
+`z_encoding_clone` and `zext_publisher_set_metadata` (the schema copied into the call's frame,
+which holds the longest schema a message carries, so it is refused nothing);
 `z_encoding_equals` compares the pieces where they lie; `z_bytes_get_contiguous_view` and
 `zext_encoding_get_parts` refuse a part in pieces with `Z_EINVAL`, as they name one place. The
 key, which `z_loaned_keyexpr_t` reads in one slice, is copied out of its pieces into a frame

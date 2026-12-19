@@ -2130,10 +2130,9 @@ mod tests {
                 let lent = encoding_state(encoding)
                     .and_then(crate::encoding::EncodingState::schema)
                     .expect("a schema");
-                let joined = read_encoding(encoding)
-                    .expect("room")
+                let mut room = crate::encoding::SchemaRoom::uninit();
+                let joined = read_encoding(encoding, &mut room)
                     .expect("an encoding")
-                    .view()
                     .schema
                     .map(<[u8]>::to_vec);
                 let mut cloned = z_owned_encoding_t::null_value();

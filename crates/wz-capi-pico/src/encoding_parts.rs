@@ -128,7 +128,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
 /// encoding reads as the default it is taken for, `zenoh/bytes` with no schema, as
 /// `z_encoding_to_string` renders it. `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` for a
 /// `struct_size` short of its base, and for a schema a held sample or a cached reply lends in
-/// pieces, which lies in no one place this door could name (`z_encoding_to_string` joins it),
+/// pieces, which lies in no one place this door could name (`z_encoding_to_string` copies it),
 /// nothing written.
 ///
 /// # Safety
