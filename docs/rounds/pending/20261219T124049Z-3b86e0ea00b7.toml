@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Write the first rows of deploy/opcount_ratchet.json. The 2026-12-18 nightly's Layers Irg, Irs and Ird read NOT-MEASURED because the table had no cells since it was made (fd643ec8ce); from now on a count of wz's that rises fails them.
+'''
+changes = '''
+- One row per count of section 3.1 of docs/pico-perf-matrix.md, read from bx --command pico-opcount on main 13619cd1a8 (pc6): put 2,529.9, get 13,141.1, get's queryable 11,127.7, declare-sub 17,426.2, declare-pub 13,210.3, declare-qbl 18,050.3, declare-recv 3,270.5, open 45,415.2, the paced loop 155 and its wait 276.37.
+'''
+verification = '''
+- opcount_ratchet.py --write then --judge on the same run: held, every cell SAME.
+- The same run's zenoh-pico arm for comparison: put 2,227.0, get 10,547.8, declare-sub 12,853.2, declare-pub 10,290.8, declare-qbl 12,489.3, declare-recv 3,578.8; pico's open was NOT-MEASURED (its count ran past its time in every try), so the run exited 2.
+'''
+carry = '''
+- wz is above zenoh-pico in five of six counted operations (W/P 1.14 put, 1.27 get, 1.36 declare-sub, 1.28 declare-pub, 1.45 declare-qbl; 0.92 declare-recv): the per-pass lane PC carries these.
+- zenoh-pico's open count times out in the harness: a measurement defect to repay so the open cell compares.
+'''
