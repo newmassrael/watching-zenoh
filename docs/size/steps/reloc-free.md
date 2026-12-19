@@ -29,6 +29,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 
 | item | relro B | relocs | replaced by | relro after | step |
 |---|---:|---:|---|---:|---|
+| `TableCall` vtables (43, one per closure `AppTransport::with` is given) | 1,376 | 43 | deleted by PC-5 (`docs/design/pass-cost.md`): the table is held under the platform lock itself, with no call lent to a lock | 0 | PC-5 |
 | dyn closure vtables (`FnOnce`/`FnMut`/`Fn`, 20) | ~900 | ~60 | a call by its code address (3.2) | 0 | RL-2 |
 | `WireWrite` vtables (14) | 448 | 14 | a call by its code address (3.2) | 0 | RL-2 |
 | other one-method trait vtables (`PieceOut`, `InTurnSink`, `OtherSets`, `MemberReplies`, `FaceRows`, `DrawsEntropy`, ...) | ~800 | ~25 | a call by its code address (3.2) | 0 | RL-2 |
@@ -73,13 +74,19 @@ another path.
 ### 3.2 A call by its code address (RL-2)
 
 A `&dyn Trait` of one method and a `&mut dyn FnMut(..)` are a data pointer and a vtable of the
-drop, size, alignment and the method, 32 to 48 B and 1 to 3 relocations each, made once per
-closure type. The engine never drops, sizes or aligns through them: each is a borrowed callee. One
-type of wz replaces them, a borrowed context and the address of the one function that calls it
-(`Call<'a, A, R>`, made from a closure or an implementor by a generic constructor whose
-trampoline's address is taken in the code). It is as large as the `&dyn` it replaces (two words),
-the call is the same one indirect call, and no table is made. Every `&dyn` of one method in the
-library's crates moves to it in the step, so no second form of a borrowed callee is left.
+drop, size, alignment and the method (and, for a closure, `call_once` beside `call_mut`), 32 to
+48 B and 1 to 3 relocations each, made once per closure type. The engine never drops, sizes or
+aligns through them: each is a borrowed callee. wz already has the one form of a borrowed callee
+with no vtable, `thin_fn_mut!` and `thin_fn!` (`crates/wz-session-core/src/thin_call.rs`): a
+named type per signature holding the callee's address and the one function that calls it, whose
+address is taken in the code. It is as large as the `&dyn` it replaces (two words), the call is the
+same one indirect call, and no table is made. The step moves every `&dyn` of one method and every
+borrowed `dyn FnMut` / `dyn Fn` of the library's crates to a type that macro declares, so no
+second form of a borrowed callee is left, and adds no other type of the kind.
+
+Not this step's: the 43 `TableCall` tables, which PC-5 deletes with the lock they are lent to; a
+callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engines'
+`app_link.rs`, `program_port.rs`) waits for PC-5 to land.
 
 ### 3.3 The socket a place holds, matched (RL-3)
 
