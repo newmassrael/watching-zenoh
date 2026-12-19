@@ -1531,8 +1531,22 @@ The A rows are not rewritten in the core: their families (`router`, `admin-space
 `open-plan`, `transport-shm`, `tls-rustls`, the host's `std` tasks) move into the adapter
 crates that already hold the rest of that work (`wz-router-core`, `wz-admin`,
 `wz-open-plan`, `wz-shm-host`, `wz-tls-rustls`, `wz-tls-mbedtls`, `wz-capi-c`), and the
-core keeps only the port each calls. The heap of the three stores (`chunks`, `byte_cells`,
-`link_cells`) stays as the ruling of 2026-12-17 accepted it (`docs/size/steps/per-session-bound.md`).
+core keeps only the port each calls.
+
+Two bodies below the core keep the image on the allocator after the core's lines are gone, so the
+replacement deletes them too (found by the design of the slot's nodes, `docs/coop-slot-nodes.md`
+section 4):
+
+- The `alloc` bound of `wz-runtime-coop`'s `faces`, `once_rows`, `pump_rows`, `transport`
+  and `dial` (`wz-runtime-coop/src/lib.rs` 357-398, each built only with `alloc` and
+  `target_has_atomic = "ptr"`): what each holds is a row the open reserves, so each is built
+  without `alloc`, its rows lent by the open as the core's are.
+- The heap forms of the three stores (`chunks`, `byte_cells`, `link_cells`): `HeapByteCells`,
+  `link_cells::OnHeap` with `link_storage::HeapBuffers`, and `wz_heap::take_block` where the
+  chunks' pool is taken of the heap. The lent forms the open already reserves (`LentByteCells`,
+  `LentBuffers`, the arena's chunk table) are the one form, so no image reaches the heap
+  through them. This takes the place of the ruling of 2026-12-17 that kept their heap
+  (`docs/size/steps/per-session-bound.md`): without it no image is built without an allocator.
 
 ### 10.6 The target of each case
 
@@ -1574,8 +1588,12 @@ reservation, with nothing allocated beside it.
    interface.
 4. P: the group's receive buffer, the program port, the promises' rows, the TLS endpoints' rows, the
    clocks by reference.
-5. A: the host families into their adapters, then `extern crate alloc` off `wz-capi-coop`.
+5. P below the core: `wz-runtime-coop`'s `faces`, `once_rows`, `pump_rows`, `transport` and
+   `dial` built without `alloc`, their rows reserved at the open; then the three stores' heap
+   forms deleted, the lent form of each the one form (section 10.5).
+6. A: the host families into their adapters, then `extern crate alloc` off `wz-capi-coop` and
+   off the crates of step 5.
 
 Each step measures the four images (`scripts/size-verdict.sh`), records its deltas in the
-register row and lands as it is ready; the replacement is judged when step 5 lands: no `alloc` in
-`wz-capi-coop`, no old path beside the new one and no growth of RAM.
+register row and lands as it is ready; the replacement is judged when step 6 lands: no `alloc` in
+`wz-capi-coop` or below it in an image, no old path beside the new one and no growth of RAM.
