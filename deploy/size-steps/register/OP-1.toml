@@ -1,0 +1,11 @@
+title = "the link admission's rows a row of the session's image"
+design = "docs/size/steps/open-placement.md"
+section = "5"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "open-place-1219"
+# Replacement OP, step 1: LinkBook over the sequence it is handed, the cooperative
+# engine's a lent one over its row of the plan. Heap at open: s1 -352 B, s2 -32 B, one block each.
+estimate = [-100, 50]
+deletes = ["admission_rows (heap take)", "LinkBook::try_with_order (heap reservation)"]

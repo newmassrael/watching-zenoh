@@ -1,0 +1,11 @@
+title = "the claims' places a row of the session's image"
+design = "docs/size/steps/open-placement.md"
+section = "5"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "open-place-1219"
+# Replacement OP, step 2. Heap at open: s1 -264 B, s2 -24 B, one block each.
+estimate = [-100, 50]
+deletes = ["ClaimRoom::reserved (heap take)", "ClaimRoom drop (heap give)", "claim_room (heap take)"]
+after = ["OP-1"]
