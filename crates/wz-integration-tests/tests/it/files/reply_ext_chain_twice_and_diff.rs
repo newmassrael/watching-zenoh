@@ -436,6 +436,7 @@ fn run_arm(querier: &Path, arm: &str) -> (BTreeSet<usize>, String) {
 /// The bytes this file writes for the two Replies are the Responses wz's own codec reads: a
 /// Reply with no chain and one whose chain is the one unit entry. Turned red by a `response`
 /// that writes another message than the one the graded row describes.
+// wz-proves: none -- reads the bytes this file writes with wz's own codec; no original runs
 #[test]
 fn the_replies_this_row_sends_read_as_responses() {
     for with_ext in [false, true] {

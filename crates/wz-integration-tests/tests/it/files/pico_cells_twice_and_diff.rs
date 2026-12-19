@@ -130,6 +130,7 @@ fn run_both_arms(dir: &Path) -> (String, String) {
 
 /// THE GATE of the cells of `FUNCTIONS`: each cell's row holds on wz's pico ABI against the real
 /// library, and the records of the cells no row names yet are told.
+// wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {

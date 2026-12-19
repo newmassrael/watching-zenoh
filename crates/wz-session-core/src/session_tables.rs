@@ -1135,7 +1135,7 @@ pub enum KeyexprStage {
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
 /// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
 /// build fixes to a value is held in no byte and read as a constant, and the branches of its other
-/// values are not built.
+/// values are compiled out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyexprRules {
     /// `declared-key-announce`: `at-first-entity` makes a new declaration `Local`.

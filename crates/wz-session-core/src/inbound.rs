@@ -4548,7 +4548,7 @@ mod control_read_tests {
 
     /// A build that reads no Init answers one unread, of no extent, as it answers an id of no
     /// transport message, whether the codec crate leaves the Init's arm out or holds it by another
-    /// consumer's feature. Turned red by an arm a build does not read refused as not built.
+    /// consumer's feature. Turned red by an arm a build does not read refused as one left out.
     #[cfg(not(feature = "codec-init-body"))]
     #[test]
     fn a_build_that_reads_no_init_answers_one_unread() {

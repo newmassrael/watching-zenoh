@@ -354,6 +354,7 @@ fn run(listener: &Path, arm: &str) -> (Outcome, String) {
 
 /// The bytes this file writes for a put are the Push wz's own codec reads. Turned red by a
 /// `push` that writes another message than the one the graded row describes.
+// wz-proves: none -- reads the bytes this file writes with wz's own codec; no original runs
 #[test]
 fn the_puts_this_row_sends_read_as_pushes() {
     let records = parse_frame_payload(&push(PROBE_LEN)).expect("a Push wz's codec reads");
