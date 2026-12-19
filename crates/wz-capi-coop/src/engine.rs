@@ -339,6 +339,7 @@ mod direct;
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
 use direct::DirectRow;
+#[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
 use direct::SessionRow;
 // The judgement of what a face's peer sends by the session's ingress rules.
 #[cfg(feature = "interceptors")]
@@ -19844,7 +19845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::Retraction::Retracted
             }
             Some(Some((None, joined))) => {
-                self.let_go_when_joined(joined, |tables| tables.release_entity(row));
+                self.release_joined(row, joined);
                 wz_capi_port::Retraction::Retracted
             }
             Some(None) => wz_capi_port::Retraction::Unknown,
@@ -20015,6 +20016,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Let go of the row `row`, whose undeclaration `joined` its calls in flight
+    /// ([`Self::let_go_when_joined`]): the one body of it for an undeclaration and for the close.
+    /// Its drop is counted as under way and its end told, as an undeclaration of the same row made
+    /// after the close waits for both.
+    #[cfg_attr(feature = "threads", inline(never))]
+    fn release_joined(&self, row: DeclaredRow, joined: Option<Joined>) {
+        self.let_go_when_joined(joined, |tables| {
+            // Dropped in this order: the row, then the count of its drop.
+            tables
+                .release_entity(row)
+                .map(|taken| (taken, self.under_way()))
+        });
+        #[cfg(feature = "threads")]
+        self.deliveries.tell_let_go();
+    }
+
     /// Let go of the rows of the session's own declarations, which its close emptied, and of its
     /// periodic jobs, which its close ended: each row is taken out under the session's lock, and
     /// the row let go of after the lock, one at a time, so the last holder of a callback, a C
@@ -20024,7 +20041,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::undeclare_row`]): of every kind, background ones among them, each row named by
     /// its own kind's table, which the join of its calls reads
     /// ([`wz_session_core::session_tables::SessionTables::first_entity`]).
-    fn let_go_of_rows(&self) {
+    fn let_go_of_rows(&self, joins: bool) {
         #[cfg(feature = "ticker")]
         loop {
             // The lock is a temporary of this statement, let go of before the job is.
@@ -20034,7 +20051,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             drop(job);
         }
-        let joins = self.joins();
         loop {
             let undeclared = {
                 let mut guard = self.lock_called();
@@ -20066,22 +20082,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     })
             };
             match undeclared {
-                Some((_, Some((taken, _releasing)), _)) => {
+                Some((_, Some(taken), _)) => {
                     drop(taken);
                     #[cfg(feature = "threads")]
-                    drop(_releasing);
-                    #[cfg(feature = "threads")]
                     self.deliveries.tell_let_go();
                 }
-                Some((row, None, joined)) => {
-                    self.let_go_when_joined(joined, |tables| {
-                        tables
-                            .release_entity(row)
-                            .map(|taken| (taken, self.under_way()))
-                    });
-                    #[cfg(feature = "threads")]
-                    self.deliveries.tell_let_go();
-                }
+                Some((row, None, joined)) => self.release_joined(row, joined),
                 None => {}
             }
         }
@@ -24372,11 +24378,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the close waits for the calls in flight on other threads, as an undeclaration
         // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
         // may be below on this stack.
-        #[cfg(any(
-            feature = "query",
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
         let joins = self.joins();
         // A hold of the links' places this thread keeps goes first: the read task may wait on a
         // held place, and the close waits for the read task. A hold of another thread is that
@@ -24492,7 +24493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for the callbacks in flight; from inside a delivery by the call that ends last.
         #[cfg(feature = "query")]
         self.retire_gets_by(GetsPicked::Each, joins);
-        self.let_go_of_rows();
+        self.let_go_of_rows(joins);
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
         self.join_owed();
@@ -26846,22 +26847,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next_floor = tables(&self.dropping().app).next_generation_floor();
             self.reach.close(next_floor);
         }
-        // A session never closed leaves its groups as its close would, each through its row's
-        // step; a closed one left them at its close.
+        // The last holder closed the session before it let go of the engine
+        // (`RetiresFirst::retire_children`), so its groups were told and its links ended there.
+        debug_assert!(
+            self.dropping().engine.released,
+            "the last holder closes the session before its engine is dropped"
+        );
+        // What a row holds still, that close having found its slot or the reader's seat taken,
+        // holds handles of the state's cells: it goes first (`direct`).
         #[cfg(feature = "group")]
-        self.leave_group_rows();
-        // The one link's session holds handles of the state's cells: it goes first (`direct`).
-        for face in self.direct.made_mut() {
-            face.let_go_owned();
-        }
-        // The last handle is gone, so no read task holds one: it has stopped, or is about to
-        // drop the handle it held. A session never closed is closed now, each row's life closed
-        // as the close closes it; a closed one has no link left to end.
-        {
-            let mut state = self.dropping();
-            state.engine.released = true;
-            state.end_links();
-        }
+        self.let_groups_go();
         self.let_go_links();
         // The kept publishes' places lie in the session's arena where it lends them, which the
         // state's drop gives back: they are given back first.
