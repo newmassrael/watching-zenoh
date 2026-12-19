@@ -731,6 +731,8 @@ pub unsafe extern "C" fn ze_deserializer_is_done(deserializer: *const ze_deseria
 }
 
 /// Read a bare VLE length (pico `ze_deserializer_deserialize_sequence_length`).
+// Out of line: a record is read by its length first, through this one body.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
     deserializer: *mut ze_deserializer_t,
