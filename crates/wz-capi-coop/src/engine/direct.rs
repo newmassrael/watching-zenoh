@@ -16861,7 +16861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        feature = "push"
     ))]
     pub(crate) fn rows_pump_and_link_dues_us(&self) -> (u64, Vec<(u64, u64)>) {
         let _core = self.lock();
