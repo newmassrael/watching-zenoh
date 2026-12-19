@@ -18179,6 +18179,7 @@ mod keep_final_tests {
     /// A Final whose query holds its row stays there, owed to the query's place, and nothing is
     /// left for the face's send place. Turned red by a Final a row holds taken out of it as one
     /// no row holds.
+    #[cfg(wz_owes_answers)]
     #[test]
     fn a_final_its_row_holds_stays_in_the_row() {
         let plane = crate::engine::query::leaked_plane::<Abi>(1);
@@ -18204,6 +18205,38 @@ mod keep_final_tests {
             plane.with_holds(|holds| holds.owed_at(3)),
             Some(UnsentFinal::of(5, 7, 3, qos)),
             "the Final is owed in its row"
+        );
+    }
+
+    /// Where every send ends in its call, a Final whose query holds its row is left for the
+    /// face's send place as one no row holds, and its row is let go of: the call that answered
+    /// the query sends it once the session's lock is let go of. Turned red by a Final kept in its
+    /// row there, which no walk of what the links are owed would send.
+    #[cfg(not(wz_owes_answers))]
+    #[test]
+    fn a_final_its_row_holds_is_left_for_the_call_where_every_send_ends() {
+        let plane = crate::engine::query::leaked_plane::<Abi>(1);
+        assert!(
+            plane.with_holds(|holds| holds.arrive(5, 7, 3)),
+            "CONTROL: the query takes the row"
+        );
+        let left = Cell::new(None);
+        assert!(
+            !keep_final(
+                &plane,
+                5,
+                3,
+                7,
+                wz_session_core::sample::QosLevel::DEFAULT,
+                &left,
+            ),
+            "no face is marked as owed a row's Final"
+        );
+        let qos = wz_session_core::sample::QosLevel::DEFAULT;
+        assert_eq!(left.get(), Some(UnsentFinal::of(5, 7, 3, qos)));
+        assert!(
+            plane.with_holds(|holds| holds.is_empty() && !holds.has_unsent()),
+            "its row is let go of"
         );
     }
 }
