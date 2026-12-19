@@ -9360,23 +9360,12 @@ mod session_holder_tests {
     }
 
     /// A copy of the owned session dropped again while a closure still holds the session lets go of
-    /// nothing, and the closure's hold, the last, ends the engine on the thread it is let go of on.
-    /// The CONTROL is the engine standing, closed, after both drops. Turned red by a second drop
-    /// that gives back a count it does not hold, or a let-go that leaves the engine standing.
-    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "multi-thread"))]
+    /// nothing, and the closure's hold, the last, ends the engine. The CONTROL is the engine
+    /// standing, closed, after both drops. Turned red by a second drop that gives back a count it
+    /// does not hold, or a let-go that leaves the engine standing.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
-    fn a_second_drop_lets_go_of_nothing_and_the_last_hold_ends_the_engine_on_its_thread() {
-        /// The hold, as the thread that lets go of the closure carries it.
-        struct Carried(wz_capi_port::LetGo);
-        // SAFETY: a let-go runs on any thread, once (`LetGo::new`).
-        unsafe impl Send for Carried {}
-        impl Carried {
-            fn run(self) {
-                // SAFETY: the let-go is run once, here, with no C drop.
-                unsafe { wz_capi_port::let_go_c(core::ptr::null_mut(), None, Some(self.0)) };
-            }
-        }
-
+    fn a_second_drop_lets_go_of_nothing_and_the_last_hold_ends_the_engine() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drops below; its copy is
         // dropped while the closure's hold keeps the session's memory standing.
@@ -9385,7 +9374,7 @@ mod session_holder_tests {
                 session_handle(z_session_loan(&session)).expect("an open session has its handle"),
             );
             let engine = EngineHold::weak(held);
-            let then = Carried(EngineHold::into_let_go(held.clone()));
+            let then = EngineHold::into_let_go(held.clone());
             let mut copy = z_owned_session_t {
                 _val: session._val,
                 _cnt: session._cnt,
@@ -9396,12 +9385,10 @@ mod session_holder_tests {
                 engine.hold().is_some_and(|kept| kept.is_closed()),
                 "CONTROL: the closure's hold keeps the closed engine past both drops"
             );
-            std::thread::spawn(move || then.run())
-                .join()
-                .expect("the thread that lets go of the closure ends");
+            wz_capi_port::let_go_c(core::ptr::null_mut(), None, Some(then));
             assert!(
                 engine.hold().is_none(),
-                "the last hold ended the engine on its own thread"
+                "the last hold let go of ended the engine"
             );
         }
     }

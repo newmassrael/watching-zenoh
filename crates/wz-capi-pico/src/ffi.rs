@@ -17,6 +17,7 @@
 //!    callback fires from the read task, the `drop` from teardown — never
 //!    concurrently).
 
+#[cfg(any(feature = "advanced", test))]
 use wz_platform::os::Mutex;
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
@@ -50,19 +51,15 @@ pub(crate) struct CClosure<C> {
     pub(crate) context: SendPtr,
     pub(crate) call: C,
     pub(crate) drop: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
-    /// The owner it is counted in, none while it is counted in none ([`CClosure::uncounted`],
-    /// `CClosure::count_in`): told when its `drop(context)` has run, which takes no memory of
-    /// its own. Let go of by [`release`] alone, so the drop of a closure is that one call and
-    /// holds no test of its own of whether the hold is there.
-    released: core::mem::ManuallyDrop<Option<HeldIn>>,
 }
 
-/// The owner a closure is counted in: the count of the closures it answers for, which lies in the
-/// owner's place, and how that place is given back. The place goes back once its owner has let go
-/// of it (`OpenClosures::retire`) and no closure counted in it is held, by whichever of the two
-/// comes last, so a closure let go of after its owner (an undeclare or a close made from inside the
-/// closure's own callback, which cannot wait for it) still finds its count, and nothing is
-/// allocated for any closure.
+/// The owner a hold or a keep is counted in: the count, which lies in the owner's place, and how
+/// that place is given back. The place goes back once its owner has let go of it
+/// ([`OpenClosures::retire`]) and nothing counted in it is left, by whichever of the two comes
+/// last, so what is let go of after its owner (an undeclare or a close made from inside the
+/// callback of a closure the place keeps, which cannot wait for it) still finds its count, and
+/// nothing is allocated for any hold.
+#[cfg(any(feature = "advanced", test))]
 #[derive(Clone, Copy)]
 pub(crate) struct CountIn {
     open: core::ptr::NonNull<OpenClosures>,
@@ -71,11 +68,14 @@ pub(crate) struct CountIn {
 }
 
 // SAFETY: the count it names is a lock, and the place is given back once, by the one thread the
-// count tells it is last (`CountIn::new`); a closure is dropped on whatever thread lets go of it.
+// count tells it is last (`CountIn::new`); a hold is dropped on whatever thread lets go of it.
+#[cfg(any(feature = "advanced", test))]
 unsafe impl Send for CountIn {}
 // SAFETY: as `Send`: a shared `CountIn` reads nothing but through the count's lock.
+#[cfg(any(feature = "advanced", test))]
 unsafe impl Sync for CountIn {}
 
+#[cfg(any(feature = "advanced", test))]
 impl CountIn {
     /// The owner whose closures `open` counts, its place `place`, given back by
     /// `give_back(place)`.
@@ -84,8 +84,6 @@ impl CountIn {
     /// `open` lies in `place` and stands until `give_back(place)` runs. The owner calls
     /// [`OpenClosures::retire`] once and, when it answers `true`, gives the place back itself;
     /// otherwise the place is the last closure's to give back, and nothing else gives it back.
-    // Counts are made by the advanced plane's answering places and the tests alone.
-    #[cfg(any(feature = "advanced", test))]
     pub(crate) unsafe fn new(
         open: &OpenClosures,
         place: core::ptr::NonNull<core::ffi::c_void>,
@@ -106,7 +104,6 @@ impl CountIn {
 
     /// Hold one open in this owner until the hold is dropped: a closure's, or a background
     /// entity's place, which the owner's close waits for as it waits for a closure.
-    #[cfg(any(feature = "advanced", test))]
     pub(crate) fn hold(self) -> HeldIn {
         self.open().count_one(false);
         HeldIn(self)
@@ -174,10 +171,12 @@ impl KeptIn {
     }
 }
 
-/// One held open in an owner's count (`CountIn::hold`): dropped, it tells the count, and the
+/// One held open in an owner's count ([`CountIn::hold`]): dropped, it tells the count, and the
 /// last one let go of after the owner let go of its place gives the place back.
+#[cfg(any(feature = "advanced", test))]
 pub(crate) struct HeldIn(CountIn);
 
+#[cfg(any(feature = "advanced", test))]
 impl Drop for HeldIn {
     fn drop(&mut self) {
         self.0.let_go(false);
@@ -187,9 +186,8 @@ impl Drop for HeldIn {
 impl<C> CClosure<C> {
     /// Adopt a moved C closure's fields. The caller nulls the source (pico's
     /// consume-on-all-paths contract): from here this value owns the
-    /// responsibility to run `drop(context)`. Counted in no owner until `Self::count_in`, so a
-    /// closure dropped before it (a call refused before its session is read) runs its
-    /// `drop(context)` and tells nobody.
+    /// responsibility to run `drop(context)`. It is counted in no owner: what must stand until
+    /// that drop has run is held by the closure's holder, let go of after it.
     pub(crate) fn uncounted(
         context: *mut core::ffi::c_void,
         call: C,
@@ -199,13 +197,11 @@ impl<C> CClosure<C> {
             context: SendPtr(context),
             call,
             drop,
-            released: core::mem::ManuallyDrop::new(None),
         }
     }
 
     /// The closure's context, C function and C drop, for a holder that runs the drop itself (an
-    /// engine's row, `crate::pubsub::subscriber_sink`): this value no longer drops it. Taken
-    /// from a closure counted in no owner, as that holder tells none.
+    /// engine's row, `crate::pubsub::subscriber_sink`): this value no longer drops it.
     pub(crate) fn into_c_parts(
         self,
     ) -> (
@@ -217,32 +213,18 @@ impl<C> CClosure<C> {
         C: Copy,
     {
         let mut this = core::mem::ManuallyDrop::new(self);
-        debug_assert!(
-            this.released.is_none(),
-            "a closure handed to a row is counted in no owner"
-        );
         (this.context.0, this.call, this.drop.take())
-    }
-
-    /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
-    /// stands until then. A closure counted already is left as it is.
-    #[cfg(test)]
-    pub(crate) fn count_in(&mut self, owner: CountIn) {
-        if self.released.is_none() {
-            *self.released = Some(owner.hold());
-        }
     }
 }
 
 impl<C> Drop for CClosure<C> {
     fn drop(&mut self) {
-        release(self.context, &mut self.drop, &mut self.released);
+        release(self.context, &mut self.drop);
     }
 }
 
-/// Let a closure go: the program's `drop(context)`, once, and then the closure's hold of its
-/// owner, which may give the owner's place back. Nothing in it depends on the callback's type, so
-/// a build with many closure kinds and many places a closure goes (the advanced feature's and the
+/// Let a closure go: the program's `drop(context)`, once. Nothing in it depends on the callback's
+/// type, so a build with many closure kinds and many places a closure goes (the advanced feature's and the
 /// connectivity events') has it as one body out of line for every closure, where each closure
 /// type's drop, inlined at each place, held a copy of it. A build with a few kinds keeps it the
 /// drop's own body: there a call and its arguments at each place cost more than the copies.
@@ -254,7 +236,6 @@ impl<C> Drop for CClosure<C> {
 fn release(
     context: SendPtr,
     program_drop: &mut Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
-    released: &mut Option<HeldIn>,
 ) {
     if let Some(dropfn) = program_drop.take() {
         // SAFETY: pico contract — drop runs once, never concurrently with
@@ -264,27 +245,26 @@ fn release(
             dropfn(ctx);
         });
     }
-    // The hold is let go of after the drop above has run, and may give back the place the
-    // count lies in.
-    drop(released.take());
 }
 
-/// How many closures an owner answers for are still held: counted up as each is adopted under the
-/// owner (`CClosure::count_in`) and down as each runs its `drop(context)`, so the owner's place
-/// goes back with the last of the owner and them, with no latch and no allocation for each
-/// closure. It lies inline in the owner's place. Nothing waits on it: the wait for the calls in
+/// How many holds and keeps of an owner's place are left: counted up as each is taken
+/// ([`CountIn::hold`], `CountIn::keep`) and down as each is let go of, so the owner's place goes
+/// back with the last of the owner and them, with no latch and no allocation for each. It lies
+/// inline in the owner's place. Nothing waits on it: the wait for the calls in
 /// flight and their drops, zenoh-pico's `_z_sync_group_wait`, is the engine's one join, made by
 /// the undeclaration or the close the owner asks of it.
 ///
 /// Its lock is a kernel's in a Zephyr image, which is made where it stays and never moved
 /// (`Self::init_at`); only a build whose lock is the host's makes one by value.
+#[cfg(any(feature = "advanced", test))]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct OpenClosures {
     state: Mutex<Open>,
 }
 
-/// The closures an owner's count holds, the keeps of its place ([`KeptIn`]), and whether the
-/// owner has let go of its place.
+/// The holds of an owner's place, the keeps of it (`KeptIn`), and whether the owner has let go of
+/// it.
+#[cfg(any(feature = "advanced", test))]
 #[derive(Default)]
 struct Open {
     held: usize,
@@ -292,6 +272,7 @@ struct Open {
     retired: bool,
 }
 
+#[cfg(any(feature = "advanced", test))]
 impl Open {
     /// Nothing holds or keeps the place.
     fn unheld(&self) -> bool {
@@ -299,15 +280,13 @@ impl Open {
     }
 }
 
+#[cfg(any(feature = "advanced", test))]
 impl OpenClosures {
-    /// A count with no closure held, made in `at` with its lock made where it stays.
+    /// A count with nothing held, made in `at` with its lock made where it stays.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The count is not moved from `at` until it is dropped there.
-    // Built where a caller is: the answering places of `object_slot` (`write_at`, `write_parts`)
-    // and this module's tests.
-    #[cfg(any(feature = "advanced", test))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
@@ -320,11 +299,10 @@ impl OpenClosures {
         }
     }
 
-    /// One more held open here, or one more keep of the owner's place (`kept`). The place must stand: its owner holds it, or, once the owner let go of it, a hold
-    /// or a keep counted before does (a background listener's place, which the session's table of
-    /// listeners holds and its fan holds again for each call). One body, out of line, as every
-    /// hold and keep reaches it, as every let-go reaches `CountIn::let_go`'s.
-    #[cfg(any(feature = "advanced", test))]
+    /// One more held open here, or one more keep of the owner's place (`kept`). The place must
+    /// stand: its owner holds it, or, once the owner let go of it, a hold or a keep counted before
+    /// does. One body, out of line, as every hold and keep reaches it, as every let-go reaches
+    /// `CountIn::let_go`'s.
     #[inline(never)]
     fn count_one(&self, kept: bool) {
         let mut state = self.state.lock();
@@ -357,10 +335,8 @@ impl OpenClosures {
         !self.state.lock().retired
     }
 
-    /// The owner lets go of its place: `true` when no closure counted here is held and no keep
-    /// ([`KeptIn`]) is, so the owner gives the place back now; otherwise the last of them gives it
-    /// back.
-    #[cfg(any(feature = "advanced", test))]
+    /// The owner lets go of its place: `true` when no hold and no keep (`KeptIn`) counted here is
+    /// left, so the owner gives the place back now; otherwise the last of them gives it back.
     pub(crate) fn retire(&self) -> bool {
         let mut state = self.state.lock();
         debug_assert!(!state.retired, "an owner lets go of its place once");
@@ -597,8 +573,8 @@ mod tests {
 
 #[cfg(test)]
 mod closure_tests {
-    //! A closure counted in an owner is open there from its count to its drop, and the owner's
-    //! place goes back with the last of the owner and its closures.
+    //! A hold counted in an owner is open there until it is let go of, and the owner's place goes
+    //! back with the last of the owner and its holds; a closure runs its program's drop once.
     use super::*;
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicUsize, Ordering};
@@ -628,14 +604,14 @@ mod closure_tests {
 
     /// Give an [`Owner`]'s place back: count it.
     unsafe fn give_back_owner(place: NonNull<core::ffi::c_void>) {
-        // SAFETY: every place of these tests is an `Owner` that outlives its closures.
+        // SAFETY: every place of these tests is an `Owner` that outlives its holds.
         unsafe { place.cast::<Owner>().as_ref() }
             .given_back
             .fetch_add(1, Ordering::SeqCst);
     }
 
     fn owner_of(owner: &Owner) -> CountIn {
-        // SAFETY: the owner outlives every closure of the test, and no test gives its place back
+        // SAFETY: the owner outlives every hold of the test, and no test gives its place back
         // other than as the count tells.
         unsafe { CountIn::new(&owner.open, NonNull::from(owner).cast(), give_back_owner) }
     }
@@ -645,7 +621,7 @@ mod closure_tests {
     }
 
     /// A count made where it stays (`OpenClosures::init_at`), as a kernel's lock must be, starts
-    /// with nothing held, kept or retired, and counts as one made by value does: a closure counted
+    /// with nothing held, kept or retired, and counts as one made by value does: a hold counted
     /// holds it, its release lets it go with the owner still holding the place, and the owner's
     /// retire then gives the place back at once. Turned red by an `init_at` that leaves the count
     /// anything but empty.
@@ -672,24 +648,19 @@ mod closure_tests {
         unsafe { place.assume_init_drop() };
     }
 
-    /// An owner's count is open while a closure counted in it is held and none once its drop ran;
-    /// a closure counted twice counts once, and one counted in no owner tells none.
+    /// An owner's count is open while a hold counted in it stands, and an owner still holding its
+    /// place keeps it whatever is let go of. Turned red by a hold's drop that tells no count, or
+    /// one that gives the place back under its owner.
     #[test]
-    fn a_counted_closure_is_open_until_its_drop_ran() {
-        let dropped = AtomicUsize::new(0);
+    fn a_hold_is_counted_until_it_is_let_go_of() {
         let owner = Owner::default();
-        let mut first = closure(&dropped);
-        first.count_in(owner_of(&owner));
-        first.count_in(owner_of(&owner));
-        let mut second = closure(&dropped);
-        second.count_in(owner_of(&owner));
-        assert_eq!(held(&owner), 2, "each closure counts once");
-        drop(closure(&dropped));
-        assert_eq!(held(&owner), 2, "a closure counted nowhere tells no owner");
+        let first = owner_of(&owner).hold();
+        let second = owner_of(&owner).hold();
+        assert_eq!(held(&owner), 2, "each hold counts once");
         drop(first);
+        assert_eq!(held(&owner), 1);
         drop(second);
         assert_eq!(held(&owner), 0);
-        assert_eq!(dropped.load(Ordering::SeqCst), 3, "every drop ran");
         assert_eq!(
             owner.given_back.load(Ordering::SeqCst),
             0,
@@ -697,92 +668,47 @@ mod closure_tests {
         );
     }
 
-    /// An owner that lets go of its place while closures are held leaves the place to the last of
-    /// them, which gives it back once.
+    /// An owner that lets go of its place while holds stand leaves the place to the last of them,
+    /// which gives it back once. Turned red by a place given back under a hold, or never.
     #[test]
-    fn the_last_closure_gives_back_the_place_its_owner_let_go_of() {
-        let dropped = AtomicUsize::new(0);
+    fn the_last_hold_gives_back_the_place_its_owner_let_go_of() {
         let owner = Owner::default();
-        let mut first = closure(&dropped);
-        first.count_in(owner_of(&owner));
-        let mut second = closure(&dropped);
-        second.count_in(owner_of(&owner));
-        assert!(!owner.open.retire(), "two closures are held");
+        let first = owner_of(&owner).hold();
+        let second = owner_of(&owner).hold();
+        assert!(!owner.open.retire(), "two holds stand");
         drop(first);
         assert_eq!(owner.given_back.load(Ordering::SeqCst), 0, "one still held");
         drop(second);
         assert_eq!(
             owner.given_back.load(Ordering::SeqCst),
             1,
-            "the last closure gave the place back"
+            "the last hold gave the place back"
         );
-        assert_eq!(dropped.load(Ordering::SeqCst), 2);
     }
 
-    /// An owner that lets go of its place with no closure held gives it back itself: no closure
-    /// let go of before does.
+    /// An owner that lets go of its place with nothing held gives it back itself: no hold let go
+    /// of before does.
     #[test]
-    fn an_owner_with_no_closure_held_gives_its_place_back_itself() {
-        let dropped = AtomicUsize::new(0);
+    fn an_owner_with_nothing_held_gives_its_place_back_itself() {
         let owner = Owner::default();
-        let mut only = closure(&dropped);
-        only.count_in(owner_of(&owner));
-        drop(only);
+        drop(owner_of(&owner).hold());
         assert!(owner.open.retire(), "none is held");
         assert_eq!(
             owner.given_back.load(Ordering::SeqCst),
             0,
-            "the closure, let go of before its owner, gave nothing back"
+            "the hold, let go of before its owner, gave nothing back"
         );
     }
 
-    /// What the program's drop of [`watched_drop`] reads of its owner: how many closures the
-    /// owner held while the drop ran.
-    struct Watch {
-        owner: *const Owner,
-        held_at_drop: AtomicUsize,
-    }
-
-    /// A C drop that records how many closures its owner held while it ran.
-    unsafe extern "C" fn watched_drop(context: *mut core::ffi::c_void) {
-        // SAFETY: the test hands the address of its `Watch`, which outlives the closure, and the
-        // owner the watch names, which outlives it too.
-        let watch = unsafe { &*context.cast::<Watch>() };
-        // SAFETY: as above.
-        let owner = unsafe { &*watch.owner };
-        watch.held_at_drop.store(held(owner), Ordering::SeqCst);
-    }
-
-    /// A closure lets go of its hold of its owner when it goes, one the program gave no drop as
-    /// well, and only after the program's drop has run, which finds the closure still counted.
-    /// Turned red by a release that returns before the hold when there is no program drop, or
-    /// that lets the hold go before the program's drop.
+    /// A closure runs its program's drop once as it goes, and one the program gave no drop goes
+    /// with none. Turned red by a release that runs the drop twice or not at all.
     #[test]
-    fn a_closure_lets_its_hold_go_after_its_drop_and_with_none() {
-        let owner = Owner::default();
-        let mut bare = Closure::uncounted(core::ptr::null_mut(), None, None);
-        bare.count_in(owner_of(&owner));
-        assert_eq!(held(&owner), 1);
-        drop(bare);
-        assert_eq!(held(&owner), 0, "a closure with no drop lets its hold go");
-
-        let watch = Watch {
-            owner: &owner,
-            held_at_drop: AtomicUsize::new(usize::MAX),
-        };
-        let mut watched = Closure::uncounted(
-            core::ptr::from_ref(&watch).cast_mut().cast(),
-            None,
-            Some(watched_drop),
-        );
-        watched.count_in(owner_of(&owner));
-        drop(watched);
-        assert_eq!(
-            watch.held_at_drop.load(Ordering::SeqCst),
-            1,
-            "the program's drop ran while the closure was still counted"
-        );
-        assert_eq!(held(&owner), 0, "the hold went after the drop");
+    fn a_closure_runs_its_drop_once() {
+        let dropped = AtomicUsize::new(0);
+        drop(closure(&dropped));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        drop(Closure::uncounted(core::ptr::null_mut(), None, None));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "CONTROL: no drop to run");
     }
 
     /// The parts a closure hands to a row are the row's to let go of: the closure runs no drop of
