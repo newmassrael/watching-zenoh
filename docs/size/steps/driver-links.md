@@ -403,3 +403,7 @@ asks for both, as a link opens: api 128 B smaller, its RAM the same.
 
 Not this: one body to read an `int` socket option, as `set_option_bytes` sets one. With it the
 connect's error and the MSS read by one call, api is 16 B larger.
+
+Nor, for now, the address a stack binds its sockets at (`IpLinks::local`). Every product gives the
+unspecified one, and without it api was 192 B smaller in a build of its own; but `IpLinks::new`
+takes it, so some hundred calls in the tests of other lanes' files change with it.
