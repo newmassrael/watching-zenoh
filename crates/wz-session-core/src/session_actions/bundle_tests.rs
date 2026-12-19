@@ -79,10 +79,11 @@ use host_locks as locks;
 use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
-/// from the test's own thread, or from the threads of a model checker's run.
-struct PlainRuntime;
+/// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
+/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`.
+struct PlainRuntime<const ENDS_IN_CALL: bool = false>;
 
-impl Runtime for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
     where
@@ -190,14 +191,16 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl ShareValues for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> ShareValues for PlainRuntime<ENDS_IN_CALL> {
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
         Ok(Arc::new(value))
     }
 }
 
-impl SessionRuntime for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
+    const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
+
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
@@ -271,7 +274,7 @@ impl SessionRuntime for PlainRuntime {
     }
 }
 
-impl WrapsActions for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> WrapsActions for PlainRuntime<ENDS_IN_CALL> {
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -1305,7 +1308,7 @@ fn a_places_facts_are_its_links_and_none_once_retired() {
     use crate::link_facts::PlacedFacts;
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
         Arc::new(BoundLink::new(512, ("here", "there"), LinkKind::Tcp));
-    let place = PlainRuntime::place_link(sink);
+    let place = <PlainRuntime>::place_link(sink);
     let placed = PlacedFacts::<PlainRuntime>::placed_in(&place);
     assert_eq!(placed.words().rx_capacity(), 512, "the link's bound");
     assert_eq!(
@@ -12189,7 +12192,7 @@ mod group_tx_tests {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
         let group =
-            GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits(), waits());
+            GroupTx::<PlainRuntime>::placed(<PlainRuntime>::place_link(sink), 7, limits(), waits());
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
@@ -12848,6 +12851,42 @@ mod room_ask {
         assert_eq!(actions.set_room_ask(RoomAsk::Tries), RoomAsk::Waits);
         assert_eq!(actions.set_room_ask(RoomAsk::Spent), RoomAsk::Tries);
         assert_eq!(actions.room_ask(), RoomAsk::Spent);
+    }
+
+    /// A session whose sends end in their call asks as one that waits, whatever way its owner
+    /// names: a put its link has no room for waits its whole wait there and is answered as that
+    /// wait's drop, and none is handed back to a sender that never comes back. Turned red by
+    /// `room_ask` or `set_room_ask` reading the way named past
+    /// `SessionRuntime::SENDS_END_IN_CALL`.
+    #[test]
+    fn a_session_whose_sends_end_in_their_call_waits_whatever_way_is_named() {
+        for named in [RoomAsk::Tries, RoomAsk::Spent] {
+            let link = RoomLink::new(false);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+                sink,
+                params(),
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            assert_eq!(actions.set_room_ask(named), RoomAsk::Waits);
+            assert_eq!(
+                actions.room_ask(),
+                RoomAsk::Waits,
+                "{named:?} names nothing"
+            );
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND),
+                Some(Ok(())),
+                "the put is a drop past its wait ({named:?})"
+            );
+            assert_eq!(link.asked(), [drop_wait_us()], "its whole wait ({named:?})");
+            assert!(
+                !actions.take_room_refused(),
+                "nothing is handed back ({named:?})"
+            );
+        }
     }
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
