@@ -1366,8 +1366,9 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # (`sources/session/app_link.scxml`): the lifecycle of one link over the program's own network
 # stack (Opening / Open / Blocked / Closing / Closed), and the table of a transport's links that
 # holds one machine per link with the bytes the program handed in. The table queues owned bytes,
-# so it needs `alloc`; it performs no I/O, so it is the same for every engine that adapts it.
-app-link = ["alloc", "dep:sce-rust-runtime"]
+# so it needs `alloc`; it performs no I/O, so it is the same for every engine that adapts it. The
+# table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
+app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-platform"]
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,

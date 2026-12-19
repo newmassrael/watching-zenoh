@@ -2149,23 +2149,7 @@ mod tests {
     use alloc::vec;
     use std::sync::Mutex;
     use wz_session_core::app_link_table::{AppLinkTable, ProgramEvent, ProgramOpen, ProgramSend};
-    use wz_session_core::app_transport::{AppPort, LockedCall, TableCall, TableLock};
-
-    /// The table's lock, the host's: what the program's thread and a waiting one take it in turn
-    /// by, which a test of the two under the model checker is searched over.
-    struct HostLock(wz_host_sync::Mutex<AppLinkTable>);
-
-    impl HostLock {
-        fn new() -> Self {
-            Self(wz_host_sync::Mutex::new(AppLinkTable::new()))
-        }
-    }
-
-    impl TableLock for HostLock {
-        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-            call.run(&mut self.0.lock())
-        }
-    }
+    use wz_session_core::app_transport::AppPort;
 
     #[derive(Default)]
     struct Script {
@@ -2218,7 +2202,7 @@ mod tests {
     fn transport() -> (Arc<Script>, Arc<AppTransport>) {
         let script = Arc::new(Script::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
+            AppLinkTable::new(),
             Box::new(Port(Arc::clone(&script))),
         ));
         (script, transport)
@@ -3079,7 +3063,7 @@ mod tests {
     fn deferred() -> (Arc<Script>, Arc<AppTransport>) {
         let script = Arc::new(Script::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
+            AppLinkTable::new(),
             Box::new(Deferred(Arc::clone(&script))),
         ));
         (script, transport)
@@ -3822,10 +3806,7 @@ mod tests {
     #[test]
     fn every_bounded_open_counts_on_the_one_clock_of_its_links() {
         const ROUNDS: usize = 3;
-        let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
-            Box::new(Unanswered),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
         let until = Arc::new(Until::default());
         // The clock has passed every bound already, so each open is given up at once.
         until.pass();
@@ -3861,10 +3842,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_are_set_as_the_builders_set_them() {
-        let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
-            Box::new(Unanswered),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
         let until = Arc::new(Until::default());
         until.pass();
         let built = AppLinks::new(session(&transport, 64))
@@ -3909,10 +3887,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_with_nothing_asked_are_the_new_ones() {
-        let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
-            Box::new(Unanswered),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
         let fresh = AppLinks::new(session(&transport, 64));
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
@@ -3980,11 +3955,8 @@ mod tests {
     fn bindable() -> (Arc<Script>, Arc<AppTransport>) {
         let script = Arc::new(Script::default());
         let transport = Arc::new(
-            AppTransport::new(
-                Box::new(HostLock::new()),
-                Box::new(Port(Arc::clone(&script))),
-            )
-            .with_thread_reader(this_thread),
+            AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&script))))
+                .with_thread_reader(this_thread),
         );
         (script, transport)
     }
@@ -4114,11 +4086,8 @@ mod tests {
     fn a_dial_over_a_bound_transport_is_answered_between_steps() {
         let script = Arc::new(Script::default());
         let transport = Arc::new(
-            AppTransport::new(
-                Box::new(HostLock::new()),
-                Box::new(Deferred(Arc::clone(&script))),
-            )
-            .with_thread_reader(this_thread),
+            AppTransport::new(AppLinkTable::new(), Box::new(Deferred(Arc::clone(&script))))
+                .with_thread_reader(this_thread),
         );
         let links = AppLinks::new(session(&transport, 64));
         let mut pending = links
@@ -4427,10 +4396,8 @@ mod tests {
         #[test]
         fn an_open_bounded_on_the_sessions_clock_is_given_up_when_that_clock_passes() {
             check(|| {
-                let transport = Arc::new(AppTransport::new(
-                    Box::new(HostLock::new()),
-                    Box::new(Unanswered),
-                ));
+                let transport =
+                    Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
                 let until = Arc::new(Until::default());
                 let clock = Arc::clone(&until) as SharedClock;
                 let ended = AtomicBool::new(false);
@@ -4471,10 +4438,8 @@ mod tests {
         fn a_group_join_and_a_datagram_listen_are_bounded_on_the_sessions_clock() {
             for listen in [false, true] {
                 check(move || {
-                    let transport = Arc::new(AppTransport::new(
-                        Box::new(HostLock::new()),
-                        Box::new(Unanswered),
-                    ));
+                    let transport =
+                        Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
                     let until = Arc::new(Until::default());
                     let clock = Arc::clone(&until) as SharedClock;
                     // The links stay on the thread that opens them, as a session's links stay behind

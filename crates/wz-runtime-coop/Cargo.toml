@@ -793,6 +793,10 @@ wz-host-sync = { path = "../wz-host-sync" }
 # because `[dev-dependencies]` only activate for test builds — the
 # MCU build still requires the deploy crate to provide the impl.
 critical-section = { version = "1", features = ["std"] }
+# The platform's lock on the host (`wz-platform`'s `std`): the program's table of links is held
+# under it (`wz-session-core`'s `app-link`), so a test of its waits under the model checker
+# searches the table's lock with the rest (`model`).
+wz-platform = { path = "../wz-platform" }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
 # test build alone; the links are asked their TCP connection (`tcp-mss-batch`), as in a library
 # that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a

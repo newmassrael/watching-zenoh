@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A transport the program supplies, as every engine reads it: the program's calls
-//! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the lock the ABI gives it
-//! ([`TableLock`]), and the calls the program makes into it.
+//! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the platform's lock
+//! ([`wz_platform::sync::Lock`]), and the calls the program makes into it.
 //!
 //! The object is the same whichever engine runs the session, so a C ABI makes one, hands its
 //! program a handle to it, and gives it to the engine the build has: the tokio engine's links
@@ -17,8 +17,9 @@
 //! call that comes back into the transport (a `close` that reports the link closed, a `send` that
 //! hands bytes to another link) therefore finds the lock free. A call of the program's never waits
 //! on the session: it copies its bytes into the table, collects what the host must do, and does it
-//! after the lock is let go. The lock is the ABI's because only the ABI knows the platform: a
-//! host's mutex, or an image's critical section.
+//! after the lock is let go. The lock is the platform's, a host's mutex or an image's critical
+//! section, which every ABI's build picks by its features, so a crossing is a take of that lock
+//! and the table's method, with no call through a table of methods between.
 //!
 //! # The drive thread
 //!
@@ -37,6 +38,8 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 
 use core::task::Waker;
+
+use wz_platform::sync::Lock;
 
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
@@ -98,42 +101,9 @@ impl Drop for CallMark<'_> {
     }
 }
 
-/// That a [`TableLock`] ran the call it was given: made by the call alone (the field is private
-/// to this module), so a lock can hand one back only by having run the call at least once.
-pub struct LockedCall(());
-
-/// A call a [`TableLock`] runs on the table. A trait of its own rather than a `FnMut`, whose
-/// table of methods carries a second body of every call for the `FnOnce` it also is.
-pub trait TableCall {
-    /// Make the call on `table`: the proof that it ran.
-    fn run(&mut self, table: &mut AppLinkTable) -> LockedCall;
-}
-
-/// The lock a transport's table is held under, which the ABI that makes the transport gives it.
-pub trait TableLock: Send + Sync {
-    /// Run `call` on the table with the lock held, and hand back what it returned: the proof
-    /// that it ran.
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall;
-}
-
-/// The one call of [`AppTransport::with`] and where its answer goes.
-struct Once<F, R> {
-    f: Option<F>,
-    out: core::mem::MaybeUninit<R>,
-}
-
-impl<R, F: FnOnce(&mut AppLinkTable) -> R> TableCall for Once<F, R> {
-    fn run(&mut self, table: &mut AppLinkTable) -> LockedCall {
-        if let Some(f) = self.f.take() {
-            self.out.write(f(table));
-        }
-        LockedCall(())
-    }
-}
-
 /// A transport the program supplies: its port and the table of its links.
 pub struct AppTransport {
-    table: Box<dyn TableLock>,
+    table: Lock<AppLinkTable>,
     port: Box<dyn AppPort>,
     /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
     /// transport that is never bound.
@@ -141,10 +111,10 @@ pub struct AppTransport {
 }
 
 impl AppTransport {
-    /// A transport over `port`, whose table (empty) is held under `table`.
-    pub fn new(table: Box<dyn TableLock>, port: Box<dyn AppPort>) -> Self {
+    /// A transport over `port`, whose links are `table`'s, held under the platform's lock.
+    pub fn new(table: AppLinkTable, port: Box<dyn AppPort>) -> Self {
         Self {
-            table,
+            table: Lock::new(table),
             port,
             thread: None,
         }
@@ -255,16 +225,7 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        let mut once = Once {
-            f: Some(f),
-            out: core::mem::MaybeUninit::uninit(),
-        };
-        let LockedCall(()) = self.table.lock_with(&mut once);
-        // SAFETY: a `LockedCall` is made only by `Once::run` (its field is private to this
-        // module), so the lock that handed one back ran the call at least once. `f` starts `Some`
-        // and only the run takes it, so its first run wrote `out`; a later run finds `f` taken and
-        // writes nothing. `out` is therefore initialised here, and read once.
-        unsafe { once.out.assume_init() }
+        self.table.with(f)
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -542,14 +503,6 @@ mod tests {
     use alloc::vec::Vec;
     use std::sync::Mutex;
 
-    struct HostLock(Mutex<AppLinkTable>);
-
-    impl TableLock for HostLock {
-        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-            call.run(&mut self.0.lock().unwrap())
-        }
-    }
-
     #[derive(Default)]
     struct Calls {
         opens: Mutex<Vec<LinkHandle>>,
@@ -580,10 +533,7 @@ mod tests {
 
     fn transport() -> (Arc<Calls>, AppTransport) {
         let calls = Arc::new(Calls::default());
-        let transport = AppTransport::new(
-            Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
-            Box::new(Port(Arc::clone(&calls))),
-        );
+        let transport = AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&calls))));
         (calls, transport)
     }
 
@@ -1187,28 +1137,5 @@ mod tests {
         transport.perform(effects);
         assert_eq!(calls.drained.lock().unwrap().as_slice(), [link]);
         transport.received(link, b"e", None).unwrap();
-    }
-    /// A lock that runs the call it is given twice still runs the caller's closure once, and the
-    /// answer is that run's.
-    #[test]
-    fn a_lock_that_runs_the_call_twice_runs_the_closure_once() {
-        struct Twice(Mutex<AppLinkTable>);
-        impl TableLock for Twice {
-            fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-                let mut table = self.0.lock().unwrap();
-                let LockedCall(()) = call.run(&mut table);
-                call.run(&mut table)
-            }
-        }
-        let transport = AppTransport::new(
-            Box::new(Twice(Mutex::new(AppLinkTable::new()))),
-            Box::new(Port(Arc::new(Calls::default()))),
-        );
-        let mut runs = 0;
-        let answer = transport.with(|_| {
-            runs += 1;
-            7
-        });
-        assert_eq!((answer, runs), (7, 1));
     }
 }
