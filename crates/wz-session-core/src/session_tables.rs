@@ -969,20 +969,6 @@ impl KeyForm {
         Self { own, ..self }
     }
 
-    /// The form an entity's write filter is written with: its key named by the declaration the
-    /// entity's is, which the filter holds as its own, the entity's hold of it handed where the
-    /// entity's is, and retracted by its id alone, as its Interest's Final names no key.
-    fn as_filters(self) -> Self {
-        Self {
-            prefix: self.prefix,
-            own: self
-                .prefix
-                .filter(|prefix| self.handed() == Some(*prefix))
-                .map(OwnDeclaration::handed),
-            retraction: Retraction::ById,
-        }
-    }
-
     /// The declaration whose hold the declaring caller hands the row ([`OwnDeclaration::handed`]),
     /// `None` when it hands none.
     fn handed(&self) -> Option<KeyexprHandle> {
@@ -1509,19 +1495,9 @@ impl KeyexprCount {
     /// `false` only where the count holds as many as it can. A row at another generation, which a
     /// hold would find released, takes none and so is refused nothing.
     fn has_room(&self, row: KeyexprHandle) -> bool {
-        self.holdable(row) != Err(RowHoldRefused::Full)
-    }
-
-    /// What [`Self::hold`] of the declaration in `row` would answer now, taking nothing.
-    fn holdable(&self, row: KeyexprHandle) -> Result<(), RowHoldRefused> {
         let now = self.0.load(core::sync::atomic::Ordering::Relaxed);
-        if Self::generation_in(now) != Self::generation_of(row) || Self::holds_of(now) == 0 {
-            Err(RowHoldRefused::Released)
-        } else if Self::holds_of(now) == KeyexprHolds::MAX {
-            Err(RowHoldRefused::Full)
-        } else {
-            Ok(())
-        }
+        Self::generation_in(now) != Self::generation_of(row)
+            || Self::holds_of(now) < KeyexprHolds::MAX
     }
 
     /// One more hold of the declaration in `row`, refused at `bound` holders.
@@ -3797,19 +3773,10 @@ impl EntityIds {
         Some(id)
     }
 
-    /// The id a declaration takes after `ahead` more were handed out, `None` once there is none.
-    const fn next_after(self, ahead: EntityId) -> Option<EntityId> {
-        match self.given.checked_add(ahead) {
-            Some(given) => given.checked_add(1),
-            None => None,
-        }
-    }
-
-    /// Hand out every id up to `id`, one [`Self::next_after`] answered under the same borrow of
-    /// the ids: what a row admitted with that id left for it takes once it is written, with the
-    /// ids its declaration numbered before it.
+    /// Hand out `id`, the one [`Self::next`] answered under the same borrow of the ids: what a
+    /// row admitted with that id left for it takes once it is written.
     fn spend(&mut self, id: EntityId) {
-        debug_assert!(id > self.given, "an id left at admission is spent");
+        debug_assert_eq!(self.next(), Some(id), "the id left at admission is spent");
         self.given = id;
     }
 
@@ -4262,7 +4229,7 @@ impl<C> ListenerAsk<C> {
 
     /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
     /// callback is handed with it where the tables write the row
-    /// ([`SessionTables::declare`]), and what a refusal leaves in its place, so a value
+    /// ([`SessionTables::declare_listener_on`]), and what a refusal leaves in its place, so a value
     /// the row is made of is carried as one with the callback and never made into a row of its own.
     pub fn carrying<W>(self, with: W) -> ListenerAsk<(W, C)> {
         let Self { facts, callback } = self;
@@ -4640,6 +4607,15 @@ impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     }
 }
 
+/// A rule lent to the steps that ask it more than once ([`KeyIdRule`]), one type for each.
+pub(crate) struct LentRule<'r, R>(pub(crate) &'r R);
+
+impl<R: KeyIdRule> KeyIdRule for LentRule<'_, R> {
+    fn admits(&self, id: ExprId) -> bool {
+        self.0.admits(id)
+    }
+}
+
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What each face's peer was told of the declarations, and the retractions owed
@@ -4997,22 +4973,17 @@ fn retraction_names<P: Storage>(
 /// What a declaration reads and moves besides its own table.
 struct Declaring<'a, P: Storage> {
     keys: &'a P::Keys,
-    /// The declarations the key names, found before ([`find_declarations`]).
-    found: [Option<FoundDeclaration>; 2],
+    keyexprs: KeyexprsRef<'a, P>,
     /// The ids the row is numbered from; none for a row nothing names on the wire, numbered `0`,
     /// which no session hands out, so it spends none of the bounded ids.
     next_entity: Option<&'a mut EntityIds>,
-    /// How many ids the same declaration numbers before the row, which its put spends with the
-    /// row's own: its entity's, for a write filter numbered apart from its entity.
-    ahead: EntityId,
 }
 
 impl<'a, P: Storage> Declaring<'a, P> {
     /// Admit an entity on `text` into `table`, as `form` asks: a slot of the table taken for its
-    /// row, its key kept, room found for its holds of the declarations the key names and an id
-    /// left for it; the first refusal met when one fails, with nothing kept. Nothing is held or
-    /// numbered here, so a place dropped unput gives back nothing: [`EntityPlace::put`] numbers
-    /// the row and takes its holds.
+    /// row, its key kept, the declarations the key names found and an id left for it; the first
+    /// refusal met when one fails, with nothing kept. Nothing is held or numbered here, so a place
+    /// dropped unput gives back nothing: [`EntityPlace::put`] numbers the row and takes its holds.
     fn admit<K, R, const N: usize>(
         self,
         table: &'a mut SlotMap<K, R, N, P>,
@@ -5035,16 +5006,14 @@ impl<'a, P: Storage> Declaring<'a, P> {
     ) -> Result<EntityPlace<'a, K, R, P>, RegisterError> {
         let Self {
             keys,
-            found,
+            keyexprs,
             next_entity,
-            ahead,
         } = self;
         room?;
         if table.is_full() {
             return Err(RegisterError::TableFull);
         }
-        let ids = next_entity.as_deref().map(|ids| (ids, ahead));
-        let admitted = admit_key::<P>(keys, found, ids, text, form)?;
+        let admitted = admit_key::<P>(keys, keyexprs, next_entity.as_deref(), text, form)?;
         // A table that has no slot after all (a growable one that could not grow) refuses as a
         // full one; the key is let go of here, and nothing was held or numbered.
         let vacant = table.vacant_in(lend).ok_or(RegisterError::TableFull)?;
@@ -5059,229 +5028,63 @@ impl<'a, P: Storage> Declaring<'a, P> {
     }
 }
 
-/// A declaration a row is to hold, found once before the row's admission: its handle and where
-/// the count of holders lies in its row, which the row's put takes the row's hold of.
+/// A declaration a row is to hold, found once at the row's admission: its handle and the count of
+/// holders at its row's address, which the row's put takes the row's hold of.
 #[derive(Clone, Copy)]
-struct FoundDeclaration {
+struct FoundDeclaration<'a> {
     handle: KeyexprHandle,
-    count: core::ptr::NonNull<KeyexprCount>,
-}
-
-impl FoundDeclaration {
-    /// The declaration in `handle`, its count `count`, read in its row.
-    fn of(handle: KeyexprHandle, count: &KeyexprCount) -> Self {
-        Self {
-            handle,
-            count: core::ptr::NonNull::from(count),
-        }
-    }
-
-    /// The count of holders, where its row lies.
-    ///
-    /// # Safety
-    /// The row the declaration was found in stands where it was: the tables keep their rows in
-    /// place (a region, a lent span, or the growable policy's chunks), and a declaration is found
-    /// and put in one take of the session's lock, in which no row is removed but a retired one the
-    /// put evicts, which no declaration it put names ([`find_declarations`]).
-    unsafe fn count<'c>(self) -> &'c KeyexprCount {
-        // SAFETY: the caller's.
-        unsafe { self.count.as_ref() }
-    }
-}
-
-/// A declaration of a key judged ([`SessionTables::judge_keyexpr`]), nothing changed yet.
-enum KeyJudged<P: Storage> {
-    /// The session's declaration of the key, `found` and numbered `id`, held once more, revived
-    /// where it was retired ([`SessionTables::hold_again`]).
-    Again {
-        found: FoundDeclaration,
-        id: ExprId,
-        revive: bool,
-    },
-    /// A new declaration ([`place_keyexpr`]).
-    New(NewKeyexpr<P>),
-}
-
-/// A new declaration of a key as its judgement found it, its row not made yet: its key kept, its
-/// length, the links it is told to, the tables it is of, the stage it is made at, the id it takes,
-/// minted but not spent, and the retired declaration a full table evicts for its room. Its row is
-/// made once, where it is put ([`KeyexprPlace::put`]).
-struct NewKeyexpr<P: Storage> {
-    key: P::Key,
-    key_len: P::KeyLen,
-    links: RowLinks,
-    table: usize,
-    stage: KeyexprStage,
-    id: ExprId,
-    evict: Option<KeyexprHandle>,
-}
-
-impl<P: Storage> NewKeyexpr<P> {
-    /// The id the declaration takes.
-    fn id(&self) -> ExprId {
-        self.id
-    }
-
-    /// The declaration's own text, as its row is to keep it.
-    fn key(&self) -> &str {
-        KeyBacking::as_str(&self.key)
-    }
-
-    /// The retired declaration its place evicts for room, if any.
-    fn evicts(&self) -> Option<KeyexprHandle> {
-        self.evict
-    }
-}
-
-/// A new declaration of a key with its slot taken ([`place_keyexpr`]): written by
-/// [`Self::put`], which nothing refuses. Dropped unput, the slot is free again and the key let go
-/// of, and its id is not spent.
-struct KeyexprPlace<'a, P: Storage> {
-    vacant: Vacant<'a, kind::Keyexpr, KeyexprRow<P::Key, P::KeyLen>>,
-    new: NewKeyexpr<P>,
-    next_expr: &'a mut ExprId,
-    /// The retired declaration taken out of the full table for room: its retraction is owed.
-    evicted: Option<KeyexprGone>,
-}
-
-impl<P: Storage> KeyexprPlace<'_, P> {
-    /// Write the declaration's row with its first hold, its id spent: what it is declared as, and
-    /// where its count lies, which an entity's row written with it names it by.
-    // Out of line: the program's key, an entity's own key and a key declared on links write it.
-    #[inline(never)]
-    fn put(self) -> (KeyexprDeclared, FoundDeclaration) {
-        let Self {
-            vacant,
-            new:
-                NewKeyexpr {
-                    key,
-                    key_len,
-                    links,
-                    table,
-                    stage,
-                    id,
-                    ..
-                },
-            next_expr,
-            ..
-        } = self;
-        *next_expr = id.wrapping_add(1);
-        let (handle, row) = vacant.insert(KeyexprRow {
-            key,
-            head: KeyexprHead::new(id, key_len, links, table),
-            stage,
-        });
-        // The first hold is taken on the row where it is put, with no second look at the table.
-        row.head.count().first_hold(handle);
-        let declared = KeyexprDeclared {
-            handle,
-            id,
-            new: true,
-            count: core::ptr::from_ref(row.head.count()) as usize,
-        };
-        (declared, FoundDeclaration::of(handle, row.head.count()))
-    }
-
-    /// The retired declaration taken out of the full table for room, whose retraction is owed.
-    fn evicted(&self) -> Option<KeyexprGone> {
-        self.evicted
-    }
-}
-
-/// The slot of `new` taken in `keyexprs` (lent `lend`), its id spent from `next_expr` once it
-/// is put: the last step of a declaration's judgement, past every other refusal. A full table
-/// makes room first of the retired declaration the judgement named, whose slot is free once it is
-/// taken out, as no call holds a declaration's row: the one change a refusal here could leave,
-/// answered with the refusal for its retraction to be owed.
-fn place_keyexpr<'a, P: Storage>(
-    keyexprs: &'a mut Keyexprs<P>,
-    lend: SlotsLend<KeyexprRow<P::Key, P::KeyLen>, { caps::MAX_DECLARED_KEYEXPRS }, P>,
-    new: NewKeyexpr<P>,
-    next_expr: &'a mut ExprId,
-) -> Result<KeyexprPlace<'a, P>, (RegisterError, Option<KeyexprGone>)> {
-    let evicted = new.evict.and_then(|handle| {
-        let entry = keyexprs.lend(lend).into_entry(handle)?;
-        let row = entry.get()?;
-        let gone = KeyexprGone {
-            handle,
-            id: row.id(),
-            links: row.links(),
-            told: true,
-        };
-        let _ = entry.discard();
-        Some(gone)
-    });
-    match keyexprs.vacant_in(lend) {
-        Some(vacant) => Ok(KeyexprPlace {
-            vacant,
-            new,
-            next_expr,
-            evicted,
-        }),
-        None => Err((RegisterError::TableFull, evicted)),
-    }
-}
-
-/// The declarations an entity on `text` names as `form` asks, found once each: the one its key
-/// is named by, where it stands and covers the start of `text`, then the one of its own key, the
-/// one the form states, at its handle, or else the one a named retraction names, found by its id
-/// once, here, and held by handle from here on. A declaration no longer declared is not found,
-/// and a retraction that named it names the key whole. `apart` is the declaration a full table
-/// evicts for room, which is found as one no longer declared.
-fn find_declarations<P: Storage>(
-    keyexprs: KeyexprsRef<'_, P>,
-    text: &str,
-    form: KeyForm,
-    apart: Option<KeyexprHandle>,
-) -> [Option<FoundDeclaration>; 2] {
-    let found = |handle: KeyexprHandle, row: &KeyexprRow<P::Key, P::KeyLen>| {
-        (Some(handle) != apart).then(|| FoundDeclaration::of(handle, row.head.count()))
-    };
-    let prefix = form.prefix.and_then(|prefix| {
-        keyexprs
-            .get(prefix)
-            .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
-            .and_then(|row| found(prefix, row))
-    });
-    let named = form
-        .own
-        .and_then(|own| found(own.handle, keyexprs.get(own.handle)?))
-        .or_else(|| match form.retraction {
-            Retraction::Named(named) if named.mapping_id != 0 => {
-                keyexpr_row_by_id(keyexprs, named.mapping_id)
-                    .and_then(|(handle, row)| found(handle, row))
-            }
-            _ => None,
-        });
-    [prefix, named]
+    count: &'a KeyexprCount,
 }
 
 /// An entity's key as its admission kept it ([`admit_key`]), the id left for it (`0` for a row
 /// numbered by none), and the declarations it names whose holds the row is to take: none of one
 /// the caller handed the row its hold of, and each once, each with room for it.
-struct KeyAdmitted<Key> {
+struct KeyAdmitted<'a, Key> {
     key: EntityKey<Key>,
     id: EntityId,
-    holds: [Option<FoundDeclaration>; 2],
+    holds: [Option<FoundDeclaration<'a>>; 2],
     /// The declarations the key names, held or not: the one it is lent with is among them.
-    found: [Option<FoundDeclaration>; 2],
+    found: [Option<FoundDeclaration<'a>>; 2],
 }
 
-/// `text` kept as a row keeps it, named on the wire as `form` asks where it can be by the
-/// declarations `found` for it ([`find_declarations`]), with room for the row's hold of each
-/// and with an id left where the row is numbered (`ids`, past the ids the same declaration
-/// numbers first): the first refusal met when there is none, with nothing kept.
+/// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
+/// declarations it names found once each, into a table with room for its row (`room`) and with an
+/// id left where the row is numbered (`next_entity`): the first refusal met when there is none,
+/// with nothing kept. A declaration no longer declared is not held, and a retraction that named it
+/// names the key whole.
 // Out of line: one body admits every kind of entity, so each kind a build links adds only the
 // insert of its own row (`EntityPlace::put`), not another copy of the key's admission.
 #[inline(never)]
-fn admit_key<P: Storage>(
+fn admit_key<'a, P: Storage>(
     keys: &P::Keys,
-    found: [Option<FoundDeclaration>; 2],
-    ids: Option<(&EntityIds, EntityId)>,
+    keyexprs: KeyexprsRef<'a, P>,
+    next_entity: Option<&EntityIds>,
     text: &str,
     form: KeyForm,
-) -> Result<KeyAdmitted<P::Key>, RegisterError> {
-    let [prefix, named] = found;
+) -> Result<KeyAdmitted<'a, P::Key>, RegisterError> {
+    let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
+        handle,
+        count: row.head.count(),
+    };
+    let prefix = form.prefix.and_then(|prefix| {
+        keyexprs
+            .get(prefix)
+            .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
+            .map(|row| found(prefix, row))
+    });
+    // The declaration of the entity's own key: the one the form states, at its handle, or else
+    // the one a named retraction names, found by its id once, here, and held by handle from here
+    // on.
+    let named = form
+        .own
+        .and_then(|own| Some(found(own.handle, keyexprs.get(own.handle)?)))
+        .or_else(|| match form.retraction {
+            Retraction::Named(named) if named.mapping_id != 0 => {
+                keyexpr_row_by_id(keyexprs, named.mapping_id)
+                    .map(|(handle, row)| found(handle, row))
+            }
+            _ => None,
+        });
     // The holds the row takes, the prefix's first: each declaration once, and none of the one whose
     // hold the caller handed the row, which counts it already. A row that named a declaration
     // whose count is full while holding nothing would name one its last counted holder's going
@@ -5295,14 +5098,13 @@ fn admit_key<P: Storage>(
     if holds
         .iter()
         .flatten()
-        // SAFETY: found under the same take of the lock as this admission.
-        .any(|found| !unsafe { found.count() }.has_room(found.handle))
+        .any(|found| !found.count.has_room(found.handle))
     {
         return Err(RegisterError::KeyexprHoldsFull);
     }
     let key = KeyMaker::key(keys, text).map_err(unkept)?;
-    let id = match ids {
-        Some((ids, ahead)) => ids.next_after(ahead).ok_or(RegisterError::IdsExhausted)?,
+    let id = match next_entity {
+        Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
     };
     // A key the gate refuses is kept unproven, and each send of it judges it and refuses it as
@@ -5320,7 +5122,7 @@ fn admit_key<P: Storage>(
         },
         id,
         holds,
-        found,
+        found: [prefix, named],
     })
 }
 
@@ -5335,14 +5137,13 @@ fn admit_key<P: Storage>(
 fn number_and_hold(
     ids: Option<&mut EntityIds>,
     id: EntityId,
-    holds: [Option<FoundDeclaration>; 2],
+    holds: [Option<FoundDeclaration<'_>>; 2],
 ) {
     if let Some(ids) = ids {
         ids.spend(id);
     }
     for found in holds.into_iter().flatten() {
-        // SAFETY: found under the same take of the lock as this put.
-        let held = unsafe { found.count() }.hold(found.handle);
+        let held = found.count.hold(found.handle);
         debug_assert_ne!(
             held,
             Err(RowHoldRefused::Full),
@@ -5360,25 +5161,12 @@ struct EntityPlace<'a, K, R, P: Storage> {
     ids: Option<&'a mut EntityIds>,
     id: EntityId,
     key: EntityKey<P::Key>,
-    holds: [Option<FoundDeclaration>; 2],
+    holds: [Option<FoundDeclaration<'a>>; 2],
     /// The declarations the key names ([`KeyAdmitted::found`]), the row's loan is written with.
-    found: [Option<FoundDeclaration>; 2],
+    found: [Option<FoundDeclaration<'a>>; 2],
 }
 
 impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
-    /// Name the entity's own key by `made`, the declaration of it its declaration made as it was
-    /// put, whose hold the declaration hands the row, and its key by `made` too where `prefix`
-    /// says the key is named by its own declaration: what an admission before the declaration
-    /// stood could not name.
-    fn name_made(&mut self, made: FoundDeclaration, prefix: bool) {
-        self.key.named = Some(made.handle);
-        self.found[1] = Some(made);
-        if prefix {
-            self.key.prefix = Some(made.handle);
-            self.found[0] = Some(made);
-        }
-    }
-
     /// Write the row `make` builds of the entity's id, its key and `carried`, what the caller
     /// handed it (its callback), in the slot taken for it: numbered, then holding the declarations
     /// its key names, each held once, here. Nothing refuses it: its admission judged it all.
@@ -5416,14 +5204,13 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             .flatten()
             .find(|found| key.held == Some(found.handle))
             // SAFETY: a found declaration's count is one a row's head leads, in a table of this
-            // storage, and the row stands, held by the row written here.
+            // storage, and the row stands under the borrow the place was found in.
             .filter(|found| {
-                unsafe { found.count().facts() }
+                unsafe { found.count.facts() }
                     .links()
                     .admits(FaceLink::UNNAMED)
             })
-            // SAFETY: as above.
-            .map(|found| (found.handle, unsafe { found.count() }));
+            .map(|found| (found.handle, found.count));
         // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
         // the row keeps it, and the row holds the declaration, for as long as the row stands.
         unsafe { row.loan().lend(key.text(), held) };
@@ -5556,246 +5343,6 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             key: declared.key,
             loan: declared.loan,
         }
-    }
-}
-
-/// The parts of the tables an entity's row is written with, borrowed apart from the declarations
-/// of keys ([`SessionTables::split`]): an admission holds its row's place in them while its
-/// declaration holds the place of its own key's declaration beside it.
-struct EntityParts<'a, F: RowCallbacks, P: Storage> {
-    keys: &'a P::Keys,
-    next_entity: &'a mut EntityIds,
-    subscribers: &'a mut Subscribers<F, P>,
-    write_filters: &'a mut WriteFiltersKept<F, P>,
-    plan_epoch: &'a mut PlanCount<P>,
-    subscriber_epoch: &'a mut u64,
-    declared_epoch: &'a mut u64,
-    filter_moves: &'a mut crate::declare::remote::FilterMoves,
-    published: &'a mut F::Published<Subscriber<F, P>>,
-}
-
-impl<'a, F: RowCallbacks, P: Storage> EntityParts<'a, F, P> {
-    /// Admit an entity of the kind `facts` names on `key` to the one table of entities, as `form`
-    /// asks, by the declarations `found` for it, under its kind's own bound (`room`): the one
-    /// admission of every kind, its row then written by [`SubscriberPlace::write_listener`].
-    fn admit_listener(
-        self,
-        room: Result<(), RegisterError>,
-        lend: SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P>,
-        key: &str,
-        form: KeyForm,
-        found: [Option<FoundDeclaration>; 2],
-        facts: RowFacts,
-    ) -> Result<SubscriberPlace<'a, F, P>, RegisterError> {
-        let place = Declaring {
-            keys: self.keys,
-            found,
-            // A listener is named on no wire, so it spends none of the bounded ids.
-            next_entity: (facts.kind != ListenerKind::Matching).then_some(self.next_entity),
-            ahead: 0,
-        }
-        .admit_if(room, self.subscribers, lend, key, form)?;
-        Ok(SubscriberPlace {
-            place,
-            facts,
-            plan_epoch: <P::PlanPresence as Presence>::get_mut(self.plan_epoch)
-                .and_then(<P::PlanPresence as Presence>::record),
-            epoch: self.subscriber_epoch,
-            declared: self.declared_epoch,
-            published: self.published,
-        })
-    }
-
-    /// Admit the write filter `ask` names for `owner` as every entity is admitted, by the
-    /// declarations `found` for its key as `form` names it, once its table and its owner's bound
-    /// were found to have room ([`SessionTables::filter_room`]): numbered as `number` says, past
-    /// the `ahead` ids its declaration numbers first. Refused, keeping nothing and spending no id,
-    /// when the name of its Interest, its key or `schema`, the schema of its entity's encoding,
-    /// cannot be kept, or its table has no slot.
-    #[allow(clippy::too_many_arguments)]
-    fn admit_filter(
-        self,
-        ask: FilterAsk<'_>,
-        number: FilterNumber<'_>,
-        form: KeyForm,
-        found: [Option<FoundDeclaration>; 2],
-        owner: FilterOwner,
-        links: RowLinks,
-        lend: SlotsLend<WriteFilterRow<P::Key>, FILTER_ROWS, P>,
-        ahead: EntityId,
-    ) -> Result<FilterPlace<'a, P>, RegisterError> {
-        let FilterAsk {
-            plane,
-            key,
-            count_local,
-            count_peers,
-            schema,
-            entity,
-            #[cfg(feature = "alloc")]
-            plain,
-        } = ask;
-        #[cfg(not(any(
-            feature = "carries-local-subscriber",
-            feature = "carries-local-queryable"
-        )))]
-        let _ = count_peers;
-        // A filter that asks nothing spends an id all the same unless it is quiet, and its row
-        // keeps it.
-        let spends = !matches!(number, FilterNumber::Quiet);
-        let asks = matches!(number, FilterNumber::Asks(_));
-        // The Interest's name is read off the key before the admission, which takes the id last.
-        let name = match number {
-            FilterNumber::Asks(name) | FilterNumber::Spends(Some(name)) => {
-                Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?)
-            }
-            FilterNumber::Spends(None) | FilterNumber::Quiet => None,
-        };
-        // The schema is kept where the keys are before the admission; a refused admission lets it
-        // go with the place.
-        let schema = schema
-            .map(|bytes| KeyMaker::bytes(self.keys, bytes))
-            .transpose()
-            .map_err(unkept)?;
-        #[cfg(feature = "alloc")]
-        let levels = plain.map_or(0, |(levels, _)| levels.to_bits());
-        #[cfg(feature = "alloc")]
-        let plain = plain.and_then(|(levels, named)| PlainWay::of(levels, named, key));
-        #[cfg(not(feature = "alloc"))]
-        let levels = 0;
-        let filters =
-            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(self.write_filters)
-                .ok_or(RegisterError::TableFull)?;
-        let place = Declaring {
-            keys: self.keys,
-            found,
-            next_entity: spends.then_some(self.next_entity),
-            ahead,
-        }
-        .admit(filters, lend, key, form)?;
-        Ok(FilterPlace {
-            place,
-            plane,
-            name,
-            asks,
-            spends,
-            count_local,
-            #[cfg(any(
-                feature = "carries-local-subscriber",
-                feature = "carries-local-queryable"
-            ))]
-            count_peers,
-            owner,
-            entity,
-            schema,
-            levels,
-            #[cfg(feature = "alloc")]
-            plain,
-            links,
-            declared_epoch: self.declared_epoch,
-            filter_moves: self.filter_moves,
-        })
-    }
-}
-
-/// A write filter admitted to its table ([`EntityParts::admit_filter`]): its row is written by
-/// [`Self::put`], which nothing refuses. Dropped unput, nothing was declared.
-struct FilterPlace<'a, P: Storage> {
-    place: EntityPlace<'a, kind::WriteFilter, WriteFilterRow<P::Key>, P>,
-    plane: Plane,
-    name: Option<KeptName>,
-    asks: bool,
-    spends: bool,
-    count_local: bool,
-    #[cfg(any(
-        feature = "carries-local-subscriber",
-        feature = "carries-local-queryable"
-    ))]
-    count_peers: bool,
-    owner: FilterOwner,
-    entity: EntityId,
-    schema: Option<<P::Key as KeyBacking>::Bytes>,
-    /// The bits of the levels its entity's writes are sent with, which its facts' word keeps.
-    levels: u32,
-    #[cfg(feature = "alloc")]
-    plain: Option<PlainWay>,
-    links: RowLinks,
-    declared_epoch: &'a mut u64,
-    filter_moves: &'a mut crate::declare::remote::FilterMoves,
-}
-
-impl<P: Storage> FilterPlace<'_, P> {
-    /// Write the filter's row in the slot it was admitted to, numbered by the id left for it and
-    /// holding the declaration its key is named by: what it is declared as.
-    fn put(self) -> Declared<kind::WriteFilter> {
-        let Self {
-            place,
-            plane,
-            name,
-            asks,
-            spends,
-            count_local,
-            #[cfg(any(
-                feature = "carries-local-subscriber",
-                feature = "carries-local-queryable"
-            ))]
-            count_peers,
-            owner,
-            entity,
-            schema,
-            levels,
-            #[cfg(feature = "alloc")]
-            plain,
-            links,
-            declared_epoch,
-            filter_moves,
-        } = self;
-        let declared = place.put((), |id, key, ()| WriteFilterRow {
-            plane,
-            named: match name.map(|name| HeldInterest {
-                id,
-                mapping_id: name.mapping_id,
-                aggregate: name.aggregate,
-                suffix: name.suffix,
-            }) {
-                Some(held) if asks => FilterName::Asks(held),
-                Some(held) => FilterName::Names(held),
-                None if spends => FilterName::Spent(id),
-                None => FilterName::Quiet,
-            },
-            key: key.key,
-            own: key.prefix,
-            count_local: Cell::new(CountsOwn::new(plane, count_local)),
-            #[cfg(any(
-                feature = "carries-local-subscriber",
-                feature = "carries-local-queryable"
-            ))]
-            count_peers: Cell::new(count_peers),
-            owner,
-            listeners: 0,
-            words: FilterWords {
-                loan: KeyLoan::zero(),
-                facts: FilterFacts::of(entity, levels),
-            },
-            schema,
-            #[cfg(feature = "filter-room")]
-            room: FilterRoom::none(),
-            #[cfg(feature = "filter-listeners")]
-            reserved_listeners: Cell::new(0),
-            matching: Cell::new(false),
-            verdict: Cell::new(None),
-            links: Cell::new(links),
-            #[cfg(feature = "publish-statements")]
-            node: Cell::new(None),
-            #[cfg(feature = "alloc")]
-            lifted: Cell::new(false),
-            #[cfg(feature = "alloc")]
-            plain: Cell::new(plain),
-            #[cfg(all(feature = "alloc", feature = "codec-push"))]
-            planned: Cell::new(false),
-        });
-        *declared_epoch = declared_epoch.wrapping_add(1);
-        filter_moves.moved();
-        declared
     }
 }
 
@@ -6203,7 +5750,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// session made already of `key` on the same links is held once more, and a declaration of the
     /// key on other links, or on none, is not taken for it. So a declaration on a set is never
     /// taken for one on every link, which would name the key by an id the links outside the set
-    /// were never told. Judged whole before anything is kept ([`Self::judge_keyexpr`]).
+    /// were never told.
     #[inline(never)]
     pub fn declare_keyexpr_on(
         &mut self,
@@ -6212,108 +5759,76 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        match self.judge_keyexpr(key, links, apart, usable, false)? {
-            KeyJudged::Again { found, id, revive } => Ok(self.hold_again(found, id, revive)),
-            KeyJudged::New(new) => {
-                let lend = self.keyexprs_lend();
-                let (_, keyexprs, next_expr) = self.split();
-                Ok(place_keyexpr::<P>(keyexprs, lend, new, next_expr)
-                    .map_err(|(why, _)| why)?
-                    .put()
-                    .0)
-            }
-        }
-    }
-
-    /// Judge a declaration of `key` on `links` under an id `usable` admits, as
-    /// [`Self::declare_keyexpr_on`] declares it, changing nothing: the session's declaration of it
-    /// on the same links, to hold once more (revived where it was retired), or a new one, its row
-    /// made, its key kept and its id minted but not spent. A full table refuses it, unless
-    /// `evicts` and a retired declaration the session keeps for the peers until its close can
-    /// make room, which the new one's place evicts ([`place_keyexpr`]).
-    fn judge_keyexpr(
-        &self,
-        key: &str,
-        links: RowLinks,
-        apart: bool,
-        usable: impl KeyIdRule,
-        evicts: bool,
-    ) -> Result<KeyJudged<P>, RegisterError> {
-        // Find, then make: the key the text is kept as already is looked up, taking no room, and
+        // Find, then insert: the key the text is kept as already is looked up, taking no room, and
         // the declaration found by it; a key is made only once the table has room for its row, so
         // a refusal is counted where the caller is refused for it alone.
         let lookup = KeyMaker::lookup(&self.keys, key);
+        // The row's count is read once, by the hold taken of it: a row stands with a holder, since
+        // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
+        // and a retraction removes the row it emptied, and a count that holds none even so takes no
+        // hold, so the key is declared apart.
         let found = if apart || lookup.held_by_none() {
             None
         } else {
             self.keyexpr_rows()
                 .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
+                .map(|(handle, row)| (handle, row.stage))
         };
-        if let Some((handle, row)) = found {
-            let again = |revive| KeyJudged::Again {
-                found: FoundDeclaration::of(handle, row.head.count()),
-                id: row.id(),
-                revive,
-            };
-            match (row.stage, row.head.count().holdable(handle)) {
-                // A retired declaration of the key is the peers' still, under its id: held again,
-                // it is told nothing.
-                (KeyexprStage::Retired, _) => return Ok(again(true)),
-                (_, Ok(())) => return Ok(again(false)),
-                (_, Err(RowHoldRefused::Full)) => return Err(RegisterError::TableFull),
-                // A count that holds none even so takes no hold, so the key is declared apart.
-                (_, Err(RowHoldRefused::Released)) => {}
-            }
-        }
-        let full = self.keyexprs.is_full();
-        let evict = match self.table_room(ToldTable::Keyexprs, full) {
-            Err(RegisterError::TableFull) if evicts => Some(
-                self.keyexpr_rows()
-                    .find(|(_, row)| row.stage == KeyexprStage::Retired)
-                    .map(|(handle, _)| handle)
-                    .ok_or(RegisterError::TableFull)?,
-            ),
-            room => room.map(|()| None)?,
-        };
-        // A key longer than its row can state is refused as one longer than a row keeps.
-        let key_len =
-            <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
-        let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
-        let id = self.peek_expr(usable).ok_or(RegisterError::IdsExhausted)?;
-        Ok(KeyJudged::New(NewKeyexpr {
-            key: kept,
-            key_len,
-            links,
-            table: self.address(),
-            stage: self.keyexpr_rules.made(),
-            id,
-            evict,
-        }))
-    }
-
-    /// Hold the declaration `found`, numbered `id`, once more, as a judgement found it
-    /// ([`KeyJudged::Again`]): revived from `Retired` with its first hold where `revive`, which
-    /// the peers hold still under its id, else one more hold, for which the judgement found room.
-    // Out of line: the same three declarations of a key hold one again by it.
-    #[inline(never)]
-    fn hold_again(&mut self, found: FoundDeclaration, id: ExprId, revive: bool) -> KeyexprDeclared {
-        let handle = found.handle;
-        if revive {
+        // A retired declaration of the key is the peers' still, under its id: held again, it is
+        // told nothing.
+        if let Some((handle, KeyexprStage::Retired)) = found {
             if let Some(row) = self.keyexpr_mut(handle) {
                 row.stage = KeyexprStage::OnWire;
                 row.head.count().first_hold(handle);
+                return Ok(KeyexprDeclared {
+                    handle,
+                    id: row.id(),
+                    new: false,
+                    count: core::ptr::from_ref(row.head.count()) as usize,
+                });
             }
-        } else {
-            // SAFETY: found under the same take of the lock as this hold.
-            let held = unsafe { found.count() }.hold(handle);
-            debug_assert_eq!(held, Ok(()), "room was found at the judgement");
         }
-        KeyexprDeclared {
+        let found = found.and_then(|(handle, _)| {
+            let row = self.keyexpr(handle)?;
+            Some((handle, row, row.head.count().hold(handle)))
+        });
+        match found {
+            Some((handle, row, Ok(()))) => {
+                return Ok(KeyexprDeclared {
+                    handle,
+                    id: row.id(),
+                    new: false,
+                    count: core::ptr::from_ref(row.head.count()) as usize,
+                })
+            }
+            Some((_, _, Err(RowHoldRefused::Full))) => return Err(RegisterError::TableFull),
+            Some((_, _, Err(RowHoldRefused::Released))) | None => {}
+        }
+        self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
+        // A key longer than its row can state is refused as one longer than a row keeps.
+        let key_len =
+            <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
+        let table = self.address();
+        let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
+        let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
+        // The first hold is taken on the row where it is put, with no second look at the table.
+        let lend = self.keyexprs_lend();
+        let (handle, row) = self
+            .keyexprs
+            .vacant_in(lend)
+            .ok_or(RegisterError::TableFull)?
+            .insert(KeyexprRow {
+                key: kept,
+                head: KeyexprHead::new(id, key_len, links, table),
+                stage: self.keyexpr_rules.made(),
+            });
+        row.head.count().first_hold(handle);
+        Ok(KeyexprDeclared {
             handle,
             id,
-            new: false,
-            count: found.count.as_ptr() as usize,
-        }
+            new: true,
+            count: core::ptr::from_ref(row.head.count()) as usize,
+        })
     }
 
     /// Let go of one hold of the declaration `handle` names, the one exit of every hold: what its
@@ -6392,6 +5907,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.stage = KeyexprStage::Local;
             }
         }
+    }
+
+    /// Take a `Retired` declaration out of a full table, to make room for another: what its
+    /// retraction is told by, now that the peers are to forget it; `None` when none is retired.
+    pub fn evict_retired_keyexpr(&mut self) -> Option<KeyexprGone> {
+        let handle = self
+            .keyexpr_rows()
+            .find(|(_, row)| row.stage == KeyexprStage::Retired)
+            .map(|(handle, _)| handle)?;
+        let entry = self.keyexprs_mut().into_entry(handle)?;
+        let row = entry.get()?;
+        let gone = KeyexprGone {
+            handle,
+            id: row.id(),
+            links: row.links(),
+            told: true,
+        };
+        let _ = entry.discard();
+        self.owe_keyexpr_retraction(&gone);
+        Some(gone)
     }
 
     /// The key of the declaration `count` counts, read at its row with no lock of the session:
@@ -6528,11 +6063,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
     /// of the build's table, which every node holds declared already; `None` when every id is one
     /// of those.
-    fn peek_expr(&self, usable: impl KeyIdRule) -> Option<ExprId> {
-        let mut next = self.next_expr;
+    fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
-            let id = next.max(1);
-            next = id.wrapping_add(1);
+            let id = self.next_expr.max(1);
+            self.next_expr = id.wrapping_add(1);
             #[cfg(feature = "static-key-ids")]
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
@@ -6672,62 +6206,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         facts: RowFacts,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
         let room = self.entity_room(facts.kind, facts.history);
-        let found = self.find_declarations(key, form, None);
-        let lend = self.subscribers_lend();
-        self.split()
-            .0
-            .admit_listener(room, lend, key, form, found, facts)
-    }
-
-    /// The declarations an entity on `key` names as `form` asks, `apart` found as one no longer
-    /// declared ([`find_declarations`]).
-    fn find_declarations(
-        &self,
-        key: &str,
-        form: KeyForm,
-        apart: Option<KeyexprHandle>,
-    ) -> [Option<FoundDeclaration>; 2] {
-        find_declarations::<P>(
-            self.keyexprs.lend_ref(self.keyexprs_lend()),
-            key,
-            form,
-            apart,
-        )
-    }
-
-    /// The tables apart: what an entity's row is written with, the declarations of keys, and the
-    /// id the next declaration of a key is minted from, so a declaration holds its row's place
-    /// beside the place of its own key's declaration ([`Self::declare`]).
-    fn split(&mut self) -> (EntityParts<'_, F, P>, &mut Keyexprs<P>, &mut ExprId) {
-        let Self {
-            keys,
-            next_entity,
-            next_expr,
-            subscriber_epoch,
-            declared_epoch,
-            filter_moves,
-            published,
-            plan_epoch,
-            keyexprs,
-            subscribers,
-            write_filters,
-            ..
-        } = self;
-        (
-            EntityParts {
-                keys,
-                next_entity,
-                subscribers,
-                write_filters,
-                plan_epoch,
-                subscriber_epoch,
-                declared_epoch,
-                filter_moves,
-                published,
-            },
-            keyexprs,
-            next_expr,
-        )
+        let (keyexprs, entities) = (self.keyexprs_lend(), self.subscribers_lend());
+        let place = Declaring {
+            keys: &self.keys,
+            keyexprs: self.keyexprs.lend_ref(keyexprs),
+            // A listener is named on no wire, so it spends none of the bounded ids.
+            next_entity: (facts.kind != ListenerKind::Matching).then_some(&mut self.next_entity),
+        }
+        .admit_if(room, &mut self.subscribers, entities, key, form)?;
+        Ok(SubscriberPlace {
+            place,
+            facts,
+            plan_epoch: <P::PlanPresence as Presence>::get_mut(&mut self.plan_epoch)
+                .and_then(<P::PlanPresence as Presence>::record),
+            epoch: &mut self.subscriber_epoch,
+            declared: &mut self.declared_epoch,
+            published: &mut self.published,
+        })
     }
 
     /// Declare a subscriber on `key`, hearing what `origin` admits, its callback handed by value:
@@ -6844,6 +6339,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             links,
         )
         .map(Declared::entity)
+    }
+
+    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what the ask
+    /// in `ask`, the caller's place, holds, once the row is admitted and numbered, in the one write
+    /// of the row: a callback that is a large value of its engine's is never carried through the
+    /// declaration. The ask leaves its place only once the table admits the row; refused, it is
+    /// there as it was handed, nothing made, so a caller lets go of what it asked with where it
+    /// keeps it. An empty place is refused as a full table, nothing admitted.
+    pub fn declare_listener_on<C>(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        ask: &mut Option<ListenerAsk<C>>,
+        make: impl FnOnce(C) -> ListenerCallback<F>,
+        links: RowLinks,
+    ) -> Result<DeclaredEntity, RegisterError> {
+        let facts = ask
+            .as_ref()
+            .map(|ask| ask.facts)
+            .ok_or(RegisterError::TableFull)?;
+        let place = self.admit_listener(key, form, RowFacts { links, ..facts })?;
+        // Past its admission nothing refuses the row, so the ask leaves its place here.
+        let ListenerAsk { callback, .. } = ask.take().ok_or(RegisterError::TableFull)?;
+        Ok(place.put_entity(make(callback)))
     }
 
     /// Declare a queryable on `key`, answering what `origin` admits, `complete` or not.
@@ -7442,7 +6961,49 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         owner: FilterOwner,
         links: RowLinks,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
-        self.filter_room(ask.plane, owner)?;
+        let FilterAsk {
+            plane,
+            key,
+            count_local,
+            count_peers,
+            schema,
+            entity,
+            #[cfg(feature = "alloc")]
+            plain,
+        } = ask;
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        let _ = count_peers;
+        // Tables that keep no write filter have no room for one, nor has an owner at its own
+        // bound, whatever room the table they share has left.
+        let Some(full) = self.write_filters_table().map(|table| table.is_full()) else {
+            return Err(RegisterError::TableFull);
+        };
+        self.plane_room(plane, owner)?;
+        self.table_room(ToldTable::Filters, full)?;
+        // A filter that asks nothing spends an id all the same unless it is quiet, and its row
+        // keeps it.
+        let spends = !matches!(number, FilterNumber::Quiet);
+        let asks = matches!(number, FilterNumber::Asks(_));
+        // The Interest's name is read off the key before the admission, which takes the id last.
+        let name = match number {
+            FilterNumber::Asks(name) | FilterNumber::Spends(Some(name)) => {
+                Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?)
+            }
+            FilterNumber::Spends(None) | FilterNumber::Quiet => None,
+        };
+        // The schema is kept where the keys are before the admission, which then cannot take back
+        // what it took; a refused admission lets it go with the closure that would have kept it.
+        let schema = schema
+            .map(|bytes| KeyMaker::bytes(&self.keys, bytes))
+            .transpose()
+            .map_err(unkept)?;
+        let (keyexprs, filters_lend) = (self.keyexprs_lend(), self.write_filters_lend());
+        let filters =
+            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
+                .ok_or(RegisterError::TableFull)?;
         // A filter's retraction is its Interest's Final, which names no key, and its row holds
         // the one declaration its key is named by: the caller's own hold of it where the caller
         // hands it.
@@ -7451,24 +7012,65 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             own: own.filter(|own| own.handed),
             retraction: Retraction::ById,
         };
-        let found = self.find_declarations(ask.key, form, None);
-        let lend = self.write_filters_lend();
-        let place = self
-            .split()
-            .0
-            .admit_filter(ask, number, form, found, owner, links, lend, 0)?;
-        Ok(place.put())
-    }
-
-    /// Whether a write filter of `plane` for `owner` finds room: tables that keep no write
-    /// filter have none, nor has an owner at its own bound, whatever room the table they share has
-    /// left.
-    fn filter_room(&self, plane: Plane, owner: FilterOwner) -> Result<(), RegisterError> {
-        let Some(full) = self.write_filters_table().map(|table| table.is_full()) else {
-            return Err(RegisterError::TableFull);
-        };
-        self.plane_room(plane, owner)?;
-        self.table_room(ToldTable::Filters, full)
+        let place = Declaring {
+            keys: &self.keys,
+            keyexprs: self.keyexprs.lend_ref(keyexprs),
+            next_entity: spends.then_some(&mut self.next_entity),
+        }
+        .admit(filters, filters_lend, key, form)?;
+        #[cfg(feature = "alloc")]
+        let levels = plain.map_or(0, |(levels, _)| levels.to_bits());
+        #[cfg(feature = "alloc")]
+        let plain = plain.and_then(|(levels, named)| PlainWay::of(levels, named, key));
+        #[cfg(not(feature = "alloc"))]
+        let levels = 0;
+        let declared = place.put((), |id, key, ()| WriteFilterRow {
+            plane,
+            named: match name.map(|name| HeldInterest {
+                id,
+                mapping_id: name.mapping_id,
+                aggregate: name.aggregate,
+                suffix: name.suffix,
+            }) {
+                Some(held) if asks => FilterName::Asks(held),
+                Some(held) => FilterName::Names(held),
+                None if spends => FilterName::Spent(id),
+                None => FilterName::Quiet,
+            },
+            key: key.key,
+            own: key.prefix,
+            count_local: Cell::new(CountsOwn::new(plane, count_local)),
+            #[cfg(any(
+                feature = "carries-local-subscriber",
+                feature = "carries-local-queryable"
+            ))]
+            count_peers: Cell::new(count_peers),
+            owner,
+            listeners: 0,
+            words: FilterWords {
+                loan: KeyLoan::zero(),
+                facts: FilterFacts::of(entity, levels),
+            },
+            schema,
+            #[cfg(feature = "filter-room")]
+            room: FilterRoom::none(),
+            #[cfg(feature = "filter-listeners")]
+            reserved_listeners: Cell::new(0),
+            matching: Cell::new(false),
+            verdict: Cell::new(None),
+            links: Cell::new(links),
+            #[cfg(feature = "publish-statements")]
+            node: Cell::new(None),
+            #[cfg(feature = "alloc")]
+            lifted: Cell::new(false),
+            #[cfg(feature = "alloc")]
+            plain: Cell::new(plain),
+            #[cfg(all(feature = "alloc", feature = "codec-push"))]
+            planned: Cell::new(false),
+        });
+        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.filter_moves.moved();
+        Ok(declared)
     }
 
     /// Declare a matching listener on the write filter `filter`, whose kind, key and Interest it

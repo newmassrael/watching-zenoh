@@ -12015,6 +12015,51 @@
       "carry_forward_bullets": [
         "Code bytes of this step are read from the main tip's measure after landing."
       ]
+    },
+    "Round 6461": {
+      "decision_summary": "Diet by deletion: a query's key is kept once in its marshal. The capi-c QueryMarshal kept its own String copy of the key beside the one the query already holds; the copy is deleted and the readers read the one key.",
+      "changes_bullets": [
+        "crates/wz-capi-c (QueryMarshal and its readers)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 61f9091f6b against its one merge base 664eed661b: nostd, pdef, api and ship flash delta 0, RAM delta 0 (the change is outside those four images). Lane: wz-capi-c query::tests:: 11 passed on the merged tip; clippy wz-capi-c default and zenoh-c-no-unstable-api rc 0 (on 6cba71b975); static gates 14 rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6462": {
+      "decision_summary": "Structural replacement ONE-decl, by deletion: a declaration is again judged and written by the one body that worked before the split. git revert of 558d1f1c65 (the split of a declaration into judge and write) brings back SessionTables::declare with name_key, Step, give_back and row_keys, and EntityPlace::put/write, declare_listener_on, put_entity_filter, plane_room and evict_retired_keyexpr; it deletes OwnJudged, RowPending, judge_own, judge_key, tell_own, Declaring, NewKeyexpr, KeyexprPlace, place_keyexpr, find_declarations, admit_key, SubscriberPlace, EntityParts with admit_listener and admit_filter, FilterPlace, entity_room, hold_again and filter_room. The conflict regions were resolved to the old bodies only; one adaptation commit puts what landed since (the one key owner's loan, the 32-bit filter facts) into the restored put_filter. No new type.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/own_key.rs, session_tables.rs and its tests, engine.rs (a comment); +594/-1163 lines in the revert, one adaptation commit."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 2c9d5699b7 against its one merge base 664eed661b: nostd -5408, pdef -4832, api -5664, ship -5716 flash; RAM 0 in all four. fact_owner_gate --entities: decl GREEN, 3 holders; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: check wz-session-core --all-targets, wz-capi-coop --all-targets, wz-capi-coop thumbv7em query no-default, wz-capi-pico, wz-capi-c rc 0; clippy wz-session-core --all-targets -D warnings rc 0; the 11 tests the revert changed, by name, passed; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "03196d15e4 (holds judged at admission) is the next revert candidate, measured on its own."
+      ]
+    },
+    "Round 6463": {
+      "decision_summary": "Structural replacement ONE-query, step 1, by deletion: a get's call ends at one place of the hand-out. call_pinned's two arms each inlined get_call_ended; it is now called from one place. A chain of record-shape steps the lane had made (a ReplyRecord form in core, its RecordBytes generalisation, a table wrapper) is not landed: main already keeps one kept record and one writing body. No new type. query stays RED with 5 holders; this step removes none of them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/pinned.rs; deploy/size-steps/register (ONE-query-1, its pending record, ONE-query's after line)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of fd409d7f65 against its one merge base 664eed661b: nostd 0, pdef -32, api -16, ship -28 flash; RAM 0 in all four. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy wz-capi-coop default and thumbv7em query rc 0; check thumbv7em no-default rc 0; cargo test -p wz-capi-coop --features query,std,threads tests::get:: 51 passed; static gates 16 rc 0; size_register_gate --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 64 B compaction of a kept sample is not taken: it needs a value-returning parts() and a field-to-SampleRef copy, a new body that grows flash. query's 5 holders remain for the next deletion steps."
+      ]
     }
   },
   "inventory_entries": {
