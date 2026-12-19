@@ -4782,6 +4782,21 @@
       "carry_forward_bullets": [
         "the app-transport form's under-way listen tests follow"
       ]
+    },
+    "Round 6510": {
+      "decision_summary": "Structural replacement SLOT-coop, step 1 of 4, a design note and its register row with no code: the slot profile's node images (host-slot-node, the generated slot nodes, the MCU session acceptor) move onto the cooperative engine through the pico library's os-host port before the second engine is deleted (owner ruling 2026-12-19: one engine, allocation only at open). The note lists, per row, its verdict lane, the coop body that does the work and where it does not reach (file:line), what it waits on (NH-coop, LWIP-coop), and the bodies the move deletes; the declared-node artifact and role keep their id, role and facts.",
+      "changes_bullets": [
+        "docs/design/coop-slot-nodes.md; deploy/size-steps/register/SLOT-coop.toml (not-started; deletes PosixStack, WindowsStack, the slot node bodies and the acceptor's fixed statics, none another row owns)."
+      ],
+      "verification_bullets": [
+        "Lane: size-verdict against merge base 9b311bf509: nostd, pdef, api and ship +0, RAM +0; 15 static gates rc 0 (size_register included); fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and deterministic_test_layer_gate rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SLOT-coop steps 2 to 4 wait on NH-coop and LWIP-coop; the slot target in the node declaration moves to coop after the owner restates the 2026-10-25 target decision."
+      ]
     }
   },
   "inventory_entries": {
