@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every copy of a caller's bytes in the pico C API goes through copy_range: Block::copy_of, ByteBuf::copy_of's body and the string door bodies are deleted.
+'''
+changes = '''
+wz-capi-pico bytes: Block::copy_of deleted; ByteBuf::copy_of lends then copies with copy_range; slice_from's text_of and copy_of arms become one; z_bytes_from_string and z_bytes_copy_from_string pass to their slice twins, whose owned, loaned and moved forms and release_run are the same. New test a_payload_copied_from_a_string_holds_its_bytes_without_the_terminator.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3 (steps 1 to 3): nostd -928, pdef -912, api -912, ship -856, RAM +0 in all four (step 3 alone: slice_from -144, ByteBuf::copy_of -96 in api). Named tests: wz-capi-pico bytes:: 48/48 and the new test 1/1. clippy -D warnings rc 0; static gates rc 0.
+'''
+carry = '''
+Step 4 (one share_in for the two piece loops) follows.
+'''

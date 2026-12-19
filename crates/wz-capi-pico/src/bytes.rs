@@ -401,14 +401,6 @@ impl Block {
         Some(Self { head })
     }
 
-    /// A block holding a copy of `bytes`; `None` when there is no room for one.
-    fn copy_of(bytes: &[u8]) -> Option<Self> {
-        let mut block = Self::with_room(bytes.len(), 0)?;
-        // SAFETY: a new block, of one holder, with room for the bytes.
-        unsafe { block.write(0, bytes) };
-        Some(block)
-    }
-
     /// One block holding the bytes of each of `parts` one after another, the start of each written
     /// to the entry of `starts` at its index: the one copy a value kept past its callback makes of
     /// what was lent to it, each part one piece or a lent chain, which then reads its parts there.
@@ -851,11 +843,8 @@ impl ByteBuf {
     /// copies the caller's bytes into a payload, a slice or a string calls this one body.
     #[inline(never)]
     pub(crate) fn copy_of(bytes: &[u8]) -> Result<Self, NoRoom> {
-        if bytes.is_empty() {
-            return Ok(Self::new());
-        }
-        let block = Block::copy_of(bytes).ok_or(NoRoom)?;
-        Ok(Self::over(block, bytes.len()))
+        // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
+        unsafe { Self::lent(bytes) }.copy_range(0, bytes.len(), false)
     }
 
     /// A payload holding each of `parts` copied one after another in one block of its own: a
@@ -2235,8 +2224,14 @@ unsafe fn slice_from(
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
         let made = match (mode.makes, mode.copies) {
-            (Makes::String, true) => ByteBuf::text_of(&[bytes]),
-            (Makes::Bytes | Makes::Slice, true) => ByteBuf::copy_of(bytes),
+            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), true) => {
+                // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
+                unsafe { ByteBuf::lent(bytes) }.copy_range(
+                    0,
+                    bytes.len(),
+                    matches!(makes, Makes::String),
+                )
+            }
             (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
                 // A payload's and a slice's deleter is owed on every path, so its release is made
                 // before any refusal; a string's only once the string is made.
@@ -2811,16 +2806,8 @@ pub unsafe extern "C" fn z_bytes_copy_from_string(
     bytes: *mut z_owned_bytes_t,
     s: *const z_loaned_string_t,
 ) -> ZResult {
-    guarded(|| {
-        if bytes.is_null() {
-            return Z_ERR_NULL;
-        }
-        *bytes = z_owned_bytes_t::null_value();
-        if s.is_null() {
-            return Z_ERR_NULL;
-        }
-        z_bytes_copy_from_buf(bytes, (*s)._start, (*s)._len)
-    })
+    // A loaned string is a loaned slice in its words.
+    z_bytes_copy_from_slice(bytes, s.cast())
 }
 
 /// Move an owned string into an owned payload (pico `z_bytes_from_string`),
@@ -2833,25 +2820,9 @@ pub unsafe extern "C" fn z_bytes_from_string(
     bytes: *mut z_owned_bytes_t,
     s: *mut z_moved_string_t,
 ) -> ZResult {
-    guarded(|| {
-        if bytes.is_null() {
-            z_string_drop(s);
-            return Z_ERR_NULL;
-        }
-        *bytes = z_owned_bytes_t::null_value();
-        let rc = if s.is_null() {
-            Z_ERR_NULL
-        } else {
-            match take_run((&mut (*s)._this as *mut z_owned_string_t).cast()) {
-                // As `z_bytes_from_slice`: the string's own storage, minus
-                // its terminator.
-                Some(run) => store_bytes(bytes, Ok(run)),
-                None => Z_ERR_NULL,
-            }
-        };
-        z_string_drop(s);
-        rc
-    })
+    // A moved string is a moved slice in its words, released as one (`release_run`): the
+    // payload takes over its own storage, minus its terminator.
+    z_bytes_from_slice(bytes, s.cast())
 }
 
 /// Adopt a caller-allocated C string into an owned payload (pico
@@ -4602,7 +4573,7 @@ pub(crate) mod block_tests {
     /// refused and the count left as it was, where `Arc` would abort the process.
     #[test]
     fn a_block_shared_past_any_count_is_refused() {
-        let block = Block::copy_of(b"held").expect("room");
+        let block = Block::copy_of_parts(&[b"held"], false).expect("room");
         let past = isize::MAX as usize + 1;
         block.head().refs.store(past, Ordering::Relaxed);
         assert!(block.share().is_none());
@@ -4650,6 +4621,42 @@ pub(crate) mod block_tests {
             assert_eq!(payload.as_slice(), b"text");
             assert_eq!(start_of(payload), start);
             z_bytes_drop(z_bytes_move(&mut bytes));
+        }
+    }
+
+    /// A payload copied from a loaned string holds the string's bytes in a block of its own, its
+    /// terminator left out, and a null string or a null destination is refused. Turned red by a copy
+    /// that counts the terminator or shares the string's block.
+    #[test]
+    fn a_payload_copied_from_a_string_holds_its_bytes_without_the_terminator() {
+        // SAFETY: each pointer handed over points at a live value of its type, which outlives
+        // the call, and each owned value is dropped once.
+        unsafe {
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(z_string_copy_from_str(&mut string, c"text".as_ptr()), Z_OK);
+            let mut bytes = z_owned_bytes_t::null_value();
+            assert_eq!(
+                z_bytes_copy_from_string(&mut bytes, z_string_loan(&string)),
+                Z_OK
+            );
+            let payload = bytes_ref(z_bytes_loan(&bytes)).expect("a payload");
+            assert_eq!(payload.as_slice(), b"text");
+            assert_ne!(
+                start_of(payload),
+                (*z_string_loan(&string))._start,
+                "a copy"
+            );
+            z_bytes_drop(z_bytes_move(&mut bytes));
+            assert_eq!(
+                z_bytes_copy_from_string(&mut bytes, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert!(bytes.handle.is_null(), "left null");
+            assert_eq!(
+                z_bytes_copy_from_string(core::ptr::null_mut(), z_string_loan(&string)),
+                Z_ERR_NULL
+            );
+            z_string_drop(z_string_move(&mut string));
         }
     }
 
