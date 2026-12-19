@@ -930,7 +930,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     fn taken_here(&self) -> PlaceHold<'_, K, InPlace<P>> {
         let (mut held, left) = self.place.hold_place_noted();
         if left != 0 {
-            self.carry_late(&mut held, left);
+            self.carry_out(&mut held, left);
         }
         held
     }
@@ -1044,7 +1044,11 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// which (`wz_host_sync::NotedRawMutex::leave`).
     fn leave(&self, bits: u8) {
         if let Some(mut held) = self.place.leave(bits) {
-            self.carry_out(&mut held, bits);
+            if PlaceLock::<K, InPlace<P>>::WAITS {
+                self.carry_out(&mut held, bits);
+            } else {
+                self.carry_here(&mut held, bits);
+            }
             self.let_go(held);
         }
     }
@@ -1075,20 +1079,20 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
-    /// The change `next` a take of a place handed over was handed with it
-    /// (`wz_host_sync::NotedRawMutex::lock_noted`), made as the take's hold begins. Out of line and
-    /// cold: a change is left only where a holder of the session's lock found the place held.
-    #[cold]
-    #[inline(never)]
-    fn carry_late(&self, place: &mut InPlace<P>, next: u8) {
-        self.carry_out(place, next);
-    }
-
     /// Carry out the change `next` on the parts `place` holds, if any: the close first, through
     /// the parts' wire, then the let go of the parts, dropped where they lie under the hold, so a
-    /// part whose drop tried the place would find it held.
-    #[inline(always)]
+    /// part whose drop tried the place would find it held. Out of line: one body for the change a
+    /// take was handed, the one a let go was handed and, where another thread may hold the place,
+    /// the one made at once ([`Self::leave`]).
+    #[inline(never)]
     fn carry_out(&self, place: &mut InPlace<P>, next: u8) {
+        self.carry_here(place, next);
+    }
+
+    /// [`Self::carry_out`] where it is made: in a leave of a place no other thread holds, made in
+    /// the leave as its let go is (`Self::let_go_here`).
+    #[inline(always)]
+    fn carry_here(&self, place: &mut InPlace<P>, next: u8) {
         let Some(parts) = parts_in(place) else {
             // A tell left while the place held no parts wakes the reader the place keeps: the
             // reader of its row's links, which a placing that found the place held waits on.
@@ -1163,7 +1167,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     pub fn hold_send(&self) -> Option<SiteSend<'_, K, P>> {
         let (mut held, left) = self.place.hold_place_noted();
         if left != 0 {
-            self.carry_late(&mut held, left);
+            self.carry_out(&mut held, left);
         }
         if parts_in(&mut held).is_none() {
             self.let_go_here(held);
@@ -8944,7 +8948,7 @@ mod tests {
     /// held, the calling thread's own lend included, they are made once as it lets go, the close
     /// told through the wire before the parts go, however often each was left; and a change left
     /// to an empty place is not the next link's. Turned red by a change made twice or not at all
-    /// (`FaceSite::carry_late`, `FaceSite::leave`), one made while the place is held, or one kept
+    /// (`FaceSite::carry_out`, `FaceSite::leave`), one made while the place is held, or one kept
     /// for the next link.
     #[test]
     fn a_change_left_to_a_held_place_is_made_once_by_its_holder() {
