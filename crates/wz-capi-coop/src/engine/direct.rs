@@ -10305,6 +10305,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             };
             let core = &mut held.0;
+            #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+            assert!(
+                self.own_wait.is_none() || !core.gives_own_entries(),
+                "a port or a scouting socket opened after the open, which `own_wait` does not know"
+            );
             #[cfg(feature = "scout-answer")]
             core.answer_scouts(core::mem::take(&mut own.scouts));
             let now_us = now_us.unwrap_or_else(|| core.now_us());

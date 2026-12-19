@@ -13263,6 +13263,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         lent: impl RowsLent,
     ) -> (u64, u64, Option<LinkWait>, bool);
 
+    /// Whether the session stands on a port or a scouting socket, whose entry its read's wait
+    /// names: what a session with a `Session::own_wait` never comes to.
+    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    fn gives_own_entries(&self) -> bool;
+
     /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
     /// whose one link input is a group's to leave out and wait in that group's receive instead
     /// (`group::awaited_alone`, `Self::group_receive_most_us`): none where the session has no wake, and none where the clock is
@@ -13307,6 +13312,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn now_us(&self) -> u64 {
         self.engine.now_us()
+    }
+
+    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    fn gives_own_entries(&self) -> bool {
+        #[cfg(feature = "scout-answer")]
+        if self.engine.scout_answer.is_some() {
+            return true;
+        }
+        self.engine.transport.links.listens()
     }
 
     #[cfg(feature = "ticker")]
@@ -23439,6 +23453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "own_wait",
             self.own_wait.is_none_or(|(most_us, _)| {
                 most_us <= u64::from(state.config.idle_wait_ms).saturating_mul(1_000)
+                    && !core.0.gives_own_entries()
             }),
         )]);
         #[cfg(wz_blocking_waits)]
