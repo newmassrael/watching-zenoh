@@ -49,6 +49,56 @@ marks the key arena let go (`owner_lock_released`). During a put `let_go_moved` 
 holds per pass are taken and let go of having moved nothing (`LiveCore` 18 per op, `step_once` 8,
 `ReaderSeat::sit` 4, `lead_read` 4).
 
+### 1.1 The other form: the shipped library on the host's sockets
+
+The reading above is the DLL's two-session harness, in which both sessions run over the program's
+transport (`app-link`): a put crosses the transport's table and runs two engine passes. The
+comparison lane's `pico-opcount` reads another form, the size gate's `pico-client-coop-nostd`
+library on the host's TCP sockets (pc6, core `13619cd1a8`, 8 bytes, the per-operation difference
+of runs of 2,000 and 12,000). That form builds no `app-link`, and its put writes the batch on the
+socket from the caller's thread: no table, no pass and no turn. Its figures are not the DLL's and
+the two are not compared with each other.
+
+| op | wz Ir/op | zenoh-pico Ir/op | ratio |
+|---|---:|---:|---:|
+| put | 2,529.9 | 2,227.0 | 1.14 |
+| declare-sub | 17,426.2 | 12,853.2 | 1.36 |
+| declare-pub | 13,210.3 | 10,290.8 | 1.28 |
+| declare-qbl | 18,050.3 | 12,489.3 | 1.45 |
+
+A put's own Ir by part (self cost of each function, summed; `opprofile` of that run):
+
+| part | wz | zenoh-pico | wz bodies (Ir/op) |
+|---|---:|---:|---|
+| the harness (`op_put`, its clock and sleep) | 151 | 145 | |
+| the socket's write (`send`, the cancellation points, the link's write) | 128 | 162 | `PosixTcpSocket::write` 31 |
+| the message's encoding, its batch and frame, the copy | 578 | 839 | `PlaceState::push_within` 193, `EncodeBuf::append` 78, `PushWire::write_wire` 74, `send_batch` 65, memcpy 46, `encode_zint_out` 30, `batch_from` 27, `emit_on_link` 26 |
+| the API's entry (publisher, payload, options) | 410 | 525 | `write_family` 121, `SendParts::fold` and `of` 88, `Flat::of` 31, `Moved::joined_for_send` 28 |
+| zenoh-pico's transport, its locks and its heap | - | 482 | |
+| wz's route to the link, its lend and the stream's flow | 1,263 | 74 | below |
+| sum | 2,530 | 2,227 | |
+
+wz's route, by body: the face chosen (`Session::put_on_links` 224, `FaceSlots::only` 31,
+`publish_filtered` 21), the session's dispatch of the message
+(`SessionLinkActions::dispatch_network_message_in` 191), the face lent and let go
+(`LinkLeg::send_as` 116, `FaceSite::lend` 79, `told_owes` 23, the let-go's marks 17), the
+transmit ring lent (`RingLend::lend` 108, `IoOf::offer_lent` 58, `TxRegion::lend_clear` 30),
+`TxRoute::write` 99, the stream's flow (`StreamFlow::hand_over` 111, `room_for` 66) and the
+holds (`TxHalf::try_hold` and `hold` 35, `RawLock::unlock` 10).
+
+The parts both libraries must do (the harness, the write, the encoding and the API's entry) are
+1,267 Ir in wz against 1,671 in zenoh-pico, which pays its heap and its copies of the payload
+there. wz's whole excess is the route's 1,263 against zenoh-pico's transport, locks and heap
+(556). The steps of this replacement do not reach that row: it is the structure of a put on the
+host's links, not of a pass.
+
+A declaration of a subscriber writes four messages in each library (four `send` calls per
+operation). wz pays about 818 Ir per message on the same route as a put, the slot maps' searches
+(`locate_row` 529, `next_row` 443, `find_row` 308, `SlotMap::get_in` 264: 1,775), the
+session's tables (1,877), the replay to the faces (`tell_rows` 562 and the rest of
+`replay::at_once`: 1,284) and the session's guards (726). zenoh-pico pays its heap (2,153), its
+mutexes (1,554) and its lists and counts (1,882). The encoding is alike (3,241 against 3,056).
+
 ## 2. zenoh-pico's operation
 
 zenoh-pico's put is one call chain under one lock: `z_put` encodes and hands the network message
@@ -190,10 +240,17 @@ zenoh-pico's figure (put 8,821, recv 4,254) takes the two structural steps, PC-4
 PC-5's table with no `TableCall` layer, and then what the measurement after them shows of section
 1's rest, most of which is the pass's too: the step after PC-4 reads it and names its bodies.
 
-The floor: what a put must do is its encoding and write (~640 Ir), the socket's write, the
-harness's 746 and one turn; the comparison lane reads it at about 4,000 to 5,000 Ir per put (half
-of zenoh-pico's) and 2,000 to 2,500 per receive. A pass reaches it as one hold, one reading of the
-clock, one turn function and one crossing per side of a link; each step here is one of those four.
+The floor in the DLL's form: what a put must do is its encoding and write (~640 Ir), the socket's
+write, the harness's 746 and one turn; the comparison lane reads it at about 4,000 to 5,000 Ir per
+put (half of zenoh-pico's) and 2,000 to 2,500 per receive. A pass reaches it as one hold, one
+reading of the clock, one turn function and one crossing per side of a link; each step here is one
+of those four.
+
+The floor in the form on the host's sockets (section 1.1) is the four parts both libraries do,
+1,267 Ir per put, and one route to the link. With a route of zenoh-pico's cost (its transport,
+locks and heap, 556) a put is about 1,820 Ir (0.82 of zenoh-pico's 2,227); one that chooses the
+face and writes the ring with no lend, dispatch or flow of its own, near the write's own 128,
+leaves about 1,400 (0.63). No step of this note moves that form's figure.
 
 ## 5. Bytes and RAM
 
