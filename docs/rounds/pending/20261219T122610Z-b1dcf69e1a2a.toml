@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three hosted reds of main 13619cd1a8 are repaid: the pico DLL package's notices, the lwIP stream legs and the lock forms' new cells.
+'''
+changes = '''
+pico_windows_package.py reads a path crate under crates/ as the core's own (core_crates), so wz-package-slot gets no notice row; the two wz-session-lwip stream legs run in wz-link-lwip where the tests moved; four existing whole-crate legs take the seven newly classed capabilities and the cells no leg of their form can carry are listed as gaps.
+'''
+verification = '''
+pico_windows_package.py --selftest and --check rc 0; leg_filter_gate --check rc 0; lock_form_gate --check rc 0 (0 findings, 76 cells missing, 76 listed); the moved and extended legs' tests ran 13, 7, 10, 7, 4 and 13, all passing; static gates rc 0.
+'''
+carry = '''
+Ten lock-form cells are listed gaps: group-join-retry one-thread; link-dtls, link-tls-psk and multicast-loopback send-lock; group-own-source-filter and link-tls-psk-legacy-suite in all three forms.
+'''
