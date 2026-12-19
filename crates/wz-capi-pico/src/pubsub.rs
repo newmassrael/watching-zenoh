@@ -4544,9 +4544,9 @@ mod put_options_tests {
         }
     }
 
-    /// A payload a writer was handed whole, its table of one piece, is sent as that piece's bytes,
-    /// the caller's and a borrow alike. Turned red by a send that reads a table as a piece: a
-    /// table starts at no bytes.
+    /// A payload a writer was handed whole, in a table of one piece, is sent as that piece's bytes,
+    /// the caller's and a borrow alike. Turned red by a writer that hands on its table, which
+    /// starts at no bytes.
     #[test]
     fn a_table_of_one_piece_is_sent_as_its_piece() {
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};

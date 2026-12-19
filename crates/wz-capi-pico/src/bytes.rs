@@ -1103,20 +1103,15 @@ impl ByteBuf {
             .map(|(at, len)| unsafe { core::slice::from_raw_parts(at, len) })
     }
 
-    /// The bytes in one slice where they lie in one piece, or in none; `None` for a chain of more,
-    /// whose reader takes them piece by piece or joined ([`Self::joined`]).
-    // Out of line: every door that sends reads its payload and its attachment here, and the walk
-    // to the piece inlined at each is several times the call.
-    #[inline(never)]
+    /// The bytes in one slice where they lie in one piece, or in none; `None` for a chain, whose
+    /// reader takes them piece by piece or joined ([`Self::joined`]): a writer hands on no table
+    /// of one piece ([`ChainWriter::finish`]) and a run lent as a chain lies in more than one.
     pub(crate) fn flat(&self) -> Option<&[u8]> {
-        if self.run().is_some() {
-            return None;
-        }
-        match self.piece_bufs() {
-            [] => Some(&[]),
-            [one] => Some(one.one()),
-            _ => None,
-        }
+        debug_assert!(
+            self.table().is_none() || self.piece_bufs().len() > 1,
+            "a payload's table holds two pieces or more"
+        );
+        (self.extent & CHAIN == 0).then(|| self.one())
     }
 
     /// The bytes of a payload of one piece or none, for a test that reads one.
@@ -1329,9 +1324,14 @@ impl ChainWriter {
         }
     }
 
-    /// The payload written (pico `_z_bytes_writer_finish`).
+    /// The payload written (pico `_z_bytes_writer_finish`). A table left with one piece, by an
+    /// append to an empty writer or a write cut back to its first piece, is let go and the piece
+    /// is the payload, so a payload with a table is a chain of two or more ([`ByteBuf::flat`]).
     pub(crate) fn finish(self) -> ByteBuf {
-        self.chain
+        match (self.chain.table(), self.chain.piece_bufs()) {
+            (Some(_), [one]) => one.try_clone().unwrap_or(self.chain),
+            _ => self.chain,
+        }
     }
 
     /// The length a piece opened after one whose cut promised `full` bytes is cut to, with `left`
@@ -3761,7 +3761,7 @@ pub(crate) mod block_tests {
         assert_eq!(writer.piece(0), Some(&b"ab"[..]));
         assert_eq!(writer.piece(1), None);
         assert_eq!(
-            writer.flat(),
+            writer.finish().flat(),
             Some(&b"ab"[..]),
             "one piece lies in one slice"
         );
@@ -4175,18 +4175,55 @@ pub(crate) mod block_tests {
         assert!(walk(ByteBuf::new()).is_empty());
     }
 
-    /// A table of one piece, as a payload appended to an empty writer leaves it and as a writer cut
-    /// back to its first piece does, is read as that piece by every door that reads a payload: the
-    /// slice, the text, the clone, the iterator, the contiguous view and a reader of one slice.
-    /// Turned red by a reader that takes the table's own start, which is no byte's.
+    /// The caller's buffer a writer was handed whole is released once, when the payload the writer
+    /// hands on is dropped, and not as its table is let go: a share of it is the payload's. Turned
+    /// red by a writer that moves the piece out and lets it go with its table as well, or that
+    /// keeps a share of it (`ChainWriter::finish`).
+    #[test]
+    fn a_table_of_one_piece_lets_its_piece_go_once() {
+        let released = AtomicUsize::new(0);
+        let bytes = *b"piece";
+        let release = Release::new(
+            Some(count_release),
+            bytes.as_ptr().cast_mut().cast(),
+            core::ptr::from_ref(&released).cast_mut().cast(),
+        );
+        // SAFETY: `bytes` and the count outlive every holder of the payload, dropped below.
+        let given = unsafe { ByteBuf::aliased(bytes.as_ptr(), bytes.len(), release) };
+        let given = given.expect("room");
+        let mut writer = ChainWriter::new();
+        writer.append(&given).expect("room");
+        drop(given);
+        let made = writer.finish();
+        assert_eq!(made.as_slice().as_ptr(), bytes.as_ptr(), "not copied");
+        assert_eq!(released.load(Ordering::SeqCst), 0, "held by the payload");
+        drop(made);
+        assert_eq!(released.load(Ordering::SeqCst), 1, "let go once");
+    }
+
+    /// A writer whose table holds one piece, as an append to an empty writer leaves it and as a
+    /// write cut back to its first piece does, hands on that piece and no table, not copied, and
+    /// every door reads it as the piece: the slice, the text, the clone, the iterator, the
+    /// contiguous view and a reader of one slice. Turned red by a writer that hands on its table
+    /// (`ChainWriter::finish`), which a reader of one slice reads as a chain, or by a copy.
     #[test]
     fn a_table_of_one_piece_is_read_as_its_piece_by_every_door() {
+        fn finished(writer: ChainWriter) -> ByteBuf {
+            assert!(writer.chain.table().is_some(), "CONTROL: a table");
+            assert_eq!(writer.pieces(), 1, "CONTROL: of one piece");
+            let at = writer.piece(0).expect("one piece").as_ptr();
+            let made = writer.finish();
+            assert!(made.table().is_none(), "the piece and no table");
+            assert_eq!(made.holders(), 1, "the table's share let go");
+            assert_eq!(made.as_slice().as_ptr(), at, "not copied");
+            made
+        }
         let appended = || {
             let mut writer = ChainWriter::new();
             writer
                 .append(&ByteBuf::copy_of(b"piece").expect("room"))
                 .expect("room");
-            writer.finish()
+            finished(writer)
         };
         let cut_back = || {
             let mut writer = ChainWriter::new();
@@ -4194,17 +4231,11 @@ pub(crate) mod block_tests {
             writer.write_all(b"more").expect("room");
             assert_eq!(writer.pieces(), 2, "CONTROL: a piece past the first");
             writer.cut_back(5, 0);
-            writer.finish()
+            finished(writer)
         };
         for made in [appended, cut_back] as [fn() -> ByteBuf; 2] {
-            let table = made();
-            assert!(table.table().is_some(), "CONTROL: a table");
-            assert_eq!(table.piece_bufs().len(), 1, "CONTROL: of one piece");
-            assert_eq!(walk(table), [b"piece".to_vec()]);
-            let table = made();
-            let at = table.piece(0).expect("one piece").as_ptr();
-            let read = table.as_slice();
-            assert_eq!((read, read.as_ptr()), (&b"piece"[..], at), "not copied");
+            assert_eq!(walk(made()), [b"piece".to_vec()]);
+            assert_eq!(made().as_slice(), b"piece");
             // SAFETY: values this test owns, each dropped once, and views read while they live.
             unsafe {
                 let mut owned = z_owned_bytes_t::null_value();
