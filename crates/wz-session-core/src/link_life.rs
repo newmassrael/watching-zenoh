@@ -1477,6 +1477,18 @@ impl UnicastLink {
             .then_some(self.data.row)
     }
 
+    /// Whether the link is owed the input that opens it: idle, and the link of a face added to one
+    /// of the session's endpoints ([`LinkRole::Added`]), or the dial role's while the session's
+    /// open runs (`opens`). A taken face's is taken, never opened so.
+    pub fn owes_open(&self, opens: bool) -> bool {
+        matches!(self.engine.get_current_state(), UnicastLinkState::Idle)
+            && match self.data.role {
+                LinkRole::Added { .. } => true,
+                LinkRole::Dial => opens,
+                LinkRole::Taken => false,
+            }
+    }
+
     /// When the owner is next to look at the link though it brings no input, `now_us` being
     /// the time now: at once while a dial or a handshake it asked for is owed a report, at the
     /// next look of a dial under way or its deadline when that is sooner, at a handshake's
@@ -5333,6 +5345,26 @@ mod tests {
     fn told(link: &mut UnicastLink, input: LinkInput, now_us: u64) -> Option<u64> {
         let _ = link.input(input, now_us);
         link.wake_at(now_us)
+    }
+
+    /// A face added to an endpoint of the session owes its open until it is told it, whether the
+    /// session's open runs or not; the dial role's owes it only while that open runs, as a session
+    /// that starts alone leaves its life idle; a taken face's never does. Turned red by an arm of
+    /// `UnicastLink::owes_open` that answers another role's, or by one that reads an opened link.
+    #[test]
+    fn an_idle_life_owes_its_open_by_its_role() {
+        for (role, running, over) in [
+            (LinkRole::Added { row: 1 }, true, true),
+            (LinkRole::Dial, true, false),
+            (LinkRole::Taken, false, false),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let link = UnicastLink::init_in(&mut slot, TIMES, role, 2);
+            assert_eq!(link.owes_open(true), running, "{role:?}");
+            assert_eq!(link.owes_open(false), over, "{role:?}");
+            link.input(LinkInput::Open, 0);
+            assert!(!link.owes_open(true), "{role:?}, opened");
+        }
     }
 
     /// The life says when it is next to be looked at after every input, whether the input raised an

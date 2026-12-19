@@ -12330,18 +12330,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ended = true;
                 }
             }
-            // The endpoints besides the one the dial role's face settled on are dialled by the
-            // look that found that face up or held, under the hold it has, as zenoh-pico adds
+            // The endpoints besides the one the dial role's face settled on are given their faces by
+            // the look that found that face up or held, under the hold it has, as zenoh-pico adds
             // its peers once its first transport stands: no turn of the session's own entry
-            // is owed for them. A dial makes a free place's row and asks no read slot, so the
-            // dial role's slot held here holds back none of them.
+            // is owed for them, and each face's first look dials. A face makes a free place's row and
+            // asks no read slot, so the dial role's slot held here holds back none of them.
             #[cfg(feature = "listen")]
             if dials && !ended && self.begins_dials() {
                 if let Some((settled, retry)) = core.besides_dialled() {
                     for row in
                         (0..core.engine.transport.endpoints.dials()).filter(|row| *row != settled)
                     {
-                        let _ = self.dial_face(core, faces_added::Beside::Row { row, retry });
+                        self.add_face(core, row, retry);
                     }
                 }
             }
@@ -13706,10 +13706,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a look at the life of `face` reads at `now_us`: the open, where the life was not
-    /// opened yet and the session's open is not over, the one look of a life at `Idle` that is
-    /// owed it, as every face but the dial role's is opened or taken where it is placed
-    /// (`AddedFaces::dial_face`, `AddedFaces::take_face`), a session that dials nothing has its
-    /// open over before any look, and a group's life reads its own (`DirectFace::next_input`);
+    /// opened yet and is owed it (`UnicastLink::owes_open`), the dial role's while the session's
+    /// open is not over, which is over before any look of a session that dials nothing, and that
+    /// of a face given to an endpoint beside it (`Self::add_face`), a face attached or taken being
+    /// opened or taken where it is placed and a group's life reading its own
+    /// (`DirectFace::next_input`);
     /// else what the link brings (`DirectFace::next_input`); where the last look left the placing
     /// of the link its dial made to the face's place (`Self::leave_placing`), that placing tried
     /// again through the face's read slot held as `slot`, under `placing` where its try takes
@@ -13738,11 +13739,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             return self.begin_handshake(face, core, slot, placing);
         }
-        if !self.dial_opened.load(Ordering::Relaxed)
-            && core
-                .faces
-                .get(face.at())
-                .is_some_and(|place| place.life.phase() == LinkPhase::Idle)
+        let opens = !self.dial_opened.load(Ordering::Relaxed);
+        if core
+            .faces
+            .get(face.at())
+            .is_some_and(|place| place.life.owes_open(opens))
         {
             return LinkInput::Open;
         }
@@ -14403,7 +14404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the connections that wait on the ports the session listens on, the ports `found` marks
     /// first (`PortsFound`), each as a face of its
     /// own: a free row of the face table under the session's lock, chosen before the connection is
-    /// taken into the row's place for its link (`AddedFaces::room_for_taken`) and given the face
+    /// taken into the row's place for its link (`Self::free_place`) and given the face
     /// once it is (`AddedFaces::take_face`), then the link's session made in that row's place
     /// (`Self::take_link`). Called with no face's slot held. A connection the session has no room for is closed, told why first under the
     /// session's `link-refusal` policy (`refuse_with_reason`); none is taken while the
@@ -14435,7 +14436,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is
                 // refused as one past `max_faces` is.
-                let (held, room) = match core.room_for_taken(|core, at| self.row_for(core, at)) {
+                let given = if core.handshakes_full() {
+                    Err(faces_added::Untaken::Handshaking)
+                } else {
+                    self.free_place(core).ok_or(faces_added::Untaken::Full)
+                };
+                let (held, room) = match given {
                     Ok(room) => room,
                     Err(untaken) => match self.refuse_unplaced(core, &mut port, found, untaken) {
                         Some(Ok(())) => continue,
