@@ -196,8 +196,8 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>) {
             .held
             .each(|reply| hand_taken::<Abi>(taken, &reply.record(rid)))
     };
-    if let Some(reply) = &taken.timeout {
-        hand_taken::<Abi>(taken, reply);
+    if let Some(reply) = taken.timeout_reply() {
+        hand_taken::<Abi>(taken, &reply);
     }
 }
 
@@ -424,7 +424,6 @@ mod tests {
             told: DeadlineTold::Reply,
             expose: row.exposes(),
             callback: Some(row.into_callback()),
-            timeout: Some(timeout_reply(7)),
             held: wz_session_core::reply_hold::HeldLentChain::none(),
             call: None,
             more: false,
@@ -438,11 +437,11 @@ mod tests {
     #[test]
     fn an_ended_get_in_hand_hands_as_its_fate_says() {
         let handed = Arc::new(AtomicUsize::new(0));
-        let answered = counting(&handed);
-        assert!(answered.give_fate(GetFate::Answered));
-        let answered = taken(answered);
-        assert!(hands_ended(&answered));
-        hand_ended(&answered);
+        let late = counting(&handed);
+        assert!(late.give_fate(GetFate::TimedOut));
+        let late = taken(late);
+        assert!(hands_ended(&late));
+        hand_ended(&late);
         assert_eq!(handed.load(Ordering::Relaxed), 1, "CONTROL: its timeout");
         let refused = counting(&handed);
         refuse::<Port>(&refused);

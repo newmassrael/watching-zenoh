@@ -8239,17 +8239,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         true
     }
 
-    /// What the get `handle` names is handed for the deadline that ended it, after what it held and
-    /// before its end: zenoh's timeout reply for a get told by reply, none for one told silently
-    /// ([`crate::reply_sink::DeadlineTold`]), nor for a get its deadline did not end or a handle
-    /// that names no get.
-    pub fn timeout_reply_of(
-        &self,
-        handle: PendingGetHandle,
-    ) -> Option<crate::reply_sink::ReplyRef<'static>> {
-        self.kept_pending_get(handle)?.timeout_reply(handle)
-    }
-
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
     /// the tables ([`Self::take_get`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends

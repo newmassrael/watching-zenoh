@@ -10,11 +10,11 @@
 
 use core::fmt;
 
-use super::{request_of, GetKind, PendingGetHandle};
+use super::GetKind;
 use crate::atomic::{AtomicU8, Ordering};
 use crate::bounded::KeyBacking;
 use crate::query_mode::ConsolidationMode;
-use crate::reply_sink::{DeadlineTold, ReplyRef};
+use crate::reply_sink::DeadlineTold;
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 
 /// Whom a get is asked for: what an end of one owner's gets finds them by, compared whole and
@@ -367,18 +367,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// Its callback, the row let go of.
     pub fn into_callback(self) -> Cb {
         self.callback
-    }
-}
-
-impl<Key, Cb, L> GetRow<Key, Cb, L> {
-    /// What the get is handed for the deadline that ended it, after what it held and before its
-    /// end, `handle` naming it: zenoh's timeout reply for a get told by reply, none for one told
-    /// silently ([`DeadlineTold`]), nor for a get its deadline did not end.
-    pub fn timeout_reply(&self, handle: PendingGetHandle) -> Option<ReplyRef<'static>> {
-        if self.fate() != GetFate::TimedOut {
-            return None;
-        }
-        self.told.reply(request_of(handle))
     }
 }
 
