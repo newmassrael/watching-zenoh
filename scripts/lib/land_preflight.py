@@ -252,7 +252,9 @@ class TipGate:
 #: the two files it holds to each other.
 LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lanes.toml", "scripts/run-ci.sh")
 
-#: 1b and 1d are not here: they read what the integrator files on the candidate.
+#: 1b and 1d are not here: they read what the integrator files on the candidate. 1l is not here: it
+#: compiles the candidate's forms in the fleet, which the integrator's hook does once
+#: (`nondefault_legs.py forms --range <base>..HEAD` prints the commands for an author to run first).
 TIP_GATES = (
     TipGate("0m", "scripts/lib/merge_keeps_parents_gate.py",
             ("python3", "-I", "-B", "scripts/lib/merge_keeps_parents_gate.py", "--range", "{base}..{head}"),
