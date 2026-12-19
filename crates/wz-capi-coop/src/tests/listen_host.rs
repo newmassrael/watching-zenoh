@@ -214,6 +214,15 @@ fn known_kept_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
     filter
 }
 
+/// Wait for `listener`'s reads to have taken `takes` units off their links
+/// (`Takes::pump_reads`): the control of a run of puts, one take a put at least. A step counts
+/// what it took once the callbacks of what it read returned, so a put heard may not be counted yet.
+fn until_taken(listener: &Engine, takes: usize) {
+    until("one take a put at least", || {
+        listener.takes.pump_reads.load(Ordering::SeqCst) >= takes
+    });
+}
+
 /// One put on [`QUIET`] from `peer`.
 fn put(peer: &Engine) {
     put_on(peer, QUIET);
@@ -383,8 +392,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
-    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    until_taken(&listener, takes + PUTS);
     assert!(
         turns * 4 < PUTS,
         "the faces were turned {turns} times for {PUTS} batches"
@@ -433,8 +441,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
-    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    until_taken(&listener, takes + PUTS);
     assert!(
         turns * 4 < PUTS,
         "the face was turned {turns} times for {PUTS} batches"
@@ -523,8 +530,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
-    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    until_taken(&listener, takes + PUTS);
     assert!(
         turns * 4 < PUTS,
         "the face was turned {turns} times for {PUTS} batches with a chain staged"
@@ -688,6 +694,7 @@ fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let seat = listener.takes.waits_past_look.load(Ordering::SeqCst) - seat;
+    until_taken(&listener, takes + SEAT_PUTS);
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     (seat, takes)
 }
