@@ -3,6 +3,7 @@ design = "docs/size/steps/key-form.md"
 section = "3"
 status = "branch"
 branch = "key-form-k2-1219"
+change = "I2460514f5ab0fdd0e366d08703c2c14d6d7bcff5"
 families = ["doors", "keyexpr"]
 cases = ["pico-api-coop-nostd"]
 owner = "key-form-1219"
@@ -12,3 +13,7 @@ owner = "key-form-1219"
 estimate = [0, 200]
 deletes = ["carried_form", "in_canon_form", "GetOrder::in_form", "declare_canonized", "publish_in_form", "KeySpace::canon_key", "BudgetKeys::canon_key", "canon_len", "is_form_of", "CanonUnkept", "DeclareOrder::keyed", "RegisterError::of_canon_unkept"]
 after = ["KF-1", "ONE-decl-layer-1"]
+# Its own share: the tip against origin/main less the steps it stands on, read off the same
+# receipts. With KF-1 and the declaration layer it stands on the tip is nostd -2656, pdef -2940,
+# api -3184, ship -8112.
+measured = ["nostd=-32", "pdef=-32", "api=-240", "ship=-2892"]
