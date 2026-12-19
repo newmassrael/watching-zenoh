@@ -96,7 +96,7 @@ fn hear(session: &Stepped, pattern: &'static str) -> Heard {
 /// The endpoint `listener` is bound to.
 fn bound(listener: &Stepped) -> String {
     listener.call(|engine| {
-        crate::tests::listened(&engine)
+        crate::tests::listened(engine)
             .pop()
             .expect("one port is bound")
     })
