@@ -2495,7 +2495,7 @@ mod from_json5 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::limit_binding::Quota;
+    use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::MaxSubscriptions;
     use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
     use crate::policy_binding::{
@@ -3422,7 +3422,7 @@ mod tests {
     #[cfg(feature = "tx-expiry-run")]
     #[test]
     fn a_build_with_the_expiry_run_selects_its_count() {
-        let limit = <crate::limits::TxExpiryCloseAfter as crate::limit_binding::LimitSpec>::LIMIT;
+        let limit = <crate::limits::TxExpiryCloseAfter as LimitSpec>::LIMIT;
         let own = SessionLimits::defaults().tx_expiry_close_after();
         let stated = [LimitStatement::new(limit, own.as_value())];
         let resolved = resolve_under(SessionPolicy::defaults(), limits_alone(&stated))
