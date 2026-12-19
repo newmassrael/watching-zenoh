@@ -12677,6 +12677,36 @@
       "carry_forward_bullets": [
         "ZEPHYR-coop steps 1 to 4."
       ]
+    },
+    "Round 6502": {
+      "decision_summary": "Structural replacement LWIP-coop, steps 1a to 1c: the lwIP port bodies that are coop trait impls move from wz-session-lwip into wz-link-lwip (re-exported until the deletion step); wz-capi-pico gains the os-lwip platform as a third module of coop_host beside os-host and os-zephyr (single-context arm only; os-lwip beside multi-thread, another platform, or a transport lwIP does not carry is refused by name), and its FreeRTOS backend of the platform exports (one-thread form: pvPortMalloc, vTaskDelay, xTaskGetTickCount, the board's epoch and random hooks). The wall-time rendering zephyr.rs kept for itself moves to os/mod.rs and both images share it.",
+      "changes_bullets": [
+        "crates/wz-link-lwip, crates/wz-session-lwip, crates/wz-mcu-session-acceptor/src/fixed.rs, the slot node, crates/wz-capi-pico (coop_host.rs, lib.rs, os/freertos.rs, os/zephyr.rs, os/mod.rs), crates/wz-capi-coop/src/engine/held_close.rs (a needless bool the lwip set first shows), census and docs rows, deploy/size-steps/register (LWIP-coop-1, -1b), nondefault_feature_legs (os-lwip as a lane), lock files (package additions only)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of e3fd9f8aa0 against its one merge base (log sv-lwc-e3fd). fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy -D warnings rc 0 of wz-capi-pico default --all-targets, os-lwip,single-thread,link-udp,link-tcp --lib, the lwip feature set --lib, os-zephyr,multi-thread --lib, wz-capi-coop --all-targets; cargo test -p wz-capi-pico --lib by name 3 passed (tick reading, tick wrap, sleep rounding); wz-link-lwip and wz-session-lwip tests by name 52 passed (step 1a)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LWIP-coop: the RTOS arm (NO_SYS=0 port with lwIP's core lock), step 2 (an lwIP image on the coop engine) and step 3 (wz-session-lwip deleted)."
+      ]
+    },
+    "Round 6503": {
+      "decision_summary": "Census of the second engine's callers (stage 4 of the one-engine ruling), documents only: the bodies only the second engine uses are separated by line from those the coop engine also calls (which stay), and each caller crate or image gets a verdict by the rule: moved onto coop where it alone covers a platform or capability, deleted where another image covers the same, or following another row. The capabilities a delete would retire are named per row.",
+      "changes_bullets": [
+        "docs/design/second-engine-callers.md (new)."
+      ],
+      "verification_bullets": [
+        "Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: 15 static gates rc 0 including size_register_gate --check. Documents only; the images cannot move."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The delete rows (I8, C2, WindowsStack) wait on an owner ruling; the move rows are stages 1 to 3 and their own steps."
+      ]
     }
   },
   "inventory_entries": {
