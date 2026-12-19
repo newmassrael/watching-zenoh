@@ -8542,13 +8542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::step_lent`), is turned before this pass waits, as a pass's own end turns what
         // lands behind its walk (`Self::turn_sorted`).
         #[cfg(feature = "udp-listen")]
-        if self.direct.dial().words.read.marks.sort_told() {
-            let Some(reading) = self.pass_reading(false) else {
-                return ControlFlow::Break(Err(SessionClosed));
-            };
-            if self.turn_sorted(&own.lent, &reading.with(ready)).is_err() {
-                return ControlFlow::Break(Err(SessionClosed));
-            }
+        if self.turn_sorted(&own.lent, None, ready).is_err() {
+            return ControlFlow::Break(Err(SessionClosed));
         }
         let lent = own.lent;
         let waited = match self.pump_wait(own, lead.task, lead.most_us, ready, lent.rows()) {
@@ -10331,10 +10326,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     #[inline(always)]
     fn walk_reaches(&self, at: usize) {
-        self.walk_at.store(
-            u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
+        // A row's place is below the table's bound, far below the word's.
+        self.walk_at
+            .store((at as u32).wrapping_add(1), Ordering::Relaxed);
     }
 
     /// The walk of the pass under way is over, and every row passed: what the session's turn, or a
@@ -10365,18 +10359,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The end of the sorts behind the pass's walk (`Self::end_pass`): while the table's first
-    /// row holds a tell of one (`Self::tell_sorted_behind`), each face whose link holds input
-    /// turned at the pass's reading `pass`, its step owed by that input (`Self::step_owed`); a
-    /// turn that sorts another's input behind leaves the tell again. A row `lent` to another
-    /// read, or whose read slot another taker holds, is that read's to turn. One load where
-    /// nothing was sorted behind. Whether a face was looked at.
+    /// The end of the sorts behind the pass's walk (`Self::end_pass`), or before a pass's wait
+    /// of those behind the steps of the faces the last pass claimed (`Self::lead`): while the
+    /// table's first row holds a tell of one (`Self::tell_sorted_behind`), each face whose link
+    /// holds input turned at the pass's reading `pass`, or one made now over the rows `ready`
+    /// where none is given, its step owed by that input (`Self::step_owed`); a turn that sorts
+    /// another's input behind leaves the tell again. A row `lent` to another read, or whose read
+    /// slot another taker holds, is that read's to turn. One load where nothing was sorted behind.
+    /// Whether a face was looked at.
+    // One body for both callers: a tell is rare, and the load before it is all either pays.
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    #[inline(never)]
     fn turn_sorted(
         &self,
         #[cfg(wz_leaders)] lent: &LentSet,
-        pass: &QuietPass<'_>,
+        pass: Option<&QuietPass<'_>>,
+        ready: &ReadyRows,
     ) -> Result<bool, SessionClosed> {
+        if !self.direct.dial().words.read.marks.sort_told() {
+            return Ok(false);
+        }
+        let made;
+        let pass = match pass {
+            Some(pass) => pass,
+            None => {
+                let Some(reading) = self.pass_reading(false) else {
+                    return Err(SessionClosed);
+                };
+                made = reading.with(ready);
+                &made
+            }
+        };
         let mut looked = false;
         let mut read = Ok(());
         let mut walk = RowWalk::new(
@@ -10455,7 +10468,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let looked = self.turn_sorted(
                 #[cfg(wz_leaders)]
                 &own.lent,
-                pass,
+                Some(pass),
+                pass.ready,
             );
             #[cfg(not(feature = "udp-listen"))]
             let looked = Ok(false);

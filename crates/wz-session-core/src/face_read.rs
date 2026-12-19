@@ -235,40 +235,17 @@ impl<W: WordCell> FaceMarks<W> {
     /// Set `bit`, a tell any thread leaves with no lock held, the word's other bits kept.
     #[inline(always)]
     fn leave_tell(&self, bit: u64) {
-        let mut word = self.marks.load(Ordering::SeqCst);
-        while word & bit == 0 {
-            match self
-                .marks
-                .compare_exchange(word, word | bit, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return,
-                Err(now) => word = now,
-            }
+        // A tell already left is not written again, so readers of the word keep its line.
+        if self.marks.load(Ordering::SeqCst) & bit == 0 {
+            self.marks.fetch_or(bit, Ordering::SeqCst);
         }
     }
 
     /// Take the tell `bit`: whether this call cleared it. One load where none is left.
     #[inline(always)]
     fn take_tell(&self, bit: u64) -> bool {
-        let word = self.marks.load(Ordering::SeqCst);
-        word & bit != 0 && self.clear_tell(word, bit)
-    }
-
-    /// Clear the tell `bit`, the word read as `word` with it set: whether this call cleared it.
-    /// Out of line: only a tell left reaches it.
-    #[cold]
-    #[inline(never)]
-    fn clear_tell(&self, mut word: u64, bit: u64) -> bool {
-        while word & bit != 0 {
-            match self
-                .marks
-                .compare_exchange(word, word & !bit, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return true,
-                Err(now) => word = now,
-            }
-        }
-        false
+        self.marks.load(Ordering::SeqCst) & bit != 0
+            && self.marks.fetch_and(!bit, Ordering::SeqCst) & bit != 0
     }
 
     /// Mark whether the row's face rests, its kind kept. Under the session's lock.
