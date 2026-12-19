@@ -12254,8 +12254,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the link is owed a turn of its replay: brought up by this look, or its paced
         // turn due.
         let mut replays = false;
-        // Whether this look brought the link up, which owes its peer the replay's first turn: taken
-        // from the place so no later look reads it again.
+        // Whether this look brought the link up.
         let mut brought_up = false;
         // Whether the face's place holds nothing a later look reads: its life idle or closed, no
         // link made and held, no dial under way. A look that reached no place reads it so.
@@ -12285,10 +12284,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A dial under way that the program answered between two steps, whose face is
             // looked at by the next step.
             let mut between = false;
+            let mut wake_us = None;
             if let Some(place) = links.face_mut(&mut core.faces, face.at()) {
                 between = links.answered_between_steps(&place.dial);
-                replays = place.up.brought_up || place.replay.turn_due(now_us / 1000);
-                brought_up = core::mem::take(&mut place.up.brought_up);
+                // Told established and up after it: of this look's inputs, the one that brings a
+                // link up, whose peer is owed the replay's first turn.
+                brought_up =
+                    input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
+                replays = brought_up || place.replay.turn_due(now_us / 1000);
+                wake_us = place.life.wake_at(now_us);
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
                     rests = !matches!(place.link, Link::Dialing | Link::Made(_))
@@ -12296,13 +12300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "listen")]
                 {
-                    settled = settled_without_link(&place.life);
-                }
-                // The dial role's life moves at its look alone: the endpoints besides it are
-                // owed their faces as this look left it (`Besides::look_at`).
-                #[cfg(feature = "listen")]
-                if dials {
-                    core.engine.besides.look_at(place.life.phase());
+                    settled = dials && settled_without_link(&place.life);
                 }
             }
             match looked {
@@ -12310,7 +12308,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // answers between two steps is asked again by the next step: the life's next
                 // look at a dial under way is paced for a stack that gives no word of it, and
                 // a step before that look would read the program's answer not at all.
-                Ok(wake_us) => {
+                Ok(()) => {
                     // A row that waits on a place is looked at again as that place's holder
                     // wakes the read (`Self::leave_placing`, `Self::pay_joined`), not at the
                     // life's time, which asks at once for the dial it made: the read waits for
@@ -12367,8 +12365,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let gets_ended = self.ended_gets(core);
         #[cfg(feature = "router")]
         let mut up = Self::link_up(core, face);
-        #[cfg(feature = "listen")]
-        let settled = dials && settled;
         // Let go of before what the look came to is carried out: a turn of the replay takes the
         // place again.
         #[cfg(wz_place_waits)]
@@ -14578,16 +14574,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let now_us = core.now_us();
         if let Some(place) = core.faces.get_mut(at) {
-            // A taken link's handshake asks for nothing of the session: its answer is when the
-            // life is next to be looked at.
-            self.arm_life(
-                face,
-                place
-                    .life
-                    .input(LinkInput::Taken, now_us, &mut core.engine.lives)
-                    .wake_at()
-                    .unwrap_or(u64::MAX),
-            );
+            // A taken link's handshake asks for nothing of the session.
+            let _ = place
+                .life
+                .input(LinkInput::Taken, now_us, &mut core.engine.lives);
+            self.arm_life(face, place.life.wake_at(now_us).unwrap_or(u64::MAX));
         }
     }
 

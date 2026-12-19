@@ -27,9 +27,6 @@ pub(super) enum Besides {
     /// The endpoints besides the one the dial role's face settles on are owed their faces once it
     /// is up or held.
     Owed,
-    /// The dial role's face is up or held: the endpoints besides the one it settled on are owed
-    /// their faces now, dialled by the look that found it so (`Session::look`).
-    Due,
     /// They were dialled, every endpoint but the one in row `settled`, of whose faces those whose
     /// rows `up` holds came up.
     Dialled {
@@ -57,7 +54,7 @@ impl Besides {
     pub(super) fn dial_role_dials(self, row: usize) -> bool {
         match self {
             Self::Dialled { settled, .. } => usize::from(settled) == row,
-            Self::Unowed | Self::Owed | Self::Due => true,
+            Self::Unowed | Self::Owed => true,
         }
     }
 
@@ -95,25 +92,17 @@ impl Besides {
             })
     }
 
+    /// Whether the endpoints besides the dial role's are owed their faces now, that face's life at
+    /// `phase`: it stands up or held, and they were not dialled yet.
+    fn owes_at(self, phase: LinkPhase) -> bool {
+        matches!(self, Self::Owed) && matches!(phase, LinkPhase::Up | LinkPhase::Held)
+    }
+
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
         if set == DialSet::Every && dials > 1 {
             Self::Owed
         } else {
             Self::Unowed
-        }
-    }
-
-    /// What a look at the dial role's face, its life at `phase`, makes of the endpoints besides it
-    /// before they are dialled: owed their faces now while that face is up or held, and owed once
-    /// it is again where it is neither. The look is the one place the dial role's life moves, so
-    /// nothing else reads that life for them.
-    pub(super) fn look_at(&mut self, phase: LinkPhase) {
-        if matches!(self, Self::Owed | Self::Due) {
-            *self = if matches!(phase, LinkPhase::Up | LinkPhase::Held) {
-                Self::Due
-            } else {
-                Self::Owed
-            };
         }
     }
 }
@@ -186,7 +175,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn besides_short(&self) -> bool;
 
     /// Mark the endpoints besides the one the dial role's face settled on as dialled, once they are
-    /// owed their faces now ([`Besides::Due`]): the row of the settled one and what is left of the
+    /// owed their faces now (`Besides::owes_at`): the row of the settled one and what is left of the
     /// dial role's retry, which each of the others is dialled again while it lasts, as
     /// zenoh-pico's peer adds every connect locator still pending with what its first walk left of
     /// its timeout (`vendor/zenoh-pico/src/net/session.c` @
@@ -330,11 +319,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)> {
-        if !matches!(self.engine.besides, Besides::Due) {
+        let life = &self.faces.get(0)?.life;
+        if !self.engine.besides.owes_at(life.phase()) {
             return None;
         }
         let now_us = self.now_us();
-        let life = &self.faces.get(0)?.life;
         let (settled, retry) = (life.endpoint_row(), life.retry_left(now_us));
         // A row is below MAX_STATIC_CONNECT, far below the bound.
         let row = u16::try_from(settled).unwrap_or(u16::MAX);
@@ -762,7 +751,7 @@ mod tests {
     /// `short_of`).
     #[test]
     fn an_open_is_short_until_each_endpoint_besides_came_up_once() {
-        assert!(!Besides::Due.short_of(3), "nothing dialled yet");
+        assert!(!Besides::Owed.short_of(3), "nothing dialled yet");
         let mut besides = Besides::Dialled {
             settled: 1,
             up: NONE_UP,
@@ -795,42 +784,29 @@ mod tests {
         );
     }
 
-    /// The endpoints besides the dial role's are owed their faces now exactly while the look left
-    /// that face up or held, and owed again once it is neither before they were dialled; once
-    /// dialled, or where none is owed, no look moves them. Turned red by a look that leaves `Due`
-    /// where the face fell back (the `Self::Owed` branch of `look_at`), or one that moves a
-    /// session whose endpoints were dialled (its `matches!` guard).
+    /// The endpoints besides the dial role's are owed their faces exactly while that face stands up
+    /// or held and they were not dialled yet, a session that owes none of them included. Turned
+    /// red by a phase left out of `owes_at`, or by one read for a session whose endpoints were
+    /// dialled or that owes none (its `Self::Owed` guard).
     #[test]
-    fn the_look_owes_the_besides_their_faces_while_the_dial_role_is_settled() {
-        let mut besides = Besides::Owed;
-        besides.look_at(LinkPhase::Dialing { row: 0 });
-        assert_eq!(besides, Besides::Owed, "a dial under way settles nothing");
-        besides.look_at(LinkPhase::Up);
-        assert_eq!(besides, Besides::Due, "a face up owes the others now");
-        besides.look_at(LinkPhase::Backoff { until_us: 5 });
-        assert_eq!(
-            besides,
-            Besides::Owed,
-            "a face that fell back owes nothing yet"
-        );
-        besides.look_at(LinkPhase::Held);
-        assert_eq!(besides, Besides::Due, "a face held stands settled");
-
-        let mut dialled = Besides::Dialled {
-            settled: 1,
-            up: NONE_UP,
-        };
-        dialled.look_at(LinkPhase::Up);
-        assert_eq!(
-            dialled,
-            Besides::Dialled {
+    fn the_besides_are_owed_their_faces_while_the_dial_role_is_settled() {
+        for settled in [LinkPhase::Up, LinkPhase::Held] {
+            assert!(Besides::Owed.owes_at(settled), "{settled:?}");
+            assert!(!Besides::Unowed.owes_at(settled), "{settled:?}");
+            let dialled = Besides::Dialled {
                 settled: 1,
-                up: NONE_UP
-            }
-        );
-        let mut unowed = Besides::Unowed;
-        unowed.look_at(LinkPhase::Up);
-        assert_eq!(unowed, Besides::Unowed);
+                up: NONE_UP,
+            };
+            assert!(!dialled.owes_at(settled), "{settled:?}");
+        }
+        for under_way in [
+            LinkPhase::Idle,
+            LinkPhase::Dialing { row: 0 },
+            LinkPhase::Backoff { until_us: 5 },
+            LinkPhase::Closed,
+        ] {
+            assert!(!Besides::Owed.owes_at(under_way), "{under_way:?}");
+        }
     }
 
     /// The dial role's face dials any of the session's endpoints until the endpoints besides the
@@ -839,7 +815,7 @@ mod tests {
     /// `dial_role_dials`), or one refused an endpoint before they were dialled (its other arm).
     #[test]
     fn the_dial_role_dials_only_its_settled_endpoint_once_the_besides_were_dialled() {
-        for besides in [Besides::Unowed, Besides::Owed, Besides::Due] {
+        for besides in [Besides::Unowed, Besides::Owed] {
             assert!(
                 (0..3).all(|row| besides.dial_role_dials(row)),
                 "{besides:?} dials every endpoint"
