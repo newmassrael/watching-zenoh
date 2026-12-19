@@ -23036,7 +23036,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keyexpr,
             own,
             held,
-            announced_on,
+            announced,
             retracts_naming_key,
             links,
             order,
@@ -23047,10 +23047,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cut: own,
             held,
             retracts: retracts_naming_key,
-            announced: announced_on.is_some(),
+            announced,
             gate: order.gated_kind().filter(|_| CLOSED_BUILT),
         };
-        let wire = announced_on.unwrap_or_default();
+        let wire = match announced {
+            true => wz_capi_port::WireKey::on_held(keyexpr, held),
+            false => wz_capi_port::WireKey::default(),
+        };
         self.declare_row(keyexpr, stated, links, RowOrder::Entity(order, wire), None)
             .map(|(declared, _)| declared)
     }

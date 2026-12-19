@@ -17,7 +17,7 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::{Declared, EntityRow, LetGo, WireKey};
+use wz_capi_port::{Declared, EntityRow, LetGo};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::policy::EntityKeyDeclaration;
 
@@ -117,24 +117,15 @@ impl EntityFacts {
         keys.rule(self.keyed)
     }
 
-    /// The key the kind is announced on, on a session whose `entity-key-declaration` is `keys`:
-    /// the caller's, which `callers` makes, for a kind announced on it; none for a kind announced
-    /// on its own declaration.
-    pub(crate) fn announced_on(
-        &self,
-        keys: EntityKeys,
-        callers: impl FnOnce() -> WireKey,
-    ) -> Option<WireKey> {
-        self.announced_under(keys.get(), callers)
+    /// Whether the kind is announced on the caller's key on a session whose
+    /// `entity-key-declaration` is `keys`; else on its own declaration.
+    pub(crate) fn announced_on_callers(&self, keys: EntityKeys) -> bool {
+        self.announced_under(keys.get())
     }
 
-    /// The key the kind is announced on under the value `keys`.
-    fn announced_under(
-        &self,
-        keys: EntityKeyDeclaration,
-        callers: impl FnOnce() -> WireKey,
-    ) -> Option<WireKey> {
-        self.rule_under(keys).on_callers_key.then(callers)
+    /// Whether the kind is announced on the caller's key under the value `keys`.
+    fn announced_under(&self, keys: EntityKeyDeclaration) -> bool {
+        self.rule_under(keys).on_callers_key
     }
 }
 
@@ -437,18 +428,6 @@ unsafe fn declare_entity(
     // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
     let order = unsafe { (facts.order)(callback, options, engine, then) };
     let keys = handle.ext.entity_keys();
-    // The caller's key names the entity by its declaration only where that was told every link
-    // the entity is told to.
-    let announced_on = facts.announced_on(keys, || {
-        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-        unsafe {
-            crate::keyexpr::wire_key_on(
-                keyexpr,
-                EngineHold::as_ref(engine),
-                RowLinks::keeping(links.set()),
-            )
-        }
-    });
     let declared = declare_by(
         facts,
         engine,
@@ -457,7 +436,7 @@ unsafe fn declare_entity(
         ke,
         // SAFETY: the caller's: `keyexpr` is a live loan.
         unsafe { crate::keyexpr::declared_of(keyexpr) },
-        announced_on,
+        facts.announced_on_callers(keys),
         order,
         links,
     )?;
@@ -474,7 +453,7 @@ unsafe fn declare_entity(
 /// Declare an entity of `facts`' kind on `engine`, whose `entity-key-declaration` is `keys` and
 /// whose role is `role`, on `keyexpr`
 /// (`existing` when the caller's key is already a declaration, which is shared rather than declared
-/// again), announced on `announced_on` when the facts announce it on the caller's key, the
+/// again), announced on the caller's key, named by `existing`, where `announced`, the
 /// engine's callback in `order`, limited to the links of `links`, which its door admitted by the
 /// session's policy (`Any` for a door that states none): one request, which declares the entity's
 /// own key and then records and announces the entity to the nodes behind those links. A refusal
@@ -489,7 +468,7 @@ pub(crate) fn declare_by(
     role: Option<WhatAmI>,
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
-    announced_on: Option<WireKey>,
+    announced: bool,
     order: Order,
     links: EntityLinks,
 ) -> Result<Declared<EntityRow>, ZResult> {
@@ -501,7 +480,7 @@ pub(crate) fn declare_by(
         own: facts.key_rule(keys).own,
         held: existing
             .and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
-        announced_on,
+        announced,
         retracts_naming_key,
         links,
         order,
@@ -1109,7 +1088,7 @@ mod tests {
                     "{door}: its kind's key rule under {keys:?}"
                 );
                 assert_eq!(
-                    facts.announced_under(keys, WireKey::literal).is_some(),
+                    facts.announced_under(keys),
                     rule.on_callers_key,
                     "{door} is announced on the caller's key by its own facts under {keys:?}"
                 );
