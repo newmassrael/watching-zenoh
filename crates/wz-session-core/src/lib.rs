@@ -315,6 +315,10 @@ pub mod counter;
 // and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
 pub mod byte_run;
 
+// A table of names as one text and the end of each, with no address in it (`NameText`).
+// Unconditional: it allocates nothing.
+pub mod name_text;
+
 // A borrowed callback as two words, with no vtable (`thin_fn_mut!`). Unconditional: it allocates
 // nothing and declares no type until a crate names a signature.
 pub mod thin_call;

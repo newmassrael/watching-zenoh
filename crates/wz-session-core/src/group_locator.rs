@@ -235,7 +235,7 @@ impl UdpGroup {
             .into_iter()
             .find(|key| words.get(*key).is_some())
         {
-            return Err(GroupLocatorError::KeyNotCarried(key.name()));
+            return Err(GroupLocatorError::KeyNotCarried(key.written()));
         }
         #[cfg(feature = "multicast-locator-keys")]
         let ttl = match words.get(LinkKey::Ttl).filter(|text| !text.is_empty()) {

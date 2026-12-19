@@ -11,6 +11,7 @@
 //! text with the same two functions, so the two cannot come to disagree on a locator.
 
 use crate::integer_text::read_u32;
+use crate::name_text::{text_len, NameText};
 use crate::text_out::TextOut;
 
 /// zenoh's locator separators (`commons/zenoh-protocol/src/core/endpoint.rs`
@@ -903,25 +904,18 @@ impl LinkKey {
         count
     };
 
-    /// The rows the build reads ([`Self::DECLARED`]), each with its name and the reader of its
-    /// value: the one table a span is walked against, laid out when the build is compiled.
-    const TABLE: [KeyRow; Self::BUILT] = {
-        let mut table = [KeyRow {
-            key: Self::Tout,
-            name: "",
-            read: None,
-        }; Self::BUILT];
+    /// The keys the build reads ([`Self::DECLARED`]), in their order: the one table a span is
+    /// walked against, laid out when the build is compiled. A key's name is at its place in
+    /// [`KEY_NAMES`] and its reader is [`Self::read_into`], so the table holds no address.
+    const TABLE: [Self; Self::BUILT] = {
+        let mut table = [Self::Tout; Self::BUILT];
         let mut rows: &[(Self, bool)] = &Self::DECLARED;
-        let mut places: &mut [KeyRow] = &mut table;
+        let mut places: &mut [Self] = &mut table;
         while let [(key, built), rest @ ..] = rows {
             if *built {
                 places = match places {
                     [place, after @ ..] => {
-                        *place = KeyRow {
-                            key: *key,
-                            name: key.name(),
-                            read: key.reader(),
-                        };
+                        *place = *key;
                         after
                     }
                     none => none,
@@ -932,11 +926,29 @@ impl LinkKey {
         table
     };
 
+    /// The names of [`Self::TABLE`]'s keys, in its order: what [`KEY_NAMES`] is laid out of.
+    const NAMES: [&'static str; Self::BUILT] = {
+        let mut names = [""; Self::BUILT];
+        let mut keys: &[Self] = &Self::TABLE;
+        let mut places: &mut [&str] = &mut names;
+        while let [key, rest @ ..] = keys {
+            places = match places {
+                [place, after @ ..] => {
+                    *place = key.name();
+                    after
+                }
+                none => none,
+            };
+            keys = rest;
+        }
+        names
+    };
+
     /// The place of `key` in the build's table, `None` for a key the build does not read.
     const fn slot(key: Self) -> Option<usize> {
-        let (mut rows, mut at): (&[KeyRow], usize) = (&Self::TABLE, 0);
+        let (mut rows, mut at): (&[Self], usize) = (&Self::TABLE, 0);
         while let [row, rest @ ..] = rows {
-            if row.key as u8 == key as u8 {
+            if *row as u8 == key as u8 {
                 return Some(at);
             }
             rows = rest;
@@ -953,19 +965,23 @@ impl LinkKey {
     /// The key as a span names it, read off the build's table: the name a reading writes back. A
     /// key the build does not read has none here, and no reading takes a value of it.
     pub fn written(self) -> &'static str {
-        Self::slot(self)
-            .and_then(|at| Self::TABLE.get(at))
-            .map_or("", |row| row.name)
+        Self::slot(self).map_or("", |at| KEY_NAMES.get(at))
     }
 
-    /// The reader of the key's value into its member of [`LinkConfigRow`]; `None` for a key a
-    /// reader reads by its own rules from the words a walk took ([`LinkWords`]).
-    const fn reader(self) -> Option<RowReader> {
+    /// Read `value` of the key into its member of `row`: the four keys of a link's statement each
+    /// by its reader, and every other key by nothing here, its link reading it by its own rules
+    /// from the words a walk took ([`LinkWords`]). A match, not a table of readers, so each reader
+    /// is a call by its name and the image holds no address of one.
+    fn read_into<'a>(
+        self,
+        row: &mut LinkConfigRow,
+        value: &'a str,
+    ) -> Result<(), BadStreamBuffer<'a>> {
         match self {
-            Self::SoSndbuf => Some(read_so_sndbuf),
-            Self::SoRcvbuf => Some(read_so_rcvbuf),
-            Self::BatchSize => Some(read_batch_size),
-            Self::Batching => Some(read_batching),
+            Self::SoSndbuf => read_so_sndbuf(row, value),
+            Self::SoRcvbuf => read_so_rcvbuf(row, value),
+            Self::BatchSize => read_batch_size(row, value),
+            Self::Batching => read_batching(row, value),
             Self::Tout
             | Self::Iface
             | Self::Join
@@ -998,7 +1014,7 @@ impl LinkKey {
             | Self::ReleaseOnClose
             | Self::Ethtype
             | Self::Mapping
-            | Self::Whitelist => None,
+            | Self::Whitelist => Ok(()),
         }
     }
 
@@ -1177,16 +1193,9 @@ pub struct LinkConfigRow {
     pub unbatched: bool,
 }
 
-/// What reads a key's value into its member of a [`LinkConfigRow`] ([`LinkKey::reader`]).
-type RowReader = for<'a> fn(&mut LinkConfigRow, &'a str) -> Result<(), BadStreamBuffer<'a>>;
-
-/// A row of the build's table of keys ([`LinkKey::TABLE`]).
-#[derive(Clone, Copy)]
-struct KeyRow {
-    key: LinkKey,
-    name: &'static str,
-    read: Option<RowReader>,
-}
+/// The names of the keys the build reads, at their places in [`LinkKey::TABLE`], as one text.
+static KEY_NAMES: NameText<{ LinkKey::BUILT }, { text_len(&LinkKey::NAMES) }> =
+    NameText::new(LinkKey::NAMES);
 
 /// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets
 /// (`multicast-locator-keys`), or, where the build reads by zenoh's rule
@@ -1369,7 +1378,9 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
         let Some((_, word)) = LinkKey::TABLE
             .iter()
             .zip(&mut read.words.0)
-            .find(|(row, _)| keys.has(row.key) && row.name == key)
+            .enumerate()
+            .find(|(at, (row, _))| keys.has(**row) && KEY_NAMES.get(*at) == key)
+            .map(|(_, pair)| pair)
         else {
             read.left = true;
             if stops {
@@ -1386,8 +1397,8 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
         read.taken = config.len();
     }
     for (row, word) in LinkKey::TABLE.iter().zip(&read.words.0) {
-        if let (Some(reader), Some(value)) = (row.read, *word) {
-            if let Err(bad) = reader(&mut read.row, value) {
+        if let Some(value) = *word {
+            if let Err(bad) = row.read_into(&mut read.row, value) {
                 read.bad.get_or_insert(bad);
             }
         }
@@ -1910,7 +1921,7 @@ mod tests {
             assert_eq!(key.read_by_the_build(), built, "{}", key.name());
             if built {
                 let row = table.next().expect("a row for each key the build reads");
-                assert_eq!((row.key, row.name), (key, key.name()));
+                assert_eq!(*row, key);
                 assert_eq!(key.written(), key.name());
             } else {
                 assert_eq!(key.written(), "", "{}", key.name());
@@ -1924,13 +1935,23 @@ mod tests {
             assert!(key.read_by_the_build(), "{}", key.name());
         }
         // A value is read into the row of a link's statement by the readers of its four keys
-        // alone; every other key is read by its link from the words a walk took.
-        for row in LinkKey::TABLE {
+        // alone, each refusing a value that is no number and not `off`; every other key is read
+        // by its link from the words a walk took, and reads nothing into the row.
+        for key in LinkKey::DECLARED.map(|(key, _)| key) {
             let read = matches!(
-                row.key,
+                key,
                 LinkKey::SoSndbuf | LinkKey::SoRcvbuf | LinkKey::BatchSize | LinkKey::Batching
             );
-            assert_eq!(row.read.is_some(), read, "{}", row.name);
+            let mut row = super::LinkConfigRow::default();
+            assert_eq!(
+                key.read_into(&mut row, "x").is_err(),
+                read,
+                "{}",
+                key.name()
+            );
+            if !read {
+                assert_eq!(row, super::LinkConfigRow::default(), "{}", key.name());
+            }
         }
     }
 
@@ -1956,7 +1977,7 @@ mod tests {
         };
         assert!(LinkKey::TABLE
             .iter()
-            .map(|row| row.name)
+            .map(|row| row.written())
             .eq(["tout", "iface", "join"]
                 .into_iter()
                 .chain(group.iter().copied())));
