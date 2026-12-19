@@ -1162,10 +1162,11 @@ impl z_get_options_t {
     }
 }
 
-/// A payload or an attachment a get's options moved in: copied where the program moved it out
-/// of a callback's sample, and with no room for the copy refused once the get's closure is adopted
-/// ([`adopted`]).
-type MovedBytes = Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>;
+/// A payload or an attachment a get's options moved in, read for the call as a put reads it
+/// (`crate::pubsub::MovedBytes::joined_for_send`): where it lies, a borrow of a callback's sample
+/// included, as the get is asked within the call; a chain joined in one piece, and with no room
+/// for the join refused once the get's closure is adopted ([`adopted`]).
+type MovedBytes = Result<Option<crate::pubsub::SentBytes>, crate::bytes::NoRoom>;
 
 /// Write into `query` what a get's options holding these pico values state of it: its target,
 /// the consolidation it names (`None` for AUTO, which [`write_query`] resolves on the get's
@@ -1323,7 +1324,7 @@ fn lend_value<'a>(
     source_info: &'a Option<wz_session_core::sample::SourceInfo>,
 ) {
     let lent = |slot: &'a MovedBytes| match slot {
-        Ok(Some(bytes)) => &**bytes,
+        Ok(Some(bytes)) => &***bytes,
         _ => &[],
     };
     let encoding = encoding
@@ -1539,8 +1540,12 @@ pub(crate) unsafe fn order_get(
     // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
     let (payload, attachment, encoding) = unsafe {
         (
-            crate::pubsub::take_moved_bytes(at.payload),
-            crate::pubsub::take_moved_bytes(at.attachment),
+            crate::pubsub::read_moved_bytes(at.payload)
+                .map(crate::pubsub::MovedBytes::joined_for_send)
+                .transpose(),
+            crate::pubsub::read_moved_bytes(at.attachment)
+                .map(crate::pubsub::MovedBytes::joined_for_send)
+                .transpose(),
             crate::encoding::take_moved_encoding(at.encoding),
         )
     };
@@ -1751,18 +1756,8 @@ pub unsafe extern "C" fn z_get(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_get_options_t,
 ) -> ZResult {
-    guarded(|| {
-        let len = crate::abi::c_str_len(parameters);
-        order_get(
-            GetFrom::Session {
-                on: OnSession::of(zs, keyexpr),
-                options,
-            },
-            parameters_in(parameters, len),
-            callback,
-            crate::get_end::GetExt::NONE,
-        )
-    })
+    let len = crate::abi::c_str_len(parameters);
+    z_get_with_parameters_substr(zs, keyexpr, parameters, len, callback, options)
 }
 
 /// Send a distributed query with explicitly-sized parameters (pico
@@ -3009,20 +3004,24 @@ mod tests {
             schema: Some(&schema),
         };
         let params_in = b"a=1".as_slice();
-        let held: MovedBytes = crate::bytes::ByteBuf::copy_of(b"value")
-            .and_then(crate::bytes::Flat::of)
-            .map(Some);
-        let attachment: MovedBytes = crate::bytes::ByteBuf::copy_of(b"attached")
-            .and_then(crate::bytes::Flat::of)
-            .map(Some);
+        let owned = |bytes: &[u8]| -> MovedBytes {
+            crate::bytes::ByteBuf::copy_of(bytes)
+                .and_then(crate::bytes::Flat::of)
+                .map(|flat| {
+                    Some(crate::pubsub::Moved::Owned(core::mem::ManuallyDrop::new(
+                        flat,
+                    )))
+                })
+        };
+        let held = owned(b"value");
+        let attachment = owned(b"attached");
         let own = Some(crate::encoding::hold(encoding).expect("room for the encoding"));
         let mut query = defaults();
         write_query(&mut query, params_in);
         lend_value(&mut query, &held, &attachment, &own, None, &None);
         let parts = query.parts;
         let (carried, payload) = parts.value.expect("a get states its value");
-        let bytes_of = |slot: &Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>| match slot
-        {
+        let bytes_of = |slot: &MovedBytes| match slot {
             Ok(Some(bytes)) => bytes.as_ptr(),
             _ => core::ptr::null(),
         };
@@ -3726,33 +3725,53 @@ mod tests {
 
     /// Each get door's options move their parts into the get from the field that holds each, read
     /// typed, and once: a second take off the same options finds each moved value gone. NULL
-    /// options move nothing. Turned red by a `moved_at` that names another field than the struct
-    /// holds the part in (`z_get_options_t`'s, `z_querier_get_options_t`'s), or a take that
-    /// leaves the caller's value in place.
+    /// options move nothing, and a borrow of a delivered sample's payload is read where it lies.
+    /// Turned red by a `moved_at` that names another field than the struct holds the part in
+    /// (`z_get_options_t`'s, `z_querier_get_options_t`'s), a take that leaves the caller's value
+    /// in place, or one that copies a borrow.
     #[test]
     fn a_get_doors_options_move_their_parts_in_once() {
         use crate::abi::z_owned_bytes_t;
         use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
         use crate::{z_bytes_copy_from_str, z_bytes_move};
 
+        // As the get's body takes a moved payload or attachment.
+        let take = |moved: *mut crate::abi::z_moved_bytes_t| {
+            // SAFETY: `moved` is null or a moved value this test made.
+            unsafe { crate::pubsub::read_moved_bytes(moved) }
+                .map(crate::pubsub::MovedBytes::joined_for_send)
+                .transpose()
+        };
         // SAFETY: each pointer is null or a moved value this test made, taken as the get's body
         // takes it.
         let read = |at: MovedAt| unsafe {
             (
-                crate::pubsub::take_moved_bytes(at.payload)
-                    .ok()
-                    .flatten()
-                    .map(|b| b.to_vec()),
-                crate::pubsub::take_moved_bytes(at.attachment)
-                    .ok()
-                    .flatten()
-                    .map(|b| b.to_vec()),
+                take(at.payload).ok().flatten().map(|b| b.to_vec()),
+                take(at.attachment).ok().flatten().map(|b| b.to_vec()),
                 crate::encoding::take_moved_encoding(at.encoding).is_some(),
             )
         };
         let taken = (Some(b"v".to_vec()), Some(b"a".to_vec()), true);
         let gone = (None, None, false);
         assert_eq!(read(MovedAt::NONE), gone, "NULL options move nothing");
+
+        // A borrow of a delivered sample's payload is read where its marshal holds it, as a put
+        // reads it: the get is asked within the call, which the marshal outlives.
+        let lent_bytes = *b"lent";
+        // SAFETY: `lent_bytes` outlives `held`, which outlives every read of the borrow.
+        let held = unsafe { crate::bytes::ByteBuf::lent(&lent_bytes) };
+        let mut lent = crate::abi::z_moved_bytes_t {
+            _this: z_owned_bytes_t::borrowed(&held),
+        };
+        let borrowed = take(core::ptr::addr_of_mut!(lent))
+            .expect("a borrow asks no room")
+            .expect("a borrow is read");
+        assert_eq!(
+            borrowed.as_ptr(),
+            lent_bytes.as_ptr(),
+            "a borrow is not copied"
+        );
+        drop(borrowed);
 
         let bytes = |text: &core::ffi::CStr| {
             let mut owned = z_owned_bytes_t::null_value();

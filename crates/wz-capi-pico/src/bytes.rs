@@ -1095,8 +1095,8 @@ impl ByteBuf {
     /// read where a link lent it among them ([`Self::lent_in`]), one that reads the bytes of a
     /// standing payload where they lie ([`Self::standing`]), or for any other lent payload, whose
     /// lender's bytes a clone may outlive, a copy.
-    // Out of line where more than one door clones: the door that clones a payload, and each that
-    // keeps a moved value that only borrows one (`MovedBytes::kept`).
+    // Out of line in the builds the size cases measure (`query`): the door that clones a payload
+    // and a chain's table made its own and its append each call it.
     #[cfg_attr(feature = "query", inline(never))]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
@@ -1530,12 +1530,6 @@ impl Flat {
     #[cfg(feature = "segment-sender")]
     pub(crate) fn copy_of_parts(parts: &[&[u8]]) -> Result<Self, NoRoom> {
         ByteBuf::copy_of_parts(parts).map(Self)
-    }
-
-    /// A holder of its own ([`ByteBuf::try_clone`]): one piece, a lent one's a copy.
-    #[cfg(feature = "query")]
-    pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
-        self.0.try_clone().map(Self)
     }
 
     /// The payload, for a loan a C program reads and a reader of any payload.

@@ -3253,32 +3253,6 @@ impl_handle_ownership7!(
 
 // --- helpers ---------------------------------------------------------------
 
-/// Take a moved payload's bytes, nulling the source: `Ok(None)` for a null one.
-///
-/// Ownership is decided by the value's own borrow tag rather than assumed. An
-/// ORDINARY owned bytes — everything a wz constructor produces — is taken out of
-/// the value's words. A BORROWED one is CLONED and its storage left alone, because
-/// the only way a C program obtains one is by reading `sample->payload` out of a
-/// marshal that still owns it, and that marshal frees it when the callback
-/// returns. Freeing it here is the double free this tag exists to prevent; see
-/// [`crate::abi::HandleOwnership`]. A clone of a payload the marshal reads where it lies is a
-/// copy, which can be refused for want of room (`Err`).
-///
-/// Every arm nulls the source, so pico's consume-on-all-paths contract holds
-/// either way: after this call the caller's `z_owned_bytes_t` is spent.
-///
-/// # Safety
-/// As [`read_moved_bytes`].
-// A get keeps the value it is moved past the call; the other doors read it where it lies.
-#[cfg(feature = "query")]
-// Out of line: each door that keeps what it is moved inlined the read and the copy to the heap.
-#[inline(never)]
-pub(crate) unsafe fn take_moved_bytes(
-    payload: *mut z_moved_bytes_t,
-) -> Result<Option<Flat>, NoRoom> {
-    read_moved_bytes(payload).map(MovedBytes::kept).transpose()
-}
-
 /// A moved value as a call that only reads it holds it, for the length of that call: a borrow of
 /// a delivered sample's, read where its marshal holds it, or the caller's, taken out of its value.
 /// `B` is a payload as it was moved ([`MovedBytes`]) or one joined in one piece to be sent
@@ -3328,28 +3302,6 @@ impl MovedBytes {
             // once, by the join or by what it is joined into.
             MovedBytes::Owned(buf) => Flat::of(unsafe { core::ptr::read(&**buf) })
                 .map(|flat| Moved::Owned(core::mem::ManuallyDrop::new(flat))),
-        }
-    }
-
-    /// The payload as a holder that keeps it past the call to send it holds it, in one piece
-    /// ([`Self::joined_for_send`], [`SentBytes::kept`]).
-    #[cfg(feature = "query")]
-    pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
-        self.joined_for_send()?.kept()
-    }
-}
-
-impl SentBytes {
-    /// The payload as a holder that keeps it past the call holds it: the caller's, handed over as
-    /// it is; a borrow's, a copy, which can be refused for want of room.
-    #[cfg(feature = "query")]
-    pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
-        let moved = core::mem::ManuallyDrop::new(self);
-        match &*moved {
-            Moved::Lent(flat) => flat.try_clone(),
-            // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
-            // once, by the holder it is handed to.
-            Moved::Owned(flat) => Ok(unsafe { core::ptr::read(&**flat) }),
         }
     }
 }
@@ -4632,7 +4584,7 @@ mod put_options_tests {
 
     /// A moved payload is sent in one piece: a chain of the caller's is joined into a block of its
     /// own, and a payload of one piece, the caller's or a borrow, is sent where it lies, not
-    /// copied; a payload kept to send is joined the same way. Turned red by a send of a chain's
+    /// copied. Turned red by a send of a chain's
     /// first piece alone, or a copy of a payload that lies in one piece.
     #[test]
     fn a_chain_moved_to_a_send_is_joined_and_one_piece_is_not() {
@@ -4669,16 +4621,6 @@ mod put_options_tests {
             let joined = taken.joined_for_send().expect("nothing to join");
             assert!(matches!(joined, Moved::Lent(_)), "a borrow stays one");
             assert_eq!(joined.as_ptr(), lent_bytes.as_ptr(), "not copied");
-
-            #[cfg(feature = "query")]
-            {
-                let mut moved = chain();
-                let kept = read_moved_bytes(&mut moved)
-                    .expect("an owned payload is taken")
-                    .kept()
-                    .expect("room for the join");
-                assert_eq!((kept.as_buf().pieces(), &*kept), (1, &b"abcd"[..]));
-            }
         }
     }
 

@@ -592,12 +592,7 @@ pub unsafe extern "C" fn z_querier_get(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     let len = crate::abi::c_str_len(parameters);
-    crate::get::order_get(
-        GetFrom::Querier { querier, options },
-        crate::get::parameters_in(parameters, len),
-        callback,
-        crate::get_end::GetExt::NONE,
-    )
+    z_querier_get_with_parameters_substr(querier, parameters, len, callback, options)
 }
 
 /// Issue a get through a querier with explicitly-sized parameters (pico
