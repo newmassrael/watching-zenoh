@@ -21,19 +21,21 @@
 
 extern crate std;
 
-use core::cell::Cell;
+use core::cell::RefCell;
 // What the values a runtime lends are checked with; a build without one keeps the set alone.
 #[cfg(feature = "runtime")]
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 #[cfg(feature = "runtime")]
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// The most locks a thread is inside at once, and so the most a value's set holds.
-const MOST_HELD: usize = 8;
+/// The locks a list keeps beside each other before it puts the rest on the heap: more than a thread
+/// holds in any take but that of a read leading a pass over many faces, so the check allocates in
+/// no other take.
+const NEAR_HELD: usize = 8;
 
 std::thread_local! {
     /// The locks this thread holds, by address, in the order it took them.
-    static HELD: Cell<([usize; MOST_HELD], usize)> = const { Cell::new(([0; MOST_HELD], 0)) };
+    static HELD: RefCell<Locks> = const { RefCell::new(Locks::new()) };
     /// This thread's name, given at its first take of a value; zero before it.
     #[cfg(feature = "runtime")]
     static THREAD: Cell<usize> = const { Cell::new(0) };
@@ -47,30 +49,100 @@ static NAMED: AtomicUsize = AtomicUsize::new(0);
 
 /// Mark the lock at `at` held by the calling thread, until [`leave`].
 pub(crate) fn enter(at: usize) {
-    HELD.with(|held| {
-        let (mut locks, len) = held.get();
-        let slot = locks.get_mut(len);
-        assert!(
-            slot.is_some(),
-            "a thread holds more locks than the lockset check counts ({MOST_HELD})"
-        );
-        if let Some(slot) = slot {
-            *slot = at;
-            held.set((locks, len.saturating_add(1)));
-        }
-    });
+    HELD.with_borrow_mut(|held| held.push(at));
 }
 
 /// Let go of the calling thread's last mark of the lock at `at`.
 pub(crate) fn leave(at: usize) {
-    HELD.with(|held| {
-        let (mut locks, len) = held.get();
-        let marked = locks.get(..len).unwrap_or(&[]);
-        if let Some(found) = marked.iter().rposition(|&lock| lock == at) {
-            locks.copy_within(found.saturating_add(1)..len, found);
-            held.set((locks, len.saturating_sub(1)));
+    HELD.with_borrow_mut(|held| held.remove_last(at));
+}
+
+/// Locks by address, in the order they were taken: the first [`NEAR_HELD`] beside each other, the
+/// rest on the heap. No bound holds every lock a thread may be inside at once: a read that leads a
+/// pass keeps the read slot of each face it claims until it gives them back, as many as the
+/// session has faces, and a list that left one out would fail the values that lock keeps.
+#[derive(Clone)]
+struct Locks {
+    near: [usize; NEAR_HELD],
+    /// How many of `near` are held; `far` holds any only while all are.
+    near_len: usize,
+    far: std::vec::Vec<usize>,
+}
+
+impl Locks {
+    /// No lock.
+    const fn new() -> Self {
+        Self {
+            near: [0; NEAR_HELD],
+            near_len: 0,
+            far: std::vec::Vec::new(),
         }
-    });
+    }
+
+    /// Add the lock at `at`, last.
+    fn push(&mut self, at: usize) {
+        match self.near.get_mut(self.near_len) {
+            Some(slot) => {
+                *slot = at;
+                self.near_len = self.near_len.saturating_add(1);
+            }
+            None => self.far.push(at),
+        }
+    }
+
+    /// Take out the last mark of the lock at `at`; nothing where it holds none.
+    fn remove_last(&mut self, at: usize) {
+        if let Some(found) = self.far.iter().rposition(|&lock| lock == at) {
+            self.far.remove(found);
+            return;
+        }
+        let near = self.near.get(..self.near_len).unwrap_or(&[]);
+        let Some(found) = near.iter().rposition(|&lock| lock == at) else {
+            return;
+        };
+        self.near
+            .copy_within(found.saturating_add(1)..self.near_len, found);
+        if self.far.is_empty() {
+            self.near_len = self.near_len.saturating_sub(1);
+        } else if let Some(last) = self.near.get_mut(self.near_len.saturating_sub(1)) {
+            *last = self.far.remove(0);
+        }
+    }
+
+    /// Its locks, in the order they were taken.
+    #[cfg(feature = "runtime")]
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.near
+            .iter()
+            .take(self.near_len)
+            .chain(&self.far)
+            .copied()
+    }
+
+    /// Whether it holds no lock.
+    #[cfg(feature = "runtime")]
+    fn is_empty(&self) -> bool {
+        self.near_len == 0
+    }
+
+    /// Hold the locks of `other` and no others, keeping the room it has.
+    #[cfg(feature = "runtime")]
+    fn set_to(&mut self, other: &Self) {
+        self.near = other.near;
+        self.near_len = other.near_len;
+        self.far.clear();
+        self.far.extend_from_slice(&other.far);
+    }
+
+    /// Keep only the locks `held` holds too.
+    #[cfg(feature = "runtime")]
+    fn keep_held(&mut self, held: &Self) {
+        let mut kept = Self::new();
+        for lock in self.iter().filter(|&lock| held.iter().any(|at| at == lock)) {
+            kept.push(lock);
+        }
+        *self = kept;
+    }
 }
 
 /// The calling thread's name, which no other thread of the process is given.
@@ -98,15 +170,14 @@ pub(crate) struct Lockset {
 }
 
 #[cfg(feature = "runtime")]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct State {
     /// The thread of the takes so far, while one alone took the value; zero before any take.
     thread: usize,
     /// Whether a second thread took the value, from which take on the set is narrowed.
     shared: bool,
     /// The set, or while one thread alone took the value the locks of its last take.
-    locks: [usize; MOST_HELD],
-    len: usize,
+    locks: Locks,
 }
 
 // SAFETY: the state is read and written only between a take of `busy` and its release, one
@@ -124,8 +195,7 @@ impl Lockset {
             state: UnsafeCell::new(State {
                 thread: 0,
                 shared: false,
-                locks: [0; MOST_HELD],
-                len: 0,
+                locks: Locks::new(),
             }),
         }
     }
@@ -137,54 +207,37 @@ impl Lockset {
     pub(crate) fn take(&self, what: &'static str) -> Serial<'_> {
         let serial = Serial::take(&self.serial);
         let me = this_thread();
-        let (held, held_len) = HELD.with(Cell::get);
-        let held = held.get(..held_len).unwrap_or(&[]);
-        while self
-            .busy
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            wz_host_sync::spin_loop();
-        }
-        // SAFETY: `busy` is this thread's until the store below.
-        let state = unsafe { &mut *self.state.get() };
-        let before = *state;
-        if state.thread == 0 || (!state.shared && state.thread == me) {
-            // The one thread's last take, which a second thread's first is narrowed against.
-            state.thread = me;
-            for (slot, &lock) in state.locks.iter_mut().zip(held) {
-                *slot = lock;
+        let empty = HELD.with_borrow(|held| {
+            while self
+                .busy
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                wz_host_sync::spin_loop();
             }
-            state.len = held.len().min(MOST_HELD);
-        } else if !state.shared && state.len == 0 {
-            // The one thread took it under no lock last: it was made there and handed on, as a
-            // value is before it is shared, and the second thread's locks start the set.
-            state.shared = true;
-            for (slot, &lock) in state.locks.iter_mut().zip(held) {
-                *slot = lock;
+            // SAFETY: `busy` is this thread's until the store below.
+            let state = unsafe { &mut *self.state.get() };
+            let before = state.clone();
+            if state.thread == 0 || (!state.shared && state.thread == me) {
+                // The one thread's last take, which a second thread's first is narrowed against.
+                state.thread = me;
+                state.locks.set_to(held);
+            } else if !state.shared && state.locks.is_empty() {
+                // The one thread took it under no lock last: it was made there and handed on, as a
+                // value is before it is shared, and the second thread's locks start the set.
+                state.shared = true;
+                state.locks.set_to(held);
+            } else {
+                state.shared = true;
+                state.locks.keep_held(held);
             }
-            state.len = held.len().min(MOST_HELD);
-        } else {
-            state.shared = true;
-            let mut kept = [0; MOST_HELD];
-            let mut len = 0_usize;
-            let still = state
-                .locks
-                .iter()
-                .take(state.len)
-                .filter(|lock| held.contains(lock));
-            for (slot, &lock) in kept.iter_mut().zip(still) {
-                *slot = lock;
-                len = len.saturating_add(1);
+            let empty = state.shared && state.locks.is_empty();
+            if empty {
+                *state = before;
             }
-            state.locks = kept;
-            state.len = len;
-        }
-        let empty = state.shared && state.len == 0;
-        if empty {
-            *state = before;
-        }
-        self.busy.store(false, Ordering::Release);
+            self.busy.store(false, Ordering::Release);
+            empty
+        });
         if empty && reported(what) {
             return serial;
         }
@@ -312,26 +365,24 @@ mod tests {
         assert_eq!(Held::with(&value, |count| *count), 5);
     }
 
-    /// A thread may hold more locks than the check's bound: a read that leads a pass keeps the read
-    /// slot of each face it claims. A take under all of them passes, and every mark is let go of
-    /// with its hold. Turned red by a check that counts a bounded number of a thread's locks,
-    /// which fails the take past the bound (and again in the unwind, an abort).
+    /// A thread may hold more locks than a list keeps beside each other: a read that leads a pass
+    /// keeps the read slot of each face it claims. A take under all of them passes, and every mark
+    /// is let go of with its hold. Turned red by a check that counts a bounded number of a thread's
+    /// locks, which fails the take past the bound (and again in the unwind, an abort), or by a
+    /// let-go that keeps a mark past the list's near part.
     #[test]
     fn a_thread_holds_more_locks_than_its_list_keeps_near() {
-        let locks = [0_u8; 3 * super::MOST_HELD];
+        let locks = [0_u8; 3 * super::NEAR_HELD];
         let value = Held::wrap(0);
         {
             let _marks: std::vec::Vec<RankHeld> = locks
                 .iter()
                 .map(|lock| RankHeld::tried(HoldRank::Session).naming(lock))
                 .collect();
+            super::HELD.with_borrow(|held| assert_eq!(held.iter().count(), locks.len()));
             Held::with(&value, |count| *count += 1);
         }
-        assert_eq!(
-            super::HELD.with(|held| held.get().1),
-            0,
-            "every mark let go of"
-        );
+        super::HELD.with_borrow(|held| assert!(held.is_empty(), "every mark let go of"));
         assert_eq!(Held::with(&value, |count| *count), 1);
     }
 
@@ -405,6 +456,23 @@ mod tests {
                 assert!(taken_holding(&value, &[&a]));
                 let _held = RankHeld::tried(HoldRank::Session).naming(&a);
                 assert_eq!(Held::with(&value, |count| *count), 4, "every take ran");
+            });
+        }
+
+        /// A value one thread took under more locks than a list keeps beside each other keeps the
+        /// last of them in its set: a second thread that takes it under that lock alone passes, and
+        /// a third that takes it under none fails. Turned red by a set that keeps a bounded number
+        /// of the locks of a take, which leaves the last out.
+        #[test]
+        fn a_value_taken_under_the_last_of_many_locks_keeps_it() {
+            check(|| {
+                let locks = [0_u8; 3 * super::super::NEAR_HELD];
+                let all: std::vec::Vec<&u8> = locks.iter().collect();
+                let last = all.last().copied().expect("locks");
+                let value = Held::wrap(0);
+                assert!(taken_holding(&value, &all), "a thread under every lock");
+                assert!(taken_holding(&value, &[last]), "a second under the last");
+                assert!(!taken_holding(&value, &[]), "a third under none");
             });
         }
 
