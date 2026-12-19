@@ -1,0 +1,9 @@
+title = "a prepared put sent from its slot, with no put built around it"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+deletes = ["PreparedPut", "way_of", "Session::prepared_body", "Session::send_prepared", "put_options"]
+after = ["S3-6-1e"]

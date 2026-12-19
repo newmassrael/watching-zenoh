@@ -3,18 +3,12 @@ design = "docs/size/steps/s3-6-put-lane.md"
 section = "8.3"
 status = "branch"
 branch = "put-lane-1b-1219"
-change = "Ie27fdd55c2e7451568bcae706d80aced3c55fecb"
+change = "Id2ead38b8a6887e013eff682fd9616af0b4f423d"
 families = ["publish-tx"]
 cases = ["*"]
 owner = "fold-codec"
 estimate = [0, 800]
 deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words", "Session::prepared_body", "Session::send_prepared", "put_options", "SendParts::fold"]
 after = ["S3-6-2"]
-# Gone so far: PutHead::from_words, FaceSlots::of_words and the word slots they read, and
-# SendParts::fold. The others of the list still stand.
-# The steps, the branch's deltas less S3-6-1d's: the send-lock form -48 in api and pdef, the face
-# places' word slots ship's -1228, a slot's faces laid beside its way the rest. A slot of one word
-# of faces is the 64 B the word slot was, so a session of the face places' form reserves no more.
-# The door's options made only for a put that carries some (8.4, D4): nostd -96, pdef -64, api -80,
-# ship -116 of these.
-measured = ["nostd=-96", "pdef=-176", "api=-240", "ship=-1348"]
+# Step 1, against S3-6-1d at d4f3f51e9e.
+measured = ["nostd=+0", "pdef=-48", "api=-48", "ship=+0"]
