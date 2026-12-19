@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Owner ruling 2026-12-19: the landing compiles the build forms a change reaches before it lands, up to 30 ranked by the conditions each covers; the forms past 30 compile on main right after, and a red there is opened with the landing item as its owner. A lane step cut by a timeout or cancellation reads red, not as having run. On 12-17 and 12-18 build errors of non-default forms sat on main for two days because only the nightly compiled them.
+'''
+changes = '''
+- leg_forms ranks a change's forms: the changed packages' plain builds first, then by conditions covered; forms takes --first and --after.
+- Pre-push gate 1l: the integrator compiles the first 30 forms with bx --checks land-forms (clippy -D warnings per package and form) and returns the item with the form, the command and the first compiler error.
+- red_life --forms --land compiles the rest on main's tip before each sheriff reading; red-lanes.json gains an owners table read per opened row.
+- A cancelled lane step reads red with the evidence "no verdict".
+- agent-reference.md and CLAUDE.md state that the land-time form compile is a compile check, not a lane run.
+'''
+verification = '''
+- Worker: selftests of leg_forms, nondefault_legs, red_lanes (and --check), red_life, land_preflight; wz-verify hook_default_region 12 passed; clippy -p wz-verify rc 0; 15 static gates rc 0.
+- Coordinator: forms --range 8f7742da17..8ebb4494af --first 30 lists 92 forms of 835, ranks 1 to 30 led by the wz-capi-coop plain build and its full-condition forms; bash -n of the hook and run.sh rc 0; after merging main: selftests a=0 b=0 c=0 d=0.
+- This item's own landing runs gate 1l in the integrator for the first time.
+'''
+carry = '''
+- The owners table of red-lanes.json is empty: the coordinator fills area to lane.
+- The red sheriff timer filed no hosted row since 12-11: install or repair it on a machine with gh (deploy/red-sheriff/install.sh).
+- Main push runs stay cancel-free for queued runs only by budget: 88 of 100 runs were replaced before starting; the integrator's record (gate 1l) and push-range-verdict carry main's verdict.
+'''
