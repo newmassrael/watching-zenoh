@@ -246,7 +246,7 @@ fn process() -> &'static ProcessLock {
 /// two orders taken far apart. A static is never dropped, and a leak checker run over a program
 /// linking a debug build would count each stack as lost; freed at exit, they are what the
 /// process returned.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(miri)), test))]
 fn release(process: &ProcessLock) -> bool {
     match process.try_lock() {
         Some(mut held) => {
@@ -259,7 +259,7 @@ fn release(process: &ProcessLock) -> bool {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 extern "C" fn release_at_exit() {
     if let Some(process) = PROCESS.get() {
         release(process);
@@ -268,7 +268,7 @@ extern "C" fn release_at_exit() {
 
 /// Ask the C library to run `release_at_exit` when the process exits, which runs before a leak
 /// checker reads what is left.
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 fn arm_release_at_exit() {
     extern "C" {
         fn atexit(callback: extern "C" fn()) -> core::ffi::c_int;
@@ -280,8 +280,8 @@ fn arm_release_at_exit() {
 }
 
 /// Off unix the orders stay until the process is gone: the leak programs that read them at exit
-/// run under valgrind, on unix.
-#[cfg(not(unix))]
+/// run under valgrind, on unix. The interpreter calls no C library and reads no leak at exit.
+#[cfg(any(not(unix), miri))]
 fn arm_release_at_exit() {}
 
 /// What the checker does with a cycle.
