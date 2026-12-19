@@ -16,6 +16,11 @@
 # cancelled at 30 minutes) carry that run's times. A leg with no row is planned at the median. Refresh from a run log: `python3 scripts/lib/nondefault_legs.py weights-from-log
 # <log>... --weights <this file> --build-weights scripts/lib/c1bnl_build_weights.tsv` reads the
 # `[<key>, <N>s]` the gate prints after every leg. The comment after a row is the leg's label.
+#
+# The line below is how many legs may have no row; `nondefault_legs.py --check` holds the count to
+# it both ways, so a leg is added with its row or the line moves in that commit, and a refresh
+# writes it down to what it leaves.
+# Legs with no row, at most: 549
 lwip-sys:tcp_smoke:::7c44ebf4 0  # lwip-sys --features <1> tcp_smoke::
 wz-admin:*:cbabfdf7 0  # wz-admin --features <8> <whole crate>
 wz-admin:*:ed73d755 1  # wz-admin --features <17> <whole crate>
