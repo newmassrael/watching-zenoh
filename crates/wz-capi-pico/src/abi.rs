@@ -1507,10 +1507,11 @@ mod tests {
         FREED.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// A block of words that name nothing, which no door here reads through.
     fn block(handle: usize, pad: [usize; 3]) -> z_owned_config_t {
         z_owned_config_t {
-            handle: handle as Handle,
-            _pad: pad.map(|word| word as Handle),
+            handle: core::ptr::without_provenance_mut(handle),
+            _pad: pad.map(core::ptr::without_provenance_mut),
         }
     }
 
@@ -1625,8 +1626,8 @@ mod tests {
     /// null handle.
     #[test]
     fn obj_drop_frees_once_and_leaves_the_block_null() {
-        let handle = Box::into_raw(Box::new(7u64)) as usize;
-        let mut obj = block(handle, [1, 2, 3]);
+        let mut obj = block(0, [1, 2, 3]);
+        obj.handle = Box::into_raw(Box::new(7u64)).cast();
         let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
         // SAFETY: the block's handle is a boxed word `free_counted` takes, dropped once.
         unsafe { obj_drop(at, COUNTED) };

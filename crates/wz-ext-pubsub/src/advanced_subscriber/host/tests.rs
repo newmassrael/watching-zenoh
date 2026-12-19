@@ -742,7 +742,7 @@ impl wz_capi_port::SessionApi for Script {
         // A cancellation made inside a walk of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
         let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
-            wz_capi_port::GetsOwner::of_place(at as *const u8) == owner
+            wz_capi_port::GetsOwner::of_place(core::ptr::without_provenance::<u8>(at)) == owner
                 && thread == std::thread::current().id()
         });
         let wait = wait && !held_here;

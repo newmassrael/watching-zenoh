@@ -138,11 +138,17 @@ struct End {
     link: zext_link_t,
 }
 
+/// The program's own reference to a transport the world made, at a place of the world's own.
+struct Placed(*mut zext_owned_transport_t);
+
+// SAFETY: the place is the world's, reached under the world's lock or once the world has ended.
+unsafe impl Send for Placed {}
+
 #[derive(Default)]
 struct State {
     /// The program's own reference to each transport the world made, by index, at a place of its
     /// own; none once the world has ended.
-    transports: Vec<usize>,
+    transports: Vec<Placed>,
     /// The listening session's listener, once it listens.
     listener: Option<End>,
     /// Whether the program answers the next listener's open as under way.
@@ -1084,7 +1090,7 @@ impl World {
         }));
         // SAFETY: a place of the world's own, and the calls, which the transport copies.
         assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
-        state.transports.push(owned as usize);
+        state.transports.push(Placed(owned));
         (index, owned)
     }
 
@@ -1093,7 +1099,7 @@ impl World {
     fn loan(&self, index: usize) -> *const zext_loaned_transport_t {
         match self.state().transports.get(index) {
             // SAFETY: the program's reference, which stands until the world ends.
-            Some(&owned) => unsafe { zext_transport_loan(owned as *const zext_owned_transport_t) },
+            Some(&Placed(owned)) => unsafe { zext_transport_loan(owned.cast_const()) },
             None => core::ptr::null(),
         }
     }
@@ -1482,8 +1488,7 @@ impl World {
             self.let_go(node);
         }
         let transports = core::mem::take(&mut self.state().transports);
-        for owned in transports {
-            let owned = owned as *mut zext_owned_transport_t;
+        for Placed(owned) in transports {
             // SAFETY: the program's reference the world made, let go of once, then its place.
             unsafe {
                 zext_transport_drop(zext_transport_move(owned));

@@ -2240,7 +2240,7 @@ fn established_bundle() -> (
     feature = "transport-stats",
     not(feature = "tx-lend-only"),
     any(
-        all(feature = "codec-request", feature = "storage-profile"),
+        all(feature = "request-query", feature = "storage-profile"),
         feature = "codec-response"
     )
 ))]
