@@ -5286,13 +5286,64 @@ mod tests {
     /// checked, whether its stream is left under way or made in the call: while another link holds
     /// the only buffers of the tables the links were lent, a dial of a protocol they do not carry
     /// is refused as unsupported, for good, and a dial of one they carry, datagram or stream, as
-    /// exhausted; once that link is gone a datagram dial is made in its call and takes them. Turned
-    /// red by a claim made before the protocol is checked or the connection made, or by a dial path of
-    /// either policy that does not claim from the tables.
+    /// exhausted, the connection it opened let go of; once that link is gone a datagram dial is
+    /// made in its call and takes them. Turned red by a claim made before the protocol is checked
+    /// or the connection made, by a dial path of either policy that does not claim from the tables,
+    /// or by one that keeps the connection of a dial it refuses.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn every_dial_claims_its_buffers_at_one_site_after_its_protocol_is_checked() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        /// The connections opened, and those of them let go of.
+        #[derive(Clone, Default)]
+        struct Counts(Rc<Cell<(u32, u32)>>);
+
+        /// A connection that counts its end.
+        struct Open(Stream, Counts);
+
+        impl Drop for Open {
+            fn drop(&mut self) {
+                let Counts(counts) = &self.1;
+                let (opened, ended) = counts.get();
+                counts.set((opened, ended + 1));
+            }
+        }
+
+        impl StreamSocket for Open {
+            type Error = ();
+            type Carried = crate::erased_socket::Present;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends().speaking(LinkProto::Tls)
+            }
+            fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+                self.0.write(bytes)
+            }
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+                self.0.try_read(buf)
+            }
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+        }
+
+        impl StreamDial for Counts {
+            type Stream = Open;
+            type Listener = crate::stream_link::NoListen<Open>;
+            fn dial(&self, to: SocketAddr) -> Result<Open, LinkOpenError> {
+                let stream = Dial.dial(to)?;
+                let (opened, ended) = self.0.get();
+                self.0.set((opened + 1, ended));
+                Ok(Open(stream, self.clone()))
+            }
+        }
 
         #[derive(Clone, Copy)]
         #[repr(C, align(16))]
@@ -5353,6 +5404,20 @@ mod tests {
                     "the connection is asked for before the buffers"
                 );
             }
+            let counts = Counts::default();
+            let mut counted = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_tls(counts.clone());
+            counted.lend_buffers(Some(tables));
+            #[cfg(feature = "dial-in-flight")]
+            counted.dial_in_flight(leaves_under_way);
+            assert!(matches!(
+                counted.begin_initiator(Locator::tls(ROUTER)),
+                Err(LinkOpenError::Exhausted)
+            ));
+            assert_eq!(
+                counts.0.get(),
+                (1, 1),
+                "the connection opened for it is let go of ({leaves_under_way})"
+            );
             drop(held);
             assert_eq!(tables.in_use(), 0, "{leaves_under_way}");
             let mut datagram = links
