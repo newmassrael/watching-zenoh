@@ -1091,7 +1091,10 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  reliability and the message the last of them rejoined; 0 rejoins no
 	  fragmented message. The engine lends no more than its links and groups can
 	  hold at once: a link that rejoins in its own buffers holds one for each
-	  reliability, so a session of one such link is lent two.
+	  reliability, so a session of one such link is lent two. A build whose
+	  chains grow with its peers (grow-with-peers) lends none at open, and this
+	  count does not bound it: each link holds at most one buffer for each
+	  reliability, as zenoh and zenoh-pico bound none across the peers.
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"
