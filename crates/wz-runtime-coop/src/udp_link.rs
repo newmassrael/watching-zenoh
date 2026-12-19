@@ -697,23 +697,23 @@ pub fn dial_socket<S: DatagramSocket>(
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
     let at = dial_bind(local, peer);
-    let bound = match (endpoint_interface(endpoint), binding.in_build()) {
-        (None, _) => S::bind(net, at),
-        (Some(iface), UdpInterfaceBind::Device) => {
-            S::bind(net, at).and_then(|socket| socket.bind_to_device(iface).map(|()| socket))
+    let iface = endpoint_interface(endpoint);
+    let by_device = matches!(binding.in_build(), UdpInterfaceBind::Device);
+    let socket = match iface {
+        Some(iface) if !by_device && !S::PASSES_OVER_INTERFACE => {
+            S::bind_on_interface(net, at, iface)
+                .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?
         }
-        (Some(_), UdpInterfaceBind::Address) if S::PASSES_OVER_INTERFACE => S::bind(net, at),
-        (Some(iface), UdpInterfaceBind::Address) => S::bind_on_interface(net, at, iface)
-            .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
-    };
-    bound
-        .and_then(|socket| {
-            if S::CONNECTS {
-                socket.connect(peer)?;
-            }
-            Ok(socket)
-        })
-        .map_err(bind_refused::<S>)
+        _ => S::bind(net, at),
+    }
+    .map_err(bind_refused::<S>)?;
+    if let (Some(iface), true) = (iface, by_device) {
+        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+    }
+    if S::CONNECTS {
+        socket.connect(peer).map_err(bind_refused::<S>)?;
+    }
+    Ok(socket)
 }
 
 /// The socket of a listener on `at`, of `endpoint`, the text listened on: bound to `at`, and,
