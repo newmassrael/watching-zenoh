@@ -1,0 +1,17 @@
+title = "the second judgement of a made key deleted from the core and the other engines' doors"
+design = "docs/size/steps/key-form.md"
+section = "3"
+status = "branch"
+branch = "key-form-k4-1220"
+change = "Ia25845bd8e6416bb142fc48d977b5af4555fb502"
+families = ["doors", "keyexpr"]
+cases = ["pico-api-coop-nostd"]
+owner = "key-form-1219"
+# The zenoh-pico bodies of what the step deletes are 0 bytes: its doors send the text a key holds.
+estimate = [0, 800]
+deletes = ["OutboundKeyGate", "NamedKey::check_outbound", "EntityKey.proven", "is_outbound_pico_safe", "check_outbound_keyexpr_pico_safe", "OutboundKeyexprError", "SendDeclareError::Keyexpr", "adv_ke_is_outbound_safe", "heartbeat_refusal"]
+after = ["KF-3"]
+# Its own share: the tip against origin/main less KF-3's tip, read off the same receipts. The tip
+# itself is nostd -2916, pdef -3268, api -4136 against origin/main, the RAM of each +0.
+# ship: not measured, as KF-3's row says; it is read on main after the landing.
+measured = ["nostd=-432", "pdef=-468", "api=-708"]
