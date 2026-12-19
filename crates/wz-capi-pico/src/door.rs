@@ -915,6 +915,11 @@ mod tests {
     /// declare the key anew, a count of one).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn one_body_declares_each_kind_with_its_own_facts() {
         use crate::liveliness::z_liveliness_declare_subscriber;
@@ -1104,6 +1109,11 @@ mod tests {
     /// would leave the others' loans with no owner, a lending kind's would write one for the token.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_kind_lends_its_key_by_its_own_facts() {
         use crate::liveliness::{

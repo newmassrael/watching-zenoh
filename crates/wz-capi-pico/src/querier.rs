@@ -894,6 +894,11 @@ mod handle_tests {
     /// unread), or an engine that keeps the text and not its form (`KeySpace::canon_key`). A build
     /// without the outbound key gate sends no form (`a_key_not_in_canon_form_is_declared_and_lent_as_given`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(all(feature = "link-tcp", feature = "outbound-key-canon"))]
     fn a_key_not_in_canon_form_is_declared_and_lent_in_its_canon_form() {
         use crate::pubsub::{
@@ -974,6 +979,11 @@ mod handle_tests {
     /// declaration each names on the wire covers whole. Turned red by a door that names a form in
     /// this build (`crate::keyexpr::declared_form`), which declares and lends the text rewritten.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(all(feature = "link-tcp", not(feature = "outbound-key-canon")))]
     fn a_key_not_in_canon_form_is_declared_and_lent_as_given() {
         use crate::pubsub::{
@@ -1048,6 +1058,11 @@ mod handle_tests {
     /// anywhere but the row's words or names no declaration, a lend that reads past a close
     /// (`QuerierHandle::loaned_keyexpr`), or a block that counts the engine (`declare_querier_into`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queriers_lent_key_lies_in_its_filters_row_and_its_block_counts_no_engine() {
         let mut session = listening_on_loopback();
@@ -1149,6 +1164,11 @@ mod handle_tests {
     /// unwritten in `declare_querier_into`), or a schema the row is not handed (`declare_filtered`
     /// given none).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queriers_gets_ask_with_what_its_row_keeps() {
         use crate::encoding::{
@@ -1249,6 +1269,11 @@ mod handle_tests {
     /// (`EngineHold::weak` in `declare_querier_into`): the engine then stands past the session's
     /// drop.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_querier_kept_past_its_session_keeps_none_of_its_engine() {
         use crate::matching::z_matching_status_t;
@@ -1311,6 +1336,11 @@ mod handle_tests {
     /// own filter and leaves the other standing. Turned red by a declaration body that hands both
     /// entities one filter, or an undeclaration that leaves its filter's row behind.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_filtered_entity_declares_with_its_own_filter() {
         use crate::pubsub::{

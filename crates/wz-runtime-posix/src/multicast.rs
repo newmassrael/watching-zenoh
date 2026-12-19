@@ -2520,6 +2520,11 @@ mod tests {
     /// next receive, and holds the buffer until it is dropped, which gives it back. The CONTROL is a
     /// group that made its own: it lends a datagram for the call only.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_group_lent_a_buffer_receives_into_it_and_gives_it_back_as_it_drops() {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
@@ -2571,6 +2576,11 @@ mod tests {
     /// on, and a receive drops it and reads on to a member's datagram in the same call. The
     /// CONTROL is the member's datagram, taken with its source.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_group_drops_what_its_own_send_socket_sent() {
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
@@ -2606,6 +2616,11 @@ mod tests {
     /// `sent_by_own` arm), or drops by the address alone or by the port alone.
     #[cfg(all(not(feature = "group-own-source-filter"), target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn without_the_kernels_filter_a_receive_drops_its_own_by_address_and_port() {
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
@@ -2655,6 +2670,11 @@ mod tests {
     /// host's asked the same, which names the loopback's NIC. Turned red by a transport that
     /// leaves the call to the provided answer.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_group_names_the_nics_of_an_address_as_the_hosts_sockets_do() {
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
@@ -2702,6 +2722,11 @@ mod tests {
     /// every change of the whole milliseconds left (`self.armed_ms != Some(ms)` in place of
     /// `arms_again`), or by one that keeps the armed time for a longer wait.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_receive_half_arms_its_timeout_again_only_where_the_time_left_needs_it() {
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
@@ -3482,6 +3507,11 @@ mod tests {
     /// `#iface=` literal of the other family is. Turned red by an asker bound to the wildcard, one that
     /// leaves by the system's interface, or one made for an IPv6 group.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_scouting_asker_is_bound_to_its_address_and_leaves_by_it() {
         let asker =
             bind_scout_asker::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446, Ipv4Addr::LOCALHOST.into())
@@ -3529,6 +3559,11 @@ mod tests {
     /// Needs the host's IPv6 loopback. Turned red by an IPv6 asker bound to its address, left on the
     /// system's interface where its interface has an index, or made for an IPv4 group.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn an_ipv6_asker_leaves_by_its_interfaces_index() {
         let group = IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x1));
         let mut holders = [0u32; 1];
@@ -3622,6 +3657,11 @@ mod tests {
     /// interface the host would have offered an unpinned link.
     #[cfg(feature = "multicast-locator-keys")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_link_sender_leaves_by_the_address_it_binds() {
         let cfg = SocketConfig {
             bind: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
@@ -3722,6 +3762,11 @@ mod tests {
     /// handed, and blocking until the link is bound (`bind_link`). Turned red by a sender that
     /// reads keys of its own.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_links_sender_is_made_from_the_links_plan() {
         // A build without `multicast-loopback` sets none, and the socket keeps the system's, on.
         #[cfg(feature = "multicast-loopback")]
@@ -3812,6 +3857,11 @@ mod tests {
     /// group, written to on the joined socket's port. Turned red by a lay that leaves a socket
     /// non-blocking, or a bind that leaves one blocking or lays another plan.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_laid_link_blocks_and_a_bound_link_does_not() {
         let cfg = SocketConfig::default();
         let laid = lay_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg)
@@ -3836,6 +3886,11 @@ mod tests {
     /// by a link the loopback refuses at its bind, its join, its egress or its first send.
     #[cfg(target_os = "linux")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_link_pinned_to_the_loopback_by_name_binds_joins_and_sends() {
         let cfg = SocketConfig {
             iface: Some("lo"),
@@ -3852,6 +3907,11 @@ mod tests {
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
     /// refusal is the socket's.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_link_to_an_address_that_is_no_group_is_refused_by_the_kernel() {
         let cfg = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
@@ -3867,6 +3927,11 @@ mod tests {
 
     /// `#dscp=` marks what an IPv4 socket sends with the value as written.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn the_traffic_class_is_marked_as_written() {
         let socket =
             PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("a socket");
@@ -3897,6 +3962,11 @@ mod tests {
     /// red by a transport whose refused sends leave its carrier up, or one that ends the link at a
     /// refusal the table reads as the datagram's loss alone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_send_the_groups_socket_refuses_for_good_ends_its_link() {
         let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let open = || {
@@ -3956,6 +4026,11 @@ mod tests {
         /// room at once for the send to fail on, and gives no wait to ask. A send socket aimed at a
         /// loopback port stands in for one joined to a group, which needs a multicast route.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn the_send_sockets_room_is_the_groups() {
             use wz_runtime_coop::session_drive::LinkWaits;
             let waits = crate::net::PosixWaits;
@@ -4002,6 +4077,11 @@ mod tests {
         /// the half is dropped, and the transport beside it holds none. Turned red by a transport
         /// that holds the buffer, or a half whose drop keeps it.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn a_lent_buffer_goes_back_with_the_receive_half() {
             use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
@@ -4029,6 +4109,11 @@ mod tests {
         /// (`HostGroupTransport::halves`), or an open that asks for the joined socket the half
         /// holds (`HostGroupTransport::open`).
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn a_groups_receive_half_reads_apart_from_its_send_half() {
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
             let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
@@ -4075,6 +4160,11 @@ mod tests {
         /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::halves`
         /// not sharing it).
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn a_send_refused_for_good_ends_the_receive_half_taken_out_of_the_group() {
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
             let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
@@ -4100,6 +4190,11 @@ mod tests {
         /// halves whose joined socket's receive returns at once (`make_receive_wait` not asked in
         /// `HostGroupTransport::halves`), or a wait that ends on the group's own datagram.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn a_groups_receive_half_waits_in_its_receive_past_its_own_datagrams() {
             use std::time::{Duration, Instant};
 
@@ -4149,6 +4244,11 @@ mod tests {
         /// removed from `read_once` (the own datagram kept), or by a read that goes on past the own
         /// datagram (the member's taken by the first read).
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn read_once_drops_an_own_datagram_and_keeps_a_members() {
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
 
@@ -4215,6 +4315,11 @@ mod tests {
         /// with nothing read since, which lends it again. Turned red by a read that leaves the
         /// datagram before it held (`HostGroupReceive::read_socket`).
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn a_datagram_written_over_is_not_kept() {
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
 
@@ -4261,6 +4366,11 @@ mod tests {
         /// beside another socket; the datagram is then taken with its source, and a group that was left
         /// gives no wait and reads nothing, and is not a failed link.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                      does not have"
+        )]
         fn the_joined_sockets_input_is_waited_for_and_taken() {
             use std::time::{Duration, Instant};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
@@ -4478,6 +4588,11 @@ mod tests {
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_group_reader_lends_none_of_a_datagram_cut_to_its_buffer() {
         use wz_runtime_coop::group_transport::GroupTransport;
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -4510,6 +4625,11 @@ mod tests {
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_link_keeps_its_own_destination_and_counts_what_it_drops() {
         use wz_runtime_coop::group_transport::GroupTransport;
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -4568,6 +4688,11 @@ mod tests {
         any(target_os = "linux", target_os = "android")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_half_takes_a_burst_in_one_call_and_lends_it_in_order() {
         let slots = GROUP_RX_SLOTS.min(4);
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -4635,6 +4760,11 @@ mod tests {
         any(target_os = "linux", target_os = "android")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter \
+                  does not have"
+    )]
     fn a_waiting_half_keeps_a_bursts_datagrams_one_a_wait() {
         use std::time::Instant;
 

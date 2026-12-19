@@ -904,6 +904,11 @@ mod against_the_open {
     /// A listener the open opens is answered, and one it refuses is refused with its code.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         assert_eq!(

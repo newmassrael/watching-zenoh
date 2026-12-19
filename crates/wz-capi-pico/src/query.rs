@@ -2971,6 +2971,11 @@ mod tests {
     /// declaration outlives the undeclaration.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queryables_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -3132,6 +3137,11 @@ mod tests {
     /// judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -3186,6 +3196,11 @@ mod tests {
     /// caller or drops it twice.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};

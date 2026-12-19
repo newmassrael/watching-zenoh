@@ -4127,6 +4127,11 @@ mod put_options_tests {
     /// read no row) or hands over another door's row or kind.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_write_door_reads_its_options_through_its_row() {
         use super::send_rows::last;
@@ -6868,6 +6873,11 @@ mod tests {
         feature = "liveliness"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn no_entity_counts_its_engine() {
         use crate::liveliness::{
@@ -7001,6 +7011,11 @@ mod tests {
     /// the session's drop.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_kept_past_its_session_keeps_none_of_its_engine() {
         use crate::matching::{
@@ -7089,6 +7104,11 @@ mod tests {
     /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_undeclaration_after_its_sessions_close_answers_what_pico_does() {
         use crate::liveliness::{
@@ -7159,6 +7179,11 @@ mod tests {
     /// the retraction.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -7309,6 +7334,11 @@ mod tests {
     /// back.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publishers_lent_key_is_the_records_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -7563,6 +7593,11 @@ mod tests {
     /// reads the schema from the row alone. Turned red by a put that reads its facts from the row.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publishers_put_reads_no_row_beside_its_send() {
         use crate::encoding::{
@@ -7683,6 +7718,11 @@ mod tests {
     /// outlives its filter.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_is_its_engine_and_filter_and_its_row_keeps_its_encoding() {
         use crate::encoding::{
@@ -7794,6 +7834,11 @@ mod tests {
     /// publishers that share one, or a publisher past its session that still reports its id.
     #[cfg(all(feature = "peer", feature = "link-tcp", feature = "unstable-api"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_id_is_its_rows_and_null_once_its_session_is_gone() {
         use crate::session::{
             listening_on_loopback, z_publisher_id, z_session_drop, z_session_loan, z_session_move,

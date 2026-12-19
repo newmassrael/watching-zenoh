@@ -3507,6 +3507,11 @@ mod tests {
     /// get's place, or by a callback dropped twice or never.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_get_takes_no_place_and_its_callback_is_its_end() {
         use crate::object_slot::{Kind, Slot};

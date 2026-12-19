@@ -551,6 +551,11 @@ mod tests {
     /// keeps no count of the engine. Turned red by a view kept beside the drive (its engine at
     /// another address), or one that takes a count when it is made.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_door_borrows_the_view_its_session_was_opened_with() {
         let mut session = listening_on_loopback();
@@ -589,6 +594,11 @@ mod tests {
     /// record's, a loan or an id not written in the row (the session's loan and the facts' write
     /// there), or a filter declared matched.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();

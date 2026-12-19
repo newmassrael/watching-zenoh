@@ -3369,6 +3369,11 @@ mod session_row_tests {
     /// debug build, by a close that lets a listener go under the session's lock, and by one that
     /// leaves a listener on the plane (its context released only by the session's drop).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn closing_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -3412,6 +3417,11 @@ mod session_row_tests {
     /// the session's lock, and by a handle whose undeclare leaves its row held (the background
     /// declare is then refused past the preset's one transport listener).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn dropping_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -3446,6 +3456,11 @@ mod session_row_tests {
     /// handle that holds a count of the engine (`write_handle` cloning the hold): the engine then
     /// stands past the session's drop.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_listener_kept_past_its_session_keeps_none_of_its_engine() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -3487,6 +3502,11 @@ mod session_row_tests {
     /// by a declare that holds listeners without bound (`Listeners::declare` past its quota), or
     /// keeps a refused closure.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_listener_past_the_sessions_limit_is_refused_and_released() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -3595,6 +3615,11 @@ mod session_row_tests {
     /// holding no sink. Turned red by sinks kept in the listeners' rows, where the two crowd each
     /// other out.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_sessions_listeners_and_sinks_keep_their_rows() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut alone = listening_on_loopback();
@@ -3634,6 +3659,11 @@ mod session_row_tests {
     /// Turned red by a link listener's block whose drop releases nothing (its type's facts naming
     /// no release), or by an undeclare that leaves its row held.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_link_listeners_undeclare_frees_its_row() {
         let mut session = listening_on_loopback();
         let mut held = Vec::new();

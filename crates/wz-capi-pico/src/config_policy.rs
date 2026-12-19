@@ -4871,6 +4871,11 @@ mod build_default_tests {
     /// session does not read as its policy says.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_that_states_nothing_is_opened_with_one_reader() {
         if !ConcurrentReads::STATED {
             assert_eq!(opened_has_one_reader(|_| {}), Some(true));
