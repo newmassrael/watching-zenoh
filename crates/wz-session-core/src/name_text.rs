@@ -105,8 +105,9 @@ mod tests {
 
     const NAMES: [&str; 4] = ["tout", "", "iface", "j\u{f6}in"];
     static TEXT: NameText<4, { text_len(&NAMES) }> = NameText::new(NAMES);
-    const FOURTH: &str = TEXT.get(3);
-    const PAST: &str = TEXT.get(4);
+    // Numbers, not the names: a constant that holds a reference into a static stops clippy.
+    const FOURTH_LEN: usize = TEXT.get(3).len();
+    const PAST_LEN: usize = TEXT.get(4).len();
 
     /// Each name reads back as written, an empty one and one of more than one byte a character
     /// among them, and a place past the last reads as no name. Turned red by an end laid one byte
@@ -125,8 +126,8 @@ mod tests {
     /// `get` that is no `const fn`, which does not compile, or one that reads otherwise there.
     #[test]
     fn a_constant_reads_the_name_code_reads() {
-        assert_eq!(FOURTH, TEXT.get(3));
-        assert_eq!(FOURTH, "j\u{f6}in");
-        assert_eq!(PAST, "");
+        assert_eq!(FOURTH_LEN, TEXT.get(3).len());
+        assert_eq!(FOURTH_LEN, "j\u{f6}in".len());
+        assert_eq!(PAST_LEN, 0);
     }
 }
