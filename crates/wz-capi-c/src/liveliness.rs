@@ -688,6 +688,41 @@ mod tests {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// The token's doors refuse what names no slot or no session and touch nothing past what
+    /// they write: a declaration into no slot is refused, one on no session leaves its slot the
+    /// gravestone, and the gravestone's check, undeclare and drop do nothing. Turned red by a
+    /// door that reads its session before it writes the gravestone, or a gravestone read as a
+    /// live token.
+    #[test]
+    fn a_token_on_no_session_is_refused_and_leaves_the_gravestone() {
+        use core::ptr::{null, null_mut};
+        // SAFETY: every pointer is null or a local of the test's.
+        unsafe {
+            assert_eq!(
+                z_liveliness_declare_token(null(), null_mut(), null(), null()),
+                Z_ENULL
+            );
+            let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
+            core::ptr::write_bytes(&mut token, 0xa5, 1);
+            assert!(
+                z_internal_liveliness_token_check(&token),
+                "CONTROL: a slot that holds a word reads as a token"
+            );
+            assert_eq!(
+                z_liveliness_declare_token(null(), &mut token, null(), null()),
+                Z_ENULL
+            );
+            assert!(!z_internal_liveliness_token_check(&token), "the gravestone");
+            let moved = core::ptr::from_mut(&mut token).cast::<z_moved_liveliness_token_t>();
+            assert_eq!(z_liveliness_undeclare_token(moved), Z_OK);
+            z_liveliness_token_drop(moved);
+            z_liveliness_token_drop(null_mut());
+            assert!(!z_internal_liveliness_token_check(&token));
+            assert!(!z_internal_liveliness_token_check(null()));
+            z_internal_liveliness_token_null(null_mut());
+        }
+    }
+
     /// A token and a liveliness subscriber the doors declare on a session's engine are retracted
     /// through it: the subscriber, on a session that tells its own subscribers of its own tokens
     /// as zenoh-c's does, hears the token's PUT inside the call that declares it and its DELETE
