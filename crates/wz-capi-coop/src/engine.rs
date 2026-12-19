@@ -11027,9 +11027,11 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(holds.face_row);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_program_queues(holds.program_queues);
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
+    // The program's queues are the last row: a memory that gives each link its own queues takes
+    // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_program_queues(holds.program_queues);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
