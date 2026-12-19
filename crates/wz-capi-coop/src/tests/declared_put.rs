@@ -51,12 +51,13 @@ type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 fn a_client_dials_the_listener(sim: &Sim) -> (HandedSession, StandIn, Heard) {
     let listener = sim.open_handed_under(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{LISTENER_AT}")],
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{LISTENER_AT}")]),
         wz_session_core::policy::SessionPolicy::defaults(),
     );
     let heard: Heard = Arc::default();

@@ -684,12 +684,13 @@ mod tests {
 
     /// A limit a capability's machines alone read is read from the snapshot only in a build with
     /// them, so a document's statement of it is refused by name in one without, and the rows hold
-    /// a word of it only there. Turned red by a row kept, or a limit read, without its capability.
+    /// a word of it only there; a limit that belongs to a capability is in the runtime's table
+    /// only in a build with it. Turned red by a row kept, a limit read, or a limit had, without
+    /// its capability.
     #[test]
     fn a_capabilitys_rows_are_held_only_with_its_machines() {
         use crate::limits::{
-            ClockSources, E2eSenderSlots, EventRingSlots, InstanceKeyFields, InstancesPerMessage,
-            SerializeQuotaBytes,
+            E2eSenderSlots, InstanceKeyFields, InstancesPerMessage, RUNTIME_LIMITS,
         };
         let quota = cfg!(feature = "serialize-quota");
         let judges = cfg!(feature = "e2e-sender-demux");
@@ -698,14 +699,20 @@ mod tests {
         let clocks = cfg!(feature = "clock-source");
         assert_eq!(
             (
-                SerializeQuotaBytes::READ_FROM_SNAPSHOT,
                 E2eSenderSlots::READ_FROM_SNAPSHOT,
                 InstanceKeyFields::READ_FROM_SNAPSHOT,
                 InstancesPerMessage::READ_FROM_SNAPSHOT,
-                EventRingSlots::READ_FROM_SNAPSHOT,
-                ClockSources::READ_FROM_SNAPSHOT
             ),
-            (quota, judges, keyers, keyers, log, clocks)
+            (judges, keyers, keyers)
+        );
+        let had = |id: &str| RUNTIME_LIMITS.iter().any(|entry| entry.id() == id);
+        assert_eq!(
+            (
+                had("SERIALIZE_QUOTA_BYTES"),
+                had("EVENT_RING_SLOTS"),
+                had("CLOCK_SOURCES")
+            ),
+            (quota, log, clocks)
         );
         let words = 6
             + usize::from(quota)

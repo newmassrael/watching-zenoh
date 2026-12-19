@@ -4454,18 +4454,10 @@ pub enum MatchingOn<'k> {
 pub struct Watching<K> {
     /// Its row.
     pub handle: Handle<K>,
-    /// The Interest it opened, to send; `None` for a write filter that asks the peers nothing.
-    pub interest: Option<OpenedInterest>,
-}
-
-/// An Interest a declaration opened, to send: the row of the write filter that holds it, which the
-/// sender reads it from, and its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OpenedInterest {
-    /// The row of the write filter that holds it.
-    pub handle: WriteFilterHandle,
-    /// The id it carries.
-    pub id: EntityId,
+    /// The row of the write filter whose Interest it opened, to send: the sender reads the
+    /// Interest from it (`WriteFilterRow::interest`). `None` for a write filter that asks the
+    /// peers nothing.
+    pub interest: Option<WriteFilterHandle>,
 }
 
 /// One change of a standing get's debt, its column, at the place of a face of the engine's face
@@ -6974,10 +6966,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.put_filter(ask, number, own, owner, RowLinks::ANY)
             .map(|declared| Watching {
                 handle: declared.handle,
-                interest: asks.then_some(OpenedInterest {
-                    handle: declared.handle,
-                    id: declared.id,
-                }),
+                interest: asks.then_some(declared.handle),
             })
     }
 

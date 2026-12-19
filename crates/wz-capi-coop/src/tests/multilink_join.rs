@@ -35,8 +35,8 @@ use crate::CoopConfig;
 /// face of the other, and the listener's endpoint.
 fn linked(
     sim: &Sim,
-    at_listener: CoopConfig,
-    at_client: CoopConfig,
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
 ) -> (HandedSession, HandedSession, String) {
     let (listener, endpoint) = listener(sim, at_listener);
     let client = dialler(sim, &listener, &endpoint, at_client);
@@ -113,27 +113,31 @@ fn a_peer_that_dials_two_ports_of_one_listener_at_its_open_joins_the_second_link
         let sim = Sim::new(seed);
         let engine = sim.open_ip_on(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                listen: vec![format!("tcp/{SESSION_HOST}:0"); 2],
-                ..holding(2)
-            },
+            holding(2)
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:0"); 2]),
         );
-        let ports = engine.listening();
+        let ports = crate::tests::listened(&engine);
         assert_eq!(ports.len(), 2, "two ports are bound");
         let listener = sim.hand(engine);
-        let dialler = sim.hand(sim.open_ip_on(
-            CLIENT_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
-                endpoints: ports,
-                dial_set: crate::DialSet::Every,
-                max_faces: 1,
-                ..holding(2)
-            },
-        ));
+        let dialler = sim.hand(
+            sim.open_ip_on(
+                CLIENT_HOST,
+                holding(2)
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xc1),
+                        dial_set: crate::DialSet::Every,
+                        max_faces: 1,
+                        ..config
+                    })
+                    .dial(ports),
+            ),
+        );
         sim.turns_until("the second link to join at both ends", || {
             listener.joined_links() == 1 && dialler.joined_links() == 1
         });
@@ -177,15 +181,18 @@ fn a_link_with_another_key_of_the_peers_zid_is_refused() {
         let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
         let heard = hear(&listener, "lab/**");
         let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
-        let other = sim.hand(sim.open_ip_on(
-            at,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
-                listen: vec![format!("tcp/{at}:0")],
-                ..holding(2)
-            },
-        ));
+        let other = sim.hand(
+            sim.open_ip_on(
+                at,
+                holding(2)
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xc1),
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{at}:0")]),
+            ),
+        );
         other
             .attach_face(&endpoint)
             .expect("the other session's dial reaches the port");
@@ -249,33 +256,37 @@ fn a_dialled_link_past_the_count_joins() {
 #[cfg(feature = "link-admission")]
 fn linked_admitting(
     sim: &Sim,
-    at_listener: CoopConfig,
-    at_client: CoopConfig,
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
 ) -> (HandedSession, HandedSession, String) {
-    let open = |host: IpAddr, config: CoopConfig| {
+    let open = |host: IpAddr, config: crate::tests::Stated| {
         sim.open_ip_keyed(host, config, super::admitting(), crate::OpenKeyIds::none())
             .expect("the session opens")
     };
     let engine = open(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{SESSION_HOST}:0")],
-            ..at_listener
-        },
+        at_listener
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     let listener = sim.hand(engine);
     let client = sim.hand(open(
         CLIENT_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc1),
-            listen: vec![format!("tcp/{CLIENT_HOST}:0")],
-            ..at_client
-        },
+        at_client
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![endpoint.clone()])
+            .listen(vec![format!("tcp/{CLIENT_HOST}:0")]),
     ));
     sim.turns_until("each end to hold the other's face", || {
         listener.faces_up() == 1 && client.faces_up() == 1
@@ -334,20 +345,23 @@ fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
     use wz_session_core::qos::Priority;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let qos = || CoopConfig {
-            transport_mode: Some(crate::SessionTransport::Qos),
-            ..holding(2)
+        let qos = || {
+            holding(2).with(|config| CoopConfig {
+                transport_mode: Some(crate::SessionTransport::Qos),
+                ..config
+            })
         };
         let engine = sim.open_ip_on(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                listen: vec![format!("tcp/{SESSION_HOST}:0"); 2],
-                ..qos()
-            },
+            qos()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:0"); 2]),
         );
-        let ports = engine.listening();
+        let ports = crate::tests::listened(&engine);
         assert_eq!(ports.len(), 2, "two ports are bound");
         let listener = sim.hand(engine);
         let client = dialler(&sim, &listener, &ports[0], qos());
@@ -808,10 +822,10 @@ fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
     each_seed(|seed| {
         for own_went in [false, true] {
             let sim = Sim::new(seed);
-            let peer = CoopConfig {
+            let peer = holding(2).with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                ..holding(2)
-            };
+                ..config
+            });
             let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
             let first = newest_link(&sim, &endpoint);
             sim.turns_to_rest();
@@ -911,11 +925,11 @@ fn a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first()
             expiry_keeps_session: true,
             ..at_dialler.tx_queue
         };
-        let peer = CoopConfig {
+        let peer = at_dialler.with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             tx_queue,
-            ..at_dialler
-        };
+            ..config
+        });
         let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
         listener
             .declare_entity_on_wire(
@@ -1019,12 +1033,13 @@ fn an_owned_face_whose_joined_link_reads_the_session_close_ends_at_its_owners_ne
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = listener(&sim, holding(2));
-        let config = CoopConfig {
-            whatami: WhatAmI::Peer,
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc1),
-            ..holding(2)
-        };
+        let config = holding(2)
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![endpoint.clone()]);
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_concurrent_reads(ConcurrentReads::On)
@@ -1189,10 +1204,10 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(
             &sim,
-            CoopConfig {
+            holding(2).with(|config| CoopConfig {
                 max_faces: 2,
-                ..holding(2)
-            },
+                ..config
+            }),
             holding(2),
         );
         client
@@ -1291,10 +1306,10 @@ fn parts_owed_to_the_place_of_a_face_that_went_with_them_are_paid_by_the_places_
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(
             &sim,
-            CoopConfig {
+            holding(2).with(|config| CoopConfig {
                 max_faces: 2,
-                ..holding(2)
-            },
+                ..config
+            }),
             holding(2),
         );
         let first = newest_link(&sim, &endpoint);
@@ -1432,11 +1447,12 @@ fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
 fn stating_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> HandedSession {
     use wz_session_core::policy::{MultiRouteAtomicTx, PublisherAdmissionRetry};
 
-    let config = CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        zid: config_zid(0xc1),
-        ..holding(2)
-    };
+    let config = holding(2)
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            ..config
+        })
+        .dial(vec![endpoint.to_owned()]);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)

@@ -31,22 +31,26 @@ fn drain_us() -> u64 {
 }
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
-/// `keeps` says.
+/// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
+/// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
 fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
-    let client = sim.open_ip(CoopConfig {
-        zid: config_zid(0xc1),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        tx_queue: TxQueueConf {
-            wait_before_close_us: WAIT_US,
-            no_progress_us: None,
-            expiry_keeps_session: keeps,
-            batching: false,
-            ..base.tx_queue
-        },
-        ..base
-    });
+    let client = sim.open_ip(
+        base.with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                no_progress_us: None,
+                expiry_keeps_session: keeps,
+                batching: false,
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     sim.rest(&client);
     (router, client)
 }
@@ -250,19 +254,25 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
     });
 }
 
-/// Two sessions that each ask the other gets whose replies fill the stream between them, each
-/// stream end holding a few kilobytes unread: each read waits for room only the other's read
-/// makes, and the cycle ends once a wait is spent, by the expiry policy that closes the link. No
-/// get is left waiting: each ends with its link. CONTROL: each callback answers, and the clock
-/// stood until a wait was spent. Turned red by a wait with no bound, or by a get whose link went
-/// unsaid. `reader-never-waits` is the build in which both finish
-/// (`two_sessions_that_fill_each_others_stream_with_answers_both_finish`).
+/// Two sessions, each handed to the world, whose gets fill the stream between them
+/// ([`fill_each_other`]).
 #[cfg(all(feature = "listen", feature = "query"))]
-#[test]
-fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
-    use super::get::{ask, remote_get, Leg};
+struct Filling {
+    a: super::sim::HandedSession,
+    b: super::sim::HandedSession,
+    /// The gets' legs, in the order they were asked.
+    legs: Vec<Arc<Mutex<super::get::Leg>>>,
+    /// How many replies each session's queryable made.
+    made: [Arc<Mutex<usize>>; 2],
+}
+
+/// Two sessions that each ask the other gets whose replies fill the stream between them, each
+/// stream end holding a few kilobytes unread, asked with `opts` once both are at rest: each read
+/// waits for room only the other's read makes.
+#[cfg(all(feature = "listen", feature = "query"))]
+fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOptions) -> Filling {
+    use super::get::ask;
     use std::net::{IpAddr, Ipv4Addr};
-    use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::WhatAmI;
     /// The most a stream end holds unread: a few of the sessions' batches.
     const WINDOW: usize = 4096;
@@ -271,51 +281,67 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
     /// The replies each query is answered with, and the payload of each: together past the window.
     const REPLIES: usize = 4;
     const PAYLOAD: usize = 768;
+    sim.bound_streams(WINDOW);
+    let made: [Arc<Mutex<usize>>; 2] = Default::default();
+    let open = |last: u8, id: u8, dial: Option<String>, key: &str, made: &Arc<Mutex<usize>>| {
+        let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let base = super::client_config();
+        let engine = sim.open_ip_on(
+            at,
+            base.with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(id),
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    expiry_keeps_session: false,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(dial)
+            .listen(vec![format!("tcp/{at}:0")]),
+        );
+        let made = made.clone();
+        declare(&engine, key, move |engine, query, row| {
+            for _ in 0..REPLIES {
+                if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
+                    *made.lock().unwrap() += 1;
+                }
+            }
+        });
+        sim.hand(engine)
+    };
+    let a = open(2, 0xa1, None, "demo/mutual/a/**", &made[0]);
+    let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
+    let b = open(3, 0xb2, Some(a_at), "demo/mutual/b/**", &made[1]);
+    sim.turns_until("each session to hold its face to the other", || {
+        a.faces_up() == 1 && b.faces_up() == 1
+    });
+    sim.turns_to_rest();
+    let mut legs: Vec<Arc<Mutex<super::get::Leg>>> = Vec::new();
+    for _ in 0..GETS {
+        legs.push(ask(&*a, "demo/mutual/b/x", opts, None).1);
+        legs.push(ask(&*b, "demo/mutual/a/x", opts, None).1);
+    }
+    Filling { a, b, legs, made }
+}
+
+/// Two sessions that fill each other's stream ([`fill_each_other`]): the cycle ends once a wait
+/// is spent, by the expiry policy that closes the link. No get is left waiting: each ends with its
+/// link, as a build that names the faces each get's Finals are owed by ends a face's legs with it
+/// (`get-legs-by-face`). CONTROL: each callback answers, and the clock stood until a wait was
+/// spent. Turned red by a wait with no bound, or by a get whose link went unsaid.
+/// `reader-never-waits` is the build in which both finish
+/// (`two_sessions_that_fill_each_others_stream_with_answers_both_finish`).
+#[cfg(all(feature = "listen", feature = "query", feature = "get-legs-by-face"))]
+#[test]
+fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
+    use super::get::remote_get;
+    use wz_session_core::query_mode::ConsolidationMode;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        sim.bound_streams(WINDOW);
-        let made: [Arc<Mutex<usize>>; 2] = Default::default();
-        let open = |last: u8, id: u8, dial: Option<String>, key: &str, made: &Arc<Mutex<usize>>| {
-            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
-            let base = super::client_config();
-            let engine = sim.open_ip_on(
-                at,
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(id),
-                    listen: vec![format!("tcp/{at}:0")],
-                    endpoints: dial.into_iter().collect(),
-                    tx_queue: TxQueueConf {
-                        wait_before_close_us: WAIT_US,
-                        expiry_keeps_session: false,
-                        ..base.tx_queue
-                    },
-                    ..base
-                },
-            );
-            let made = made.clone();
-            declare(&engine, key, move |engine, query, row| {
-                for _ in 0..REPLIES {
-                    if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
-                        *made.lock().unwrap() += 1;
-                    }
-                }
-            });
-            sim.hand(engine)
-        };
-        let a = open(2, 0xa1, None, "demo/mutual/a/**", &made[0]);
-        let a_at = a.listening().pop().expect("one port is bound");
-        let b = open(3, 0xb2, Some(a_at), "demo/mutual/b/**", &made[1]);
-        sim.turns_until("each session to hold its face to the other", || {
-            a.faces_up() == 1 && b.faces_up() == 1
-        });
-        sim.turns_to_rest();
         let opts = remote_get().with_consolidation(ConsolidationMode::None);
-        let mut legs: Vec<Arc<Mutex<Leg>>> = Vec::new();
-        for _ in 0..GETS {
-            legs.push(ask(&*a, "demo/mutual/b/x", &opts, None).1);
-            legs.push(ask(&*b, "demo/mutual/a/x", &opts, None).1);
-        }
+        let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
         let before = sim.clock().now_us();
         sim.turns_until("every get to end", || {
             legs.iter().all(|leg| leg.lock().unwrap().ended)
@@ -330,6 +356,63 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
             "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
              {seed:#x})"
+        );
+    });
+}
+
+/// Two sessions that fill each other's stream ([`fill_each_other`]) in a build that counts each
+/// get's Finals, as zenoh-pico's pending query counts them: the bound ends the cycle and closes the
+/// link as it does where a get's legs name their faces, and a get the link left unanswered, whose
+/// count names no face, stands past the loss until its deadline ends it. CONTROL: each callback
+/// answers, the link closes within one wait of each session and the close's drain, and a get
+/// stands once it closed. Turned red by a wait with no bound, by a loss that ends a counted get,
+/// or by a get that outlives its deadline.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    not(feature = "get-legs-by-face")
+))]
+#[test]
+fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound_and_their_gets_by_the_deadline()
+{
+    use super::get::remote_get;
+    use wz_session_core::query_mode::ConsolidationMode;
+    /// Each get's deadline, past the bound and the close's drain.
+    const DEADLINE_MS: u32 = 10_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
+        opts.timeout_ms = DEADLINE_MS;
+        assert!(
+            2 * WAIT_US + drain_us() < u64::from(DEADLINE_MS) * 1_000,
+            "CONTROL: the deadline lies past the bound"
+        );
+        let asked = sim.clock().now_us();
+        let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
+        sim.turns_until("the link to close", || {
+            a.faces_up() == 0 && b.faces_up() == 0
+        });
+        let spent = sim.clock().now_us() - asked;
+        assert!(
+            (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
+            "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
+             {seed:#x})"
+        );
+        assert!(
+            made.iter().any(|made| *made.lock().unwrap() > 0),
+            "CONTROL: a callback answers"
+        );
+        assert!(
+            legs.iter().any(|leg| !leg.lock().unwrap().ended),
+            "CONTROL: a get stands once the link closed (seed {seed:#x})"
+        );
+        sim.turns_with_time(10, "every get to end", || {
+            legs.iter().all(|leg| leg.lock().unwrap().ended)
+        });
+        let lived = sim.clock().now_us() - asked;
+        assert!(
+            lived >= u64::from(DEADLINE_MS) * 1_000,
+            "a get ended by its deadline, not by the loss: {lived} us (seed {seed:#x})"
         );
     });
 }

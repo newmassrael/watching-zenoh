@@ -32,31 +32,35 @@ fn told(seed: u64, south: SouthPartition) -> Option<Bound> {
     let sim = Sim::new(seed);
     let node = sim.open_handed(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Router,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{SESSION_HOST}:0")],
-            lease_ms: 60_000,
-            node: Some(crate::NodeAsk {
-                south,
-                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-                drop_future_timestamp: false,
-                interest_timeout: None,
-                link_weights: Default::default(),
-            }),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Router,
+                zid: config_zid(0xa1),
+                lease_ms: 60_000,
+                node: Some(crate::NodeAsk {
+                    south,
+                    timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                    runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                    drop_future_timestamp: false,
+                    interest_timeout: None,
+                    link_weights: Default::default(),
+                }),
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
-    let bound = node.listening().pop().expect("one port is bound");
+    let bound = crate::tests::listened(&node)
+        .pop()
+        .expect("one port is bound");
     let client = sim.open_handed(
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
-        CoopConfig {
-            endpoints: vec![bound],
-            zid: config_zid(0xb2),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xb2),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![bound]),
     );
     sim.turns_until("the client's link to the node to come up", || {
         node.faces_up() >= 1 && client.faces_up() >= 1

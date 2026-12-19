@@ -63,8 +63,9 @@
 // on, nothing this crate builds for a firmware reaches the heap, and the crate
 // does not link `alloc` at all (a use that crept back is a compile error, not a
 // silent allocation). The tests keep it: their MAC and cable doubles are host
-// code and use `alloc::rc` and `alloc::collections`.
-#[cfg(any(not(feature = "static-link-storage"), test))]
+// code and use `alloc::rc` and `alloc::collections`; so does the heap form of the
+// cooperative engine's port (`alloc`), whose stack handle is an `Rc`.
+#[cfg(any(not(feature = "static-link-storage"), feature = "alloc", test))]
 extern crate alloc;
 
 #[cfg(not(feature = "static-link-storage"))]
@@ -267,6 +268,18 @@ pub mod static_slots;
 // the module's docs name items of the module.
 #[cfg(feature = "tcp")]
 pub mod tcp;
+
+// The cooperative engine's port over lwIP (`coop`): the implementations of its socket traits
+// (`DatagramSocket`, `StreamSocket`, `StreamDial`, `StreamListen`, `GroupTransport`) that a
+// host's links are made of, as Zephyr's sockets are `wz-runtime-zephyr`'s.
+#[cfg(feature = "coop")]
+pub mod datagram;
+#[cfg(feature = "coop")]
+pub mod group;
+#[cfg(feature = "coop")]
+pub mod links;
+#[cfg(all(feature = "coop", feature = "tcp"))]
+pub mod stream;
 
 // The SMSC LAN9118 MAC (R2836) is no longer a module here: a chip's driver is a
 // crate of its own, `wz-eth-mac-lan9118`, that implements the `EthernetMac`

@@ -53,7 +53,7 @@ fn policy_of(form: KeyWireForm) -> SessionPolicy {
 /// The session `config` opens on the session's host of `sim`, holding `ids` under `policy`.
 fn open_keyed(
     sim: &Sim,
-    config: CoopConfig,
+    config: crate::tests::Stated,
     ids: Option<SharedKeyIds>,
     policy: SessionPolicy,
 ) -> Result<EngineHold<IpEngine>, OpenError> {
@@ -86,17 +86,20 @@ fn listener_with(sim: &Sim, key_ids: OpenKeyIds, form: KeyWireForm) -> (HandedSe
     let engine = sim
         .open_ip_keyed(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                listen: vec![listen_at()],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![listen_at()]),
             policy_of(form),
             key_ids,
         )
         .expect("the listener opens");
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
@@ -123,11 +126,12 @@ fn dialler_with(
     let client = sim.hand(
         sim.open_ip_keyed(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint.to_owned()],
-                zid: config_zid(0xc1),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
             policy_of(form),
             key_ids,
         )
@@ -1320,17 +1324,20 @@ fn fixed_listener(sim: &Sim, policy: SessionPolicy, ids: SharedKeyIds) -> (Hande
     let engine = sim
         .open_ip_keyed(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: None,
-                listen: vec![listen_at()],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: None,
+                    ..config
+                })
+                .listen(vec![listen_at()]),
             policy,
             OpenKeyIds::shared(ids),
         )
         .expect("the listener opens");
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
@@ -1346,12 +1353,13 @@ fn fixed_dialler(
     let client = sim.hand(
         sim.open_ip_keyed(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint.to_owned()],
-                zid: None,
-                owned_address: Some(DIALLER_ADDRESS),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: None,
+                    owned_address: Some(DIALLER_ADDRESS),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
             policy,
             OpenKeyIds::shared(ids),
         )

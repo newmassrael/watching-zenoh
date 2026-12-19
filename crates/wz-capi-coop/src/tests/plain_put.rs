@@ -205,11 +205,11 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
@@ -270,11 +270,11 @@ fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         assert!(
             !engine.peer_identities().is_empty(),
             "CONTROL: the session opened on its link"
@@ -1781,11 +1781,11 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let before = plans(&engine);
         for _ in 0..2 {
@@ -2156,10 +2156,7 @@ fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put()
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            limits,
-            ..sim.config()
-        });
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig { limits, ..config }));
         let held = filter_on(&engine, "demo/held");
         let past = filter_on(&engine, "demo/past");
         sim.reads_until(&engine, "the router to see both Interests", || {

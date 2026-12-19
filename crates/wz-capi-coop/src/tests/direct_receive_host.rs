@@ -42,11 +42,14 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
         for congestion in puts {
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
-            let engine = sim.open_ip(CoopConfig {
-                zid: super::config_zid(0xd2),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            });
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: super::config_zid(0xd2),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             sim.rest(&engine);
             let declared =
                 || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);

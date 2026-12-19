@@ -165,6 +165,7 @@ const _: () = assert!(
 /// committed a chunk at a time as its rows are first used. The default is every row. It sizes no
 /// table, and is read only by a build with that feature: a build without it that states a count does
 /// not compile.
+#[cfg(feature = "commit-rows")]
 pub const OPEN_COMMITTED_ROWS: usize = generated::OPEN_COMMITTED_ROWS;
 
 /// Maximum number of concurrently-registered local subscriptions in a
@@ -498,6 +499,7 @@ pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTEREST
 /// ([`crate::shared_key_ids::LinkKeys`]): one per publisher, querier and liveliness subscriber
 /// of the peer, which a zenoh session asks key expressions with. One past them is not kept, and
 /// the keys it would have let the link be told go whole.
+#[cfg(feature = "keyexpr-declare-on-interest")]
 pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTERESTS;
 
 /// Maximum number of keyexpr aliases ONE peer may have declared to this session
@@ -834,6 +836,7 @@ pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 /// before this limit. It is read only when that policy is on, and only by a build with
 /// `tx-expiry-run`: a build without it that states a count does not compile. A count of messages
 /// and not a table size: it sizes no memory.
+#[cfg(feature = "tx-expiry-run")]
 pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 
 /// How long, in microseconds, a stream link's close waits for its peer once its own sending half
@@ -892,10 +895,12 @@ pub const APP_LINK_QUEUE_BYTES: usize = generated::APP_LINK_QUEUE_BYTES;
 /// (`serde_format::Quota::held_to`), the build's value where nothing states one. A quota: a
 /// value a serializer writes past it is refused whole, and nothing is sized by it. `0` states
 /// none, every preset's.
+#[cfg(feature = "serialize-quota")]
 pub const SERIALIZE_QUOTA_BYTES: usize = generated::SERIALIZE_QUOTA_BYTES;
 
 /// How many event records the node's event ring holds (`event_ring::EventRing`). A count of
 /// records of a fixed size, so it sizes the ring's memory. At least `1`.
+#[cfg(feature = "event-ring")]
 pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
 
 /// How many integer arguments one event record carries (`event_ring::Record`). At most `255`:
@@ -914,6 +919,7 @@ pub const LOG_MESSAGE_BYTES: usize = generated::LOG_MESSAGE_BYTES;
 /// How many clock sources an application can register with the node at once, when `clock-source` is
 /// on (`wz_node_time::clock_registry`). `0` registers none and leaves the system clock the only
 /// source. A count of entries in a table whose rows are allocated when they are registered.
+#[cfg(feature = "clock-source")]
 pub const CLOCK_SOURCES: usize = generated::CLOCK_SOURCES;
 
 /// How many senders one receiving judge of end-to-end protected frames keeps a counter for, when

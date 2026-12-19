@@ -9,7 +9,7 @@
 //!
 //! What is lwIP's here is the socket. lwIP will not bind a second socket to a port, so the
 //! listener's is bound once, on every address of the node
-//! (`crate::links::LwipLinks::bind_listener`), and every session the listener admitted reads it
+//! (`crate::datagram::bind_listener`), and every session the listener admitted reads it
 //! through its peer's lane (`wz_runtime_coop::udp_lanes`): its link's socket is the listener's,
 //! lent only that peer's datagrams, and names its end by the address lwIP routes that peer from.
 //! That keeps the in-place receive (a datagram is read where the socket's queue holds it, and a
@@ -33,7 +33,7 @@ pub use wz_session_mcu::slot_listener::{AcceptPass, ListenerCounts};
 ///
 /// ```ignore
 /// static LISTENER: SessionListener<3> = SessionListener::new();
-/// LISTENER.listen(links.bind_listener(7447)?)?;
+/// LISTENER.listen(bind_listener(&links, 7447)?)?;
 /// // once per executor pass, from a task or the firmware's tick:
 /// LISTENER.accept_pass(&mut |admission| host.admit(admission, ..).map(drop));
 /// ```

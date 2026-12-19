@@ -31,14 +31,15 @@ fn the_walk_of_an_open_measured() {
 
     const TIMES: u32 = 200_000;
     let held = HeldPlaces::NONE;
-    let listener = CoopConfig {
-        listen: vec![String::from("tcp/127.0.0.1:7447")],
-        max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
-        accept_pending: admitted_handshakes(&SessionLimits::BUILD)
-            .expect("the build admits handshakes"),
-        limits: SessionLimits::BUILD,
-        ..client_config()
-    };
+    let listener = client_config()
+        .with(|config| CoopConfig {
+            max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
+            accept_pending: admitted_handshakes(&SessionLimits::BUILD)
+                .expect("the build admits handshakes"),
+            limits: SessionLimits::BUILD,
+            ..config
+        })
+        .listen(vec![String::from("tcp/127.0.0.1:7447")]);
     for (name, config) in [("client", dialer_client(1)), ("listener", listener)] {
         let laid =
             SimEngine::open_regions(SessionLimits::BUILD, [Ok(PlanShape::of(&config))], held);

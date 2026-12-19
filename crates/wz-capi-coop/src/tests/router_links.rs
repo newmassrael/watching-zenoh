@@ -57,32 +57,34 @@ impl<L: CoopLinks + 'static> Drop for Stepped<L> {
 }
 
 /// The configuration of a router node that listens on `listen` and dials nothing.
-fn node_config(listen: &str) -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Router,
-        zid: config_zid(0xa1),
-        listen: vec![listen.to_owned()],
-        lease_ms: 60_000,
-        node: Some(crate::NodeAsk {
-            south: wz_session_core::region_partition::SouthPartition::Auto,
-            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            drop_future_timestamp: false,
-            interest_timeout: None,
-            link_weights: Default::default(),
-        }),
-        ..client_config()
-    }
+fn node_config(listen: &str) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Router,
+            zid: config_zid(0xa1),
+            lease_ms: 60_000,
+            node: Some(crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                drop_future_timestamp: false,
+                interest_timeout: None,
+                link_weights: Default::default(),
+            }),
+            ..config
+        })
+        .listen(vec![listen.to_owned()])
 }
 
 /// The configuration of the client `id` that dials `node`.
-fn client_of(id: u8, node: &str) -> CoopConfig {
-    CoopConfig {
-        endpoints: vec![node.to_owned()],
-        zid: config_zid(id),
-        lease_ms: 60_000,
-        ..client_config()
-    }
+fn client_of(id: u8, node: &str) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(id),
+            lease_ms: 60_000,
+            ..config
+        })
+        .dial(vec![node.to_owned()])
 }
 
 /// A node that listens on `listen` and two clients that dial it, each opened by `open`: the
@@ -90,12 +92,14 @@ fn client_of(id: u8, node: &str) -> CoopConfig {
 /// by the other's subscriber. The clients dial `dial`, or the endpoint the node bound where none
 /// is given, which is answered.
 fn a_node_routes_between_two_faces_over<L: CoopLinks + 'static>(
-    open: impl Fn(CoopConfig) -> EngineHold<Over<L>>,
+    open: impl Fn(crate::tests::Stated) -> EngineHold<Over<L>>,
     listen: &str,
     dial: Option<&str>,
 ) -> String {
     let node = Stepped::new(open(node_config(listen)));
-    let bound = node.listening().pop().expect("one port is bound");
+    let bound = crate::tests::listened(&node)
+        .pop()
+        .expect("one port is bound");
     let dialled = dial.unwrap_or(&bound);
     let sender = Stepped::new(open(client_of(0xb2, dialled)));
     let hearer = Stepped::new(open(client_of(0xc3, dialled)));
@@ -169,7 +173,7 @@ mod unixsock {
 
     use super::super::{host_links, HostLinks, LOOPBACK};
     use super::{a_node_routes_between_two_faces_over, Over};
-    use crate::{ComposedLinks, CoopConfig, EngineHold};
+    use crate::{ComposedLinks, EngineHold};
 
     /// The place of the host's sockets with a family's socket beside them.
     type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, PosixSockStream>;
@@ -179,7 +183,7 @@ mod unixsock {
         PosixUnixsockLinks<<HostLinks as ComposedLinks>::PlacedIn<Place>, crate::LinkCount>;
 
     /// The open of a session over the host's links and their Unix-domain stream links.
-    fn open_on(config: CoopConfig) -> EngineHold<Over<Links>> {
+    fn open_on(config: crate::tests::Stated) -> EngineHold<Over<Links>> {
         let policy = crate::engine::resolve_policy(&config);
         let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
             .waited_by_owner()
@@ -187,7 +191,7 @@ mod unixsock {
         let links = PosixUnixsockLinks::<()>::new((), PosixUnixsockOpen)
             .counted_by::<crate::LinkCount, _>(links)
             .waited_by_owner();
-        Over::<Links>::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+        Over::<Links>::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .expect("the session opens")
     }
 
@@ -216,7 +220,7 @@ mod quic {
     use super::super::{host_links, tls_material, HostLinks};
     use super::{a_node_routes_between_two_faces_over, Over};
     use crate::quic::{quic_tls, QuicConnection, QuicHost, QuicLinks};
-    use crate::{ComposedLinks, CoopConfig, EngineHold};
+    use crate::{ComposedLinks, EngineHold};
 
     /// The place of the host's sockets with a QUIC connection beside them.
     type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<host::UdpSocket>>;
@@ -230,7 +234,7 @@ mod quic {
 
     /// The open of a session over the host's links and its QUIC connections, under the TLS of
     /// `material`.
-    fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Over<Links>> {
+    fn open_on(config: crate::tests::Stated, material: &CapiTlsConfig) -> EngineHold<Over<Links>> {
         let policy = crate::engine::resolve_policy(&config);
         let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
             .waited_by_owner()
@@ -239,7 +243,7 @@ mod quic {
         let links = QuicLinks::new((), host)
             .counted_by::<crate::LinkCount, _>(links)
             .waited_by_owner();
-        Over::<Links>::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+        Over::<Links>::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .expect("the session opens")
     }
 

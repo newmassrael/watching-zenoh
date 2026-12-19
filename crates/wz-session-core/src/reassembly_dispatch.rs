@@ -3495,6 +3495,43 @@ mod tests {
         );
     }
 
+    /// A staging of the allocator's buffers of an atomic form keeps a completed chain only in a
+    /// build whose chains grow with its peers, the one build that lends such buffers; elsewhere
+    /// the chain is handed back, read where it was staged, and released, its buffer the table's
+    /// again. Turned red by an atomic `CellFlag::Own` of a heap buffer in a build without
+    /// `growing-chains`, or of none in a build with it.
+    #[cfg(all(feature = "alloc", target_has_atomic = "8"))]
+    #[test]
+    fn an_atomic_heap_staging_keeps_a_chain_only_where_chains_grow() {
+        use crate::byte_cells::HeapByteCells;
+        use crate::chain_staging::{ChainStaging, OwnStaging};
+        use core::sync::atomic::AtomicBool;
+
+        let table: HeapByteCells<AtomicBool> = HeapByteCells::try_new(8, 1).expect("the count");
+        let mut staging = OwnStaging::<1, 64, AtomicBool>::over(&table, 1);
+        let mut chain = staging.acquire().expect("a buffer");
+        staging.append(&mut chain, b"abc").expect("room");
+        let kept = staging.keep(chain);
+        assert_eq!(table.in_use(), 1, "the chain's buffer is out of its table");
+        #[cfg(feature = "growing-chains")]
+        {
+            let kept = kept.unwrap_or_else(|_| panic!("a growing build keeps the chain"));
+            assert_eq!(kept.as_slice(), b"abc");
+            assert_eq!(staging.available(), 0, "the kept bytes hold the one buffer");
+            drop(kept);
+        }
+        #[cfg(not(feature = "growing-chains"))]
+        {
+            let Err(chain) = kept else {
+                panic!("no heap buffer of an atomic form is kept")
+            };
+            assert_eq!(staging.bytes(&chain), b"abc", "read where it was staged");
+            staging.release(chain);
+        }
+        assert_eq!(table.in_use(), 0, "the buffer is the table's again");
+        assert_eq!(staging.available(), 1);
+    }
+
     /// A first fragment already past the bound never opens a chain.
     #[test]
     fn a_first_fragment_past_the_bound_opens_no_chain() {

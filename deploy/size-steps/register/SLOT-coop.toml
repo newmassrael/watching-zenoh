@@ -1,0 +1,13 @@
+title = "the slot profile's host node, the declared nodes and the MCU acceptor on the cooperative engine, their second-engine bodies deleted"
+design = "docs/design/coop-slot-nodes.md"
+section = "5"
+status = "not-started"
+# No case of the ledger links these images (sections 2.1 to 2.3): the step reaches no family of
+# those cases. The capabilities declared-node and the node declaration's target pass to the
+# cooperative engine's names (section 3); none is deleted.
+families = []
+cases = ["*"]
+owner = "decl-ult-1218"
+estimate = [0, 0]
+deletes = ["wz_runtime_posix::slot::PosixStack", "wz_runtime_posix::slot::WindowsStack", "wz_session_mcu::slot_active", "wz_session_mcu::slot_group", "wz_session_mcu::slot_publisher", "wz_session_mcu::slot_querier", "wz_session_mcu::slot_replay", "wz_session_mcu::slot_schedule", "wz_mcu_session_acceptor::fixed::AcceptorStatics", "wz_mcu_session_acceptor::fixed::run_acceptor_e2e_fixed"]
+after = ["NH-coop", "LWIP-coop"]

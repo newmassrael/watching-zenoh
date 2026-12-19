@@ -67,7 +67,7 @@ const ACCEPT: AcceptBudget = AcceptBudget {
 };
 
 /// A config that dials nothing and listens on nothing: what a test states the endpoints of.
-fn base_config() -> CoopConfig<Counted> {
+fn base_config() -> CoopConfig {
     CoopConfig {
         endpoints: Counted::default(),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
@@ -128,7 +128,7 @@ fn base_config() -> CoopConfig<Counted> {
 /// `endpoints` and listening on `listen`.
 fn open(
     dial: TlsDial<PosixTcpDial>,
-    config: CoopConfig<Counted>,
+    config: CoopConfig,
     endpoints: &[&str],
     listen: &[&str],
 ) -> Result<EngineHold<Engine>, OpenError> {
@@ -236,7 +236,9 @@ fn listening(dial: TlsDial<PosixTcpDial>, zid: SessionZid) -> (Stepped, String) 
         &["tls/127.0.0.1:0"],
     )
     .expect("the listener opens");
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let mut bound = None;
+    engine.listening(|at| bound = Some(at.to_string()));
+    let endpoint = bound.expect("one port is bound");
     (Stepped::new(engine), endpoint)
 }
 

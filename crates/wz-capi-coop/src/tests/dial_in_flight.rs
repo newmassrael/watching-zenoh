@@ -32,10 +32,10 @@ fn a_dial_under_way_holds_no_read_and_no_close() {
         let router = sim.stand_in(CatchAll::None);
         let dials = Dials::new();
         let engine = sim.open_dialling(
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 redial_ms: core::num::NonZeroU64::new(50),
-                ..sim.config()
-            },
+                ..config
+            }),
             &dials,
         );
 
@@ -81,10 +81,10 @@ fn an_attached_dial_never_answered_is_given_up_in_its_time() {
         let _router = sim.stand_in(CatchAll::None);
         let dials = Dials::new();
         let engine = sim.open_dialling(
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 open_timeout_ms: OPEN_MS,
-                ..sim.config()
-            },
+                ..config
+            }),
             &dials,
         );
 
@@ -141,10 +141,10 @@ fn an_attach_refused_as_its_dial_begins_leaves_its_place_to_the_next() {
         let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
         let dials = Dials::new();
         let engine = sim.open_dialling(
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 max_faces: 1,
-                ..sim.config()
-            },
+                ..config
+            }),
             &dials,
         );
         let second = format!("udp/{SECOND_AT}");

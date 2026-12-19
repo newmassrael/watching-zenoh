@@ -40,12 +40,12 @@ type Stepped = Driven<Engine>;
 const STALL: Duration = Duration::from_secs(20);
 
 /// The open of a session over the host's links and its named FIFOs, under `config`.
-fn open_on(config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
+fn open_on(config: crate::tests::Stated) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
     let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         with_unixpipe(links).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -68,12 +68,15 @@ type Heard = (Arc<AtomicUsize>, Arc<AtomicUsize>);
 /// A peer that listens on `locator`, and what its subscriber of each of `keys` heard.
 fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) {
     let listener = Driven::open(move || {
-        open_on(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![locator],
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![locator]),
+        )
         .expect("the listener opens on its base path")
     });
     let heard = keys
@@ -106,11 +109,14 @@ fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) 
 /// A client that dials `locator`.
 fn dialler_to(locator: String, zid: u8) -> Stepped {
     Driven::open(move || {
-        open_on(CoopConfig {
-            endpoints: vec![locator],
-            zid: config_zid(zid),
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(zid),
+                    ..config
+                })
+                .dial(vec![locator]),
+        )
         .expect("the dialler reaches the listener over its FIFOs")
     })
 }
@@ -208,14 +214,17 @@ fn a_unixpipe_listener_s_read_waits_on_its_seat_between_puts() {
     const KEY: &str = "demo/pipe/kept";
     let base = base_path();
     let listener = Driven::open(|| {
-        open_on(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("unixpipe/{base}")],
-            idle_wait_ms: 2_000,
-            lease_ms: 60_000,
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    idle_wait_ms: 2_000,
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .listen(vec![format!("unixpipe/{base}")]),
+        )
         .expect("the listener opens on its base path")
     });
     let heard = Arc::new(AtomicUsize::new(0));
@@ -234,12 +243,15 @@ fn a_unixpipe_listener_s_read_waits_on_its_seat_between_puts() {
         )
         .expect("the listener declares the subscriber");
     let dialler = Driven::open(|| {
-        open_on(CoopConfig {
-            endpoints: vec![format!("unixpipe/{base}")],
-            zid: config_zid(0xc1),
-            lease_ms: 60_000,
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![format!("unixpipe/{base}")]),
+        )
         .expect("the dialler reaches the listener over its FIFOs")
     });
     put_until_heard(&dialler, KEY, b"first", &heard);

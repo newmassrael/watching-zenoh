@@ -36,10 +36,10 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
     use super::sim::{SimUdpSocket, SESSION_HOST, STAND_IN_AT};
     use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
 
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: 0,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     each_seed(|seed| {
         let _sim = Sim::new(seed);
@@ -167,12 +167,12 @@ fn a_redial_takes_the_buffers_the_lost_link_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             max_faces: 0,
-            ..sim.config()
-        });
+            ..config
+        }));
         sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
         router.send(Command::Close);
         drop(router);

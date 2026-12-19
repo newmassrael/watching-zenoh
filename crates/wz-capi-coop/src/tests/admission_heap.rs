@@ -96,13 +96,14 @@ fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
 }
 
 /// A session that listens on a port of the simulated world.
-fn listening() -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{SESSION_HOST}:7447")],
-        ..client_config()
-    }
+fn listening() -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{SESSION_HOST}:7447")])
 }
 
 /// A listening session's admission lies in the session's own arena. Turned red by an admission

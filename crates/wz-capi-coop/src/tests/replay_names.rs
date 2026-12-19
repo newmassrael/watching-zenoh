@@ -24,13 +24,16 @@ const NAMED: [&str; 2] = ["demo/n/1", "demo/n/2"];
 /// the client, and the holds.
 fn opened_naming(sim: &Sim) -> (StandIn, EngineHold<IpEngine>, Vec<wz_capi_port::KeyHold>) {
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let client = sim.open_ip(CoopConfig {
-        zid: config_zid(0xbd),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..sim.config()
-    });
+    let client = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xbd),
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     sim.rest(&client);
     let holds = NAMED
         .iter()

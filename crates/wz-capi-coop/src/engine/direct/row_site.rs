@@ -89,10 +89,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         self.0.facts()
     }
 
-    /// [`FaceSite::empty_or_next`].
+    /// [`FaceSite::empty_or_next`], by the holder of the face's read.
     #[inline(always)]
     pub(super) fn empty_under(&self, _key: PlaceKey<'_>) {
         self.0.empty_or_next();
+    }
+
+    /// [`FaceSite::empty_parts_or_next`], by a caller that may not hold the face's read.
+    #[cfg(wz_joins_apart)]
+    #[inline(always)]
+    pub(super) fn empty_parts_under(&self, _key: PlaceKey<'_>) {
+        self.0.empty_parts_or_next();
     }
 
     /// [`FaceSite::fill`].

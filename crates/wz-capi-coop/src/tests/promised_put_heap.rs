@@ -46,17 +46,20 @@ fn listening(sim: &Sim, policy: SessionPolicy) -> (EngineHold<IpEngine>, [StandI
     let listener = sim
         .open_ip_keyed(
             at,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                listen: vec![format!("tcp/{at}:0")],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}:0")]),
             policy,
             crate::OpenKeyIds::none(),
         )
         .expect("the session opens");
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let to: SocketAddr = endpoint
         .trim_start_matches("tcp/")
         .parse()

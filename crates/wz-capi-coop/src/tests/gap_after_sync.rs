@@ -19,7 +19,7 @@ use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
 use wz_session_core::sink::SampleRef;
 
 use super::{
-    config, open_with_policy, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID,
+    config, open_with_under, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID,
 };
 use crate::EngineHold;
 use wz_session_core::WhatAmI;
@@ -47,7 +47,7 @@ fn stand_in(whatami: WhatAmI) -> Router {
 /// subscriber heard: one push heard already, the CONTROL that the link carries the stand-in's
 /// frames to the subscriber.
 fn subscribed(router: &Router) -> (EngineHold<Engine>, Arc<AtomicUsize>) {
-    let engine = open_with_policy(config(router), until_synced());
+    let engine = open_with_under(config(router), until_synced());
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     let declares = router.seen(|seen| seen.declares);

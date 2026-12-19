@@ -48,17 +48,17 @@ fn policy_of(timeout: DeclarationSyncTimeout) -> SessionPolicy {
 }
 
 /// A config of `whatami` whose wait for its peer's declarations is [`SYNC_MS`].
-fn synced_within(whatami: WhatAmI, zid: u8) -> CoopConfig {
+fn synced_within(whatami: WhatAmI, zid: u8) -> crate::tests::Stated {
     let mut limits = rejoined_after(u32::MAX as usize);
     limits
         .select_declaration_sync_final_timeout_ms(SYNC_MS as usize)
         .expect("a test build's domain holds every wait");
-    CoopConfig {
+    client_config().with(|config| CoopConfig {
         whatami,
         zid: config_zid(zid),
         limits,
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// The clock of `sim` in milliseconds.
@@ -89,10 +89,7 @@ fn accepted(sim: &Sim, timeout: DeclarationSyncTimeout) -> (HandedSession, Stand
     sim.record_writes_from(SESSION_HOST);
     let listener = sim.open_handed_under(
         SESSION_HOST,
-        CoopConfig {
-            listen: vec![format!("tcp/{AT}")],
-            ..synced_within(WhatAmI::Peer, 0xa1)
-        },
+        synced_within(WhatAmI::Peer, 0xa1).listen(vec![format!("tcp/{AT}")]),
         policy_of(timeout),
     );
     let peer = sim.tcp_stand_in_dialling(OTHER_HOST, AT, 0xc1, WhatAmI::Peer);
@@ -106,11 +103,12 @@ fn dialled(sim: &Sim, timeout: DeclarationSyncTimeout) -> (HandedSession, StandI
     let peer = sim.tcp_stand_in_announcing(PEER_AT, 0xc3, WhatAmI::Peer, CatchAll::None);
     let client = sim.open_handed_under(
         SESSION_HOST,
-        CoopConfig {
-            endpoints: vec![format!("tcp/{PEER_AT}")],
-            redial_ms: core::num::NonZeroU64::new(50),
-            ..synced_within(WhatAmI::Client, 0xb1)
-        },
+        synced_within(WhatAmI::Client, 0xb1)
+            .with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                ..config
+            })
+            .dial(vec![format!("tcp/{PEER_AT}")]),
         policy_of(timeout),
     );
     sim.turns_until("the dialled link to come up", || client.faces_up() == 1);

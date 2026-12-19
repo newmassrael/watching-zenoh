@@ -1759,10 +1759,7 @@ mod searches {
             let one = sim.open_delivering();
             let other = sim.open_delivering_on(
                 OTHER_HOST,
-                crate::CoopConfig {
-                    endpoints: vec![format!("udp/{OTHER_STAND_IN_AT}")],
-                    ..sim.config()
-                },
+                sim.config().dial(vec![format!("udp/{OTHER_STAND_IN_AT}")]),
             );
             let dropped = Arc::new(AtomicUsize::new(0));
             let (entered, ended) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));

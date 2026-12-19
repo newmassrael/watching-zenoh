@@ -55,19 +55,27 @@ fn a_link_over_loopback_names_the_loopback_nics_while_it_stands() {
         !loopback.is_empty(),
         "CONTROL: the host names a NIC for its loopback address"
     );
-    let listener = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..client_config()
-    });
+    let listener = open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
     SessionDrive::start_read_task(&*listener).expect("the read task starts");
-    let endpoint = listener.listening().pop().expect("one port is bound");
-    let client = open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        ..client_config()
-    });
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
+    let client = open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![endpoint]),
+    );
     SessionDrive::start_read_task(&*client).expect("the read task starts");
     wait_until("the client's link to stand", || {
         client.face_link_at(0).is_some()

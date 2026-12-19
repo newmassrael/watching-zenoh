@@ -22,8 +22,9 @@ use super::{decode_scouted_hello_by, ScoutOutcome, ScoutedHello};
 /// upstream's delivery order reverses on the way out ([`super::deliver_in_upstream_order`]).
 #[derive(Debug)]
 pub struct HelloList {
-    /// The Hello staged for the machine's next `hello.received`.
-    pending: Option<ScoutedHello>,
+    /// Whether the last of `hellos` is staged for the machine's next `hello.received` and not
+    /// taken yet: read by no reader of the record until it is, and let go of by the next stage.
+    staged: bool,
     /// The first locator a recorded Hello advertised. FIRST-WINS across the record: a later
     /// responder does not re-point a dial target the caller may already have acted on, and a
     /// locator-less Hello never sets it.
@@ -41,7 +42,7 @@ pub struct HelloList {
 impl Default for HelloList {
     fn default() -> Self {
         Self {
-            pending: None,
+            staged: false,
             discovered: None,
             hellos: Vec::new(),
             #[cfg(feature = "scout-rx-verdicts")]
@@ -70,12 +71,23 @@ impl HelloList {
     /// Every Hello recorded, in arrival order, each with its role, zid and every locator. A Hello
     /// with no locator is a peer that answered with no address, not silence.
     pub fn hellos(&self) -> &[ScoutedHello] {
-        &self.hellos
+        match self.hellos.split_last() {
+            Some((_, taken)) if self.staged => taken,
+            _ => &self.hellos,
+        }
     }
 
     /// Every Hello recorded, in arrival order, handed over by the record.
-    pub fn into_hellos(self) -> Vec<ScoutedHello> {
+    pub fn into_hellos(mut self) -> Vec<ScoutedHello> {
+        self.let_go_of_staged();
         self.hellos
+    }
+
+    /// The staged Hello the machine did not take, let go of.
+    fn let_go_of_staged(&mut self) {
+        if core::mem::take(&mut self.staged) {
+            self.hellos.pop();
+        }
     }
 
     /// The first locator a recorded Hello advertised: the dial target.
@@ -101,19 +113,28 @@ impl HelloList {
 
 impl HelloRecord for HelloList {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
-        self.pending = decode_scouted_hello_by(bytes, self.chains, self.rules)
-            .filter(|hello| hello_advances_window(exit_on_first, hello.locators.len()));
-        self.pending.is_some()
+        self.let_go_of_staged();
+        // Staged where it is recorded, so the record keeps each Hello in one place.
+        let Some(hello) = decode_scouted_hello_by(bytes, self.chains, self.rules)
+            .filter(|hello| hello_advances_window(exit_on_first, hello.locators.len()))
+        else {
+            return false;
+        };
+        self.hellos.push(hello);
+        self.staged = true;
+        true
     }
 
     fn commit(&mut self) {
-        let Some(hello) = self.pending.take() else {
+        if !core::mem::take(&mut self.staged) {
             return;
-        };
-        if self.discovered.is_none() {
-            self.discovered = hello.locators.first().cloned();
         }
-        self.hellos.push(hello);
+        if self.discovered.is_none() {
+            self.discovered = self
+                .hellos
+                .last()
+                .and_then(|hello| hello.locators.first().cloned());
+        }
     }
 
     #[cfg(feature = "scout-rx-verdicts")]

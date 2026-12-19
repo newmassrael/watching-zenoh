@@ -471,6 +471,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/short_writes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sim.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/snapshot.rs` | S7 | |
+| `crates/wz-capi-coop/src/tests/stated.rs` | excluded: test | Test-only module under `tests/`: what the tests open a session from. |
 | `crates/wz-capi-coop/src/tests/step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/step_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sync_timeout.rs` | excluded: test | Test-only file by its name. |
@@ -618,6 +619,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/arith.rs` | S12 | |
+| `crates/wz-capi-pico/src/os/freertos.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/mod.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/unix.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
@@ -818,13 +820,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
+| `crates/wz-link-lwip/src/datagram.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |
+| `crates/wz-link-lwip/src/group.rs` | S9 | |
 | `crates/wz-link-lwip/src/lib.rs` | S9 | |
+| `crates/wz-link-lwip/src/links.rs` | S9 | |
 | `crates/wz-link-lwip/src/mac_rx_pool.rs` | S9 | |
 | `crates/wz-link-lwip/src/rx_pool.rs` | S9 | |
 | `crates/wz-link-lwip/src/rx_ring.rs` | S9 | |
 | `crates/wz-link-lwip/src/rx_sockets.rs` | S9 | |
 | `crates/wz-link-lwip/src/static_slots.rs` | S9 | |
+| `crates/wz-link-lwip/src/stream.rs` | S9 | |
 | `crates/wz-link-lwip/src/tcp.rs` | S9 | |
 | `crates/wz-link-lwip/src/tx_pool.rs` | S9 | |
 | `crates/wz-link-quic/src/lib.rs` | S9 | |

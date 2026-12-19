@@ -333,12 +333,13 @@ fn dialling(
     let (first, endpoint) =
         world_listener_under(sim, host(9), |_| {}, crate::engine::resolve_policy);
     let first = sim.hand(first);
-    let config = CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        redial_ms: core::num::NonZeroU64::new(50),
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            redial_ms: core::num::NonZeroU64::new(50),
+            ..config
+        })
+        .dial(vec![endpoint.clone()]);
     let policy = policies(&config, stray);
     let session = sim.open_handed_under(SESSION_HOST, config, policy);
     let heard = Heard::on(&session);
@@ -492,15 +493,16 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
             let _beside = peer
                 .clone()
                 .map(|peer| sim.beside_each_turn(move || peer.turn()));
-            let config = CoopConfig {
-                endpoints: vec![format!("tcp/{at}")],
-                zid: config_zid(0xc1),
-                persistence: OpenPersistence {
-                    connect: OpenRetry::For { ms: 10_000 },
-                    ..OpenPersistence::default()
-                },
-                ..client_config()
-            };
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::For { ms: 10_000 },
+                        ..OpenPersistence::default()
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{at}")]);
             let policy = policies(&config, HandshakeStrayMessage::Fail);
             let since = sim.clock().now_us();
             let refused = sim

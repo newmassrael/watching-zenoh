@@ -5523,6 +5523,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         #[cfg(wz_joins_apart)]
         if self.joined() {
             self.drop_pump(read);
+            // Forgotten here, by the read: the payer of the parts may be another thread.
+            self.site.facts().forget_link();
             return;
         }
         self.drop_link(
@@ -5701,7 +5703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &self,
     ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>
     {
-        self.last_reading.lock()
+        self.words.last_reading.lock()
     }
 
     /// The face's read slot, held until the guard drops; `None`, without waiting, while another
@@ -7711,7 +7713,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // face (`Session::pay_joined`, below), and the row's take-out leaves them
             // (`DirectFace::let_go`). The pump is the row's own, and goes now.
             #[cfg(wz_joins_apart)]
-            self.face.drop_pump(self.slot);
+            {
+                self.face.drop_pump(self.slot);
+                // Forgotten here, by the read: the payer of the parts may be another thread.
+                self.face.site.facts().forget_link();
+            }
             #[cfg(not(wz_joins_apart))]
             self.face.drop_recorded_link(
                 state,
@@ -10723,6 +10729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_joins_apart)]
         if face.joined() {
             face.drop_pump(slot);
+            face.site.facts().forget_link();
             self.pay_joined(face, core);
             return;
         }
@@ -14066,7 +14073,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         face.words.left.set(Left::None);
-        face.site.empty_under(PlaceKey::under(core));
+        // The row's read forgot the link's facts as it let the link go; this may be another thread.
+        face.site.empty_parts_under(PlaceKey::under(core));
         true
     }
 
@@ -14695,14 +14703,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sleeps = most_ms;
         for face in self.direct.walked() {
             loop {
-                // SAFETY: `face.site` is the place of the face `face.transmit` lies in, which lies
-                // in the engine's place until the engine drops; `me` is this thread's word, and
-                // the hold reaches nothing of the link.
-                match unsafe { face.transmit.try_keep(&face.site, me) } {
+                // SAFETY: `face.site` is the place of the face `face.words.transmit` lies in, which
+                // lies in the engine's place until the engine drops; `me` is this thread's word,
+                // and the hold reaches nothing of the link.
+                match unsafe { face.words.transmit.try_keep(&face.site, me) } {
                     Lend::Lent(()) => {
                         // A publish of another thread finds the place held as by a send.
                         #[cfg(wz_put_marks)]
-                        face.put_holds.store(true, Ordering::Relaxed);
+                        face.words.put_holds.store(true, Ordering::Relaxed);
                         break;
                     }
                     Lend::Empty => break,
@@ -14742,10 +14750,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for face in self.direct.iter().rev() {
             // Cleared under the hold, before it is let go of.
             #[cfg(wz_put_marks)]
-            if face.transmit.kept_by(me) {
-                face.put_holds.store(false, Ordering::Relaxed);
+            if face.words.transmit.kept_by(me) {
+                face.words.put_holds.store(false, Ordering::Relaxed);
             }
-            face.transmit.let_go(me);
+            face.words.transmit.let_go(me);
         }
         self.transmit_holder.store(0, Ordering::Release);
     }
@@ -16853,7 +16861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        feature = "push"
     ))]
     pub(crate) fn rows_pump_and_link_dues_us(&self) -> (u64, Vec<(u64, u64)>) {
         let _core = self.lock();
@@ -17026,11 +17035,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 at,
                 link_held: faces
                     .face(at)
-                    .is_some_and(|face| !matches!(face.link(), Link::Idle)),
+                    .is_some_and(|face| !matches!(face.link, Link::Idle)),
                 facts_held: faces
                     .face(at)
                     .is_some_and(|face| face.facts.get().is_some()),
-                gate_live: self.direct.get(at).is_some_and(|row| row.gate.0.is_live()),
+                gate_live: self
+                    .direct
+                    .get(at)
+                    .is_some_and(|row| row.words.gate.0.is_live()),
             })
             .collect()
     }
@@ -18167,6 +18179,7 @@ mod keep_final_tests {
     /// A Final whose query holds its row stays there, owed to the query's place, and nothing is
     /// left for the face's send place. Turned red by a Final a row holds taken out of it as one
     /// no row holds.
+    #[cfg(wz_owes_answers)]
     #[test]
     fn a_final_its_row_holds_stays_in_the_row() {
         let plane = crate::engine::query::leaked_plane::<Abi>(1);
@@ -18192,6 +18205,38 @@ mod keep_final_tests {
             plane.with_holds(|holds| holds.owed_at(3)),
             Some(UnsentFinal::of(5, 7, 3, qos)),
             "the Final is owed in its row"
+        );
+    }
+
+    /// Where every send ends in its call, a Final whose query holds its row is left for the
+    /// face's send place as one no row holds, and its row is let go of: the call that answered
+    /// the query sends it once the session's lock is let go of. Turned red by a Final kept in its
+    /// row there, which no walk of what the links are owed would send.
+    #[cfg(not(wz_owes_answers))]
+    #[test]
+    fn a_final_its_row_holds_is_left_for_the_call_where_every_send_ends() {
+        let plane = crate::engine::query::leaked_plane::<Abi>(1);
+        assert!(
+            plane.with_holds(|holds| holds.arrive(5, 7, 3)),
+            "CONTROL: the query takes the row"
+        );
+        let left = Cell::new(None);
+        assert!(
+            !keep_final(
+                &plane,
+                5,
+                3,
+                7,
+                wz_session_core::sample::QosLevel::DEFAULT,
+                &left,
+            ),
+            "no face is marked as owed a row's Final"
+        );
+        let qos = wz_session_core::sample::QosLevel::DEFAULT;
+        assert_eq!(left.get(), Some(UnsentFinal::of(5, 7, 3, qos)));
+        assert!(
+            plane.with_holds(|holds| holds.is_empty() && !holds.has_unsent()),
+            "its row is let go of"
         );
     }
 }

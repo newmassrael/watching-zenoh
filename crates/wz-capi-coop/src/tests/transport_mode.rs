@@ -36,11 +36,11 @@ use super::sim::{HandedSession, SESSION_HOST};
 use crate::{CoopConfig, SessionTransport};
 
 /// The client's config, offering `mode`.
-fn offering(mode: Option<SessionTransport>) -> CoopConfig {
-    CoopConfig {
+fn offering(mode: Option<SessionTransport>) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         transport_mode: mode,
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// The universal transport, the field's `None`, is every build's: an open of a config that names
@@ -58,7 +58,7 @@ fn every_build_admits_a_session_on_the_universal_transport() {
 
 /// What the open of `config` in `sim` was refused with for its transport mode.
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
-fn refused_for_its_mode(sim: &Sim, config: CoopConfig) -> Option<UnsupportedCapability> {
+fn refused_for_its_mode(sim: &Sim, config: crate::tests::Stated) -> Option<UnsupportedCapability> {
     match sim.refusal_of(config) {
         Some(crate::OpenError::TransportMode(unsupported)) => Some(unsupported),
         _ => None,
@@ -140,17 +140,20 @@ fn a_build_without_the_qos_transport_refuses_a_session_that_asks_for_it() {
 /// A peer offering what `offers` does, listening on a port the world's stack picks on the
 /// session's host, handed to the world, and the endpoint it is bound to.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-pub(super) fn listener(sim: &Sim, offers: CoopConfig) -> (HandedSession, String) {
+pub(super) fn listener(sim: &Sim, offers: crate::tests::Stated) -> (HandedSession, String) {
     let engine = sim.open_ip_on(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: super::config_zid(0xa1),
-            listen: vec![format!("tcp/{SESSION_HOST}:0")],
-            ..offers
-        },
+        offers
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: super::config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
@@ -163,20 +166,21 @@ pub(super) fn listener(sim: &Sim, offers: CoopConfig) -> (HandedSession, String)
 ))]
 pub(super) fn dial_one_that_must_reach(
     seed: u64,
-    at_listener: CoopConfig,
-    config: CoopConfig,
+    at_listener: crate::tests::Stated,
+    config: crate::tests::Stated,
 ) -> (bool, usize) {
     let sim = Sim::new(seed);
     let (listener, endpoint) = listener(&sim, at_listener);
-    let config = CoopConfig {
-        endpoints: vec![endpoint],
-        zid: super::config_zid(0xc1),
-        persistence: crate::OpenPersistence {
-            connect_required: true,
-            ..crate::OpenPersistence::default()
-        },
-        ..config
-    };
+    let config = config
+        .with(|config| CoopConfig {
+            zid: super::config_zid(0xc1),
+            persistence: crate::OpenPersistence {
+                connect_required: true,
+                ..crate::OpenPersistence::default()
+            },
+            ..config
+        })
+        .dial(vec![endpoint]);
     let policy = crate::engine::resolve_policy(&config);
     let opened = sim
         .open_ip_keyed(
@@ -196,16 +200,19 @@ pub(super) fn dialler(
     sim: &Sim,
     listener: &HandedSession,
     endpoint: &str,
-    offers: CoopConfig,
+    offers: crate::tests::Stated,
 ) -> HandedSession {
-    let client = sim.hand(sim.open_ip_on(
-        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
-        CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
-            zid: super::config_zid(0xc1),
-            ..offers
-        },
-    ));
+    let client = sim.hand(
+        sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+            offers
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xc1),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+        ),
+    );
     sim.turns_until("the listener to hold the client's face", || {
         listener.faces_up() == 1
     });
@@ -219,9 +226,11 @@ pub(super) fn dialler(
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 #[test]
 fn a_client_reaches_a_listener_whose_batch_is_shorter_than_the_handshake() {
-    let small = || CoopConfig {
-        batch_size: 64,
-        ..client_config()
+    let small = || {
+        client_config().with(|config| CoopConfig {
+            batch_size: 64,
+            ..config
+        })
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -241,14 +250,17 @@ fn a_listener_and_a_client_open_on_endpoints_that_carry_a_metadata_key_none_read
         let sim = Sim::new(seed);
         let engine = sim.open_ip_on(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: super::config_zid(0xa1),
-                listen: vec![format!("tcp/{SESSION_HOST}:0?meta=x")],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: super::config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:0?meta=x")]),
         );
-        let endpoint = engine.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound");
         let listener = sim.hand(engine);
         let _client = dialler(
             &sim,
@@ -304,8 +316,8 @@ pub(super) fn hear(engine: &HandedSession, pattern: &str) -> Heard {
 /// reports the QoS transport on its face exactly when `qos` says the link runs it.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 pub(super) fn two_sessions_exchange_puts(
-    at_listener: impl Fn() -> CoopConfig,
-    at_client: impl Fn() -> CoopConfig,
+    at_listener: impl Fn() -> crate::tests::Stated,
+    at_client: impl Fn() -> crate::tests::Stated,
     qos: bool,
 ) {
     each_seed(|seed| {
@@ -451,7 +463,7 @@ pub(super) fn holds(unit: &[u8], bytes: &[u8]) -> bool {
     feature = "connectivity"
 ))]
 pub(super) fn tapped_exchange(
-    offers: impl Fn() -> CoopConfig,
+    offers: impl Fn() -> crate::tests::Stated,
     payload: &[u8],
     seed: u64,
 ) -> super::sim::StreamTap {
@@ -469,8 +481,8 @@ pub(super) fn tapped_exchange(
     feature = "connectivity"
 ))]
 pub(super) fn tapped_exchange_between(
-    at_listener: CoopConfig,
-    at_client: CoopConfig,
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
     payload: &[u8],
     seed: u64,
 ) -> super::sim::StreamTap {

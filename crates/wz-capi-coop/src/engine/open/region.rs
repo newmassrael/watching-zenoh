@@ -280,9 +280,9 @@ pub(in crate::engine) fn lend_session<
             )
         };
         if !whole {
-            return Err(ArenaRefused::NoMemory {
+            return Err(OpenError::Arena(ArenaRefused::NoMemory {
                 bytes: state.block_bytes(),
-            });
+            }));
         }
     }
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows

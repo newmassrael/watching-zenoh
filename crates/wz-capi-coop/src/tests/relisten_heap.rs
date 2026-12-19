@@ -27,18 +27,19 @@ const PORT: u16 = 7447;
 
 /// A peer told to listen on `{scheme}/{at}` under the `listen-in-background` policy, with a
 /// retry of a second and an open that does not require the port.
-fn listening_again_config(scheme: &str, at: SocketAddr) -> (CoopConfig, SessionPolicy) {
-    let config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa3),
-        listen: vec![format!("{scheme}/{at}")],
-        persistence: OpenPersistence {
-            listen: OpenRetry::For { ms: 1_000 },
-            listen_required: false,
-            ..OpenPersistence::default()
-        },
-        ..client_config()
-    };
+fn listening_again_config(scheme: &str, at: SocketAddr) -> (crate::tests::Stated, SessionPolicy) {
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa3),
+            persistence: OpenPersistence {
+                listen: OpenRetry::For { ms: 1_000 },
+                listen_required: false,
+                ..OpenPersistence::default()
+            },
+            ..config
+        })
+        .listen(vec![format!("{scheme}/{at}")]);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_listen_in_background(ListenInBackground::On)
@@ -99,7 +100,7 @@ fn listened_on_again<H>(seed: u64, scheme: &str, hold: impl FnOnce(SocketAddr) -
         scheme,
         || drop(holder),
         || assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(())),
-        || engine.listening().len(),
+        || crate::tests::listened(&engine).len(),
     );
     uncounted(|| drop(engine));
     again
@@ -242,13 +243,17 @@ mod app {
             Box::new(Holding(Arc::clone(&held))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        let engine = Session::<_, _>::open_with_key_ids(
+        let engine = Session::<_, _>::open_made_in(
             links,
             sim.clock(),
             sim.entropy(),
             config,
             policy,
             crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .unwrap_or_else(|refused| panic!("the open goes on without the port: {refused:?}"));
         let again = counted_relisten(
@@ -256,7 +261,7 @@ mod app {
             scheme,
             || held.store(false, Ordering::Relaxed),
             || assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(())),
-            || engine.listening().len(),
+            || crate::tests::listened(&engine).len(),
         );
         uncounted(|| drop(engine));
         again
@@ -291,17 +296,21 @@ mod app {
                 Arc::clone(&transport),
                 &config.limits,
             ));
-            let engine = Session::<_, _>::open_with_key_ids(
+            let engine = Session::<_, _>::open_made_in(
                 links,
                 sim.clock(),
                 sim.entropy(),
                 config,
                 policy,
                 crate::OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &crate::arena::AllocatorMemory,
+                    plan: crate::arena::PlanFrom::config(),
+                },
             )
             .unwrap_or_else(|refused| panic!("seed {seed:#x}: the open refused: {refused:?}"));
             assert_eq!(
-                engine.listening().len(),
+                crate::tests::listened(&engine).len(),
                 1,
                 "CONTROL: seed {seed:#x}: the open listens on the port"
             );

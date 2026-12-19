@@ -28,14 +28,14 @@ fn key() -> RsaPrivateKey {
 }
 
 /// A config that holds the identity `key` and admits the peer keys `admits`.
-fn holding(key: &RsaPrivateKey, admits: &[RsaPublicKey]) -> CoopConfig {
-    CoopConfig {
+fn holding(key: &RsaPrivateKey, admits: &[RsaPublicKey]) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         pubkey: Some(SessionPubKey::new(
             key.clone(),
             PubKeyLookup::gated(admits.to_vec()),
         )),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// A client whose key the listener admits reaches it, and the puts go both ways. Turned red by a
@@ -115,15 +115,21 @@ fn a_session_that_states_both_methods_runs_both_on_each_link() {
 
     let (client, listener) = (key(), key());
     let admitted = [RsaPublicKey::from(&client)];
-    let asking_both = || CoopConfig {
-        usrpwd: Some(
-            SessionUsrPwd::default().asking(vec![(b"alice".to_vec(), b"secret".to_vec())]),
-        ),
-        ..holding(&listener, &admitted)
+    let asking_both = || {
+        holding(&listener, &admitted).with(|config| CoopConfig {
+            usrpwd: Some(
+                SessionUsrPwd::default().asking(vec![(b"alice".to_vec(), b"secret".to_vec())]),
+            ),
+            ..config
+        })
     };
-    let presenting_both = || CoopConfig {
-        usrpwd: Some(SessionUsrPwd::default().presenting(b"alice".to_vec(), b"secret".to_vec())),
-        ..holding(&client, &[])
+    let presenting_both = || {
+        holding(&client, &[]).with(|config| CoopConfig {
+            usrpwd: Some(
+                SessionUsrPwd::default().presenting(b"alice".to_vec(), b"secret".to_vec()),
+            ),
+            ..config
+        })
     };
     each_seed(|seed| {
         assert_eq!(

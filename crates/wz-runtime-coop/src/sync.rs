@@ -1294,8 +1294,14 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         Some(PlaceHold { hold, _rank: rank })
     }
 
-    /// The notes left to the place now: none while no thread holds it.
-    #[cfg(test)]
+    /// The notes left to the place now: none while no thread holds it. Read by the tests of
+    /// `faces` alone, so built where that module is.
+    #[cfg(all(
+        test,
+        feature = "alloc",
+        not(feature = "session-slot"),
+        target_has_atomic = "ptr"
+    ))]
     pub(crate) fn noted(&self) -> u8 {
         self.place.noted()
     }

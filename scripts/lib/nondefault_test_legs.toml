@@ -1686,6 +1686,20 @@
 "wz-capi-coop:tests::app_listen:::45a9d8b9 std" = ""
 "wz-capi-coop:tests::app_listen:::45a9d8b9 threads" = ""
 
+# And with `group-join-retry`: a group's join under way held to the open's timeout and tried again
+# at the pace of its listen retry (`tests::app_listen::under_way::`), beyond zenoh-pico's open of
+# a group; the leg above runs the module in zenoh-pico's form, where it is not.
+"wz-capi-coop:tests::app_listen:::d0f00013" = "wz-capi-coop|hook|tests::app_listen::|"
+"wz-capi-coop:tests::app_listen:::d0f00013 -default" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 app-transport" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 group" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 group-join-retry" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 listen" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 query" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 queryable" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 std" = ""
+"wz-capi-coop:tests::app_listen:::d0f00013 threads" = ""
+
 # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
 # once, each under its policy and waited for under the policy off (`listen-in-background`,
 # `accept-pending-close`).
