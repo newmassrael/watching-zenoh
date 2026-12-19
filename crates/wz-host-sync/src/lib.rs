@@ -157,7 +157,14 @@ pub use attributes::spawn_attributed_by;
 
 #[cfg(any(unix, windows))]
 mod word;
-#[cfg(all(any(unix, windows), any(test, not(feature = "thread-deadlines"))))]
+// A thread's record without deadlines, and the tests that start threads.
+#[cfg(all(
+    any(unix, windows),
+    any(
+        not(feature = "thread-deadlines"),
+        all(test, not(feature = "one-thread"))
+    )
+))]
 use word::AtomicBool;
 #[cfg(any(unix, windows))]
 use word::AtomicU32;

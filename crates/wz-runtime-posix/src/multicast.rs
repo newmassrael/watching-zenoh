@@ -1450,11 +1450,15 @@ impl Burst {
         None
     }
 
-    /// Whether a datagram of the burst a member sent is still to be lent.
-    fn holds(&self) -> bool {
-        self.taken
-            .get(self.next..self.filled)
-            .is_some_and(|rest| rest.iter().any(Option::is_some))
+    // Read where the half tells that it holds input (`GroupReceive::holds_input`), a seam of the
+    // heap profile alone.
+    wz_runtime_coop::with_heap_link_seams! {
+        /// Whether a datagram of the burst a member sent is still to be lent.
+        fn holds(&self) -> bool {
+            self.taken
+                .get(self.next..self.filled)
+                .is_some_and(|rest| rest.iter().any(Option::is_some))
+        }
     }
 
     /// Take a burst of `socket` into `buf`, cut into slots of `width` bytes, judging each
@@ -4604,7 +4608,9 @@ mod tests {
                 half.burst.filled, slots,
                 "the burst took {slots} in one call"
             );
-            assert!(half.burst.holds(), "the burst holds the next to lend");
+            wz_runtime_coop::with_heap_link_seams! {
+                assert!(half.burst.holds(), "the burst holds the next to lend");
+            }
         }
         assert_eq!(next(&mut half), lent(b"m3"), "past the own and the cut");
         half.keep_lent();
@@ -4612,7 +4618,9 @@ mod tests {
         assert_eq!(next(&mut half), lent(b"m4"));
         assert_eq!(half.read_once(), ReadyRead::Kept, "the next one, m5");
         assert_eq!(next(&mut half), lent(b"m5"));
-        assert!(!half.burst.holds());
+        wz_runtime_coop::with_heap_link_seams! {
+            assert!(!half.burst.holds());
+        }
         assert_eq!(next(&mut half), None, "nothing more");
         assert_eq!(half.keeping.cut(), 1, "the cut one counted");
     }
