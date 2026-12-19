@@ -2360,6 +2360,19 @@
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-held-wait" = ""
 
+# The module a full group's socket is tested in, over the crate's defaults: the form whose faces
+# keep a send place each and whose group resumes an answer its socket refused part of
+# (`tests::group_congested::owed::`), and a reply the socket had no room for dropped and charged
+# to the transport's `tx.n_dropped`, as the tokio engine's group counts it. Over the build of
+# `tests::group::` above, whose filter does not reach the module.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested:::a2b75760" = "wz-capi-coop|hook|tests::group_congested::|"
+"wz-capi-coop:tests::group_congested:::a2b75760 app-transport" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 group" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 query" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 queryable" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 transport-stats" = ""
+
 # The same module where one send lock takes every face's sends (`threads` without
 # `face-send-places`) and the groups lie beside the links (`multicast-beside-unicast`): a put
 # there reads its groups through its wait and none through a fan-out, so a body only a fan-out
@@ -2421,18 +2434,6 @@
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-expiry-run" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
-
-# A reply a group's full socket had no room for is dropped and charged to the transport's
-# `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
-# (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not
-# reach, and the one test of it that `transport-stats` compiles; over the first row's build.
-# NOT YET MEASURED.
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760" = "wz-capi-coop|hook|tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops|"
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 app-transport" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 group" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
 
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
