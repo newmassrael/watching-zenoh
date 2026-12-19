@@ -12256,6 +12256,21 @@
       "carry_forward_bullets": [
         "The measurement run needs a host with quiet-measurement; the router cells stay unmeasured until then."
       ]
+    },
+    "Round 6476": {
+      "decision_summary": "Defect fix: the coop engine's DirectRow import is compiled wherever the trait methods it brings are called. room_wait.rs spends at links under link-times with send waits and more than one link, and calls stated_send_wait_us and stated_no_progress_us there; the import was gated on group or router only, so a build with link-times but neither failed with E0599. The import's cfg now adds that one case, the cfg of the calling block. No new body.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs (the cfg of one use line)."
+      ],
+      "verification_bullets": [
+        "Red: cargo check -p wz-capi-coop --tests --features group-join-retry,link-times,link-settings,listen failed with E0599 at engine/room_wait.rs:699-700 on main. Lane, on the commit: that form check --tests rc 0 and clippy -D warnings rc 0; check --tests group,link-settings,listen and router,listen rc 0; clippy default rc 0; static gates rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
