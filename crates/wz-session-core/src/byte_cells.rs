@@ -164,8 +164,10 @@ pub struct CellHead<C: CountCell> {
     /// The holders of the buffer: the link that claimed it while it holds something of its own
     /// there, and each payload that keeps bytes of it. 0 is a free buffer.
     pub refs: C,
-    /// The bytes after the head, with [`RECEIVE_CELL`] set, as the claim that took the buffer
-    /// wrote it: read by a holder alone, before it lets its count go.
+    /// The bytes after the head in the buffer's cell, a whole number of heads, with
+    /// [`RECEIVE_CELL`] set, as the claim that took the buffer wrote it: read by a holder alone,
+    /// before it lets its count go. Whole heads, so a payload block's head reads it by the mask it
+    /// reads its own room by.
     pub room: usize,
 }
 
@@ -302,7 +304,10 @@ impl<F: CellFlag> CountedByteCells<F> {
         // SAFETY: the head lies in the table's bytes, and the count this call moved from 0 makes it
         // the buffer's one holder: a holder reads this word only while it holds its count, so
         // nothing reads it now.
-        unsafe { addr_of_mut!((*head.as_ptr()).room).write(self.size | RECEIVE_CELL) };
+        unsafe {
+            addr_of_mut!((*head.as_ptr()).room)
+                .write(self.stride.wrapping_sub(CELL_HEAD) | RECEIVE_CELL)
+        };
         Some(CountedBuf {
             head,
             len: self.size,
@@ -1430,6 +1435,30 @@ mod tests {
         let again = table.claim().expect("the first buffer again");
         assert_eq!(rooms(), [32 | RECEIVE_CELL, 0], "written at each claim");
         drop(again);
+    }
+
+    /// A claimed buffer's room is its cell's past the head, a whole number of heads, where its
+    /// length is not one: a payload block's head reads it by the mask it reads its own room by,
+    /// and the buffer lends its length alone. Turned red by a claim that writes the buffer's length
+    /// as its room.
+    #[test]
+    fn a_claims_room_is_its_cells_whole_heads() {
+        let mut memory = Aligned([0; 96]);
+        let stride = CountedByteCells::<Cell<bool>>::stride_for(33).expect("a small stride");
+        assert_eq!(stride, 64, "CONTROL: a head and 33 bytes, whole heads");
+        // SAFETY: one cell of 64 zero bytes aligned to 16, in this frame, which outlives the table
+        // and every claim of it; nothing else claims from it.
+        let table = unsafe {
+            CountedByteCells::<Cell<bool>>::within(NonNull::from(&mut memory).cast::<u8>(), 1, 33)
+        }
+        .expect("buffers of bytes");
+        let buf = table.claim().expect("the buffer");
+        // SAFETY: the head lies in `memory`, which outlives the reference.
+        let room = unsafe { table.head_at(0).as_ref().room };
+        assert_eq!(room, 48 | RECEIVE_CELL);
+        assert_eq!(room & (CELL_HEAD - 1), 0, "whole heads");
+        assert_eq!(buf.as_slice().len(), 33, "the buffer's own length lent");
+        drop(buf);
     }
 
     /// Kept bytes are the first bytes of their claim, read where the claim lies, at most the whole

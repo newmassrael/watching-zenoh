@@ -224,7 +224,7 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                     keyexpr: "demo/alive/pico",
                     own: OwnPrefix::Whole,
                     held: None,
-                    announced_on: None,
+                    announced: false,
                     retracts_naming_key: true,
                     links: EntityLinks::ANY,
                     order: EntityOrder::token(),

@@ -2651,13 +2651,12 @@ const _: fn(
     core::convert::identity;
 
 /// The link of a face while it is up or in its handshake, as the session reads it: a view of what
-/// the session's record keeps of the link ([`DirectPlaced`]) with the face's row the table of faces
-/// hands out beside it, which reaches the face's place and the link's parts in it; made for each
-/// read.
+/// the session's record keeps of the link ([`DirectPlaced`]), which reaches the face's place, the
+/// link's parts in it, through its handle on the face's row; made for each read.
 pub(super) type DirectWire<'w, L, C, Abi> = SiteWire<'w, DirectFace<L, C, Abi>>;
 
-/// What the session's record of a face keeps of the link placed in the face's row: the waits the
-/// session owns and what the link counts (`Session::place_link_session`), and no handle on the row.
+/// What the session's record of a face keeps of the link placed in the face's row: a handle on the
+/// row, the waits the session owns and what the link counts (`Session::place_link_session`).
 pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectFace<L, C, Abi>>;
 
 /// The place of the one link's send part.
@@ -3159,29 +3158,6 @@ pub(super) struct RowWord(LinkWord);
 #[cfg(any(feature = "listen", feature = "group"))]
 unsafe impl Sync for RowWord {}
 
-/// The gates of a face row's peer (`PeerRow::common`), in the session lock kind's words: judged
-/// by the row's receive, and readied by each placing of a link in the row.
-pub(super) struct RowCommon(PeerCommon<LinkWord>);
-
-// SAFETY: as `RowWord`'s: an atomic word is written and read from any thread: a link's receive
-// writes the gates under the read's slot, and a placing readies them under the session's lock. A
-// cell word is the form's of one thread (no `threads`), whose every reader and writer of it is that
-// thread.
-unsafe impl Sync for RowCommon {}
-
-impl RowCommon {
-    /// The gates of a row that holds no peer yet.
-    fn new() -> Self {
-        Self(PeerCommon::new(0))
-    }
-
-    /// The gates, as the receive and the placing read them.
-    #[inline(always)]
-    pub(super) fn peer(&self) -> &PeerCommon<LinkWord> {
-        &self.0
-    }
-}
-
 /// The session's timers over its face rows (`wz_session_core::session_timers`): the one bound
 /// of every due a read waits for, each row's entries (`ReadHalf::due`) and its link's due word
 /// (`RowWord`), which a wait reads in place of the rows (`Session::timers_due_us`), lowered by
@@ -3328,21 +3304,71 @@ union Column<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     group: ManuallyDrop<super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>>,
 }
 
-/// A row's read column (`LinkRx::column`). The link's pump is written as its link is placed and
-/// dropped by the holder of the row's read slot (`drop_receive`), the records beside it held
-/// exactly while it is written; the group's handles are written by the group's first join
-/// (`LinkRx::group_column`) and go with the group's leave or the column, as `grouped` says.
-struct ReadColumn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+/// The receive of a face's link as the face's row holds it, under the face's read slot: the pump,
+/// written in its place as the link is placed (`Session::place_link_session`), and, where a
+/// link's fragments rejoin in a Router (`reassembly-router`, its policy on), the face's Router,
+/// which a group's session of the row stages its members' chains in too. The Router is lent
+/// to the pump's receive for each unit it takes through the row's own cell, which the pump was
+/// handed at its placing and no other face's pump looks in, so a read that steps this face's pump
+/// on one thread and a read that steps another face's on another each find their own face's
+/// Router. Without one, the pump's receive rejoins them in buffers of its own, one for each
+/// reliability, written with it, and a group's members in theirs in the group's row: no Router,
+/// nothing lent. Walked by the face's read (`FaceRead`) only while the
+/// records beside it are held, exactly while the pump is written (`pump_of`).
+pub(super) struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    /// The face's Router where the session's policy rejoins in Routers, `None` where the link's
+    /// own buffers rejoin its messages.
+    #[cfg(feature = "reassembly-router")]
+    router: Option<SessionReassembly>,
+    #[cfg(feature = "reassembly-router")]
+    lend: LendCell<SessionReassembly>,
+    /// The handle on `lend` the pump was handed at its placing, which the lend reaches the cell
+    /// through too: the pump's receive writes the cell through this handle, so a lend through any
+    /// other path to the cell (one made from the row's `&mut`) would not outlive the receive's
+    /// first write. `None` until a pump is placed, and written whenever a pump is.
+    #[cfg(feature = "reassembly-router")]
+    place: Option<RouterPlace>,
+    /// The face's gate's handle on the link the pump steps, written as the pump is placed
+    /// (`Session::place_link_session`) and retired before it goes (`drop_receive`):
+    /// `None` while no link of the gate's is placed.
+    placed: Option<RowPlace<SinkOf<L>, LinkWord>>,
+    /// The row's read column: the link's pump, written as its link is placed and dropped by the
+    /// holder of the row's read slot (`drop_receive`), the records beside it held exactly while it
+    /// is written; or the session of the group whose place the row is, written by the group's
+    /// first join, which is given the row here (`Self::group_column`), and gone with the group's
+    /// leave or the receive, as `grouped` says. Last, so a group's handles go after the Router
+    /// its leave ends the members' chains in.
     held: MaybeUninit<Column<L, C, Abi>>,
     /// Whether the group's handles are written.
     #[cfg(feature = "group")]
     grouped: bool,
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> ReadColumn<L, C, Abi> {
-    /// A column that holds nothing.
-    const fn new() -> Self {
+// A link's pump is dropped by the holder of the row's read slot, never by the receive; the group's
+// handles go with the receive where no leave took them, after the Router.
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
+    for LinkRx<L, C, Abi>
+{
+    fn drop(&mut self) {
+        #[cfg(feature = "reassembly-router")]
+        drop(self.router.take());
+        drop(self.take_group());
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> LinkRx<L, C, Abi> {
+    /// The receive of a row whose Router is `router` where it holds one, no pump written, nothing
+    /// lent.
+    fn new(#[cfg(feature = "reassembly-router")] router: Option<SessionReassembly>) -> Self {
         Self {
+            #[cfg(feature = "reassembly-router")]
+            router,
+            #[cfg(feature = "reassembly-router")]
+            lend: core::cell::Cell::new(None),
+            #[cfg(feature = "reassembly-router")]
+            place: None,
+            placed: None,
             held: MaybeUninit::uninit(),
             #[cfg(feature = "group")]
             grouped: false,
@@ -3372,15 +3398,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rea
         unsafe { &(*self.held.as_ptr()).link }
     }
 
-    /// [`Self::link`], to step.
+    /// [`Self::link`], to step: the pump in `held`, the row's column, so a step can hold it
+    /// beside the receive's other fields.
     ///
     /// # Safety
     ///
     /// As [`Self::link`]'s.
     #[inline(always)]
-    unsafe fn link_mut(&mut self) -> &mut DirectRecord<L, C, Abi> {
+    unsafe fn link_mut(held: &mut MaybeUninit<Column<L, C, Abi>>) -> &mut DirectRecord<L, C, Abi> {
         // SAFETY: by the caller, the `link` field is the one written.
-        unsafe { &mut (*self.held.as_mut_ptr()).link }
+        unsafe { &mut (*held.as_mut_ptr()).link }
     }
 
     /// Drop the link's pump, leaving the column empty.
@@ -3401,14 +3428,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rea
             .then(|| unsafe { &*(*self.held.as_ptr()).group })
     }
 
-    /// [`Self::group`], to step or change.
+    /// [`Self::group`], to step or change: the handles in `held`, the row's column, where
+    /// `grouped` says they are written, so a step can hold them beside the receive's other
+    /// fields.
     #[cfg(feature = "group")]
-    fn group_mut(&mut self) -> Option<&mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>> {
-        if !self.grouped {
+    fn group_mut(
+        held: &mut MaybeUninit<Column<L, C, Abi>>,
+        grouped: bool,
+    ) -> Option<&mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>> {
+        if !grouped {
             return None;
         }
         // SAFETY: as `Self::group`'s.
-        Some(unsafe { &mut *(*self.held.as_mut_ptr()).group })
+        Some(unsafe { &mut *(*held.as_mut_ptr()).group })
     }
 
     /// Take the group's handles out of the column, leaving it empty.
@@ -3419,85 +3451,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rea
         }
         // SAFETY: as `Self::group`'s; the flag let go of first, so the handles are read once.
         Some(unsafe { ManuallyDrop::take(&mut (*self.held.as_mut_ptr()).group) })
-    }
-
-    /// Where a join of the group writes its handles (`GroupFaces::join_group`): their place, the flag
-    /// that says they are written, and `row_due`, the word of the row the group's session holds its
-    /// due in.
-    #[cfg(feature = "group")]
-    fn group_column(
-        &mut self,
-        row_due: NonNull<LinkWord>,
-    ) -> super::group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi> {
-        // SAFETY: as `Self::link_place`'s.
-        let place = unsafe {
-            &mut *core::ptr::addr_of_mut!((*self.held.as_mut_ptr()).group)
-                .cast::<MaybeUninit<super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>>>()
-        };
-        // SAFETY: the `group` field is the one written while `grouped` holds.
-        unsafe { super::group::GroupColumn::over(place, &mut self.grouped, row_due) }
-    }
-}
-
-// A link's pump is dropped by the holder of the row's read slot, never by the column; the group's
-// handles go with the column where no leave took them.
-#[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
-    for ReadColumn<L, C, Abi>
-{
-    fn drop(&mut self) {
-        drop(self.take_group());
-    }
-}
-
-/// The receive of a face's link as the face's row holds it, under the face's read slot: the pump,
-/// written in its place as the link is placed (`Session::place_link_session`), and, where a
-/// link's fragments rejoin in a Router (`reassembly-router`, its policy on), the face's Router,
-/// which a group's session of the row stages its members' chains in too. The Router is lent
-/// to the pump's receive for each unit it takes through the row's own cell, which the pump was
-/// handed at its placing and no other face's pump looks in, so a read that steps this face's pump
-/// on one thread and a read that steps another face's on another each find their own face's
-/// Router. Without one, the pump's receive rejoins them in buffers of its own, one for each
-/// reliability, written with it, and a group's members in theirs in the group's row: no Router,
-/// nothing lent. Walked by the face's read (`FaceRead`) only while the
-/// records beside it are held, exactly while the pump is written (`pump_of`).
-pub(super) struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The face's Router where the session's policy rejoins in Routers, `None` where the link's
-    /// own buffers rejoin its messages.
-    #[cfg(feature = "reassembly-router")]
-    router: Option<SessionReassembly>,
-    #[cfg(feature = "reassembly-router")]
-    lend: LendCell<SessionReassembly>,
-    /// The handle on `lend` the pump was handed at its placing, which the lend reaches the cell
-    /// through too: the pump's receive writes the cell through this handle, so a lend through any
-    /// other path to the cell (one made from the row's `&mut`) would not outlive the receive's
-    /// first write. `None` until a pump is placed, and written whenever a pump is.
-    #[cfg(feature = "reassembly-router")]
-    place: Option<RouterPlace>,
-    /// The face's gate's handle on the link the pump steps, written as the pump is placed
-    /// (`Session::place_link_session`) and retired before it goes (`drop_receive`):
-    /// `None` while no link of the gate's is placed.
-    placed: Option<RowPlace<SinkOf<L>, LinkWord>>,
-    /// The link's pump, or the session of the group whose place the row is, from the group's
-    /// first join, which is given the row here (`Self::group_column`). Last, so a group's handles
-    /// go after the Router its leave ends the members' chains in.
-    column: ReadColumn<L, C, Abi>,
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> LinkRx<L, C, Abi> {
-    /// The receive of a row whose Router is `router` where it holds one, no pump written, nothing
-    /// lent.
-    fn new(#[cfg(feature = "reassembly-router")] router: Option<SessionReassembly>) -> Self {
-        Self {
-            #[cfg(feature = "reassembly-router")]
-            router,
-            #[cfg(feature = "reassembly-router")]
-            lend: core::cell::Cell::new(None),
-            #[cfg(feature = "reassembly-router")]
-            place: None,
-            placed: None,
-            column: ReadColumn::new(),
-        }
     }
 
     /// The first deadline of a chain the face's Router holds, `u64::MAX` for none: where the
@@ -3552,8 +3505,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         &'a mut self,
         face: &DirectFace<L, C, Abi>,
     ) -> super::group::GroupColumn<'a, SinkOf<L>, C, GroupOf<L>, Abi> {
-        self.column
-            .group_column(NonNull::from(&face.words.due_word.0))
+        let row_due = NonNull::from(&face.words.due_word.0);
+        // SAFETY: as `Self::link_place`'s.
+        let place = unsafe {
+            &mut *core::ptr::addr_of_mut!((*self.held.as_mut_ptr()).group)
+                .cast::<MaybeUninit<super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>>>()
+        };
+        // SAFETY: the `group` field is the one written while `grouped` holds.
+        unsafe { super::group::GroupColumn::over(place, &mut self.grouped, row_due) }
     }
 
     /// Whether the input the link keeps waits for a chain buffer: its pump's last step stopped at a
@@ -3569,7 +3528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         // The link's own buffers never leave input to wait (`reassembly-router` off, below).
         self.router.as_ref().is_some_and(|router| {
             // SAFETY: as `Self::lent`'s.
-            unsafe { self.column.link() }.waits_for_chain_buffer() && !router.staging_has_room()
+            unsafe { self.link() }.waits_for_chain_buffer() && !router.staging_has_room()
         })
     }
 
@@ -3589,22 +3548,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         #[cfg(feature = "reassembly-router")]
         {
             let Self {
-                column,
+                held,
                 router,
                 place,
                 ..
             } = self;
             match router {
-                Some(router) => Self::lent(column, router, *place, step),
+                Some(router) => Self::lent(held, router, *place, step),
                 // SAFETY: as below; the link's own buffers are its pump's, nothing lent.
-                None => step(unsafe { column.link_mut() }),
+                None => step(unsafe { Self::link_mut(held) }),
             }
         }
         #[cfg(not(feature = "reassembly-router"))]
         {
             // SAFETY: the receive is walked only while the records beside it are held, exactly
             // while the pump is written in its place (`pump_of`).
-            step(unsafe { self.column.link_mut() })
+            step(unsafe { Self::link_mut(&mut self.held) })
         }
     }
 
@@ -3612,14 +3571,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     /// the length of `step`.
     #[cfg(feature = "reassembly-router")]
     fn lent<T>(
-        column: &mut ReadColumn<L, C, Abi>,
+        held: &mut MaybeUninit<Column<L, C, Abi>>,
         router: &mut SessionReassembly,
         place: Option<RouterPlace>,
         step: impl FnOnce(&mut DirectRecord<L, C, Abi>) -> T,
     ) -> T {
         // SAFETY: the receive is walked only while the records beside it are held, exactly while
         // the pump is written in its place (`pump_of`).
-        let pump = unsafe { column.link_mut() };
+        let pump = unsafe { Self::link_mut(held) };
         // SAFETY: a written pump was placed through `Self::placing`, which wrote the place first.
         let place = unsafe { place.unwrap_unchecked() };
         // The row's read lends its own Router to its own pump, one step at a time: nothing else is
@@ -3649,7 +3608,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
                 crate::arena::LinkCellFlag,
             >>::chains(chains)))
         };
-        (self.column.link_place(), stage)
+        (self.link_place(), stage)
     }
 
     /// The place a link's pump is written in, and the buffers its receive rejoins the link's
@@ -3663,7 +3622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
         >>::chains(chains));
-        (self.column.link_place(), stage)
+        (self.link_place(), stage)
     }
 
     /// Whether the Router is lent where the row's pump looks for it now.
@@ -3707,14 +3666,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-        unsafe { self.rx.column.link_mut() }
+        unsafe { LinkRx::link_mut(&mut self.rx.held) }
             .service_due(now_ms, sink)
             .is_some()
     }
 
     fn time_now(&mut self) -> (u64, bool) {
         // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-        let pump = unsafe { self.rx.column.link_mut() };
+        let pump = unsafe { LinkRx::link_mut(&mut self.rx.held) };
         let now_ms = pump.now_ms();
         let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
         (now_ms, due)
@@ -3722,23 +3681,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 
     fn holds_input(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.column.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
+        unsafe { self.rx.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
     }
 
     fn holds_whole_unit(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.column.link() }.link().holds_whole_unit()
-            && !self.rx.waits_for_chain_buffer()
+        unsafe { self.rx.link() }.link().holds_whole_unit() && !self.rx.waits_for_chain_buffer()
     }
 
     fn established(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.column.link() }.handshake_completed()
+        unsafe { self.rx.link() }.handshake_completed()
     }
 
     fn stands(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.column.link() }.is_established()
+        unsafe { self.rx.link() }.is_established()
     }
 }
 
@@ -4668,7 +4626,8 @@ struct LinkCells<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 pub(super) type RowSession<L, C, Abi> =
     wz_runtime_coop::transport::RowSessionOf<FaceRec<C, L, Abi>>;
 
-/// The place in a face's row its link's session lies in while the link is placed (`RowSession`).
+/// The place in a face's row its link's session lies in while the link is placed (`RowSession`),
+/// and the place of the gates of the row's peer (`PeerRow::common`), written with the row.
 /// Written by the placing (`Session::place_link_session`, `PumpPlace::session`) and dropped by
 /// the parts that hold the link's session as they go (`PlacedActions`). Every other holder of the
 /// actions (the pump and its binding, the records, the parts' session, the record's count) reaches them, and
@@ -4681,7 +4640,10 @@ pub(super) struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
 // actions, held under the holds a counted cell's handles on them were held under (the face's read
 // slot, its send place, the session's lock); the actions and the kernel are of the session's lock
 // kind (`SessionLock`), as they were in their cell of the session's table, which every thread that
-// holds one of those reached.
+// holds one of those reached. The room of the row's gates holds words of that kind
+// (`LinkWord`): the target's atomic word wherever a thread but the program's reaches them
+// (`crate::form::UnderCoreLock`'s and `UnderFaceLocks`' holders), a cell only in the form of
+// one thread (no `threads`), whose every reader and writer of them is that thread.
 unsafe impl<V> Send for RowRoom<V> {}
 // SAFETY: as `Send`.
 unsafe impl<V> Sync for RowRoom<V> {}
@@ -4932,7 +4894,7 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
     records_of(read)?;
     // SAFETY: the records are held exactly while the pump is written in its place
     // (`Session::place_link_session`, `drop_receive`).
-    Some(unsafe { read.rx().column.link() })
+    Some(unsafe { read.rx().link() })
 }
 
 /// Whether the session of the link the row `read` holds stands: its handshake completed and no
@@ -4997,7 +4959,7 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         // SAFETY: the records are held exactly while the pump is written in its place
         // (`Session::place_link_session`), and no step of it is under way: a step holds
         // the slot borrowed, as this does.
-        unsafe { rx.column.drop_link() };
+        unsafe { rx.drop_link() };
     }
 }
 
@@ -5010,7 +4972,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     read: &mut RowRead<L, C, Abi>,
 ) {
     let (rx, records) = read.parts_mut();
-    if let Some(mut pump) = rx.column.take_group() {
+    if let Some(mut pump) = rx.take_group() {
         pump.let_go();
         *records = RowRecords::Empty;
     }
@@ -6358,8 +6320,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).session).write(RowRoom::empty());
             addr_of_mut!((*at).body).write(RowRoom::empty());
             addr_of_mut!((*at).group).write(());
-            // No link is placed yet: each placing readies the gates for its own link.
-            addr_of_mut!((*at).common).write(RowCommon::new());
+            // No link is placed yet: each placing readies the gates for its own link. Written once
+            // here, for the row's life, and never dropped: the gates hold words and nothing else.
+            addr_of_mut!((*at).common).write(RowRoom::empty());
+            (*at).common.place().as_ptr().write(PeerCommon::new(0));
             #[cfg(wz_face_joins)]
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));
@@ -6507,7 +6471,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // SAFETY: as `pump_of`'s: the records are held exactly while the pump is written in its
         // place, and the slot, held until this call ends, lends it to this read alone.
-        let pump = unsafe { read.rx_mut().column.link_mut() };
+        let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
         let _ = pump.due_ms(pump.now_ms());
     }
 }
@@ -6804,11 +6768,7 @@ fn note_group_waiting<
     place: usize,
     slot: &RowRead<L, C, Abi>,
 ) {
-    let waiting = slot
-        .rx()
-        .column
-        .group()
-        .and_then(super::group::GroupPump::waiting);
+    let waiting = slot.rx().group().and_then(super::group::GroupPump::waiting);
     if let Some(group) = group_at_mut(&mut state.faces, place) {
         group.note_waiting(waiting);
     }
@@ -9533,7 +9493,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         owned.owed = held
                             .0
                             .rx()
-                            .column
                             .group()
                             .is_some_and(super::group::GroupPump::read_to_bound);
                     }
@@ -11240,11 +11199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> GroupLook {
         #[cfg(test)]
         self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
-        let after = slot
-            .rx()
-            .column
-            .group()
-            .and_then(super::group::GroupPump::stepped);
+        let after = slot.rx().group().and_then(super::group::GroupPump::stepped);
         let ended = after == Some(true);
         #[cfg(test)]
         if ended {
@@ -11306,15 +11261,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     super::group::LendTx::new(&mut |tx| tx.close_link()),
                 );
             }
-            if let Some(pump) = slot.rx_mut().column.group_mut() {
+            let rx = slot.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.let_go();
             }
         }
-        let waiting = slot
-            .rx()
-            .column
-            .group()
-            .and_then(super::group::GroupPump::waiting);
+        let waiting = slot.rx().group().and_then(super::group::GroupPump::waiting);
         let place = face.at();
         let (read, brings, over) = match group_at_mut(&mut state.faces, place) {
             Some(group) => {
@@ -11398,7 +11350,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let moved = group.look_life(read, &times, now_us);
             if moved.give_up {
-                if let Some(pump) = slot.rx_mut().column.group_mut() {
+                let rx = slot.rx_mut();
+                if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                     pump.give_up();
                 }
                 group.give_up();
@@ -11468,9 +11421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut joined = None;
         if let Some(group) = group_at_mut(&mut state.faces, place) {
             let (rx, beside) = slot.parts_mut();
-            if rx
-                .column
-                .group_mut()
+            if LinkRx::group_mut(&mut rx.held, rx.grouped)
                 .is_some_and(|pump| pump.seat(|records| *beside = RowRecords::Group(records)))
             {
                 group.note_waiting(None);
@@ -11483,7 +11434,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.groups_joined.store(joined, Ordering::Release);
         }
         let group = group_at(&state.faces, place);
-        if let Some(pump) = slot.rx_mut().column.group_mut() {
+        let rx = slot.rx_mut();
+        if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
             pump.looked();
         }
         // A row whose pump holds a session is armed by the tail of its step's walk
@@ -11491,7 +11443,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the end its last session left unread, which this look's turn reads.
         if !slot
             .rx()
-            .column
             .group()
             .is_some_and(super::group::GroupPump::holds_session)
         {
@@ -11597,7 +11548,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walk: &mut RowWalk,
         now_us: u64,
     ) -> bool {
-        let Some(pump) = slot.rx().column.group().filter(|pump| pump.holds_session()) else {
+        let Some(pump) = slot.rx().group().filter(|pump| pump.holds_session()) else {
             return false;
         };
         // A burst read to its bound leaves the group's mark of input for the next read's
@@ -11624,14 +11575,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The rest of an answer a member is owed is gone on with before the slot is let go of,
         // after the step, which sent any JOIN its refusal asked for; then each Final left in its
         // query's row, the group's among them.
-        if let Some(pump) = slot.rx().column.group() {
+        if let Some(pump) = slot.rx().group() {
             self.answer_owed(&pump.notes());
         }
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
         // The walk's tail arms the row's pump with what the step and the answer after it left, as
         // a link's walk arms its pump (`Self::walk`).
-        if let Some(pump) = slot.rx().column.group() {
+        if let Some(pump) = slot.rx().group() {
             self.arm_pump(face, pump.due_us());
         }
         true
@@ -11671,11 +11622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn leave_group_row(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         #[cfg(test)]
         self.takes.group_leave_waits.fetch_add(1, Ordering::Relaxed);
-        let stopped = slot
-            .rx()
-            .column
-            .group()
-            .map(super::group::GroupPump::ask_stop);
+        let stopped = slot.rx().group().map(super::group::GroupPump::ask_stop);
         if let Some(now_us) = stopped {
             let _ = self.step_group(face, slot, core::num::NonZeroUsize::MIN, now_us, now_us);
         }
@@ -11794,10 +11741,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Took {
         let (rx, beside) = slot.parts_mut();
         #[cfg(feature = "reassembly-router")]
-        let LinkRx { column, router, .. } = rx;
+        let LinkRx {
+            held,
+            grouped,
+            router,
+            ..
+        } = rx;
         #[cfg(not(feature = "reassembly-router"))]
-        let LinkRx { column, .. } = rx;
-        let Some(pump) = column.group_mut() else {
+        let LinkRx { held, grouped, .. } = rx;
+        let Some(pump) = LinkRx::group_mut(held, *grouped) else {
             return Took::of_step(0, || false);
         };
         let RowRecords::Group(records) = beside else {
@@ -11905,7 +11857,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes
                 .group_inputs_rested
                 .fetch_add(1, Ordering::Relaxed);
-            if let Some(pump) = held.0.rx_mut().column.group_mut() {
+            let rx = held.0.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.rest_input_wait();
             }
         }
@@ -12209,7 +12162,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         slot.rx()
-            .column
             .group()
             .and_then(super::group::GroupPump::input_on)
     }
@@ -12225,7 +12177,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         if self.groups_rest_owed.load(Ordering::Acquire) {
-            if let Some(pump) = slot.rx_mut().column.group_mut() {
+            let rx = slot.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.rest_input_wait();
             }
         }
@@ -12888,7 +12841,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> Option<Walked> {
         // The row's receive judges each unit by the gates of the row's peer.
-        let as_rx = |rx| RowRx::of(rx, face.common.peer());
+        // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+        let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         #[cfg(not(feature = "router"))]
         let walked = read.walk_beside(input, now_ms, as_rx, |records| {
             self.hand_of(
@@ -13140,7 +13094,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed_wait_us = self.owed_wait_us;
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
-        let pump = unsafe { read.rx_mut().column.link_mut() };
+        let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
         let due_ms = pump
             .due_ms(now_ms)
             .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
@@ -14334,7 +14288,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = placed;
         slot.rx_mut().placed = Some(link_cell.place());
         // The row's gates are the new link's from here: nothing admitted until its Open is.
-        session.actions.reopen_peer(face.common.peer());
+        // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+        session
+            .actions
+            .reopen_peer(unsafe { face.common.place().as_ref() });
         // The face's place among the rooms is made with its link, not as the face comes up: an
         // accepting face comes up after its last answer, which its peer's open may return on.
         #[cfg(wz_on_use)]
@@ -14394,11 +14351,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the step due at once below.
         #[cfg(feature = "udp-listen")]
         face.site.facts().hear_sorted();
-        // The record keeps no handle on the face's row: every read of the link is handed the row
-        // beside the record by the table of faces (`PlacedLink::wire`). Placing it tells the row's
-        // facts the wait on the link's input, before the due below wakes the read that waits on the
-        // row (`SiteFacts::tell_wait`).
-        let placed = DirectPlaced::new(face.site.facts(), input, room);
+        // The record keeps a handle on the face's row, which every read of the link goes through
+        // (`PlacedLink::wire`). This is the one place the engine places a link, so the one place
+        // such a handle is made.
+        // SAFETY: the row outlives every read of the handle, by order. (1) The row lies in the
+        // engine's table of rows (`FaceSlots`), inline in the engine's fixed place, lent from the
+        // session's arena or in an allocation of its own made at its place's first use; each is
+        // made once and none moves or is let go of before the table goes, with the engine. (2) The
+        // record that keeps the handle is the session's state's, read only under the engine. (3)
+        // The handle goes with the record's link: a link let go of or placed over (`put_link`,
+        // the link's drop) takes it, and a link placed again is placed from the same row, here.
+        // (4) The engine's drop ends the links (`end_links`: each record's link let go of)
+        // before its fields go, the table of rows among them; the session's state goes with
+        // them, holding no placed link.
+        // The handle tells the row's facts the wait on the link's input, before the due below wakes
+        // the read that waits on the row (`SiteFacts::tell_wait`).
+        let placed = unsafe { DirectPlaced::new(face, input, room) };
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);
@@ -16727,7 +16695,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .enumerate()
             .filter_map(|(at, face)| {
                 let held = face?.try_slot()?;
-                let in_row = held.0.rx().column.group().is_some();
+                let in_row = held.0.rx().group().is_some();
                 in_row.then_some(at)
             })
             .collect();
@@ -17502,10 +17470,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (_, row) = self.direct.group_rows().next()?;
         let mut held = row.try_slot()?;
         let (rx, records) = held.0.parts_mut();
-        let (true, RowRecords::Group(records)) = (
-            rx.column.group().is_some_and(|pump| pump.holds_session()),
-            records,
-        ) else {
+        let (true, RowRecords::Group(records)) =
+            (rx.group().is_some_and(|pump| pump.holds_session()), records)
+        else {
             return None;
         };
         let mut sink = DirectSink::group(
@@ -17539,7 +17506,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = held
             .0
             .rx()
-            .column
             .group()
             .filter(|pump| pump.holds_session())
             .map(|pump| wz_session_core::group_step::StepClock::now_us(&pump.clock()))?;
@@ -18078,7 +18044,7 @@ mod parts_size_tests {
         type Sink = super::super::SinkOf<Links>;
         type Group = super::super::GroupOf<Links>;
         let column =
-            core::mem::size_of::<super::ReadColumn<Links, Clock, wz_capi_port::PortCallbacks>>();
+            core::mem::size_of::<super::Column<Links, Clock, wz_capi_port::PortCallbacks>>();
         let link =
             core::mem::size_of::<super::DirectRecord<Links, Clock, wz_capi_port::PortCallbacks>>();
         let group = core::mem::size_of::<

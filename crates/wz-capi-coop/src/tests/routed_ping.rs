@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{
     DeclareRequest, EngineHolder, EntityOrder, FanoutError, FilterPlane, FilteredPut,
-    FilteredRequest, InterestRule, OwnPrefix, SessionDrive, SubscriberSink, WireKey,
+    FilteredRequest, InterestRule, OwnPrefix, SessionDrive, SubscriberSink,
 };
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
@@ -131,7 +131,7 @@ fn declare(engine: &Engine) -> Ping {
             keyexpr: PONG,
             own: OwnPrefix::NonWild,
             held: None,
-            announced_on: Some(WireKey::literal()),
+            announced: true,
             retracts_naming_key: false,
             links: EntityLinks::ANY,
             order: EntityOrder::subscriber(
@@ -400,7 +400,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             keyexpr: PING,
             own: OwnPrefix::NonWild,
             held: None,
-            announced_on: Some(WireKey::literal()),
+            announced: true,
             retracts_naming_key: false,
             links: EntityLinks::ANY,
             order: EntityOrder::subscriber(

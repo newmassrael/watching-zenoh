@@ -1156,8 +1156,8 @@
       "what": "a link to a peer: its socket and flow, the remote id and kind, the rx sequence numbers, the lease, the defragmentation and the life",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_unicast_t;`",
       "owner": [
-        "wz-session-core::peer_row::PeerRow",
-        "wz-session-core::peer_row::PeerLocked",
+        "wz-session-core::peer_row::PeerRow<wz-capi-coop::engine::FaceRec>",
+        "wz-session-core::peer_row::PeerLocked<wz-capi-coop::engine::FaceRec>",
         "wz-session-core::link_life::FaceLife",
         "wz-session-core::link_life::UnicastLink",
         "wz-session-core::face_table::FaceUp"
@@ -1187,7 +1187,6 @@
         "wz-capi-coop::engine::direct::LinkCells",
         "wz-capi-coop::engine::direct::LinkRx",
         "wz-capi-coop::engine::direct::PlacedActions",
-        "wz-capi-coop::engine::direct::ReadColumn",
         "wz-capi-coop::engine::direct::row_site::RowSite",
         "wz-runtime-coop::link_body::LinkBody",
         "wz-runtime-coop::owned_session::OwnedPump",

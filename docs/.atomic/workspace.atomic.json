@@ -12352,6 +12352,89 @@
         "steps 3 to 5 of the payload arena; the completed replacement must cut at least about 1,000 B more to reach its target",
         "the ship image of this step is to be measured once the build machine starts unit containers again"
       ]
+    },
+    "Round 6482": {
+      "decision_summary": "Structural replacement ONE-link, by deletion: the three copies of the walk that finds a link's row and a group member's row are deleted in favour of the row's own associated functions link_mut and group_mut; PeerCommon, which pico places in both unicast and multicast peers, is taken off the link's owner list, where it was named by mistake (it is held inside the owner PeerRow as its common). The merge of 7d809974cf carries its conflict resolution only, and the one line the merged tree needs is its own commit (19555211d5). No new type.",
+      "changes_bullets": [
+        "The link steps through 29b07bd243; a conflict-only merge of 7d809974cf (603e181a67) and the adaptation 19555211d5; the register correction 73551addea (cherry-pick of 65aa2a83e7, deploy/fact_owners.json); a conflict-free merge of origin/main 4a87edd171."
+      ],
+      "verification_bullets": [
+        "0543653c25 has the tree of 6915094178 (git diff empty). Coordinator size-verdict of 6915094178 against its one merge base 4a87edd171: nostd -1072, pdef -1392, api -928, ship -1736, RAM 0 in all four (log sv-link-6915). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0 on 0543653c25. Lane: bx cargo check rc 0 of wz-capi-coop default --tests, nt --tests, publish-targets,listen,threads --tests, and the wz-capi-pico ship feature list."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "link stays RED: SessionPump and LinkRecord, which keep a link outside its PeerRow, belong to the slot profile's engine, whose retirement waits on an owner ruling."
+      ]
+    },
+    "Round 6483": {
+      "decision_summary": "Structural replacement ONE-decl, step 2 (D4), by deletion: the second translation of a declaration's row order between the port request and the coop row is deleted and the coop builds the row from the request it is given; the ONE-decl register row is folded into its steps (ONE-decl-2). No new type.",
+      "changes_bullets": [
+        "ed85b75851 (crates/wz-capi-coop, crates/wz-capi-port), b81d7a1029 (deploy/size-steps/register/ONE-decl.toml, ONE-decl-2.toml), and a conflict-free merge of origin/main 4a87edd171."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 81d2140621 against its one merge base 4a87edd171: nostd -32, pdef -64, api -384, ship -952, RAM 0 in all four (log sv-decl-81d2). fact_owner_gate --entities: decl GREEN; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: size_register --check rc 0; cargo check --all-targets rc 0 of the packages wz-capi-coop, wz-capi-port, and wz-capi-pico with its advanced feature."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None; decl is closed (D3 dropped: it would move the remaining fifteen lines, not delete them)."
+      ]
+    },
+    "Round 6484": {
+      "decision_summary": "Structural replacement NH-coop, step 1 of 5, design note: the coop engine takes every byte at open and none after, its core crates no_std without alloc, and the pools it reserves are pico's process pools; this step classifies every heap line of wz-capi-coop's library (519 lines: 440 naming Box, Vec, String, Rc or Arc and 79 other heap statements; tests and comments excluded), compares each kind of work with zenoh-pico's by path and needle, lists the wz bodies the replacement deletes and the target per case. Documents only; no code.",
+      "changes_bullets": [
+        "docs/c-abi-no-heap-pools.md (new section 10); deploy/size-steps/register/NH-coop.toml (new row, not-started)."
+      ],
+      "verification_bullets": [
+        "Coordinator: upstream_citation_anchor_gate --check rc 0; fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: static gates rc 0, deterministic_test_layer_gate rc 0, size_register_gate --check rc 0. Byte figures in the note are read from the explain readings of c93831f2fc (api, client); pdef, ship and RAM are recorded as not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 2 to 5 of NH-coop: the code steps, each at or below its merge base in all four images with no RAM rise."
+      ]
+    },
+    "Round 6485": {
+      "decision_summary": "A payload's pieces are bounded by the arena alone: the writer cuts as zenoh-pico does (what an append leaves, else twice the last piece), is refused with -78 only when no free block holds the next cut, and leaves the writer as it was; the piece table and appends have no count of their own. The limit PAYLOAD_CHAIN_PIECES is retired, as the owner decided for the arena on 2026-12-19, and a block's room is read through one mask. Step 3 of 5 of the payload arena replacement.",
+      "changes_bullets": [
+        "wz-capi-pico bytes and process_pool: the cut, the refusal and the unbounded piece table; make_room, gather, ByteBuf::advance, MOST_PIECES and LARGEST_ROOM deleted",
+        "deploy/wz-config.toml and its generated files: PAYLOAD_CHAIN_PIECES retired",
+        "docs/abi/pending: the meaning change of a payload's piece bound",
+        "the note and the PA-3 register row"
+      ],
+      "verification_bullets": [
+        "size-verdict at eeefb13e18 against ec69ab87aa: nostd -1152, pdef -1088, api -1088, ship -1124 flash, RAM +0 in all four",
+        "tests: wz-capi-pico default 106, object-pool 120, commit-rows 105, wz-session-core byte cells and runs 28; the arena test computed from the arena in three limit forms; clippy -D warnings on the touched crates and session-core legs"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "steps 4 and 5 of the payload arena; the completion lands in its target only if step 4 costs the lower half of its estimate"
+      ]
+    },
+    "Round 6486": {
+      "decision_summary": "Four tests of the pico C ABI failed in non-default feature forms, one of them aborting the binary at a no-unwind frame and hiding the fourth. None was a product defect: a simulated world assumed an initial sequence number of at least 40 where the pico rule opens at zero, and three tests stated behaviour a later change or the build's own rule had moved. Each now asks the build for its facts, and a nondefault leg runs the whole crate in the smallest form that reaches all four.",
+      "changes_bullets": [
+        "wz-capi-pico tests: sim world renumbers on the sequence ring; group binding, entity key loans and the lost-peer redial follow the build's facts",
+        "group_binding.rs and zext/transport.h comments",
+        "nondefault_test_legs.toml: wz-capi-pico whole in the smallest transport form"
+      ],
+      "verification_bullets": [
+        "base: the four fail in the forms named; tip: each passes",
+        "the leg's command, unfiltered over the whole crate: 881 unit tests and every integration target pass",
+        "the full model form unfiltered --lib passes; nondefault legs, prose feature and facade forward gates pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "a face's read facts written by two tellers at once in one feature form (an assertion in runtime-coop faces) is owned by a branch of its own"
+      ]
     }
   },
   "inventory_entries": {

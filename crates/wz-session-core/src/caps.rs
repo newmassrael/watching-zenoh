@@ -384,10 +384,6 @@ pub const HELD_MEDIUM_PAYLOAD_BLOCKS: usize = generated::HELD_MEDIUM_PAYLOAD_BLO
 /// pool is.
 pub const HELD_LARGE_PAYLOAD_BLOCKS: usize = generated::HELD_LARGE_PAYLOAD_BLOCKS;
 
-/// The pieces a payload of the C ABI is made of at most: a writer's appends move pieces in, and a
-/// payload of more than one holds them in a table, a block of the payload pools.
-pub const PAYLOAD_CHAIN_PIECES: usize = generated::PAYLOAD_CHAIN_PIECES;
-
 /// The encodings a program holds through the C ABI at once: the slots of the process's pool of
 /// encodings, each with room for a schema of [`MAX_ENCODING_SCHEMA_BYTES`], reserved as
 /// [`HELD_SESSIONS`]'s pool is.

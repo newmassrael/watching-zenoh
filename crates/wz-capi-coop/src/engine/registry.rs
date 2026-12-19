@@ -1156,16 +1156,6 @@ unsafe impl<Rec: PeerParts> wz_session_core::face_table::PlaceStore<FacePlace<Re
     }
 }
 
-// SAFETY: each place is the locked part of the row made at it (`Self::made`), which stays where it
-// lies while the rows stand (`Self::over`).
-#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
-unsafe impl<Rec: PeerParts> wz_session_core::peer_row::RowStore<Rec> for OnUsePlaces<Rec> {
-    fn row_of(&self, at: usize) -> Option<core::ptr::NonNull<PeerRow<Rec>>> {
-        // SAFETY: as `Self::made`.
-        unsafe { self.rows.made(at) }
-    }
-}
-
 /// The places the face table has at most.
 #[cfg(wz_on_use)]
 pub(super) const FACE_PLACES: usize = crate::arena::MAX_FACE_SETS;
