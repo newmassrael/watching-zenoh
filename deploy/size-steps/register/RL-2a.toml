@@ -12,3 +12,6 @@ after = ["RL-1"]
 # OtherSets::any, GroupPush::answer and Session::walk_lent_legs go through thin_fn_mut! types:
 # about 10 closure vtables of 40 B (2 relocations each) and the call_once copy of each body.
 estimate = [600, 1400]
+measured = ["nostd=+0", "pdef=-224", "api=-400", "ship=-712"]
+# Measured with RL-3a: size-verdict of c37b9ed7f7 against 2db5fb8772, less RL-4a's own deltas;
+# RAM +0 on each image. api data.rel.ro -176 in the two steps together.

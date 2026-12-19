@@ -31,7 +31,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 |---|---:|---:|---|---:|---|
 | `TableCall` vtables (43, one per closure `AppTransport::with` is given) | 1,376 | 43 | deleted by PC-5 (`docs/design/pass-cost.md`): the table is held under the platform lock itself, with no call lent to a lock | 0 | PC-5 |
 | dyn closure vtables (`FnOnce`/`FnMut`/`Fn`, 20) | ~900 | ~60 | a call by its code address (3.2) | 0 | RL-2 |
-| `WireWrite` vtables (14) | 448 | 14 | a call by its code address (3.2) | 0 | RL-2 |
+| `WireWrite` vtables (14) | 448 | 14 | a call by its code address (3.2) | 0 | RL-2b |
 | other one-method trait vtables (`PieceOut`, `InTurnSink`, `OtherSets`, `MemberReplies`, `FaceRows`, `DrawsEntropy`, ...) | ~800 | ~25 | a call by its code address (3.2) | 0 | RL-2 |
 | many-method trait vtables (`PlaceIo`/`PushIo`, `SendTo`, `FaceSets`, `SceSink`, `FormOut`, `ReplyOut`, `LinkReadiness`, ...) | ~3,100 | ~200 | the one implementor named (generic) where a build has one, a match of the few where it has several (3.6) | 0 | RL-8 |
 | `wz_capi_pico::encoding::VIEWS` (53 views of 40 B, each its own handle) | 2,120 | 53 | the constant's mark in its handle word (3.1) | 0 (+456 `.rodata`) | RL-1 |
@@ -98,6 +98,12 @@ body, which `std::thread` boxes itself.
 Not this step's: the 43 `TableCall` tables, which PC-5 deletes with the lock they are lent to; a
 callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engines'
 `app_link.rs`, `program_port.rs`) waits for PC-5 to land.
+
+RL-2b: the writer a send hands its dispatch (`tx_buf::WireWrite`) is a `thin_fn!` type, not a
+trait object. A message type that writes itself (`InterestOf`, `ResponseFinalOf`,
+`WrittenDeclaration`) keeps its `write_wire` as its own method and is lent as the closure that calls
+it. The thin macros place their call on the line that names them (`collapse_debuginfo`), so the
+stack bound's rule for a writer's call names `tx_buf/encode.rs` as before.
 
 ### 3.3 The socket a place holds, matched (RL-3)
 

@@ -1,0 +1,13 @@
+title = "a send's message writer lent as a thin callback"
+design = "docs/size/steps/reloc-free.md"
+section = "3.2"
+status = "branch"
+branch = "reloc-free-1219"
+change = "Iba2cf738a19cb8a0eda373f46c746866cf61ac01"
+families = ["links"]
+cases = ["*"]
+owner = "reloc-free-1219"
+after = ["RL-1"]
+# Step 5 of RL. tx_buf::WireWrite, a trait object every send handed its dispatch, is a thin_fn!
+# type: in the shared library 14 writer vtables of 32 B, one relocation each.
+estimate = [500, 800]
