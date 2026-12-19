@@ -14433,8 +14433,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut port = 0;
         #[cfg(feature = "listen-in-background")]
         let mut again = true;
-        loop {
-            let (opened, endpoint, at) = {
+        'next: loop {
+            let (opened, endpoint, at) = 'taken: {
                 let Some(mut held) = self.live() else {
                     return Ok(());
                 };
@@ -14455,48 +14455,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     self.free_place(core).ok_or(faces_added::Untaken::Full)
                 };
-                let (held, room) = match given {
-                    Ok(room) => room,
-                    Err(untaken) => match self.refuse_unplaced(core, &mut port, found, untaken) {
-                        Some(Ok(())) => continue,
-                        Some(Err(refused)) => {
-                            let retry = core.after_open();
-                            if core.port_refused(refused, retry).is_err() {
-                                self.end_with_links();
-                                return Err(SessionClosed);
-                            }
-                            continue;
+                let refused = match given {
+                    Ok((held, room)) => {
+                        // SAFETY: the row's place for a link is free
+                        // (`faces_added::RowFor::Free`) and lies in the row, kept while the
+                        // session is; the session's lock, held here, lets nothing else write it.
+                        let mut hold = unsafe { InPlace::new(room) };
+                        match core
+                            .engine
+                            .transport
+                            .next_accepted(&mut port, found, &mut hold)
+                        {
+                            None => return Ok(()),
+                            Some(Ok((opened, endpoint, row))) => match core.take_face(held, row) {
+                                Ok(at) => break 'taken (opened, endpoint, at),
+                                // The link goes with its owner, unread, out of the row it was
+                                // written in.
+                                Err(_) => continue 'next,
+                            },
+                            Some(Err(refused)) => refused,
                         }
+                    }
+                    Err(untaken) => match self.refuse_unplaced(core, &mut port, found, untaken) {
                         None => return Ok(()),
+                        Some(Ok(())) => continue 'next,
+                        Some(Err(refused)) => refused,
                     },
                 };
-                // SAFETY: the row's place for a link is free (`faces_added::RowFor::Free`) and lies
-                // in the row, kept while the session is; the session's lock, held here, lets
-                // nothing else write it.
-                let mut hold = unsafe { InPlace::new(room) };
-                let Some(taken) = core
-                    .engine
-                    .transport
-                    .next_accepted(&mut port, found, &mut hold)
-                else {
-                    return Ok(());
-                };
-                let (opened, endpoint, row) = match taken {
-                    Ok(taken) => taken,
-                    Err(refused) => {
-                        let retry = core.after_open();
-                        if core.port_refused(refused, retry).is_err() {
-                            self.end_with_links();
-                            return Err(SessionClosed);
-                        }
-                        continue;
-                    }
-                };
-                match core.take_face(held, row) {
-                    Ok(at) => (opened, endpoint, at),
-                    // The link goes with its owner, unread, out of the row it was written in.
-                    Err(_) => continue,
+                let retry = core.after_open();
+                if core.port_refused(refused, retry).is_err() {
+                    self.end_with_links();
+                    return Err(SessionClosed);
                 }
+                continue 'next;
             };
             self.take_link(at, opened, endpoint);
         }
