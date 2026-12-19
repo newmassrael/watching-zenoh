@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{Region, SeqPlace, SetHandle, Static, TestRows, ZeroEmpty};
+use crate::bounded::{Lent, Region, SeqPlace, SetHandle, Static, TestRows, ZeroEmpty};
 use core::cell::Cell;
 use core::ptr::NonNull;
 
