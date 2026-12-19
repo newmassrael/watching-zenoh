@@ -479,7 +479,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
 /// on the announcement and shuts on the retraction. The CONTROL is the filter before any
 /// declaration. Turned red by a retraction the groups are not told (`Replays::retract`'s groups),
 /// which leaves the filter open, or by an announcement they are not told
-/// (`Replays::tell_groups_declared`), which never opens it.
+/// (`Replays::announce`), which never opens it.
 #[cfg(feature = "threads")]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

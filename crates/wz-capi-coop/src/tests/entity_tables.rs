@@ -1452,7 +1452,7 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// transfer repairs what it missed. The link's writer is lost (`Sim::lose_writes_to`): the first
 /// retraction's write is dropped, which closes the session's gate, and the second retraction is
 /// refused at it. The CONTROL is the link standing after the first retraction. Turned red by a
-/// refused retraction that leaves the link up: `at_once::retracted`'s exclusion where each change
+/// refused retraction that leaves the link up: `at_once::tell`'s exclusion where each change
 /// is told as it is made, `exclude_refusing` where the faces are owed what they were not told.
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
 #[test]

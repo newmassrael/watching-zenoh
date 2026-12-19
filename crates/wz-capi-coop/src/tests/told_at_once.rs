@@ -347,7 +347,7 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
 /// A declaration and its retraction each reach every face's peer once, though the first's link has
 /// no room as each is made and is waited for; and the wait holds no reader from the session, where
 /// another thread can read it. CONTROL: each change waited. Turned red by a change told to the
-/// first face alone (`at_once::declared`, `at_once::retracted`), or by one that waits with the
+/// first face alone (`at_once::tell`), or by one that waits with the
 /// session's lock held.
 #[cfg(all(wz_in_place, feature = "listen"))]
 #[test]

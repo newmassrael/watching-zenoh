@@ -12797,7 +12797,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     /// Stand the entity of `holder`, just declared and told to no peer, on the declaration of
     /// `aggregate` of `side`: joined where that stands, else made now as a row of its own and
-    /// told as any declaration is (`Replays::announce_whole`), a subscriber aggregate's as a
+    /// told as any declaration is (`Replays::announce`), a subscriber aggregate's as a
     /// subscriber on the aggregate, a publisher aggregate's as the Interest about its
     /// subscribers, under the id it takes as it is made. Refused as the tables refuse the row, or
     /// as a client's one link refuses its announcement, the declaration then taken back whole.
@@ -12817,7 +12817,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// Tell the peers the key expression declarations a key step answered (`told`), in order:
     /// the retraction of the one a full table evicted for room, the one held once more that the
     /// session tells again, then each of its rows as every declaration is told
-    /// (`Replays::announce_key`). How many of the rows were told: all of them, or the place of
+    /// (`Replays::announce`). How many of the rows were told: all of them, or the place of
     /// the first a client's one link refused, the rest untold.
     fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
     where
@@ -13141,7 +13141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .declare_aggregate_filter(aggregate, InterestName::whole(aggregate))
                 .map_err(Declined::from)?,
         };
-        if self.announce_whole(declared.row, legs) {
+        if self.announce(declared.row, true, legs) {
             let _ = self.undo(declared.row, Going::Untold(&[]), false, legs);
             return Err(Declined::ExceedsCapacity);
         }
@@ -13159,13 +13159,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             self.tell_key_gone(evicted, legs);
         }
         if let Some(row) = told.again {
-            self.announce_key(DeclaredRow::of(row), true, legs);
+            self.announce_again(DeclaredRow::of(row), legs);
         }
         told.rows
             .iter()
-            .position(|row| {
-                row.is_some_and(|row| self.announce_key(DeclaredRow::of(row), false, legs))
-            })
+            .position(|row| row.is_some_and(|row| self.announce(DeclaredRow::of(row), true, legs)))
             .unwrap_or(told.rows.len())
     }
 
@@ -13186,7 +13184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
         // Where the tables keep what each face was told, every face is owed the ask from here on.
         tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
-        self.announce(DeclaredRow::of(handle), legs);
+        self.announce(DeclaredRow::of(handle), false, legs);
     }
 
     #[cfg(feature = "liveliness")]
@@ -18067,7 +18065,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send lock the caller holds, each change asked for room once (`Replays::tell_owed`): what the
     /// session's reader writes a face left owing, and what a send made after a take writes first,
     /// so no message overtakes what it may name. `whole` is the declaration the operation fails
-    /// whole where a link refuses it (`Replays::announce_whole`): a plan's, whose refusal at the
+    /// whole where a link refuses it (`Replays::announce`): a plan's, whose refusal at the
     /// write is the operation's to take back as one under the lock is.
     #[cfg(all(wz_send_waits, wz_plans))]
     #[inline(never)]
@@ -18089,7 +18087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
-    /// (`Replays::announce_whole`), and whether a write after the lock refused it: never, where no
+    /// (`Replays::announce`), and whether a write after the lock refused it: never, where no
     /// plan is written, as each refusal is found under the hold as the face is sent to.
     #[cfg(not(wz_plans))]
     #[inline(always)]
@@ -19589,7 +19587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the step made them, then the entity.
             let rows = &told.rows;
             let told = core.tell_keys(&told, legs);
-            let failed = if told < rows.len() || (!interest && core.announce_whole(row, legs)) {
+            let failed = if told < rows.len() || (!interest && core.announce(row, true, legs)) {
                 // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                 // client takes back a subscription its one transport refused and answers the
                 // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -21624,9 +21622,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // by each face as it is declared, so the places after it stay where the faces count
             // them; then a listener on a key asks its own Interest of each link from its row, and
             // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), legs);
+            core.announce(DeclaredRow::of(watching.handle), false, legs);
             if let Some(opened) = watching.interest {
-                core.announce(DeclaredRow::of(opened), legs);
+                core.announce(DeclaredRow::of(opened), false, legs);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
@@ -23769,11 +23767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     })?;
                 match changed.told {
                     ToldChange::Same => {}
-                    // Told as a key step tells a declaration again (`Replays::announce_key`).
-                    ToldChange::Again => {
-                        core.tell_faces_again(declared, legs);
-                        core.tell_groups_declared(declared, legs);
-                    }
+                    // Told as a key step tells a declaration again (`Replays::announce_again`).
+                    ToldChange::Again => core.announce_again(declared, legs),
                     ToldChange::Withdrawn(facts) => {
                         let gone = retraction_of(declared.table, changed.id, Some(&facts));
                         core.retract(declared, gone, changed.links, legs);

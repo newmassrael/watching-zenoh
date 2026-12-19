@@ -711,13 +711,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ))]
     fn excluded_faces(&mut self) -> usize;
 
-    /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
-    /// failed under the lock, and no group is told of it then. Where the session is a client
-    /// ([`fails_whole`]), a refusal a write finds after it fails it too, which the write reports
-    /// to the caller (`Session::planned_whole`): a plan's, after the lock, and one of a change a
-    /// link had no room for.
-    fn announce_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
-
     /// Owe every face the declaration `declared` names, written by the one writer of what a face
     /// is owed ([`Self::tell_owed`]), and tell each group the declaration's links reach, in the
     /// group's own words (`GroupFace::tell`), as its row says it, a write filter's ask of the
@@ -726,10 +719,22 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// as zenoh-pico's peer sends a declaration to each of its peers and reads no peer's refusal
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); only where the session is a client,
-    /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]),
-    /// which its caller takes back ([`Self::announce_whole`]). Call it once for each
-    /// declaration.
-    fn announce(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+    /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]), where
+    /// its caller takes back a declaration that fails (`whole`): whether it failed under the lock,
+    /// no group told of it then. A refusal a write finds after the lock fails such a one too, which
+    /// the write reports to the caller (`Session::planned_whole`): a plan's, and one of a change a
+    /// link had no room for. Call it once for each declaration.
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
+    /// Tell the declaration `declared` names, which stands, again: each face as
+    /// [`Self::reannounce`] does and each group its links reach, a refusal that destination's and
+    /// the declaration standing where it was told before.
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Every face may be owed the declaration `declared` names, written by the one writer of what
     /// a face is owed ([`Self::tell_owed`]).
@@ -737,6 +742,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn owe_declared(&mut self, declared: DeclaredRow);
 
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
+    #[cfg(not(wz_told_at_once))]
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
@@ -751,23 +757,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// [`Self::reannounce`] of any declaration that stands, a key expression's among them, the
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
-
-    /// The faces' half of [`Self::announce_whole`]: whether a client's one link failed the
-    /// declaration `declared` names whole, which no group is told of then.
-    fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
-
-    /// Tell a key expression declaration a key step answered, the row `declared` names: once more
-    /// (`again`), as the program declared what it declares again, to each face
-    /// [`Self::tell_faces_again`] tells, a refusal that link's and the declaration standing where
-    /// it was told before; else as [`Self::announce_whole`] tells a new one. Each group its links
-    /// reach is told either way, in the group's own words. Whether a client's one link failed it
-    /// whole, no group told then.
-    fn announce_key(
-        &mut self,
-        declared: DeclaredRow,
-        again: bool,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool;
 
     /// A write filter went, with `interest`, the Interest it held last, and `asked_groups`, the id
     /// it asked the groups by, told through the faces `links` (its set, read while it stood)
@@ -1002,24 +991,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
-    fn announce_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
-        if self.tell_faces_whole(declared, legs) {
+    // Told off the one read of its row, the faces and then the groups.
+    #[cfg(wz_told_at_once)]
+    #[inline(never)]
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        let tables = super::tables(&self.app);
+        let Some(change) = tables.declared_as::<Delta<'_>>(declared) else {
+            return false;
+        };
+        let links = tables.links_of(declared);
+        let refused = at_once::tell(self, declared, links, &change, legs);
+        if whole && fails_whole(refused, self.engine.config.whatami) {
             return true;
         }
-        self.tell_groups_declared(declared, legs);
+        #[cfg(feature = "group")]
+        self.tell_groups(&change, links, legs);
         false
     }
 
-    fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
-        #[cfg(wz_told_at_once)]
-        if at_once::declared(self, declared, legs) && fails_whole(true, self.engine.config.whatami)
-        {
-            return true;
-        }
-        #[cfg(not(wz_told_at_once))]
+    #[cfg(not(wz_told_at_once))]
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
         self.owe_declared(declared);
-        #[cfg(not(wz_told_at_once))]
-        if fails_whole(true, self.engine.config.whatami) {
+        if fails_whole(whole, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
             // Written now where the sends are made under the take, so its refusal takes it back
             // under the same take: left to a later one, the row would stand owed, and a write that
@@ -1029,35 +1032,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
         }
-        false
-    }
-
-    // Out of line where groups are told: a key step's rows and the one it tells again are told by
-    // this one body, the groups' telling laid out once. Without groups the call costs more than
-    // the faces' half it shares.
-    #[cfg_attr(feature = "group", inline(never))]
-    fn announce_key(
-        &mut self,
-        declared: DeclaredRow,
-        again: bool,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool {
-        if again {
-            self.tell_faces_again(declared, legs);
-        } else if self.tell_faces_whole(declared, legs) {
-            return true;
-        }
         self.tell_groups_declared(declared, legs);
         false
     }
 
-    fn announce(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
-        // A refusal is the refusing face's miss alone.
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(wz_told_at_once)]
-        let _ = at_once::declared(self, declared, legs);
+        self.announce(declared, false, legs);
         #[cfg(not(wz_told_at_once))]
-        self.owe_declared(declared);
-        self.tell_groups_declared(declared, legs);
+        {
+            self.tell_faces_again(declared, legs);
+            self.tell_groups_declared(declared, legs);
+        }
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1070,6 +1056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::tables_mut(&mut self.app).owe_declared(declared);
     }
 
+    #[cfg(not(wz_told_at_once))]
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
@@ -1098,8 +1085,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
         #[cfg(not(wz_told_at_once))]
         let _ = legs;
+        let links = super::tables(&self.app).links_of(declared);
         #[cfg(wz_told_at_once)]
-        let _ = at_once::declared(self, declared, legs);
+        if let Some(change) = super::tables(&self.app).declared_as::<Delta<'_>>(declared) {
+            at_once::tell(self, declared, links, &change, legs);
+        }
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             return 0;
@@ -1107,7 +1097,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every face is owed it again, written by the one writer of what a face is owed: the faces
         // it will reach are counted.
         super::tables_mut(&mut self.app).tell_again(declared);
-        let links = super::tables(&self.app).links_of(declared);
         self.faces
             .placed()
             .filter(|(_, place)| {
@@ -1154,11 +1143,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(gone) = &gone {
             self.tell_groups(gone, links, legs);
         }
-        #[cfg(all(wz_told_at_once, feature = "group"))]
-        let gone = gone.filter(Delta::tells_links);
         #[cfg(wz_told_at_once)]
         if let Some(gone) = &gone {
-            at_once::retracted(self, row, links, gone, legs);
+            // The row went: a retraction a link refuses is told by none.
+            at_once::tell(self, row, links, gone, legs);
         }
         #[cfg(not(any(feature = "group", wz_told_at_once)))]
         let _ = (&gone, links, &legs);
@@ -3036,7 +3024,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// Mark `row` as the declaration the operation fails whole where a plan's write refuses it
-    /// ([`Replays::announce_whole`]). Sends made now find a refusal as they are made, and mark nothing.
+    /// ([`Replays::announce`]). Sends made now find a refusal as they are made, and mark nothing.
     #[cfg(not(wz_told_at_once))]
     fn fails_whole_at_write(&mut self, row: DeclaredRow) {
         #[cfg(wz_plans)]
