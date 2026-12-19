@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The kit lane runs without sudo on a host that sets it up: the host's lab file comes first, the lock is the lab's, the cable address may be held by the host, and the capture may use a tcpdump the host gives CAP_NET_RAW.
+'''
+changes = '''
+scripts/kit-lane.sh: lab order KIT_LAB_ENV, /etc/wz-kit/lab.env, ~/.config/wz-kit-lab.env; the lock is decided after the lab (KIT_LANE_LOCK, the lab's KIT_LOCK, the old default); the five address adds are one take_address, which only checks the address with KIT_ADDRESS_HELD=1; the two captures are one start_capture, run without sudo with KIT_TCPDUMP; preflight asks for sudo only where the lab leaves a step to it.
+'''
+verification = '''
+shellcheck: no new warning against origin/main; bash -n rc 0; pre-commit hook rc 0; static gates rc 0. A lab without the new keys keeps the old sudo paths.
+'''
+carry = '''
+The host side (the t2g-kit capability on pc2) is set up by the fleet, outside this repository; the lane runs under the run account once it is in place.
+'''
