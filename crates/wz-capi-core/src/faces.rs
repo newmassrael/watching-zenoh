@@ -14272,6 +14272,11 @@ mod declared_key_put_tests {
     /// (`Session::publish_shm_aliased_auto` in `SharedSession::publish_shm_handle_on_wire_all`).
     #[cfg(all(feature = "transport-shm", target_os = "linux"))]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test makes a POSIX segment for its buffer, which the interpreter cannot \
+                  make"
+    )]
     async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
         use wz_shm_host::shm_buffer::IssuedBuffer;
         let (id, near, far) =
