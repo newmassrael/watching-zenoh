@@ -10286,6 +10286,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let found = false;
             #[cfg(feature = "scout-answer")]
             let found = found || own.scouts;
+            #[cfg(all(test, feature = "listen"))]
+            std::eprintln!(
+                "DEBUGEND s={:x} found={found} came={}",
+                self as *const Self as usize & 0xffff,
+                self.session_came(pass.now_us)
+            );
             if found || self.session_came(pass.now_us) {
                 return self.session_turn(
                     own,
