@@ -579,14 +579,12 @@ fn needed(shape: Shape, pattern: &Pattern, peak: usize) -> usize {
 /// The table of the measurement. Its assertions hold the replay itself: every block given back,
 /// a TLSF refusal exact, a run the same twice. The figures are read, not judged.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "a measurement over spans of 16 MiB: tlsf::tests read the same bodies under Miri"
+)]
 fn replay_the_programs_patterns_through_each_shape() {
-    // The interpreter replays the smallest pattern: what it reads is each shape's bodies, which
-    // every pattern runs; the table is the native run's.
-    let patterns = if cfg!(miri) {
-        std::vec![multi()]
-    } else {
-        std::vec![client(), multi(), sweep(), ring(), adversary()]
-    };
+    let patterns = [client(), multi(), sweep(), ring(), adversary()];
     std::println!(
         "| pattern | allocator | control B | peak live B | span needed B | needed / peak | refused in {DEFAULT_SPAN} B (of them with the bytes free) | worst ext. frag. per mille | rounding at peak B | worst take steps | worst give steps | worst take ns | worst give ns |"
     );
