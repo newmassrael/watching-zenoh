@@ -3266,9 +3266,8 @@ mod pooled_text_tests {
     }
 
     /// The bytes a kept query reads are copied once, one after another, into one block of the
-    /// pools, which its key, parameters and payload then read; a query whose bytes are longer than
-    /// the largest payload block holds is refused, as zenoh-pico refuses a copy it cannot
-    /// allocate. The CONTROL is the short query, copied. Turned red by a copy that lends the
+    /// payload arena, which its key, parameters and payload then read; a query whose bytes are
+    /// longer than the arena holds is refused, as zenoh-pico refuses a copy it cannot allocate. The CONTROL is the short query, copied. Turned red by a copy that lends the
     /// source's bytes, one that copies each part into a block of its own, or one that falls back
     /// to the heap.
     #[test]
@@ -3303,14 +3302,14 @@ mod pooled_text_tests {
         drop(block);
 
         let long = Asked {
-            key: "k".repeat(crate::process_pool::LARGEST_BLOCK + 1),
+            key: "k".repeat(crate::process_pool::payload_room() + 1),
             parameters: b"",
         };
         // SAFETY: the marshal is dropped before `long`.
         let marshal = unsafe { QueryMarshal::new(&long.record()) };
         assert!(
             marshal.escaped_parts().is_err(),
-            "a query past the largest payload block is refused"
+            "a query past the payload arena is refused"
         );
     }
 }

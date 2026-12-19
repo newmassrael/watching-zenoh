@@ -10,12 +10,13 @@
 //! Each kind of object has a pool of its own (`crate::object_slot::Kind`): the objects behind the
 //! owned handles (on the tokio engine its sessions, and the samples,
 //! replies, queries and encodings a program holds), and what a program makes before any session:
-//! its configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
-//! owned payloads, strings and slices carry, each in a block of the smallest of the three whose
-//! blocks hold it and that has one free ([`PAYLOAD_BLOCKS`]); an owned payload itself takes no
-//! place here, as its value holds it (`crate::bytes::ByteBuf`). Every pool is one of fixed
-//! blocks, taken from its list of free blocks and given back to the pool its address lies in, by
-//! the same code for an object and for a payload's bytes. A session of the cooperative engine
+//! its configs and the hellos it keeps. After them lies the payload memory, one arena of the bytes
+//! the three counts of payload blocks state ([`PAYLOAD_BLOCKS`]), run by one good-fit allocator
+//! ([`PayloadArena`]): the bytes the owned payloads, strings and slices carry, each in a block of
+//! its own bytes, refused only when no free block holds them (`docs/size/steps/payload-arena.md`);
+//! an owned payload itself takes no place here, as its value holds it (`crate::bytes::ByteBuf`).
+//! Every pool is one of fixed blocks, taken from its list of free blocks and given back to the
+//! pool its address lies in, and a payload's block goes back to the arena its address lies in. A session of the cooperative engine
 //! lies in its own arena, not here, and so do its entities, each in a place its open laid out
 //! under the session's own limit (`crate::object_slot::held_places`): a count of the pools' for
 //! an entity does not apply there, and no pool holds the session. Where the doors are, the count of
@@ -126,8 +127,15 @@ const SMALLEST_SLOT: usize = 16;
 /// for each one it pools.
 pub(crate) const SLOT_ALIGN: usize = 16;
 
-/// How many pools of payload blocks there are: a small, a middle and a largest size.
+/// How many counts of payload blocks the limits state: a small, a middle and a largest size. Their
+/// bytes together are the arena's; each stays a pool of no slot of its own, by whose number the
+/// doors report the arena's blocks of its size and admit an open's statement of it.
 pub(crate) const PAYLOAD_CLASSES: usize = 3;
+
+/// The payload memory's allocator: TLSF of a second level of 2^2 lists and linear classes below
+/// 128 bytes, the shape the replay of zenoh-pico's test programs chose for its 240 bytes of
+/// control (`docs/size/steps/payload-arena.md` 5.1).
+pub(crate) type PayloadArena = wz_heap::tlsf::Tlsf<2, 1>;
 
 /// The largest message a session of the build hands a program: one rejoined from fragments, or
 /// one that arrives whole in a batch of either kind, which no rejoining ceiling measures.
@@ -688,6 +696,10 @@ const fn put_class(row: &mut [ChunkClass], at: usize, count: usize, size: Option
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     classes: [ChunkClass; POOLS],
+    /// The payload blocks the counts state, each class's bytes and count in the order of the pools
+    /// after the kinds': the arena laid after the table is their bytes ([`Self::arena_bytes`]),
+    /// and the pools of those numbers hold no slot.
+    payloads: [ChunkClass; PAYLOAD_CLASSES],
     /// The table the classes lay, made when the plan is checked ([`Self::checked`]), which for
     /// the build's plan is when the library is compiled; a table of no chunk before.
     table: ChunkPlan<POOLS>,
@@ -705,6 +717,11 @@ impl Plan {
     const fn checked(mut self) -> Result<Self, Unplanned> {
         let mut holds = false;
         let mut rest: &[ChunkClass] = &self.classes;
+        while let [class, tail @ ..] = rest {
+            holds |= class.count != 0;
+            rest = tail;
+        }
+        rest = &self.payloads;
         while let [class, tail @ ..] = rest {
             holds |= class.count != 0;
             rest = tail;
@@ -728,6 +745,7 @@ impl Plan {
         let listed = Self::listed(objects);
         let mut plan = Self {
             classes: Self::SIZES,
+            payloads: listed.payloads,
             table: ChunkPlan::NONE,
         };
         let mut rows: (&mut [ChunkClass], &[ChunkClass]) = (&mut plan.classes, &listed.classes);
@@ -747,6 +765,7 @@ impl Plan {
     const fn listed(objects: &Counts) -> Self {
         let mut plan = Self {
             classes: [ChunkClass { size: 0, count: 0 }; POOLS],
+            payloads: [ChunkClass { size: 0, count: 0 }; PAYLOAD_CLASSES],
             table: ChunkPlan::NONE,
         }
         .with_payloads(&objects.payload_blocks);
@@ -797,9 +816,9 @@ impl Plan {
         self
     }
 
-    /// This plan with the pools of payload blocks after the kinds', `blocks` of each size of
-    /// [`PAYLOAD_BLOCKS`], laid smallest first: a payload's walk over them meets the smallest that
-    /// holds it first, whatever order the limits state the sizes in.
+    /// This plan with the payload blocks after the kinds', `blocks` of each size of
+    /// [`PAYLOAD_BLOCKS`], smallest first whatever order the limits state the sizes in: their bytes
+    /// are the arena's, and the pools of their numbers keep their blocks' size and no slot.
     const fn with_payloads(mut self, blocks: &[usize; PAYLOAD_CLASSES]) -> Self {
         let [small, middle, largest] = *blocks;
         let [small_bytes, middle_bytes, largest_bytes] = PAYLOAD_BLOCKS;
@@ -808,14 +827,41 @@ impl Plan {
             (middle_bytes, middle),
             (largest_bytes, largest),
         ]);
-        let mut at = KINDS;
+        let mut at: usize = 0;
         let mut rest: &[(usize, usize)] = &pools;
         while let [(size, count), tail @ ..] = rest {
-            put_class(&mut self.classes, at, *count, Some(*size));
+            put_class(&mut self.classes, KINDS.saturating_add(at), 0, Some(*size));
+            put_class(&mut self.payloads, at, *count, Some(*size));
             at = at.saturating_add(1);
             rest = tail;
         }
         self
+    }
+
+    /// Write `count` of the held value whose pool is `pool`: a kind's slots, or the payload blocks
+    /// of that pool's size, which lay no slot and whose bytes are the arena's.
+    const fn put_held(&mut self, pool: usize, count: usize) {
+        match pool.checked_sub(KINDS) {
+            Some(at) if at < PAYLOAD_CLASSES => put_class(&mut self.payloads, at, count, None),
+            _ => put_class(&mut self.classes, pool, count, None),
+        }
+    }
+
+    /// The bytes of the payload arena: every payload block the counts state, of its bytes.
+    pub(crate) const fn arena_bytes(&self) -> Result<usize, Unplanned> {
+        let mut total: usize = 0;
+        let mut rest: &[ChunkClass] = &self.payloads;
+        while let [class, tail @ ..] = rest {
+            total = match class.count.checked_mul(class.size) {
+                Some(bytes) => match total.checked_add(bytes) {
+                    Some(total) => total,
+                    None => return Err(Unplanned::TooLarge),
+                },
+                None => return Err(Unplanned::TooLarge),
+            };
+            rest = tail;
+        }
+        Ok(total)
     }
 
     /// The bytes every pool's slots take together.
@@ -835,16 +881,31 @@ impl Plan {
         Ok(total)
     }
 
-    /// The bytes the pools take together: their slots and nothing beside them, the span of the
-    /// table of its classes ([`ChunkTable::span`]).
+    /// The bytes the pools take together: their slots, the span of the table of its classes
+    /// ([`ChunkTable::span`]), and the payload arena after them.
     pub(crate) const fn bytes(&self) -> Result<usize, Unplanned> {
-        self.slot_bytes()
+        let slots = match self.slot_bytes() {
+            Ok(slots) => slots,
+            Err(unplanned) => return Err(unplanned),
+        };
+        match self.arena_bytes() {
+            Ok(arena) => match slots.checked_add(arena) {
+                Some(bytes) => Ok(bytes),
+                None => Err(Unplanned::TooLarge),
+            },
+            Err(unplanned) => Err(unplanned),
+        }
     }
 
-    /// Each pool's count of slots, in the order of the pools.
+    /// Each pool's count of slots, in the order of the pools, a pool of payload blocks' the count
+    /// of its blocks in the arena.
     #[cfg(test)]
     fn slots(&self) -> [usize; POOLS] {
-        self.classes.map(|class| class.count)
+        let mut slots = self.classes.map(|class| class.count);
+        for (slot, class) in slots[KINDS..PAYLOADS_END].iter_mut().zip(self.payloads) {
+            *slot = class.count;
+        }
+        slots
     }
 
     /// Each pool's bytes of a slot, in the order of the pools.
@@ -942,13 +1003,22 @@ pub(crate) struct ClassReport {
     pub(crate) refused: usize,
 }
 
-/// Every pool, laid out over one memory as one table of chunks, a class for each pool: the kinds'
-/// first, then the pools of payload blocks, each pool's slots after the one before. The memory is
-/// the slots and nothing else ([`ChunkTable::span`]): a free slot links the next free one
-/// through its first bytes, written when the pools are laid over memory not said zero. The memory
-/// is lent: the context the pools lie in holds it and gives it back ([`Context`]).
+/// Every pool, laid out over one memory as one table of chunks, a class for each pool, the kinds'
+/// first, each pool's slots after the one before, and the payload arena after the slots. A free
+/// slot links the next free one through its first bytes, written when the pools are laid over
+/// memory not said zero; the arena writes its control and one free block. The memory is lent: the
+/// context the pools lie in holds it and gives it back ([`Context`]).
 pub(crate) struct Pools {
     table: ChunkTable<POOLS>,
+    /// The payload memory, after the table's slots; `None` where the plan states no payload block
+    /// or too few bytes for the arena's control and one block.
+    arena: Option<PayloadArena>,
+    /// The bytes of the arena's span, its control among them.
+    arena_bytes: usize,
+    /// The payload blocks the plan states, each class's count in the order of the pools after the
+    /// kinds': what the doors report the arena's blocks of each size against and admit an open's
+    /// statement of it by.
+    payload_slots: [usize; PAYLOAD_CLASSES],
     #[cfg(any(test, feature = "object-pool"))]
     counts: [ClassCount; CLASSES + 1],
     /// What each pool has done, the same counts as [`Self::counts`] kept pool by pool, so a
@@ -969,6 +1039,9 @@ impl Pools {
     fn unlaid() -> Self {
         Self {
             table: ChunkTable::none(),
+            arena: None,
+            arena_bytes: 0,
+            payload_slots: [0; PAYLOAD_CLASSES],
             #[cfg(any(test, feature = "object-pool"))]
             counts: [ClassCount::default(); CLASSES + 1],
             #[cfg(any(test, feature = "object-pool"))]
@@ -1022,7 +1095,8 @@ impl Pools {
 
     /// Lay `plan` out over the memory at `base` as the table its classes lay, made when it was
     /// checked ([`Plan::checked`]), every slot free: none of them written over memory said
-    /// `zeroed`, one link in each over any other. A plan not checked lays pools of no slot.
+    /// `zeroed`, one link in each over any other; and the payload arena after the table, all of it
+    /// one free block. A plan not checked lays pools of no slot.
     ///
     /// # Safety
     /// The pools are [`Self::unlaid`] and hold no object. `base` is aligned to `SLOT_ALIGN`, the
@@ -1039,6 +1113,14 @@ impl Pools {
             }
         };
         debug_assert!(laid, "the pools' memory is aligned to a slot");
+        self.payload_slots = plan.payloads.map(|class| class.count);
+        let arena_bytes = plan.arena_bytes().unwrap_or(0);
+        if arena_bytes != 0 {
+            // SAFETY: the caller's: the plan's bytes from `base` are the table's span and the
+            // arena's after it, the pools' alone while they live.
+            self.arena = unsafe { PayloadArena::new(base.add(plan.table.bytes()), arena_bytes) };
+            self.arena_bytes = arena_bytes;
+        }
     }
 
     /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
@@ -1068,38 +1150,50 @@ impl Pools {
         self.counted(Some(pool), size, slot)
     }
 
-    /// A block of at least `bytes` bytes from the pools of payload blocks, and the bytes it has:
-    /// one of the smallest pool whose blocks hold them and that has one free, the pools met smallest
-    /// first; `None`, counted against the smallest pool that holds them, when none has, or against
-    /// the bytes' own class when no pool's blocks hold them.
-    fn take_payload(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        // The smallest pool whose blocks hold the bytes, by its place among the pools and its
-        // blocks' size: where a refusal is counted.
-        let mut home = None;
-        let mut taken = None;
-        for at in KINDS..PAYLOADS_END {
-            let size = self.table.size(at);
-            if size < bytes {
-                continue;
-            }
-            home = home.or(Some((at, size)));
-            if let Some(block) = self.table.take_place(at) {
-                taken = Some((at, block, size));
-                break;
-            }
-        }
-        match taken {
-            Some((at, block, size)) => self
-                .counted(Some(at), size, Some(block))
+    /// A block of at least `bytes` bytes from the payload arena, and the bytes it has; `None`
+    /// exactly when no free block holds them. Either is counted in the pool of payload blocks whose
+    /// size the block's bytes, or the refused bytes, fall in ([`Self::payload_home`]). Its head's
+    /// second word carries `holder`'s bits ([`wz_heap::tlsf::Tlsf::take_holding`]).
+    fn take_payload(&mut self, bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
+        match self
+            .arena
+            .as_mut()
+            .and_then(|arena| arena.take_holding(bytes, holder))
+        {
+            Some((block, size)) => self
+                .counted(self.payload_home(size), size, Some(block))
                 .map(|block| (block, size)),
             None => {
-                self.counted(
-                    home.map(|(at, _)| at),
-                    home.map_or(bytes, |(_, size)| size),
-                    None,
-                );
+                self.counted(self.payload_home(bytes), bytes, None);
                 None
             }
+        }
+    }
+
+    /// The pool of payload blocks a block of `bytes` bytes is counted in: the smallest whose
+    /// blocks hold it, or the largest past them all.
+    #[cfg(any(test, feature = "object-pool"))]
+    fn payload_home(&self, bytes: usize) -> Option<usize> {
+        (KINDS..PAYLOADS_END)
+            .find(|&pool| self.table.size(pool) >= bytes)
+            .or(PAYLOADS_END.checked_sub(1))
+    }
+
+    /// No pool, in a library that keeps no count.
+    #[cfg(not(any(test, feature = "object-pool")))]
+    #[inline(always)]
+    fn payload_home(&self, _bytes: usize) -> Option<usize> {
+        None
+    }
+
+    /// The pools' slots of `pool`: a pool of payload blocks' the count of its blocks the plan
+    /// stated, which the arena holds in bytes.
+    fn slots_of(&self, pool: usize) -> usize {
+        match pool.checked_sub(KINDS) {
+            Some(class) if pool < PAYLOADS_END => {
+                self.payload_slots.get(class).copied().unwrap_or(0)
+            }
+            _ => self.table.capacity(pool),
         }
     }
 
@@ -1142,31 +1236,28 @@ impl Pools {
         slot
     }
 
-    /// Whether `place` lies in the memory of the pools.
+    /// Whether `place` lies in the memory of the pools, their slots or their arena.
     #[cfg(test)]
     fn lies_in(&self, place: NonNull<u8>) -> bool {
         (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize)
             < self.table.bytes()
+            || self.lies_in_payloads(place)
     }
 
-    /// Whether `place` lies in the pools of payload blocks.
+    /// Whether `place` lies in the payload arena.
     #[cfg(test)]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
-        let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
-        let bytes_of = |pool: usize| self.table.capacity(pool) * self.table.size(pool);
-        let kinds: usize = (0..KINDS).map(bytes_of).sum();
-        let payloads: usize = (KINDS..PAYLOADS_END).map(bytes_of).sum();
-        at >= kinds && at < kinds + payloads
+        self.arena.as_ref().is_some_and(|arena| arena.holds(place))
     }
 
-    /// Give `place` back to the pool it lies in; `false` when it lies in none of them. A place
-    /// the pools refuse (a slot given back already, as a handle copied and dropped twice gives it,
-    /// or no slot's start) is theirs all the same, so it is never handed to the heap, and changes
-    /// nothing.
+    /// Give `place` back to the pool or the arena it lies in; `false` when it lies in none of them.
+    /// A place the pools refuse (a slot given back already, as a handle copied and dropped twice
+    /// gives it, or no slot's start) is theirs all the same, so it is never handed to the heap, and
+    /// changes nothing.
     fn give_back(&mut self, place: NonNull<u8>) -> bool {
         let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
         if at >= self.table.bytes() {
-            return false;
+            return self.give_back_payload(place);
         }
         // A refusal changes nothing; only a build that counts the slots in use reads the kind.
         let given = self.table.give_place(place);
@@ -1184,6 +1275,32 @@ impl Pools {
         true
     }
 
+    /// Give `place` back to the payload arena; `false` when it lies outside it. A place of the
+    /// arena that is no held block's start (a block given back already) is refused by the arena and
+    /// changes nothing.
+    fn give_back_payload(&mut self, place: NonNull<u8>) -> bool {
+        let Some(arena) = self.arena.as_mut().filter(|arena| arena.holds(place)) else {
+            return false;
+        };
+        // SAFETY: a place of the arena is the start of a block it handed out, which its holder
+        // gives back once, or of one it gave back already, which it refuses: no holder hands it any
+        // other address of the arena.
+        let given = unsafe { arena.give(place) };
+        #[cfg(not(any(test, feature = "object-pool")))]
+        let _ = given;
+        #[cfg(any(test, feature = "object-pool"))]
+        if let Some(bytes) = given {
+            let by_pool = self
+                .payload_home(bytes)
+                .and_then(|pool| self.by_pool.get_mut(pool));
+            let by_class = self.counts.get_mut(count_of(bytes));
+            for count in [by_pool, by_class].into_iter().flatten() {
+                count.in_use = count.in_use.saturating_sub(1);
+            }
+        }
+        true
+    }
+
     /// Each held value `asked` states more of than these pools hold, with the count stated and the
     /// slots of its pool.
     fn held_past<'p>(
@@ -1192,7 +1309,7 @@ impl Pools {
     ) -> impl Iterator<Item = (&'static HeldRow, usize, usize)> + 'p {
         const ROWS: &[HeldRow; HELD] = &HELD_ROWS;
         ROWS.iter().zip(asked.0).filter_map(|(row, count)| {
-            let slots = (row.pool < POOLS).then(|| self.table.capacity(row.pool))?;
+            let slots = (row.pool < POOLS).then(|| self.slots_of(row.pool))?;
             (count > slots).then_some((row, count, slots))
         })
     }
@@ -1238,7 +1355,7 @@ impl Pools {
     #[cfg(any(test, feature = "object-pool"))]
     fn pool_report(&self, pool: usize) -> ClassReport {
         let count = self.by_pool.get(pool).copied().unwrap_or_default();
-        let (slots, size) = (self.table.capacity(pool), self.table.size(pool));
+        let (slots, size) = (self.slots_of(pool), self.table.size(pool));
         ClassReport {
             slot_bytes: size,
             slots,
@@ -1258,7 +1375,7 @@ impl Pools {
         let count = self.counts.get(class).copied().unwrap_or_default();
         let pools = || {
             (0..POOLS)
-                .map(|pool| (self.table.capacity(pool), self.table.size(pool), pool))
+                .map(|pool| (self.slots_of(pool), self.table.size(pool), pool))
                 .filter(move |&(_, size, _)| count_of(size) == class)
         };
         let bytes: usize = pools()
@@ -1769,7 +1886,11 @@ pub(crate) fn each_held_past(held: &Held, mut past: impl FnMut(&'static str, usi
 /// The bytes of the pools, reserved here when none are; 0 when none can be.
 #[cfg(feature = "config-plan")]
 pub(crate) fn reserved_bytes() -> usize {
-    RESERVED.with(|reserved| reserved.region().map_or(0, |pools| pools.table.bytes()))
+    RESERVED.with(|reserved| {
+        reserved.region().map_or(0, |pools| {
+            pools.table.bytes().saturating_add(pools.arena_bytes)
+        })
+    })
 }
 
 /// The counts of the build's pools: [`counts_of`] the limits the library opens a session under
@@ -1831,7 +1952,7 @@ const fn open_plan(held: &Held) -> Plan {
     let mut plan = OPEN_FRAME;
     let mut rows: (&[HeldRow], &[usize]) = (&HELD_ROWS, &held.0);
     while let ([row, rows_rest @ ..], [count, counts_rest @ ..]) = rows {
-        put_class(&mut plan.classes, row.pool, *count, None);
+        plan.put_held(row.pool, *count);
         rows = (rows_rest, counts_rest);
     }
     plan
@@ -2235,23 +2356,36 @@ pub(crate) fn give_back(place: NonNull<u8>) -> bool {
     })
 }
 
-/// The bytes of the payload block the pools hand for `bytes`: the smallest of their sizes that
-/// holds them; `None` past the largest. A test's own blocks are sized by it.
+/// The bytes of the build's payload arena ([`BUILT_PLAN`]'s), its control among them; 0 where its
+/// counts state no payload block.
 #[cfg(test)]
-pub(crate) fn payload_block_of(bytes: usize) -> Option<usize> {
-    PAYLOAD_BLOCKS
-        .iter()
-        .copied()
-        .filter(|&size| size >= bytes)
-        .min()
+pub(crate) fn built_arena_bytes() -> usize {
+    match &BUILT_PLAN {
+        Ok(plan) => plan.arena_bytes().unwrap_or(0),
+        Err(_) => 0,
+    }
 }
 
-/// A payload block of at least `bytes` bytes, aligned to 16, and the bytes it has: one of the
-/// smallest pool of payload blocks that holds them and has one free; `None`, counted, when none
-/// has. Given back as any slot is ([`give_back`]). The blocks lie in the region, which a block
-/// taken first reserves, as an object does ([`take`]).
-pub(crate) fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-    RESERVED.with(|reserved| reserved.region()?.take_payload(bytes))
+/// The most room a payload block of the region reserved now can have: its arena's whole area less a
+/// head, 0 with none. A value past it is refused whatever else is free.
+#[cfg(test)]
+pub(crate) fn payload_room() -> usize {
+    RESERVED
+        .with(|reserved| {
+            reserved
+                .region()
+                .and_then(|pools| pools.arena.as_ref().map(PayloadArena::area_bytes))
+        })
+        .map_or(0, |area| area.saturating_sub(crate::bytes::HEAD))
+}
+
+/// A payload block of at least `bytes` bytes, aligned to 16, and the bytes it has, from the payload
+/// arena; `None`, counted, exactly when no free block holds them. Its head's second word is its
+/// bytes less the head and `holder`'s bits, the arena's (`wz_heap::tlsf`), written while the
+/// region is held. Given back as any slot is ([`give_back`]). The arena lies in the region, which a
+/// block taken first reserves, as an object does ([`take`]).
+pub(crate) fn take_block(bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
+    RESERVED.with(|reserved| reserved.region()?.take_payload(bytes, holder))
 }
 
 /// The limits every session of this ABI opens under before its config states any: the snapshot
@@ -2721,6 +2855,7 @@ mod tests {
     fn plan_of(kinds: &[(Kind, usize, usize)]) -> Plan {
         let mut plan = Plan {
             classes: [ChunkClass::default(); POOLS],
+            payloads: [ChunkClass::default(); PAYLOAD_CLASSES],
             table: ChunkPlan::NONE,
         };
         for &(kind, slots, size) in kinds {
@@ -3264,7 +3399,8 @@ mod tests {
         let pools = reserved.region().expect("the test's heap has the memory");
         let base = pools.table.base();
         assert_eq!(pools.table.bytes(), aside.table.bytes());
-        assert_eq!(Ok(pools.table.bytes()), plan.bytes());
+        assert_eq!(pools.arena_bytes, aside.arena_bytes);
+        assert_eq!(Ok(pools.table.bytes() + pools.arena_bytes), plan.bytes());
         for (pool, &slots) in plan.slots().iter().enumerate() {
             let laid = |pools: &Pools| {
                 (
@@ -3275,9 +3411,9 @@ mod tests {
             };
             assert_eq!(laid(pools), laid(&aside));
             assert_eq!(
-                pools.table.capacity(pool),
+                pools.slots_of(pool),
                 slots,
-                "every pool of the plan lies in the region"
+                "every pool of the plan lies in the region, a payload pool's in its arena"
             );
         }
         assert_eq!(pools.held(), 0);
@@ -3533,8 +3669,8 @@ mod tests {
         );
     }
 
-    /// Pools over `memory` with `kinds` and payload pools of `payloads`, each a block's bytes and
-    /// its count, laid in the order given.
+    /// Pools over `memory` with `kinds` and payload blocks of `payloads`, each a block's bytes and
+    /// its count in the order of the pools, their bytes the arena's.
     fn payload_pools(
         memory: &mut Memory,
         kinds: &[(Kind, usize, usize)],
@@ -3542,7 +3678,8 @@ mod tests {
     ) -> Pools {
         let mut plan = plan_of(kinds);
         for (at, (size, slots)) in payloads.into_iter().enumerate() {
-            plan.classes[KINDS + at] = ChunkClass { size, count: slots };
+            plan.classes[KINDS + at] = ChunkClass { size, count: 0 };
+            plan.payloads[at] = ChunkClass { size, count: slots };
         }
         let plan = with_table(plan);
         assert!(plan.bytes().expect("small") <= memory.0.len());
@@ -3551,76 +3688,82 @@ mod tests {
         unsafe { Pools::over(base, &plan, false) }
     }
 
-    /// A payload takes a block of the smallest pool whose blocks hold it, and of a larger one only
-    /// when that pool has none free; a block lies after every kind's slots and goes back to its
-    /// own pool by its address. Turned red by a payload that takes a larger block while a smaller
-    /// one that holds it is free, or by a block given back to another pool.
+    /// A payload takes a block of its own bytes from the arena after every kind's slots, of any
+    /// size the arena's free blocks hold, the stated blocks' sizes bounding none; a block given
+    /// back joins its free neighbours and is taken again. Turned red by a payload refused past the
+    /// largest stated block while the arena holds it, a block given back to no arena, or a give
+    /// that leaves two free neighbours apart.
     #[test]
-    fn a_payload_takes_the_smallest_free_block_that_holds_it() {
+    fn a_payload_takes_a_block_of_its_own_bytes_from_the_arena() {
         let mut memory = Memory([0; 512]);
         let mut pools = payload_pools(
             &mut memory,
             &[(Kind::Sample, 2, 32)],
             [(32, 2), (64, 1), (128, 1)],
         );
-        let (small, bytes) = pools.take_payload(20).expect("a small block");
-        assert_eq!(bytes, 32);
+        let arena = pools.arena.as_ref().expect("an arena").area_bytes();
+        let (small, bytes) = pools.take_payload(20, 0).expect("a block");
+        assert_eq!(bytes, 32, "the least block");
         assert!(pools.lies_in_payloads(small));
         assert!(
             small.as_ptr() as usize - pools.table.base().as_ptr() as usize >= 2 * 32,
             "after the kinds' slots"
         );
-        let (_, bytes) = pools.take_payload(32).expect("the second small block");
-        assert_eq!(bytes, 32);
-        let (middle, bytes) = pools
-            .take_payload(1)
-            .expect("a larger block once the small ones are held");
-        assert_eq!(bytes, 64);
-        let (_, bytes) = pools
-            .take_payload(33)
-            .expect("the largest holds what the middle would");
-        assert_eq!(bytes, 128);
-        assert!(pools.give_back(middle), "the block goes back to its pool");
-        let (again, bytes) = pools.take_payload(64).expect("the middle block again");
-        assert_eq!((again, bytes), (middle, 64));
-        assert!(pools.give_back(small));
-        let (first, bytes) = pools.take_payload(1).expect("the small block given back");
-        assert_eq!((first, bytes), (small, 32));
-        assert_eq!(pools.held(), 4);
+        let (large, bytes) = pools
+            .take_payload(150, 0)
+            .expect("past the largest stated block, within the arena");
+        assert_eq!(bytes, 160);
+        assert!(pools.give_back(small), "the block goes back to the arena");
+        assert!(pools.give_back(large));
+        let (whole, bytes) = pools
+            .take_payload(arena, 0)
+            .expect("the arena joined whole");
+        assert_eq!((whole, bytes), (small, arena));
+        assert_eq!(pools.held(), 1);
+        assert!(pools.give_back(whole));
+        assert!(
+            !pools.give_back_payload(pools.table.base()),
+            "a slot is no arena block"
+        );
     }
 
-    /// A payload no free block of a pool that holds it takes is refused, and the refusal is
-    /// counted in the class of the smallest pool that holds it; one larger than every block is
-    /// refused and counted in its own class. Turned red by a refusal left uncounted, counted in
-    /// another class, or by a payload that takes a block too small for it.
+    /// A payload no free block holds is refused, the free bytes left as they were, and counted
+    /// in the pool of payload blocks its bytes fall in; one the scattered free bytes would hold is
+    /// taken once its neighbours come back. Turned red by a refusal left uncounted, counted in
+    /// another pool, or a take that changes the arena on its way to a refusal.
     #[test]
     fn a_payload_no_free_block_holds_is_refused_and_counted() {
         let mut memory = Memory([0; 512]);
-        let mut pools = payload_pools(&mut memory, &[], [(32, 1), (64, 1), (128, 0)]);
-        let (small, _) = pools.take_payload(32).expect("the small block");
-        let (middle, _) = pools.take_payload(32).expect("the middle block");
+        let mut pools = payload_pools(&mut memory, &[], [(32, 2), (64, 1), (128, 2)]);
+        let arena = pools.arena.as_ref().expect("an arena").area_bytes();
+        let mut held = alloc::vec::Vec::new();
+        while let Some((block, _)) = pools.take_payload(32, 0) {
+            held.push(block);
+        }
+        assert_eq!(held.len(), arena / 32, "the arena cut in least blocks");
+        assert_eq!(pools.pool_report(KINDS).refused, 1, "the last take's");
+        assert_eq!(pools.take_payload(100, 0), None);
         assert_eq!(
-            pools.take_payload(16),
-            None,
-            "every block that holds it is held"
+            pools.pool_report(KINDS + 2).refused,
+            1,
+            "counted in the pool of its size"
         );
-        let small_class = class_of(32, 1).expect("a class");
-        assert_eq!(pools.report(small_class).refused, 1);
+        assert!(pools.give_back(held[0]) && pools.give_back(held[2]));
         assert_eq!(
-            pools.take_payload(100),
+            pools.take_payload(48, 0),
             None,
-            "the largest pool has no block"
+            "two free blocks apart hold no 48 bytes"
         );
-        let largest_class = class_of(128, 1).expect("a class");
-        assert_eq!(pools.report(largest_class).refused, 1);
-        assert_eq!(pools.take_payload(129), None, "no pool's blocks hold it");
-        let own_class = class_of(129, 1).expect("a class");
-        assert_eq!(pools.report(own_class).refused, 1);
-        let middle_class = class_of(64, 1).expect("a class");
-        assert_eq!(pools.report(middle_class).in_use, 1);
-        assert!(pools.give_back(small) && pools.give_back(middle));
+        assert!(pools.give_back(held[1]));
+        let (joined, bytes) = pools.take_payload(96, 0).expect("the three joined");
+        assert_eq!((joined, bytes), (held[0], 96));
+        assert_eq!(pools.pool_report(KINDS + 2).in_use, 1);
+        assert!(pools.give_back(joined));
+        for &block in &held[3..] {
+            assert!(pools.give_back(block));
+        }
         assert_eq!(pools.held(), 0);
-        assert_eq!(pools.report(small_class).high_water, 1);
+        assert_eq!(pools.pool_report(KINDS).high_water, held.len());
     }
 
     /// A payload pool is reported in the class of its blocks, with the kinds' pools of that class.
@@ -3690,8 +3833,8 @@ mod tests {
                     assert!(pools.give_back(slot));
                 }
             }
-            if (KINDS..PAYLOADS_END).any(|pool| pools.table.capacity(pool) > 0) {
-                let (block, _) = pools.take_payload(1).expect("a block of the region");
+            if pools.arena.is_some() {
+                let (block, _) = pools.take_payload(1, 0).expect("a block of the region");
                 assert!(pools.lies_in(block));
                 assert!(pools.give_back(block));
             }
@@ -3743,8 +3886,13 @@ mod tests {
             block + HEAD,
             "the pools start past the context's head"
         );
-        assert_eq!(Ok(pools.table.bytes()), plan.bytes());
-        let (_, end) = tail.placed(pools.table.bytes()).expect("a tail");
+        let laid = pools.table.bytes() + pools.arena_bytes;
+        assert_eq!(
+            Ok(laid),
+            plan.bytes(),
+            "the slots and the payload arena after them"
+        );
+        let (_, end) = tail.placed(laid).expect("a tail");
         assert_eq!(
             region_bytes(plan, tail),
             Ok(HEAD + end),
@@ -4688,25 +4836,26 @@ mod tests {
         assert_eq!(others, 0, "no other pool counts it");
     }
 
-    /// A payload no free block takes is a refusal of the smallest pool whose blocks hold it, and
-    /// one no pool's blocks hold is a refusal of none. Turned red by a refusal counted in the pool
-    /// the search ended at, or in a pool whose blocks are too small.
+    /// A payload block and a refusal are counted in the pool of payload blocks of the smallest
+    /// stated size that holds their bytes, and past every stated size in the largest's, never in
+    /// two pools. Turned red by a block counted in the pool the arena's walk ended at, or a
+    /// refusal past the largest size counted nowhere.
     #[test]
-    fn a_payload_refused_is_counted_in_the_smallest_pool_that_holds_it() {
+    fn a_payload_is_counted_in_the_smallest_pool_that_holds_it() {
         let mut memory = Memory([0; 512]);
-        let mut pools = payload_pools(&mut memory, &[], [(32, 1), (64, 1), (128, 0)]);
-        let (small, _) = pools.take_payload(32).expect("the small block");
-        let (middle, _) = pools.take_payload(32).expect("the middle block");
+        let mut pools = payload_pools(&mut memory, &[], [(32, 1), (64, 1), (128, 1)]);
+        let (small, _) = pools.take_payload(32, 0).expect("a block");
+        let (middle, _) = pools.take_payload(33, 0).expect("a block");
         assert_eq!(pools.pool_report(KINDS).in_use, 1);
         assert_eq!(pools.pool_report(KINDS + 1).in_use, 1);
-        assert_eq!(pools.take_payload(16), None);
-        assert_eq!(pools.pool_report(KINDS).refused, 1);
-        assert_eq!(pools.pool_report(KINDS + 1).refused, 0);
-        assert_eq!(pools.take_payload(100), None);
-        assert_eq!(pools.pool_report(KINDS + 2).refused, 1);
-        assert_eq!(pools.take_payload(129), None, "no pool's blocks hold it");
+        assert_eq!(pools.take_payload(1000, 0), None);
+        assert_eq!(
+            pools.pool_report(KINDS + 2).refused,
+            1,
+            "past every size: the largest's"
+        );
         let refused: usize = (0..POOLS).map(|pool| pools.pool_report(pool).refused).sum();
-        assert_eq!(refused, 2, "the third refusal is no pool's");
+        assert_eq!(refused, 1, "and no other pool's");
         assert!(pools.give_back(small) && pools.give_back(middle));
         assert_eq!(pools.pool_report(KINDS).in_use, 0);
         assert_eq!(pools.pool_report(KINDS + 1).in_use, 0);
