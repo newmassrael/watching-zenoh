@@ -335,7 +335,8 @@ typedef uint8_t zext_channel_full_t;
  * in bytes, and one sized before element_bytes the largest element. */
 typedef struct zext_channel_options_t {
   size_t struct_size;       /* sizeof this struct, set by the program */
-  size_t capacity;          /* elements held at once, at least 1; 256 */
+  size_t capacity;          /* elements held at once, at least 1; the most
+                               the payload memory admits, at most 256 */
   zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
   uint8_t reserved[7];      /* zero */
   size_t max_bytes;         /* payload bytes held at once; 0, no bound */
@@ -393,7 +394,9 @@ typedef struct zext_moved_channel_reply_t {
 } zext_moved_channel_reply_t;
 
 #if defined(ZEXT_FEATURE_PLACED_CHANNELS) && ZEXT_FEATURE_PLACED_CHANNELS == 1
-/* Fill options with the defaults: 256 places, refusing when full, no bound
+/* Fill options with the defaults: the places of the largest element the
+ * library's payload memory admits when it holds nothing else, at most 256
+ * and at least 1; refusing when full, no bound
  * in bytes, element_bytes 0 (the largest element). Written no further than its struct_size, which is kept; nothing
  * for NULL or a struct_size short of the members before max_bytes.
  * Requires: the placed-channels capability. */

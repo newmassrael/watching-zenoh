@@ -403,8 +403,23 @@ slot (`Block::laid`, the claim handed down through the element's keep copy), and
 leaves the claim unfilled and is counted refused, the arena untouched. The slot's last holder sets
 its bit back and lets its share go; the channel lets its own share go at its release, so the span
 goes back to the arena once the channel is gone and the program has dropped the last element it
-received. The defaults (256 places, e left 0) are past a default arena: on the default limits a
-program states its capacity or its e, as What it costs says.
+received.
+
+The default capacity (owner, 2026-12-19) is the one a declaration is admitted with: the most
+places of the default e whose reservation the build's arena takes while it holds nothing else, at
+most zenoh's 256 and at least 1 (`placed_channel.rs` `default_capacity`, worked out when the
+library is compiled from `process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`).
+So each profile computes its own, and a channel of the default options is made in the smallest.
+Per profile, e = round16(message + key + 16) - 16 and the arena its counts state:
+
+| profile | e | arena (blocks' area) | default capacity | arena left |
+|---|---|---|---|---|
+| the limits' defaults | 4,352 | 136,784 | 31 | 832 |
+| host-peer-ext | 4,352 | 187,984 | 42 | 3,808 |
+| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 100,144 |
+
+A channel of the default options takes nearly the whole arena; a program that keeps other payloads
+beside it states a smaller capacity or e.
 
 ## 4. Every wz body the replacement deletes
 

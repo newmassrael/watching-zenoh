@@ -49,9 +49,25 @@ pub const ZEXT_CHANNEL_FULL_REFUSE: zext_channel_full_t = 0;
 /// The oldest held element is dropped for the newest: a ring.
 pub const ZEXT_CHANNEL_FULL_DROP_OLDEST: zext_channel_full_t = 1;
 
-/// The capacity `zext_channel_options_default` writes: zenoh's own default for its channels
-/// (`zenoh/src/api/session.rs` @ `API_DATA_RECEPTION_CHANNEL_SIZE: usize = 256;` at 1.10.2).
-const DEFAULT_CAPACITY: usize = 256;
+/// zenoh's own default for its channels (`zenoh/src/api/session.rs` @
+/// `API_DATA_RECEPTION_CHANNEL_SIZE: usize = 256;` at 1.10.2): the most places the default options
+/// ask.
+const ZENOH_CAPACITY: usize = 256;
+
+/// The capacity `zext_channel_options_default` writes: [`default_capacity`] of the build's arena.
+const DEFAULT_CAPACITY: usize = default_capacity(crate::process_pool::BUILT_ARENA_AREA);
+
+/// The capacity of the default options where the payload arena's blocks span `area` bytes: the
+/// most places of the default element whose reservation that arena admits at a channel's `new_in`
+/// while it holds nothing else, so the default options make a channel in every profile, the
+/// smallest among them. At most zenoh's own default, and at least one, the least a channel holds:
+/// an arena of no slot refuses it at `new_in`, as it refuses every channel.
+const fn default_capacity(area: usize) -> usize {
+    match crate::bytes::Reservation::slots_within(DEFAULT_ELEMENT_BYTES, area, ZENOH_CAPACITY) {
+        0 => 1,
+        slots => slots,
+    }
+}
 
 /// The bytes of an element a channel whose options leave `element_bytes` 0 reserves for each: the
 /// room of the arena's largest block, the largest message a session delivers and its key.
@@ -1064,7 +1080,8 @@ static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaul
     crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
 ]));
 
-/// The defaults of a channel's options: 256 places, refusing when full, no bound in bytes.
+/// The defaults of a channel's options: the places the build's arena admits, at most 256
+/// ([`DEFAULT_CAPACITY`]), refusing when full, no bound in bytes.
 ///
 /// # Safety
 /// `options` is null or a sized options struct the program wrote (`crate::sized_options`).
@@ -1408,6 +1425,17 @@ mod tests {
             // SAFETY: the helper hands a sized struct of its own, or null.
             |at| unsafe { zext_channel_options_default(at) },
         );
+    }
+
+    /// The default capacity is one where the arena holds no slot of the default element and
+    /// zenoh's own where it holds all of them. Turned red by a capacity of 0 for an arena of no
+    /// slot, or one past zenoh's default (`default_capacity`).
+    #[test]
+    fn the_default_capacity_is_at_least_one_and_at_most_zenohs() {
+        assert_eq!(default_capacity(0), 1);
+        assert_eq!(default_capacity(DEFAULT_ELEMENT_BYTES), 1);
+        assert_eq!(default_capacity(usize::MAX), ZENOH_CAPACITY);
+        assert!((1..=ZENOH_CAPACITY).contains(&DEFAULT_CAPACITY));
     }
 
     /// A reserved byte set is refused as a member this library does not have, 0 written. Turned red
@@ -2363,6 +2391,25 @@ mod tests {
                     assert_eq!(free(), before, "the span is given back");
                 });
             }
+        }
+
+        /// A channel of the default options is made in an arena of the build's shape, and one place
+        /// more is refused, where the arena holds fewer than zenoh's default. Turned red by a
+        /// default past the build's arena, which made every channel of the default options
+        /// refused, or one short of what it admits (`default_capacity`).
+        #[test]
+        fn a_channel_of_the_default_options_is_made_in_the_builds_arena() {
+            in_own_arena(|before| {
+                let channel = Channel::of(&sized(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE, 0))
+                    .expect("the default admitted");
+                drop(channel);
+                if DEFAULT_CAPACITY < ZENOH_CAPACITY {
+                    let more =
+                        Channel::of(&sized(DEFAULT_CAPACITY + 1, ZEXT_CHANNEL_FULL_REFUSE, 0));
+                    assert_eq!(more.err(), Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+                }
+                assert_eq!(crate::bytes::block_tests::arena_free_bytes(), before);
+            });
         }
 
         /// A channel whose slots the arena cannot hold is refused at its `new_in` with

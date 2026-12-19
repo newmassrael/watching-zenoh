@@ -2213,6 +2213,29 @@ fn reserve_from_heap(plan: &Plan) -> Option<Reserved> {
 /// object a program makes, which reserves the region of it ([`Reserved::region`]).
 const BUILT_PLAN: Result<Plan, Unplanned> = open_plan(&Held::BUILD).checked();
 
+/// The bytes of the blocks of the build's payload arena ([`BUILT_PLAN`]'s) while it holds none:
+/// what a take from it can have at most; 0 where its counts state no payload block.
+#[cfg(feature = "placed-channels")]
+pub(crate) const BUILT_ARENA_AREA: usize = match &BUILT_PLAN {
+    Ok(plan) => match plan.arena_bytes() {
+        Ok(bytes) => area_of(bytes),
+        Err(_) => 0,
+    },
+    Err(_) => 0,
+};
+
+/// The bytes of the blocks of an arena laid over `bytes` bytes from an aligned start, as
+/// [`PayloadArena::new`] lays them: the bytes less the control its allocator lays at their start,
+/// in whole granules.
+#[cfg(feature = "placed-channels")]
+const fn area_of(bytes: usize) -> usize {
+    let blocks = bytes.saturating_sub(PayloadArena::control_bytes(bytes));
+    match blocks.checked_div(wz_heap::tlsf::GRANULE) {
+        Some(granules) => granules.saturating_mul(wz_heap::tlsf::GRANULE),
+        None => 0,
+    }
+}
+
 /// The bytes of the build's pools ([`BUILT_PLAN`]), as the plan it states of itself gives them; 0
 /// where its counts make none.
 #[cfg(all(feature = "config-plan", any(wz_plan_record, test)))]

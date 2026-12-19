@@ -43,15 +43,25 @@ struct Layout {
 }
 
 impl Layout {
-    /// The layout of `slots` slots of `bytes`; `None` past what an address holds.
-    fn of(slots: usize, bytes: usize) -> Option<Self> {
-        let room = bytes.checked_next_multiple_of(wz_heap::tlsf::GRANULE)?;
-        let stride = room.checked_add(HEAD + TAIL)?;
-        let first = slots
-            .div_ceil(BITS)
-            .checked_add(COUNTS)?
-            .checked_mul(WORD)?
-            .checked_next_multiple_of(wz_heap::tlsf::GRANULE)?;
+    /// The layout of `slots` slots of `bytes`; `None` past what an address holds. A constant
+    /// function, so the slots a default asks are worked out when the library is compiled
+    /// ([`Reservation::slots_within`]).
+    const fn of(slots: usize, bytes: usize) -> Option<Self> {
+        let Some(room) = bytes.checked_next_multiple_of(wz_heap::tlsf::GRANULE) else {
+            return None;
+        };
+        let Some(stride) = room.checked_add(HEAD + TAIL) else {
+            return None;
+        };
+        let Some(words) = slots.div_ceil(BITS).checked_add(COUNTS) else {
+            return None;
+        };
+        let Some(first) = words.checked_mul(WORD) else {
+            return None;
+        };
+        let Some(first) = first.checked_next_multiple_of(wz_heap::tlsf::GRANULE) else {
+            return None;
+        };
         Some(Self {
             slots,
             bytes,
@@ -62,8 +72,11 @@ impl Layout {
     }
 
     /// The span's room: its head and its slots.
-    fn span_room(&self) -> Option<usize> {
-        self.slots.checked_mul(self.stride)?.checked_add(self.first)
+    const fn span_room(&self) -> Option<usize> {
+        match self.slots.checked_mul(self.stride) {
+            Some(slots) => slots.checked_add(self.first),
+            None => None,
+        }
     }
 
     /// The layout the head of `span` states.
@@ -132,6 +145,43 @@ impl Reservation {
             }
         }
         Some(Self { span })
+    }
+
+    /// The most slots of `bytes` a reservation takes from an arena whose blocks span `area` bytes
+    /// while it holds none, at most `most`: what [`Self::reserve`] is answered for there, as the
+    /// arena refuses a take only where no free block holds it (`wz_heap::tlsf`). 0 where not one
+    /// slot fits.
+    pub(crate) const fn slots_within(bytes: usize, area: usize, most: usize) -> usize {
+        // A slot takes its stride and the span a few granules more, so the area over a stride is
+        // the count's bound, and the walk down from it a step or two.
+        let mut slots = match Layout::of(0, bytes) {
+            Some(none) => match area.checked_div(none.stride) {
+                Some(bound) => bound,
+                None => 0,
+            },
+            None => 0,
+        };
+        if slots > most {
+            slots = most;
+        }
+        while slots != 0 && !Self::fits(slots, bytes, area) {
+            slots = slots.saturating_sub(1);
+        }
+        slots
+    }
+
+    /// Whether the block of `slots` slots of `bytes`, its head among it, is `area` bytes or fewer.
+    const fn fits(slots: usize, bytes: usize, area: usize) -> bool {
+        let Some(layout) = Layout::of(slots, bytes) else {
+            return false;
+        };
+        match layout.span_room() {
+            Some(room) => match room.checked_add(HEAD) {
+                Some(block) => block <= area,
+                None => false,
+            },
+            None => false,
+        }
     }
 
     /// A free slot claimed for one element, holding a share of the span; `None` when every slot is
@@ -385,6 +435,35 @@ mod tests {
             assert!(Reservation::reserve(2, room).is_none());
             assert!(Reservation::reserve(usize::MAX / 64, usize::MAX / 64).is_none());
             assert_eq!(arena_free_bytes(), before);
+        });
+    }
+
+    /// The slots an arena of the build's shape admits while it holds none are reserved, one more
+    /// is refused, and a count past `most` is cut to it. Turned red by a count past what the
+    /// arena holds (`Reservation::fits`), or one short of it (the walk in `slots_within`).
+    #[test]
+    fn slots_within_an_arena_are_the_most_it_admits() {
+        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+            let area = room + HEAD;
+            for bytes in [16, 100, 4096] {
+                let most = Reservation::slots_within(bytes, area, usize::MAX);
+                assert!(most > 0, "the arena holds a slot of {bytes}");
+                drop(Reservation::reserve(most, bytes).expect("admitted"));
+                assert!(Reservation::reserve(most + 1, bytes).is_none());
+                assert_eq!(Reservation::slots_within(bytes, area, 3), most.min(3));
+            }
+            assert_eq!(Reservation::slots_within(16, HEAD + 16, usize::MAX), 0);
+            assert_eq!(Reservation::slots_within(16, 0, usize::MAX), 0);
+        });
+    }
+
+    /// The area the build states for its arena is the area an arena laid over its bytes has.
+    /// Turned red by an area that keeps the allocator's control among the blocks
+    /// (`process_pool::area_of`).
+    #[test]
+    fn the_builds_arena_area_is_the_area_its_arena_lays() {
+        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+            assert_eq!(room + HEAD, crate::process_pool::BUILT_ARENA_AREA);
         });
     }
 
