@@ -3840,6 +3840,9 @@ impl<R: SessionRuntime, T: TimeSource> LivelinessGetPrune for SessionLinkActions
 /// Writes the fields of a struct into the memory at a raw pointer, one statement for each, from
 /// the `name: expr` list a struct literal takes (attributes included).
 ///
+/// The memory is zeroed first, so a field whose first value is zero bytes costs no store of its own:
+/// the compiler drops a store of what the memory already holds.
+///
 /// A struct literal of this size is built as a value and then moved to where it is kept, and the
 /// value is a copy in the frame of whoever builds it; the fields made here are made one after the
 /// other, each in a block of its own, so no two of them are alive together and the compiler can
@@ -3859,6 +3862,9 @@ macro_rules! write_fields {
         }
     ) => {{
         let at = $at;
+        // SAFETY: `at` is valid for writes of the whole struct and holds no live value (the
+        // caller's contract).
+        unsafe { core::ptr::write_bytes(at, 0, 1) };
         $(
             $(#[$m])*
             {
