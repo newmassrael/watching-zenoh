@@ -17,6 +17,20 @@ TWO PAIRS, each measured on one host in one run, its two arms alternating by rep
             one manifest and upstream's release profile for both). A cell through a router uses
             zenohd in both arms, so a difference is the API's.
 
+The router pair has an ENGINE FORM, run --router-engines --engine-arms U=DIR,W=DIR
+(docs/design/tokio-engine-exit.md, A5): arm U is the zenoh-c ABI's router node on the tokio engine,
+arm W the same node on the cooperative engine. Each is the library of wz-capi-c that `engine-arm`
+built from a tree of its own, a commit as bx lays a source, with the features that tree's size case
+ENGINE_ROUTER_CASE names (its own scripts/lib/capability_cost_gate.py) and the layout that tree reads
+off zenoh-c's own headers: the tokio engine is read in the last tree that has it, beside the
+cooperative engine of the tree being judged. Each is opened on the router document by
+scripts/host-bench/router_node.c, compiled here against those headers, which holds that the library
+read the document as written and that a client of its port finds the router it says it is. The
+programs around it are upstream's, as in the router pair. It measures the cells the router's swap in
+deploy/engine_swap_perf.json is read on (ENGINE_SWAP_CELLS) and no other, is judged by no table here,
+and writes DIR/engine_swap.json: those cells as that table holds them (each engine's median over the
+repetitions, their ratio and its bootstrap interval), which engine_swap_perf_gate.py --fill puts in it.
+
 The workloads upstream's examples do not drive (a thousand keys at mixed rates, a looping getter,
 liveliness token churn) are roles of one program of wz's own, conformance/host-bench/ap_load.rs, written
 against the zenoh API and generated into both arms' examples package beside upstream's programs, so the
@@ -45,6 +59,7 @@ configuration to each router and compare what each answers to one scripted excha
     ap_matrix.py run --cells SELECTOR[,SELECTOR...] --run DIR [--reps 5] [--client-cpus CPUS]
                      [--server-cpus CPUS] [--router-cpus CPUS] [--warmup-s 3] [--window-s 10]
                      [--pings 20000] [--queries 20000] [--bin-dir DIR] [--table TABLE]
+                     [--router-engines --engine-arms U=DIR,W=DIR]
         build both sides (unless --bin-dir names the programs of an earlier run), measure the
         selected cells and write DIR/reading.json, then judge it. SELECTOR is a shell pattern over
         cell keys (<pair>/<workload>/<topology>/<parameter>), or all. The client, server and router
@@ -56,9 +71,13 @@ configuration to each router and compare what each answers to one scripted excha
         `cell_layouts`; a cell no layout of this host holds is not measured, its reason under
         `not_measured`, and its rows are NOT-MEASURED. The runner pins itself to the harness's core
         once its build is done, and the reading's record carries the run's layout (`layout`).
-    ap_matrix.py build --run DIR
+    ap_matrix.py build --run DIR [--router-engines --engine-arms U=DIR,W=DIR]
         build both sides into DIR/bin as run does, record the build in DIR/build.json and judge
         nothing: the programs a run with a tool of its own around a cell gives to run --bin-dir.
+    ap_matrix.py engine-arm SRC DIR --commit COMMIT
+        one arm of the engine form, built from the tree SRC into DIR and judged by nothing: the
+        library of that tree's ENGINE_ROUTER_CASE and its record (engine_arm). bx.toml's actions
+        router-arm-tokio and router-arm-coop make the two arms its check set router-engines reads.
 
 A ROW is one figure of one cell, keyed <pair>/<workload>/<topology>/<parameter>/<figure>. A
 performance or size row reads the COST RATIO of D10 (wz's figure over upstream's when lower is
@@ -78,6 +97,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fnmatch
+import hashlib
 import http.client
 import json
 import math
@@ -214,6 +234,48 @@ CLIENT_BOUND_S = 30.0
 #: stock zenohd configuration document. The declaration has no zenohd original whose defconfig
 #: would derive these (docs/ap-superiority-matrix.md, section 7), so they are stated here.
 ROUTER_FEATURES = ("routing-router", "zenoh-config")
+#: The engine form of the router pair (run --router-engines): the size case each arm is built from, as
+#: the arm's own tree defines it (its capability_cost_gate.py), so a tree whose case runs on the tokio
+#: engine gives arm U and one whose case runs on the cooperative engine gives arm W.
+ENGINE_ROUTER_CASE = "capic-router-node"
+#: The manifest feature of wz-capi-c each arm's engine is selected by; an arm carries its own and not
+#: the other's, so the two arms differ in their engine.
+ENGINE_FEATURE_OF_ARM = {"U": "engine-tokio", "W": "os-host"}
+#: What `engine-arm` leaves in its directory: the library and the record of how it was built.
+ENGINE_ARM_LIBRARY = "libwz_capi_c.so"
+ENGINE_ARM_RECORD = "arm.json"
+#: The header of zenoh-c's install the layout of an arm is read off, whose digest an arm records so
+#: that a run refuses an arm laid out for other headers than the ones router_node.c is compiled with.
+LAYOUT_HEADER = pathlib.Path("include") / "zenoh_configure.h"
+#: The capabilities of the C library's default build each arm of the engine form carries past its size
+#: case. The default reads several faces at once, as zenoh-c reads each link on a task of its own: the
+#: tokio engine does whatever is named, the cooperative engine only with the capability, so an arm W
+#: without it reads every face of its router on one thread beside an arm U with a thread each.
+ENGINE_ROUTER_CAPABILITIES = ("concurrent-reads",)
+ENGINE_OF_ARM = {"U": "the tokio engine", "W": "the cooperative engine"}
+#: The program that opens each engine's router node on the router document.
+ROUTER_NODE = HERE / "router_node.c"
+#: The table of the engine swaps, whose router swap the engine form measures.
+ENGINE_SWAP_TABLE = ROOT / "deploy" / "engine_swap_perf.json"
+#: Each cell of the router's swap in ENGINE_SWAP_TABLE, and the cell and figure of this matrix it is
+#: read off.
+ENGINE_SWAP_CELLS = {
+    "fan-out-16-subscribers-throughput": ("router/fanout/r1/16", "msgs_per_s"),
+    "fan-out-16-subscribers-cpu-per-message": ("router/fanout/r1/16", "cpu_ns_per_msg"),
+    "fan-out-1-subscriber-throughput": ("router/fanout/r1/1", "msgs_per_s"),
+    "router-8B-throughput": ("router/thr/r1/8", "msgs_per_s"),
+    "multi-hop-throughput": ("router/multihop/r2/8", "msgs_per_s"),
+    "core-scaling-1-core": ("router/scaling/r1/1", "msgs_per_s"),
+    "core-scaling-2-cores": ("router/scaling/r1/2", "msgs_per_s"),
+    "core-scaling-4-cores": ("router/scaling/r1/4", "msgs_per_s"),
+    "core-scaling-8-cores": ("router/scaling/r1/8", "msgs_per_s"),
+    "heap-peak": ("router/heap/r1/1024", "heap_peak_kib"),
+}
+#: What router_node says once its checks held and it serves, with the zid it serves as.
+ROUTER_READY = re.compile(r"^router_node: ready zid=([0-9a-f]{32})$", re.M)
+#: The seconds router_node is given to say it is ready once it listens: past the ten it waits for a
+#: router it dials to answer.
+READY_WAIT_S = 15.0
 #: The seconds a server side is given before the client side starts (parity.py's).
 SETTLE_S = 1.5
 #: The longest a router is given to accept a connection on its port.
@@ -1113,10 +1175,72 @@ def router_arm(pair: str, arm: str) -> str:
     return arm if pair == "router" else "U"
 
 
-def router_argv(arm: str, doc: pathlib.Path) -> list[str]:
+def router_argv(arm: str, doc: pathlib.Path, port: int, connect: int | None, engines: bool) -> list[str]:
     """What a router of `arm` is started with on the document `doc`: zenohd's -c, the wz router's
-    --config."""
-    return ["-c" if arm == "U" else "--config", str(doc)]
+    --config, and in the engine form router_node's serve with the endpoints the document names, which
+    it holds the library to have read."""
+    if not engines:
+        return ["-c" if arm == "U" else "--config", str(doc)]
+    argv = ["serve", "--config", str(doc), "--listen", f"tcp/127.0.0.1:{port}"]
+    if connect is not None:
+        argv += ["--connect", f"tcp/127.0.0.1:{connect}"]
+    return argv
+
+
+def ready_zid(text: str) -> str | None:
+    """The zid router_node said it serves as, once its checks held; None before it said so."""
+    found = ROUTER_READY.search(text)
+    return found.group(1) if found else None
+
+
+def engine_cells(cells: list[str]) -> list[str]:
+    """The cells of a run of the engine form, refused (ValueError) when the selection names a cell the
+    router's swap is not read on, whose figure no table would take."""
+    wanted = {cell for cell, _ in ENGINE_SWAP_CELLS.values()}
+    other = [cell for cell in cells if cell not in wanted]
+    if other:
+        raise ValueError(f"--router-engines measures the cells of the router's swap alone "
+                         f"({ENGINE_SWAP_TABLE.relative_to(ROOT)}); {', '.join(other)} is not one")
+    return cells
+
+
+def engine_swap_figures(records: list[dict], run_name: str, table: dict) -> dict:
+    """The cells of the router's swap a run measured, in the shape `engine_swap_perf_gate.py --fill`
+    puts in ENGINE_SWAP_TABLE: each the table's cell (`table`, parsed) with the median of the run's
+    repetitions on the tokio engine (arm U) and on the cooperative one (arm W), the ratio of the
+    second to the first, its 95% bootstrap interval (`kit_compare.bootstrap_ratio`, as a parity
+    run's rows hold it), the repetitions of each, and the run's name. A cell the run read on either
+    engine fewer times than an interval is drawn from is listed with why instead."""
+    import engine_swap_perf_gate as esg
+    import kit_compare
+
+    swap = next(name for name, s in table["swaps"].items() if s["router"])
+    out: dict = {"run": run_name, "swaps": {swap: {}}, "not_measured": {}}
+    for name, (cell, metric) in ENGINE_SWAP_CELLS.items():
+        ran = [r for r in records if r["cell"] == cell]
+        if not ran:
+            continue
+        by_arm = {arm: [r["figures"][metric] for r in ran if r["arm"] == arm and r["status"] == "measured"
+                        and metric in r.get("figures", {})] for arm in ARMS}
+        short = [ENGINE_OF_ARM[arm] for arm in ARMS if len(by_arm[arm]) < esg.MIN_BOOTS]
+        if short:
+            out["not_measured"][name] = (f"{cell} has fewer than {esg.MIN_BOOTS} measured repetitions "
+                                         f"on {' or '.join(short)}, the fewest an interval is drawn from")
+            continue
+        tokio, coop = by_arm["U"], by_arm["W"]
+        ratio, low, high = kit_compare.bootstrap_ratio(coop, tokio)
+        row = esg.read_cell(
+            table["swaps"][swap]["cells"][name], tokio=statistics.median(tokio),
+            coop=statistics.median(coop), ratio=round(ratio, esg.RATIO_PLACES),
+            interval=[round(low, esg.RATIO_PLACES), round(high, esg.RATIO_PLACES)],
+            boots={"tokio": len(tokio), "coop": len(coop)}, run=run_name)
+        try:
+            esg.measured_cell(f"swap {swap}, cell {name}", row)
+        except esg.Malformed as why:
+            out["not_measured"][name] = f"{cell} read figures the table cannot hold: {why}"
+            continue
+        out["swaps"][swap][name] = row
+    return out
 
 
 def free_port() -> int:
@@ -1175,15 +1299,19 @@ def capture(argv: list[str], log: pathlib.Path, env: dict[str, str] | None = Non
     return done.stdout
 
 
-def build(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
+def build(run: pathlib.Path, arms: dict[str, pathlib.Path] | None = None) -> tuple[dict[str, pathlib.Path], dict]:
     """Both sides of both pairs, built on this host into run/bin: the API arms from upstream's
     examples package generated over the tree upstream_root() resolves, zenohd as Layer Z provisions
     it at UPSTREAM_VERSION (its version asserted from the binary), the wz router with upstream's
-    release profile, and the heap shim."""
+    release profile, and the heap shim. The engine form, whose `arms` are the directories
+    `engine-arm` built by arm, builds upstream's programs of arm U alone, which surround the router
+    in both its arms, and the router node of each engine (`engine_routers`) in place of zenohd and
+    the wz router."""
     import upstream_feature_census as ufc
     import z8_upstream_suite as z8
     from artifact_root import artifact
 
+    engines = arms is not None
     version = ufc.UPSTREAM_VERSION
     root = resolve_upstream()
     bins = run / "bin"
@@ -1194,7 +1322,7 @@ def build(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
     preset = capture(["python3", "-I", "scripts/lib/wz_config.py", "--original-features", "zenoh"], logs / "preset.log")
     m = re.search(r"--features (\S+)", preset)
     core = m.group(1) if m else ""
-    for arm, side in (("stock", "U"), ("wz", "W")):
+    for arm, side in (("stock", "U"),) if engines else (("stock", "U"), ("wz", "W")):
         pkg = artifact(f"target/ap-matrix/examples-{arm}")
         capture(["python3", "-I", "scripts/lib/z8_upstream_suite.py", "examples", "--arm", arm,
                  "--core-features", core], logs / f"generate-{arm}.log",
@@ -1208,38 +1336,217 @@ def build(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
                 raise Refusal(f"the {arm} examples built no {program} (see {logs / f'build-{arm}.log'})")
             shutil.copy2(exe, bins / f"{program}_{side}")
     record: dict = {"upstream_version": version, "upstream_root": str(root), "api_core_features": core}
-    capture(["bash", "scripts/build-zenohd.sh"], logs / "zenohd.log", {"ZENOHD_VERSION": version})
-    zenohd = artifact("target/zenohd/zenohd")
-    said = capture([str(zenohd), "--version"], logs / "zenohd-version.log").strip()
-    if version not in said:
-        raise Refusal(f"{zenohd} answers {said!r}, not zenoh {version}: the matrix compares with that version only")
-    shutil.copy2(zenohd, bins / "router_U")
-    plugins = [lib for lib in PLUGIN_LIBRARIES.values() if (zenohd.parent / lib).is_file()]
-    for library in plugins:
-        shutil.copy2(zenohd.parent / library, bins / library)
-    profile = upstream_release_profile((root / "Cargo.toml").read_text(encoding="utf-8"))
-    target = artifact("target/ap-matrix/router")
-    report = capture(["cargo", "build", "--release", "-p", "wz-ap-demo", "--features", ",".join(ROUTER_FEATURES),
-                      "--target-dir", str(target), "--message-format", "json-render-diagnostics"],
-                     logs / "build-router.log", profile, cwd=ROOT / "crates")
-    exe = artifact_of(report, "wz-ap-demo", "bin")
-    if exe is None:
-        raise Refusal(f"the wz router built no wz-ap-demo (see {logs / 'build-router.log'})")
-    shutil.copy2(exe, bins / "router_W")
-    record.update({"zenohd": said, "router_features": list(ROUTER_FEATURES), "router_profile": profile,
-                   "plugin_libraries": plugins})
+    if arms is not None:
+        record.update(engine_routers(bins, logs, arms))
+    else:
+        capture(["bash", "scripts/build-zenohd.sh"], logs / "zenohd.log", {"ZENOHD_VERSION": version})
+        zenohd = artifact("target/zenohd/zenohd")
+        said = capture([str(zenohd), "--version"], logs / "zenohd-version.log").strip()
+        if version not in said:
+            raise Refusal(f"{zenohd} answers {said!r}, not zenoh {version}: the matrix compares with that version only")
+        shutil.copy2(zenohd, bins / "router_U")
+        plugins = [lib for lib in PLUGIN_LIBRARIES.values() if (zenohd.parent / lib).is_file()]
+        for library in plugins:
+            shutil.copy2(zenohd.parent / library, bins / library)
+        profile = upstream_release_profile((root / "Cargo.toml").read_text(encoding="utf-8"))
+        target = artifact("target/ap-matrix/router")
+        report = capture(["cargo", "build", "--release", "-p", "wz-ap-demo", "--features", ",".join(ROUTER_FEATURES),
+                          "--target-dir", str(target), "--message-format", "json-render-diagnostics"],
+                         logs / "build-router.log", profile, cwd=ROOT / "crates")
+        exe = artifact_of(report, "wz-ap-demo", "bin")
+        if exe is None:
+            raise Refusal(f"the wz router built no wz-ap-demo (see {logs / 'build-router.log'})")
+        shutil.copy2(exe, bins / "router_W")
+        record.update({"zenohd": said, "router_features": list(ROUTER_FEATURES), "router_profile": profile,
+                       "plugin_libraries": plugins})
     capture(["cc", "-O2", "-shared", "-fPIC", "-o", str(bins / "heap_peak.so"), str(HERE / "heap_peak.c")],
             logs / "heap-shim.log")
     capture(["cc", "-O2", "-o", str(bins / "fork_rss"), str(HERE / "fork_rss.c")], logs / "fork-rss.log")
     record["rustc"] = capture(["rustc", "-V"], logs / "rustc.log", cwd=ROOT / "crates").strip()
-    return given_bins(bins), record
+    return given_bins(bins, engines), record
 
 
-def given_bins(directory: pathlib.Path) -> dict[str, pathlib.Path]:
+def library_of(report: str, name: str) -> pathlib.Path | None:
+    """The shared library of the cdylib target `name` a cargo JSON report names."""
+    for line in report.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        target = msg.get("target") or {}
+        if msg.get("reason") == "compiler-artifact" and target.get("name") == name and "cdylib" in target.get(
+                "kind", []):
+            for path in msg.get("filenames", []):
+                if path.endswith(".so"):
+                    return pathlib.Path(path)
+    return None
+
+
+def zenoh_c_headers(logs: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """zenoh-c's oracle source and its install without unstable doors, made here as
+    `scripts/pico-compare.sh parity c` makes them: the headers an arm is laid out for and
+    router_node.c is compiled against."""
+    import zenoh_c_archive_arm
+    from artifact_root import artifact
+
+    ref = zenoh_c_archive_arm.oracle_source()
+    prefix = artifact("target/zenoh-c-nounstable")
+    if not (ref / "examples" / "z_ping.c").is_file():
+        # The zenoh-c fixture, unless the caller names its own oracle (install-zenoh-c.sh).
+        capture(["bash", "scripts/install-zenoh-c.sh"], logs / "zenoh-c-source.log")
+    capture(["bash", "scripts/install-zenoh-c-arm.sh", "nounstable", str(prefix)], logs / "zenoh-c.log",
+            {"WZ_ZENOH_C_REF": str(ref)})
+    return ref, prefix
+
+
+def header_digest(prefix: pathlib.Path) -> str:
+    """The SHA-256 of the layout header of zenoh-c's install at `prefix` (LAYOUT_HEADER)."""
+    return hashlib.sha256((prefix / LAYOUT_HEADER).read_bytes()).hexdigest()
+
+
+def parse_engine_arms(text: str) -> dict[str, pathlib.Path]:
+    """`U=DIR,W=DIR` as the directory of each arm; ValueError unless it names each of ARMS once."""
+    arms: dict[str, pathlib.Path] = {}
+    for part in (p.strip() for p in text.split(",") if p.strip()):
+        arm, sep, where = part.partition("=")
+        if not sep or arm not in ARMS or not where:
+            raise ValueError(f"--engine-arms takes {','.join(f'{a}=DIR' for a in ARMS)}, not {part!r}")
+        if arm in arms:
+            raise ValueError(f"--engine-arms names arm {arm} twice")
+        arms[arm] = pathlib.Path(where)
+    missing = [arm for arm in ARMS if arm not in arms]
+    if missing:
+        raise ValueError(f"--engine-arms names no directory of arm {', '.join(missing)}")
+    return arms
+
+
+def engine_arm_problems(records: dict[str, dict], headers: str) -> list[str]:
+    """What keeps the arms `engine-arm` recorded (`records`, by arm) from being read against each
+    other here: each carries the router node and its own engine's feature and not the other arm's
+    (ENGINE_FEATURE_OF_ARM), and each is laid out for the headers of digest `headers` that
+    router_node.c is compiled against here."""
+    found = []
+    for arm in ARMS:
+        record = records.get(arm)
+        if record is None:
+            found.append(f"arm {arm} has no record")
+            continue
+        features = set(str(record.get("features", "")).split(","))
+        own = ENGINE_FEATURE_OF_ARM[arm]
+        other = [ENGINE_FEATURE_OF_ARM[a] for a in ARMS if a != arm]
+        if own not in features:
+            found.append(f"arm {arm} ({record.get('commit', '?')}) is built without {own}, the feature of "
+                         f"{ENGINE_OF_ARM[arm]}")
+        found += [f"arm {arm} ({record.get('commit', '?')}) is built with {f}, the other arm's engine"
+                  for f in other if f in features]
+        if "router-node" not in features:
+            found.append(f"arm {arm} ({record.get('commit', '?')}) is built without router-node")
+        if record.get("headers") != headers:
+            found.append(f"arm {arm} ({record.get('commit', '?')}) is laid out for zenoh-c headers of digest "
+                         f"{record.get('headers')}, and router_node.c is compiled here against {headers}")
+    return found
+
+
+#: The program run in an arm's tree that prints that tree's ENGINE_ROUTER_CASE as its build names it:
+#: argv[1] the case, argv[2] the capabilities added to it. The tree's own definition is read, since the
+#: features of a case are a fact of the tree it is built from.
+CASE_OF_TREE = """import json, sys
+sys.path.insert(0, "scripts/lib")
+import capability_cost_gate as ccg
+case = {c.id: c for c in ccg.CASES}.get(sys.argv[1])
+if case is None or case.features is None:
+    sys.exit(f"{sys.argv[1]} is no size case with features of its own in capability_cost_gate.py")
+added = [f for f in sys.argv[2].split(",") if f]
+print(json.dumps({"package": ccg.artifact_package(case.package),
+                  "features": ccg.artifact_features(case.package, ",".join((case.features, *added))),
+                  "profile": case.profile}))
+"""
+
+
+def engine_arm(src: pathlib.Path, into: pathlib.Path, commit: str) -> dict:
+    """One arm of the engine form: wz-capi-c's shared library built from the tree `src` (of
+    `commit`) into `into`, with the package, features and profile of that tree's own
+    ENGINE_ROUTER_CASE and ENGINE_ROUTER_CAPABILITIES and the layout that tree's wz_config.py reads
+    off the headers of zenoh-c's install made here. It is built in a writable copy of the tree, whose
+    pending ABI records are numbered first, as `scripts/pico-compare.sh` builds a tree as it
+    lands. Writes into/ENGINE_ARM_LIBRARY and into/ENGINE_ARM_RECORD and returns the record."""
+    from artifact_root import artifact
+
+    if not (src / "crates" / "wz-capi-c" / "Cargo.toml").is_file() \
+            or not (src / "scripts" / "lib" / "capability_cost_gate.py").is_file():
+        raise Refusal(f"{src} holds no tree of this repository with the C library")
+    if into.exists() and any(into.iterdir()):
+        raise Refusal(f"{into} is not empty; an arm is built into a directory of its own")
+    logs = into / "build"
+    logs.mkdir(parents=True, exist_ok=True)
+    ref, prefix = zenoh_c_headers(logs)
+    with tempfile.TemporaryDirectory(prefix="ap-matrix-arm-") as work:
+        tree = pathlib.Path(work) / "tree"
+        shutil.copytree(src, tree, symlinks=True)
+        for here, dirs, files in os.walk(tree):
+            for name in (*dirs, *files):
+                path = pathlib.Path(here) / name
+                if not path.is_symlink():
+                    path.chmod(path.stat().st_mode | 0o200)
+        register = tree / "scripts" / "lib" / "abi_register.py"
+        if register.is_file() and capture(["python3", "-I", "-B", str(register), "--pending"],
+                                          logs / "abi-pending.log", cwd=tree).strip():
+            capture(["python3", "-I", "-B", str(register), "generate"], logs / "abi-generate.log", cwd=tree)
+        capture(["bash", "scripts/provision-kconfiglib.sh"], logs / "kconfiglib.log", cwd=tree)
+        case = json.loads(capture(["python3", "-I", "-c", CASE_OF_TREE, ENGINE_ROUTER_CASE,
+                                   ",".join(ENGINE_ROUTER_CAPABILITIES)], logs / "case.log", cwd=tree))
+        layout = capture(["python3", "-I", "scripts/lib/wz_config.py", "--drop-in-features", "c",
+                          str(prefix / LAYOUT_HEADER)], logs / "layout.log", cwd=tree).split()
+        target = artifact(f"target/ap-matrix/router-arm-{commit[:12]}")
+        report = capture(["cargo", "build", "--profile", case["profile"], "-p", case["package"],
+                          "--no-default-features", "--features", case["features"], *layout, "--target-dir",
+                          str(target), "--message-format", "json-render-diagnostics"],
+                         logs / "build.log", cwd=tree / "crates")
+        lib = library_of(report, "wz_capi_c")
+        if lib is None:
+            raise Refusal(f"{case['package']} of {commit} built no shared library (see {logs / 'build.log'})")
+        shutil.copy2(lib, into / ENGINE_ARM_LIBRARY)
+        rustc = capture(["rustc", "-V"], logs / "rustc.log", cwd=tree / "crates").strip()
+    record = {"commit": commit, "case": ENGINE_ROUTER_CASE, **case, "layout": layout, "rustc": rustc,
+              "headers": header_digest(prefix), "zenoh_c_ref": str(ref)}
+    (into / ENGINE_ARM_RECORD).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return record
+
+
+def engine_routers(bins: pathlib.Path, logs: pathlib.Path, arms: dict[str, pathlib.Path]) -> dict:
+    """router_U and router_W of the engine form: router_node.c compiled against zenoh-c's headers and
+    linked against the library `engine-arm` built for the arm in `arms`, refused unless the two
+    differ in their engine and are laid out for these headers (`engine_arm_problems`), so the one
+    thing the two differ in is the engine."""
+    _, prefix = zenoh_c_headers(logs)
+    records = {}
+    for arm, where in arms.items():
+        held = where / ENGINE_ARM_RECORD
+        if not held.is_file() or not (where / ENGINE_ARM_LIBRARY).is_file():
+            raise Refusal(f"{where} holds no arm engine-arm built ({ENGINE_ARM_RECORD}, {ENGINE_ARM_LIBRARY})")
+        records[arm] = json.loads(held.read_text(encoding="utf-8"))
+    problems = engine_arm_problems(records, header_digest(prefix))
+    if problems:
+        raise Refusal("the engine arms are not one pair: " + "; ".join(problems))
+    for arm, where in arms.items():
+        lib = bins / f"lib-{arm}"
+        lib.mkdir(exist_ok=True)
+        shutil.copy2(where / ENGINE_ARM_LIBRARY, lib / ENGINE_ARM_LIBRARY)
+        capture(["cc", "-std=gnu11", "-O2", str(ROUTER_NODE), f"-I{prefix / 'include'}", "-o",
+                 str(bins / f"router_{arm}"), f"-L{lib}", "-lwz_capi_c", f"-Wl,-rpath,{lib}", "-lpthread"],
+                logs / f"router-node-{arm}.log")
+    return {"router_arms": records}
+
+
+def given_bins(directory: pathlib.Path, engines: bool = False) -> dict[str, pathlib.Path]:
     """The programs a run measures, from a directory of an earlier build; refused when one lacks. zenohd's
     plugin libraries are taken when they are there and not asked for: without one, its plugin cell is
-    not measured and the others are."""
-    names = ([f"{p}_{a}" for p in (*PROGRAMS, LOAD) for a in ARMS] + [f"router_{a}" for a in ARMS]
+    not measured and the others are. The engine form asks upstream's programs of arm U alone, which
+    surround both its routers."""
+    sides = ("U",) if engines else ARMS
+    names = ([f"{p}_{a}" for p in (*PROGRAMS, LOAD) for a in sides] + [f"router_{a}" for a in ARMS]
              + ["heap_peak.so", "fork_rss"])
     missing = [n for n in names if not (directory / n).is_file()]
     if missing:
@@ -1293,6 +1600,10 @@ class Runner:
         self.logs.mkdir(parents=True, exist_ok=True)
         self.sizes = run / "sizes"
         self.serial = 0
+        self.engines = bool(getattr(args, "router_engines", False))
+        # The CPU seconds of the processes a timed run starts beside its workload (an engine
+        # router's probe), counted as the run's own and not as something else on its CPUs.
+        self.side_s = 0.0
         # Each side's share of its CPUs over the last stream's window (side_shares), kept with the repetition.
         self.sides: dict[str, float] | None = None
 
@@ -1325,7 +1636,7 @@ class Runner:
         doc = self.logs / f"{label}.json5"
         doc.write_text(json.dumps(router_document(port, connect) if document is None else document),
                        encoding="utf-8")
-        argv = router_argv(arm, doc)
+        argv = router_argv(arm, doc, port, connect, self.engines)
         proc = self.start("router", arm, argv, cpus or self.side("router"), label, heap)
         deadline = time.monotonic() + ROUTER_WAIT_S
         while True:
@@ -1338,7 +1649,31 @@ class Runner:
                 proc.stop()
                 raise Lost(f"the router of arm {arm} did not listen on {port} ({pm.last_words(proc.text())})")
             time.sleep(0.1)
+        if self.engines:
+            self.engine_ready(proc, arm, port, label)
         return proc
+
+    def engine_ready(self, proc: Process, arm: str, port: int, label: str) -> None:
+        """An engine router that listens, held to what router_node checks: lost unless it says it is
+        ready (the library read the document as written, and a router it dials answered as one), and
+        a client of its port, in a process of its own, finds the router of the zid it serves as."""
+        deadline = time.monotonic() + READY_WAIT_S
+        while (zid := ready_zid(proc.text())) is None:
+            if proc.cpu_seconds() is None or time.monotonic() > deadline:
+                proc.stop()
+                raise Lost(f"the router of arm {arm} did not say it is ready ({pm.last_words(proc.text())})")
+            time.sleep(0.05)
+        probe = Process([str(self.bins[f"router_{arm}"]), "probe", "--connect", f"tcp/127.0.0.1:{port}",
+                         "--zid", zid], self.side("client"), self.log(f"{label}.probe"), {})
+        ended = probe.reap(CLIENT_BOUND_S)
+        if not ended:
+            probe.stop()
+        self.side_s += probe.own_seconds()
+        probe.out.close()
+        if not ended or probe.popen.returncode != 0:
+            proc.stop()
+            said = pm.last_words(probe.text())
+            raise Lost(f"a client of the router of arm {arm} did not find it as the router it serves as ({said})")
 
     def routers(self, pair: str, topo: str, arm: str, label: str, cpus: str | None = None,
                 heap: bool = False) -> tuple[list[Process], int, int]:
@@ -1641,7 +1976,9 @@ class Runner:
         for _ in range(MAX_RUNS):
             tasks0 = task_seconds()
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
+            self.side_s = 0.0
             figures, own = body()
+            own += self.side_s
             wall = time.monotonic() - wall0
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
             if foreign <= FOREIGN_LIMIT:
@@ -1831,6 +2168,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     except ValueError as why:
         print(f"ap-matrix: {why}", file=sys.stderr)
         return 64
+    engines = bool(getattr(args, "router_engines", False))
+    try:
+        arms = engine_arms_of(engines, getattr(args, "engine_arms", ""), bool(args.bin_dir))
+        if engines:
+            engine_cells(cells)
+    except ValueError as why:
+        print(f"ap-matrix: {why}", file=sys.stderr)
+        return 64
     if args.reps < pm.MIN_REPS:
         print(f"ap-matrix: --reps {args.reps} gives no interval; D10 reads {pm.MIN_REPS} at the least",
               file=sys.stderr)
@@ -1878,10 +2223,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     if measured and layout is not None:
         try:
             if args.bin_dir:
-                bins = given_bins(pathlib.Path(args.bin_dir))
+                bins = given_bins(pathlib.Path(args.bin_dir), engines)
                 doc["record"]["programs"] = f"given ({args.bin_dir})"
             else:
-                bins, built = build(run)
+                bins, built = build(run, arms)
                 doc["record"].update(built)
         except Refusal as why:
             print(f"ap-matrix: NOT-MEASURED, {why}", flush=True)
@@ -1914,15 +2259,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     reading = run / "reading.json"
     reading.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"ap-matrix: the reading is {reading}", flush=True)
+    if engines:
+        return engine_report(doc, run, cells)
     return cmd_gate(reading, pathlib.Path(args.table))
 
 
-#: What makes a run's programs into run/bin (`build`, or a selftest's): the run's directory, to the
-#: programs by name and what the build recorded.
-Make = Callable[[pathlib.Path], tuple[dict[str, pathlib.Path], dict]]
+#: What makes a run's programs into run/bin (`build`, or a selftest's): the run's directory and, when its
+#: routers are the engine form's, the directory of each arm, to the programs by name and what the build recorded.
+Make = Callable[[pathlib.Path, dict[str, pathlib.Path] | None], tuple[dict[str, pathlib.Path], dict]]
 
 
-def cmd_build(run: pathlib.Path, make: Make) -> int:
+def engine_arms_of(engines: bool, text: str, given: bool) -> dict[str, pathlib.Path] | None:
+    """The arms a build of the engine form links (`--engine-arms`), None for a build of no engine form;
+    ValueError for arms named outside the engine form, or an engine form that builds its routers
+    (`given` false: no --bin-dir) and names none."""
+    if text and not engines:
+        raise ValueError("--engine-arms names the arms of the engine form, and --router-engines is not given")
+    if engines and not text and not given:
+        raise ValueError("--router-engines builds a router of each arm, and --engine-arms names no arm "
+                         "(engine-arm builds one)")
+    return parse_engine_arms(text) if text else None
+
+
+def cmd_build(run: pathlib.Path, arms: dict[str, pathlib.Path] | None, make: Make) -> int:
     """The programs of a run built into run/bin and judged by nothing, for a run that reads a cell with a
     tool of its own around it (a profile, a trace) through `run --bin-dir run/bin`: `run` reads at least
     D10's repetitions and judges them, which such a run neither needs nor wants. What the build recorded
@@ -1932,7 +2291,7 @@ def cmd_build(run: pathlib.Path, make: Make) -> int:
         return 2
     run.mkdir(parents=True, exist_ok=True)
     try:
-        _, record = make(run)
+        _, record = make(run, arms)
     except Refusal as why:
         print(f"ap-matrix: NOT-BUILT, {why}", flush=True)
         return 2
@@ -1942,11 +2301,80 @@ def cmd_build(run: pathlib.Path, make: Make) -> int:
 
 
 def build_door(words: list[str], make: Make) -> int:
-    """`build --run DIR`: its words read and the run's programs made by `make` (`cmd_build`)."""
+    """`build --run DIR [--router-engines --engine-arms U=DIR,W=DIR]`: its words read and the run's
+    programs made by `make` (`cmd_build`)."""
     parser = argparse.ArgumentParser(prog="ap_matrix.py build")
     parser.add_argument("--run", required=True)
+    parser.add_argument("--router-engines", action="store_true")
+    parser.add_argument("--engine-arms", default="")
     args = parser.parse_args(words)
-    return cmd_build(pathlib.Path(args.run), make)
+    try:
+        arms = engine_arms_of(args.router_engines, args.engine_arms, False)
+    except ValueError as why:
+        print(f"ap-matrix: {why}", file=sys.stderr)
+        return 64
+    return cmd_build(pathlib.Path(args.run), arms, make)
+
+
+def engine_arm_door(words: list[str], make: Callable[[pathlib.Path, pathlib.Path, str], dict]) -> int:
+    """`engine-arm SRC DIR --commit COMMIT`: one arm of the engine form made by `make` (`engine_arm`)
+    from the tree SRC of COMMIT into DIR. COMMIT is a commit's id, as bx names the commit of the source
+    it lays (BX_SOURCE_<NAME>_COMMIT), and not a ref: the arm's record names the tree a reading
+    compares, so an arm of no commit is refused before anything is built."""
+    parser = argparse.ArgumentParser(prog="ap_matrix.py engine-arm")
+    parser.add_argument("src")
+    parser.add_argument("into")
+    parser.add_argument("--commit", default="")
+    args = parser.parse_args(words)
+    src = pathlib.Path(args.src)
+    commit = args.commit
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        print(f"ap-matrix: engine-arm names the commit of {src} by its id (--commit), not {commit!r}",
+              file=sys.stderr)
+        return 64
+    try:
+        record = make(src, pathlib.Path(args.into), commit)
+    except Refusal as why:
+        print(f"ap-matrix: NOT-BUILT, {why}", flush=True)
+        return 2
+    print(f"ap-matrix: arm of {commit[:12]} ({record.get('features', '')}) is in {args.into}", flush=True)
+    return 0
+
+
+def engine_report(doc: dict, run: pathlib.Path, cells: list[str]) -> int:
+    """The engine form's end: its cells in run/engine_swap.json, which `engine_swap_perf_gate.py
+    --fill` puts in ENGINE_SWAP_TABLE, and not a verdict on the matrix's table, whose arms are zenohd
+    and the wz router. Each cell is printed with what that gate reads it as. 0 when every cell of
+    the swap the run selected was measured on both engines, 3 when one was not."""
+    import engine_swap_perf_gate as esg
+
+    record = doc.get("record", {})
+    arms = record.get("router_arms") or {}
+    trees = (f"tokio {str(arms['U'].get('commit', ''))[:10]}, coop {str(arms['W'].get('commit', ''))[:10]}"
+             if all(arm in arms for arm in ARMS) else f"tree {str(record.get('tree', ''))[:10]}")
+    name = (f"{run.name} ({record.get('host', 'unknown host')}, {trees}, "
+            f"{record.get('reps', '?')} alternating repetitions of each engine)")
+    table = esg.parse_table(ENGINE_SWAP_TABLE.read_text(encoding="utf-8"))
+    figures = engine_swap_figures(doc.get("cells", []), name, table)
+    read = {cell for rows in figures["swaps"].values() for cell in rows}
+    for cell_name, (cell, _) in ENGINE_SWAP_CELLS.items():
+        if cell in cells and cell_name not in read and cell_name not in figures["not_measured"]:
+            why = (doc.get("not_measured") or {}).get(cell)
+            figures["not_measured"][cell_name] = (f"{cell} was not measured: {why}" if why else
+                                                  f"{cell} was selected and has no record")
+    out = run / "engine_swap.json"
+    out.write_text(json.dumps(figures, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for rows in figures["swaps"].values():
+        for cell_name, row in sorted(rows.items()):
+            low, high = row["interval"]
+            said = "won" if esg.cell_state(row) == "won" else "not won"
+            print(f"  ap-matrix engine swap {cell_name}: tokio {row['tokio']:g}, coop {row['coop']:g}, "
+                  f"ratio {row['ratio']:g} [{low:g}, {high:g}], {said}", flush=True)
+    for cell_name, why in sorted(figures["not_measured"].items()):
+        print(f"  ap-matrix engine swap {cell_name}: not measured, {why}", flush=True)
+    print(f"ap-matrix: the engine cells are {out}; python3 scripts/lib/engine_swap_perf_gate.py --fill {out} "
+          "puts them in the table", flush=True)
+    return 3 if figures["not_measured"] else 0
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -2464,38 +2892,235 @@ def cmd_selftest() -> int:
         lacked = str(why)
     expect("a run's programs include ap_load of each arm, and zenohd's plugin libraries are not required",
            f"{LOAD}_U" in lacked and f"{LOAD}_W" in lacked and "libzenoh_plugin" not in lacked)
+    swap = json.loads(ENGINE_SWAP_TABLE.read_text(encoding="utf-8"))["swaps"]["router"]["cells"]
+    expect("the engine form reads every cell of the router's swap, each off a cell of the matrix that has its figure",
+           set(ENGINE_SWAP_CELLS) == set(swap)
+           and all(cell in cells and metric in metrics_of(cell) for cell, metric in ENGINE_SWAP_CELLS.values()))
+    expect("the engine form refuses a cell the router's swap is not read on and takes the swap's cells",
+           raises(ValueError, lambda: engine_cells(["router/fanout/r1/16", "api/thr/p2p/8"]))
+           and engine_cells(["router/heap/r1/1024", "router/scaling/r1/2"])
+           == ["router/heap/r1/1024", "router/scaling/r1/2"])
+
+    def ran(cell: str, arm: str, figure: dict, status: str = "measured") -> dict:
+        return {"cell": cell, "arm": arm, "rep": 0, "status": status, "figures": figure}
+
+    import engine_swap_perf_gate as esg
+    import kit_compare
+
+    swap_text = ENGINE_SWAP_TABLE.read_text(encoding="utf-8")
+    table = esg.parse_table(swap_text)
+
+    def spec_of(row: dict) -> dict:
+        return {k: v for k, v in row.items() if k not in esg.CELL_FIGURES}
+
+    swept = engine_swap_figures(
+        [ran("router/thr/r1/8", "U", {"msgs_per_s": v}) for v in (3.0, 1.0, 2.0)]
+        + [ran("router/thr/r1/8", "W", {"msgs_per_s": v}) for v in (5.0, 4.0)]
+        + [ran("router/heap/r1/1024", "U", {"heap_peak_kib": v}) for v in (9.0, 8.0)]
+        + [ran("router/heap/r1/1024", "W", {"heap_peak_kib": 7.0}),
+           ran("router/heap/r1/1024", "W", {}, "lost")], "run-1", table)
+    thr = swept["swaps"].get("router", {}).get("router-8B-throughput", {})
+    _, low, high = kit_compare.bootstrap_ratio([5.0, 4.0], [3.0, 1.0, 2.0])
+    expect("an engine cell is the table's with each engine's median, their ratio, its bootstrap "
+           "interval and the repetitions of each",
+           swept["run"] == "run-1" and list(swept["swaps"]) == ["router"]
+           and thr.get("tokio") == 2.0 and thr.get("coop") == 4.5 and thr.get("ratio") == 2.25
+           and thr.get("interval") == [round(low, 4), round(high, 4)]
+           and thr.get("boots") == {"tokio": 3, "coop": 2} and thr.get("run") == "run-1"
+           and spec_of(thr) == spec_of(table["swaps"]["router"]["cells"]["router-8B-throughput"]))
+    short = swept["not_measured"].get("heap-peak", "")
+    expect("a cell read on one engine fewer times than an interval needs is named with that engine",
+           set(swept["not_measured"]) == {"heap-peak"} and "the cooperative engine" in short
+           and "the tokio engine" not in short)
+    # The cell as a table holds it before a run: the live table's has figures, or the other mark, once
+    # one has read it.
+    unread = esg.parse_table(swap_text)
+    cells_of_swap = unread["swaps"]["router"]["cells"]
+    cells_of_swap["core-scaling-2-cores"] = {
+        **{k: v for k, v in cells_of_swap["core-scaling-2-cores"].items()
+           if k not in (esg.LOSES, esg.UNREAD, esg.UNMEASURED)},
+        **dict.fromkeys(esg.CELL_FIGURES), esg.UNREAD: {"why": "no machine reads it"}}
+    scaled_cells = engine_swap_figures([ran("router/scaling/r1/2", arm, {"msgs_per_s": v})
+                                        for arm, v in (("U", 4.0), ("U", 5.0), ("W", 2.0), ("W", 2.5))],
+                                       "run-2", unread)
+    scaled = scaled_cells["swaps"]["router"].get("core-scaling-2-cores", {})
+    filled = esg.parse_table(esg.fill_table(esg.table_text(unread), scaled_cells))
+    expect("--fill takes the engine cells as they are written, a cell's unread mark taken off, "
+           "and the gate reads the cell",
+           bool(scaled) and esg.UNREAD not in scaled
+           and filled["swaps"]["router"]["cells"]["core-scaling-2-cores"] == scaled
+           and esg.cell_state(scaled) == "lost")
+    with tempfile.TemporaryDirectory() as scratch:
+        run_name = pathlib.Path(scratch).name
+        reported = engine_report({"record": {"host": "h", "tree": "0123456789abcdef", "reps": 2},
+                                  "cells": [ran("router/thr/r1/8", arm, {"msgs_per_s": v})
+                                            for arm, v in (("U", 1.0), ("U", 1.0), ("W", 2.0), ("W", 2.0))]},
+                                 pathlib.Path(scratch), ["router/thr/r1/8"])
+        written = json.loads((pathlib.Path(scratch) / "engine_swap.json").read_text(encoding="utf-8"))
+        paired = engine_report({"record": {"host": "h", "tree": "0123456789abcdef", "reps": 2,
+                                           "router_arms": {"U": {"commit": "a" * 40}, "W": {"commit": "b" * 40}}},
+                                "cells": [ran("router/thr/r1/8", arm, {"msgs_per_s": v})
+                                          for arm, v in (("U", 1.0), ("U", 1.0), ("W", 2.0), ("W", 2.0))]},
+                               pathlib.Path(scratch), ["router/thr/r1/8"])
+        paired_cell = json.loads((pathlib.Path(scratch) / "engine_swap.json").read_text(
+            encoding="utf-8"))["swaps"]["router"].get("router-8B-throughput", {})
+        unreported = engine_report({"cells": []}, pathlib.Path(scratch), ["router/scaling/r1/1"])
+        left = json.loads((pathlib.Path(scratch) / "engine_swap.json").read_text(encoding="utf-8"))
+    reported_cell = written["swaps"]["router"].get("router-8B-throughput", {})
+    expect("the engine form's end writes the cells --fill takes, 0 when each selected cell was measured "
+           "and 3 when one has no record",
+           reported == 0 and reported_cell.get("ratio") == 2.0 and reported_cell.get("interval") == [2.0, 2.0]
+           and reported_cell.get("run") == f"{run_name} (h, tree 0123456789, 2 alternating repetitions of each engine)"
+           and unreported == 3 and set(left["not_measured"]) == {"core-scaling-1-core"}
+           and left["swaps"] == {"router": {}})
+    expect("a run of two trees' arms is named by the commit of each engine's arm",
+           paired == 0 and paired_cell.get("run") == f"{run_name} (h, tokio {'a' * 10}, coop {'b' * 10}, "
+                                                      "2 alternating repetitions of each engine)")
+    zid = "0123456789abcdef0123456789abcdef"
+    expect("router_node's ready line gives the zid it serves as, and nothing before it is said",
+           ready_zid(f"router_node: opening\nrouter_node: ready zid={zid}\n") == zid
+           and ready_zid("router_node: opening\n") is None
+           and ready_zid(f"router_node: ready zid={zid[:-1]}\n") is None)
     doc_path = pathlib.Path("/r/doc.json5")
-    expect("a router starts on the document as zenohd's -c or the wz router's --config",
-           router_argv("U", doc_path) == ["-c", str(doc_path)]
-           and router_argv("W", doc_path) == ["--config", str(doc_path)])
+    expect("a router starts on the document as zenohd's -c, the wz router's --config, or router_node's serve",
+           router_argv("U", doc_path, 7447, None, False) == ["-c", str(doc_path)]
+           and router_argv("W", doc_path, 7447, None, False) == ["--config", str(doc_path)]
+           and router_argv("W", doc_path, 7447, 7448, True)
+           == ["serve", "--config", str(doc_path), "--listen", "tcp/127.0.0.1:7447",
+               "--connect", "tcp/127.0.0.1:7448"]
+           and router_argv("U", doc_path, 7447, None, True)
+           == ["serve", "--config", str(doc_path), "--listen", "tcp/127.0.0.1:7447"])
+    try:
+        given_bins(pathlib.Path("/nonexistent-ap-matrix-bins"), engines=True)
+        lacked_engines = ""
+    except Refusal as why:
+        lacked_engines = str(why)
+    expect("the engine form's programs are upstream's of arm U and a router of each engine",
+           all(f"{n}, " in lacked_engines + ", " for n in ("router_U", "router_W", "z_pub_thr_U", f"{LOAD}_U"))
+           and "z_pub_thr_W" not in lacked_engines and f"{LOAD}_W" not in lacked_engines)
+    import capability_cost_gate as ccg
+    cases = {case.id: case for case in ccg.CASES}
+    own = (cases[ENGINE_ROUTER_CASE].features or "").split(",") if ENGINE_ROUTER_CASE in cases else []
+    expect("this tree's router-node size case gives arm W: the router node on the cooperative engine",
+           "router-node" in own and ENGINE_FEATURE_OF_ARM["W"] in own and ENGINE_FEATURE_OF_ARM["U"] not in own)
+    said = subprocess.run(["python3", "-I", "-c", CASE_OF_TREE, ENGINE_ROUTER_CASE, ",".join(ENGINE_ROUTER_CAPABILITIES)],
+                          cwd=ROOT, capture_output=True, text=True, check=False)
+    told = json.loads(said.stdout) if said.returncode == 0 else {}
+    expect("an arm's tree tells its case as its build names it, with the capabilities added",
+           told.get("package") == ccg.artifact_package(cases[ENGINE_ROUTER_CASE].package)
+           and set(str(told.get("features", "")).split(",")) >= {"router-node", "os-host", *ENGINE_ROUTER_CAPABILITIES}
+           and told.get("profile") == cases[ENGINE_ROUTER_CASE].profile)
+    unknown = subprocess.run(["python3", "-I", "-c", CASE_OF_TREE, "no-such-case", ""], cwd=ROOT,
+                             capture_output=True, text=True, check=False)
+    expect("an arm's tree refuses a case it does not define", unknown.returncode != 0 and "no-such-case" in unknown.stderr)
+    arm_dirs = {"U": pathlib.Path("/arms/tokio"), "W": pathlib.Path("/arms/coop")}
+    expect("--engine-arms names the directory of each arm once",
+           parse_engine_arms("U=/arms/tokio,W=/arms/coop") == arm_dirs
+           and raises(ValueError, lambda: parse_engine_arms("U=/arms/tokio"))
+           and raises(ValueError, lambda: parse_engine_arms("U=/a,U=/b,W=/c"))
+           and raises(ValueError, lambda: parse_engine_arms("X=/a,U=/b,W=/c"))
+           and raises(ValueError, lambda: parse_engine_arms("U=,W=/c")))
+    expect("the arms belong to the engine form, which builds its routers from them or takes them built",
+           engine_arms_of(True, "U=/arms/tokio,W=/arms/coop", False) == arm_dirs
+           and engine_arms_of(True, "", True) is None and engine_arms_of(False, "", False) is None
+           and raises(ValueError, lambda: engine_arms_of(False, "U=/a,W=/b", False))
+           and raises(ValueError, lambda: engine_arms_of(True, "", False)))
+    digest = "d" * 64
+
+    def arm_record(commit: str, features: str, headers: str = digest) -> dict:
+        return {"commit": commit, "features": features, "headers": headers}
+
+    pair = {"U": arm_record("a" * 40, "engine-tokio,router-node,concurrent-reads"),
+            "W": arm_record("b" * 40, "os-host,router-node,concurrent-reads")}
+    same = {"U": pair["U"], "W": arm_record("b" * 40, "engine-tokio,os-host,router-node")}
+    nodeless = {"U": pair["U"], "W": arm_record("b" * 40, "os-host")}
+    other_headers = {"U": arm_record("a" * 40, pair["U"]["features"], "e" * 64), "W": pair["W"]}
+    expect("two arms are one pair when each carries its own engine and the router node, laid out for these headers",
+           engine_arm_problems(pair, digest) == [])
+    expect("an arm that carries the other arm's engine, no router node, other headers or no record is refused",
+           any("the other arm's engine" in p for p in engine_arm_problems(same, digest))
+           and any("without router-node" in p for p in engine_arm_problems(nodeless, digest))
+           and any("headers of digest" in p for p in engine_arm_problems(other_headers, digest))
+           and engine_arm_problems({"W": pair["W"]}, digest) == ["arm U has no record"]
+           and any("without engine-tokio" in p for p in engine_arm_problems({"U": pair["W"], "W": pair["W"]}, digest)))
+    with tempfile.TemporaryDirectory(prefix="ap-matrix-arm-") as scratch:
+        empty = pathlib.Path(scratch) / "empty"
+        empty.mkdir()
+        used = pathlib.Path(scratch) / "used"
+        used.mkdir()
+        (used / "left").write_text("", encoding="utf-8")
+        expect("an arm is refused from a directory that holds no tree, and into one already written, before it "
+               "builds anything",
+               raises(Refusal, lambda: engine_arm(empty, pathlib.Path(scratch) / "into", "c" * 40))
+               and raises(Refusal, lambda: engine_arm(ROOT, used, "c" * 40)))
+        asked_arm: list = []
+
+        def made_arm(src: pathlib.Path, into: pathlib.Path, commit: str) -> dict:
+            asked_arm.append((src, into, commit))
+            return {"features": "os-host"}
+
+        def refused_arm(src: pathlib.Path, into: pathlib.Path, commit: str) -> dict:
+            raise Refusal("the selftest's arm refuses")
+
+        expect("engine-arm builds the tree it is given into its directory for the commit named",
+               engine_arm_door([str(empty), str(used), "--commit", "c" * 40], made_arm) == 0
+               and asked_arm == [(empty, used, "c" * 40)])
+        expect("engine-arm refuses an arm of no known commit and builds nothing, and a refused build exits 2",
+               engine_arm_door([str(empty), str(used)], made_arm) == 64
+               and engine_arm_door([str(empty), str(used), "--commit", "main"], made_arm) == 64
+               and len(asked_arm) == 1
+               and engine_arm_door([str(empty), str(used), "--commit", "c" * 40], refused_arm) == 2)
+    manifest = (ROOT / "crates" / "wz-capi-c" / "Cargo.toml").read_text(encoding="utf-8")
+    default = re.search(r"^default = \[$(.*?)^\]$", manifest, re.M | re.S)
+    expect("the engine form's routers carry capabilities of the C library's default, and reads of several faces",
+           default is not None
+           and all(re.search(rf'^ +"{name}",$', default.group(1), re.M) for name in ENGINE_ROUTER_CAPABILITIES)
+           and "concurrent-reads" in ENGINE_ROUTER_CAPABILITIES)
     # The build-only door: what it builds and records, a refused build, and a directory it does not reuse.
     with tempfile.TemporaryDirectory(prefix="ap-matrix-build-") as scratch:
         asked: list = []
 
-        def made(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
-            asked.append(run)
+        def made(run: pathlib.Path, arms: dict[str, pathlib.Path] | None) -> tuple[dict[str, pathlib.Path], dict]:
+            asked.append((run, arms))
             (run / "bin").mkdir()
             return {}, {"rustc": "rustc selftest"}
 
-        def refused(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
+        def refused(run: pathlib.Path, arms: dict[str, pathlib.Path] | None) -> tuple[dict[str, pathlib.Path], dict]:
             raise Refusal("the selftest's build refuses")
 
         built = pathlib.Path(scratch) / "built"
-        said = cmd_build(built, made)
+        said = cmd_build(built, arm_dirs, made)
         kept = built / "build.json"
-        expect("build builds into the run's directory and records what it built",
-               said == 0 and asked == [built] and (built / "bin").is_dir()
+        expect("build builds into the run's directory, passes the engine arms on and records what it built",
+               said == 0 and asked == [(built, arm_dirs)] and (built / "bin").is_dir()
                and kept.is_file() and json.loads(kept.read_text(encoding="utf-8")) == {"rustc": "rustc selftest"})
         expect("build into a directory a run already wrote is refused, and nothing is built",
-               cmd_build(built, made) == 2 and len(asked) == 1)
+               cmd_build(built, None, made) == 2 and len(asked) == 1)
         failed = pathlib.Path(scratch) / "failed"
         expect("a refused build exits 2 and records nothing",
-               cmd_build(failed, refused) == 2 and not (failed / "build.json").exists())
+               cmd_build(failed, None, refused) == 2 and not (failed / "build.json").exists())
         expect("the build subcommand refuses a used directory before it builds anything",
                build_door(["--run", str(built)], made) == 2 and len(asked) == 1)
         fresh = pathlib.Path(scratch) / "fresh"
-        expect("the build subcommand passes its directory on",
-               build_door(["--run", str(fresh)], made) == 0 and asked[-1] == fresh)
+        expect("the build subcommand refuses the engine form with no arms, and arms with no engine form",
+               build_door(["--run", str(fresh), "--router-engines"], made) == 64
+               and build_door(["--run", str(fresh), "--engine-arms", "U=/arms/tokio,W=/arms/coop"], made) == 64
+               and len(asked) == 1 and not fresh.exists())
+        expect("the build subcommand passes its directory and the engine arms on",
+               build_door(["--run", str(fresh), "--router-engines", "--engine-arms", "U=/arms/tokio,W=/arms/coop"],
+                          made) == 0 and asked[-1] == (fresh, arm_dirs))
+    compiler = shutil.which("cc")
+    if compiler is None:
+        expect("router_node's own selftest needs a C compiler (cc), and none is on PATH", False)
+    else:
+        with tempfile.TemporaryDirectory() as scratch:
+            program = pathlib.Path(scratch) / "router_node_selftest"
+            made = subprocess.run([compiler, "-std=gnu11", "-DROUTER_NODE_SELFTEST", str(ROUTER_NODE), "-o",
+                                   str(program)], capture_output=True, text=True, check=False)
+            said = subprocess.run([str(program)], capture_output=True, text=True, check=False) \
+                if made.returncode == 0 else None
+        expect(f"router_node's own selftest passes ({made.stderr.strip() or (said.stdout.strip() if said else '')})",
+               made.returncode == 0 and said is not None and said.returncode == 0)
     print(f"  ap-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -2517,7 +3142,7 @@ def main(argv: list[str]) -> int:
         return cmd_gate(pathlib.Path(args.reading), pathlib.Path(args.table))
     if len(argv) in (2, 3) and argv[1] == "cells":
         return cmd_cells(argv[2] if len(argv) == 3 else "all")
-    if len(argv) >= 2 and argv[1] in ("build", "run"):
+    if len(argv) >= 2 and argv[1] in ("build", "run", "engine-arm"):
         # Every program of a run and its probes is built with the pinned C compiler, given to this
         # process and so to cargo's link and each `cc` (pinned_cc.py); a machine without it is not
         # measured with its own. Readings made before the pin were made with the machine's cc.
@@ -2528,6 +3153,8 @@ def main(argv: list[str]) -> int:
             return 2
     if len(argv) >= 2 and argv[1] == "build":
         return build_door(argv[2:], build)
+    if len(argv) >= 2 and argv[1] == "engine-arm":
+        return engine_arm_door(argv[2:], engine_arm)
     if len(argv) < 2 or argv[1] not in ("run", "plan"):
         print(__doc__, file=sys.stderr)
         return 64
@@ -2546,6 +3173,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--queries", type=int, default=20000)
     parser.add_argument("--bin-dir", default="")
     parser.add_argument("--table", default=str(TABLE))
+    parser.add_argument("--router-engines", action="store_true")
+    parser.add_argument("--engine-arms", default="")
     return cmd_run(parser.parse_args(argv[2:]))
 
 

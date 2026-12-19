@@ -4781,6 +4781,15 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
 
+# A host library with UDP and the connectivity plane and none of the defaults' TCP: the tests of
+# the endpoints (`endpoint::tests`) compiled where no `tcp/` test is, whose helpers are gated
+# with them, and the connectivity plane's code in a build that leaves most of its neighbours out.
+"wz-capi-pico:endpoint::tests:::ba6fba79" = "wz-capi-pico|hook|endpoint::tests::|"
+"wz-capi-pico:endpoint::tests:::ba6fba79 -default" = ""
+"wz-capi-pico:endpoint::tests:::ba6fba79 connectivity" = ""
+"wz-capi-pico:endpoint::tests:::ba6fba79 link-udp" = ""
+"wz-capi-pico:endpoint::tests:::ba6fba79 os-host" = ""
+
 # A `dtls/` endpoint is handed to the engine as its locator (`link-dtls`).
 "wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1" = "wz-capi-pico|hook|endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator|"
 "wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1 link-dtls" = ""
@@ -6187,14 +6196,9 @@
 "wz-heap:*:0e9d155a" = "wz-heap|hook||"
 "wz-heap:*:0e9d155a commit-rows" = ""
 
-# The build of no heap and no pool, which answers no block whatever is asked.
+# The build of no heap, which answers no block whatever is asked.
 "wz-heap:*:43253f51" = "wz-heap|hook||"
 "wz-heap:*:43253f51 -default" = ""
-
-# The build whose every block is the pool's (`block-pool`): a take answered from the pool the
-# program laid and from no heap, and a value's block given back to it.
-"wz-heap:*:96ae81df" = "wz-heap|hook||"
-"wz-heap:*:96ae81df block-pool" = ""
 
 # What a hosted OS tells a node about its network, and the multicast sockets built from it,
 # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and

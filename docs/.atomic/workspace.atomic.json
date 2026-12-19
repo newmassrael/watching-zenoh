@@ -12195,6 +12195,128 @@
       "carry_forward_bullets": [
         "s2 Flat is kept: it is a one-slice type state, not a copy. s3 (capi-c encoding to EncodingHint) follows."
       ]
+    },
+    "Round 6472": {
+      "decision_summary": "A write filter's facts were built under a condition wider than their readers: a build with the unstable API but without query compiled them and never read them, which a warning denied fails. They are now built where the querier reads them (query with the unstable API) and where their test does.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/write_filter.rs: the cfg of facts names its two readers"
+      ],
+      "verification_bullets": [
+        "fail then pass: thumbv7em os-zephyr, link-udp, connectivity, multi-thread and host os-host, link-udp, connectivity; with query added it still checks",
+        "clippy -D warnings on wz-capi-pico default and with unstable-api, connectivity, all targets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6473": {
+      "decision_summary": "Structural replacement ONE-value, step s3, by deletion, with a defect fix: zenoh-c holds an encoding by its hint and clones it by value. capi-c's EncodingState {Cow label, heap} with its impls, encoding_hint, substr_to_string and the label render-and-reparse path are deleted; a handle points at session-core's EncodingHint, constants are per-function statics, marshals hold an EncodingHint field and an owned value is always a Box cloned by value, as upstream zenoh-c clones. Defect: a clone of a sample's encoding made in a callback pointed into the marshal and dangled after it. Behaviour moves to upstream: get_data's schema is the stored schema (an unknown label's whole text), from_data keeps id and schema bytes.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/encoding.rs and its marshals (sample, get, query) and tests; deploy/fact_owners.json (value holders and a duplicate-name row)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 6b7a028ba7 against its one merge base, every image at or below the base, RAM 0 (log sv-val-6b7a). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: sample::tests::a_clone_of_a_samples_encoding_outlives_the_sample red before the fix, green after; the_internal_data_pair_of_an_unknown_label_is_its_whole_label red on the old body (85ce2f4d33: left [120], right the whole label), green now; wz-capi-c encoding::tests:: 10 passed in the default, zenoh-c-no-unstable-api and zenoh-c-shared-memory forms; clippy --all-targets -D warnings rc 0 in those three forms; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ReplyParts (step 5) next, only if it measures at or below its base."
+      ]
+    },
+    "Round 6474": {
+      "decision_summary": "Defect fix: a face's promises are lent from its words. 8ebb4494af moved the promises word into DirectWords and left one use under cfg(wz_runtime_room_promises) reading face.promises; every build that turns that cfg on, the ship image among them, failed with E0609. The use now reads face.words.promises. One line, no new body.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs (one line)."
+      ],
+      "verification_bullets": [
+        "Red: the size-verdict ship build of main 7d809974cf, 4d9387ac37 and e03991bd5b failed with E0609 no field promises on PeerRow at engine/direct.rs:14317. After the fix, bx: cargo check -p wz-capi-coop --features publish-targets,listen,threads --tests rc 0; cargo clippy -p wz-capi-coop --features publish-targets,listen,threads --all-targets -D warnings rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6475": {
+      "decision_summary": "The router's engine swap is read over two trees: the tokio arm is built from c2bb188628, the last commit carrying the tokio engine, and the coop arm from a named commit, each by its own tree's router-node case and layout; one run on one measuring host alternates the two arms and fills the ten router cells of the engine swap verdict. The engine form of ap_matrix.py that 8a187c27b3 deleted is restored and reads prebuilt arms. The check set router-engines is on demand only, in no CI tier and on no board. When the tokio exit closes, the set, the two actions, deploy/router-engines.json and the engine form are deleted (docs/design/tokio-engine-exit.md section 3.9 row 2).",
+      "changes_bullets": [
+        "scripts/host-bench/ap_matrix.py, scripts/host-bench/router_node.c, docs/deterministic-tests/python-system-layer.tsv, bx.toml (actions router-arm-tokio, router-arm-coop; checks.router-engines), scripts/lib/perf_landings.py (PAIR_UNITS router-engines), deploy/router-engines.json, docs/design/tokio-engine-exit.md, docs/design/t5-router-on-coop.md."
+      ],
+      "verification_bullets": [
+        "Coordinator: python3 scripts/host-bench/ap_matrix.py --selftest rc 0, 132/132 arms. Lane: perf_landings.py --selftest rc 0 (117 OK) and --check rc 0; bx-fleet decl validate bx.toml valid; static gates rc 0. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. No image source changes; no measurement run yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The measurement run needs a host with quiet-measurement; the router cells stay unmeasured until then."
+      ]
+    },
+    "Round 6476": {
+      "decision_summary": "Defect fix: the coop engine's DirectRow import is compiled wherever the trait methods it brings are called. room_wait.rs spends at links under link-times with send waits and more than one link, and calls stated_send_wait_us and stated_no_progress_us there; the import was gated on group or router only, so a build with link-times but neither failed with E0599. The import's cfg now adds that one case, the cfg of the calling block. No new body.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs (the cfg of one use line)."
+      ],
+      "verification_bullets": [
+        "Red: cargo check -p wz-capi-coop --tests --features group-join-retry,link-times,link-settings,listen failed with E0599 at engine/room_wait.rs:699-700 on main. Lane, on the commit: that form check --tests rc 0 and clippy -D warnings rc 0; check --tests group,link-settings,listen and router,listen rc 0; clippy default rc 0; static gates rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6477": {
+      "decision_summary": "An endpoint test module imported the prelude and an out-of-memory code for two TCP tests, unconditionally; a UDP build with connectivity compiled the module without those tests, and a warning denied failed its lib test build. The imports are now under the TCP feature, and a nondefault leg builds the endpoint tests of that UDP form.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/endpoint.rs: the test imports under link-tcp",
+        "nondefault_test_legs.toml: a leg for the endpoint tests with connectivity, link-udp, os-host and no defaults"
+      ],
+      "verification_bullets": [
+        "the leg's command failed to build on main (unused imports) and passes 7 tests on the fix; clippy -D warnings all targets in that form and in the default form; nondefault_legs --check OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "warnings that only a reduced feature form shows reached main four times this day; each fix adds its form as a leg"
+      ]
+    },
+    "Round 6478": {
+      "decision_summary": "Structural replacement ONE-query, step 3, by deletion: the reply's request id copy is deleted where the held reply already names it, and the duplicates row for OwnedQueryEvent and HeldReply, which the gate no longer finds, is taken off the register. No new type.",
+      "changes_bullets": [
+        "crates/wz-session-core (reply_hold.rs, reply_sink.rs), crates/wz-capi-coop/src/engine/get.rs, deploy/fact_owners.json; merge of origin/main 4a87edd171 (conflict-free)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of c666a4de0e against its one merge base 4a87edd171: nostd 0, pdef -16, api -32, ship -32, RAM 0 in all four (log sv-q-c666). fact_owner_gate --entities: query GREEN 4; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: cargo check of wz-capi-coop default and wz-session-core --tests rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6479": {
+      "decision_summary": "SSOT by deletion: wz-heap's second pool body is deleted. BlockPool, ClassSpec, POOL, pool_bytes and POOL_CLASSES, behind a block-pool feature no image turns on, duplicated the fixed-block pools pico's process pools already own (one pool per object kind, reservation at open, per-pool counts); pico's process pools stay the one owner. PF-2's design now names them as its storage. No new type.",
+      "changes_bullets": [
+        "crates/wz-heap (pool.rs deleted, lib.rs block-pool arms and pool tests, block.rs docs, Cargo.toml block-pool feature); scripts/lib/feature_surface_rows.toml; scripts/lib/nondefault_test_legs.toml; docs/zenoh-logic-as-sce-kinds/S9.md and files.md; docs/size/steps/peer-as-pico.md; scripts/lib/feature_public_surface_census.py comment; merge of origin/main 4a87edd171 (conflict-free)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 7982666846 against its one merge base 4a87edd171: nostd, pdef, api and ship +0, RAM 0 (log sv-heap-7982). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy wz-heap default and --no-default-features -D warnings rc 0; cargo check --all-targets of both forms rc 0; static gates rc 0 on the merged tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

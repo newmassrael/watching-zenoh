@@ -13,19 +13,17 @@
 //! block and not to growth alone.
 //!
 //! A block is the global allocator's, so a caller may hand a block taken for a type's layout to a
-//! `Box` of that type, whose drop gives it back to the same heap. In a build of `block-pool` it is
-//! not: the pair answers from the pool of fixed blocks the program laid out (`pool::POOL`) and
-//! never from a heap, so a block goes back through [`give_block`] alone. A build of neither
-//! (`heap` off, `block-pool` off) holds no heap and answers no block.
+//! `Box` of that type, whose drop gives it back to the same heap. A build with `heap` off holds
+//! no heap and answers no block.
 //!
-//! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), the pool's
-//! among them, and the account of a block whose pages are committed as its tables first reach
-//! them ([`late_commit`], `commit-rows`), which a table of chunks commits by. And the one good-fit
-//! allocator over a span ([`tlsf`]), whose blocks are of any size the span holds.
+//! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), and the
+//! account of a block whose pages are committed as its tables first reach them ([`late_commit`],
+//! `commit-rows`), which a table of chunks commits by. And the one good-fit allocator over a
+//! span ([`tlsf`]), whose blocks are of any size the span holds.
 
 #![no_std]
 
-#[cfg(all(feature = "heap", not(feature = "block-pool")))]
+#[cfg(feature = "heap")]
 extern crate alloc;
 #[cfg(any(test, feature = "test-doors"))]
 extern crate std;
@@ -35,7 +33,6 @@ mod block;
 pub mod chunks;
 #[cfg(feature = "commit-rows")]
 pub mod late_commit;
-pub mod pool;
 pub mod tlsf;
 
 pub use block::Block;
@@ -46,7 +43,7 @@ use core::ptr::NonNull;
 use wz_runtime_core::Allocator;
 
 /// The global heap (`#[global_allocator]`, or the system's where the program names none), as the
-/// runtime services' [`Allocator`]; in a build of `block-pool`, the pool every block is taken from.
+/// runtime services' [`Allocator`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GlobalHeap;
 
@@ -63,9 +60,7 @@ impl Allocator for GlobalHeap {
 }
 
 /// A block of `layout` from the global heap, its bytes zero where `zeroed` says; `None` where the
-/// heap refuses it, or where the layout is of no bytes, which takes nothing. In a build of
-/// `block-pool` the block is the pool's, and the pool refuses as the heap would: a layout no class
-/// of it answers, or one whose class has no block left.
+/// heap refuses it, or where the layout is of no bytes, which takes nothing.
 #[inline(never)]
 pub fn take_block(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
     if layout.size() == 0 {
@@ -86,21 +81,11 @@ pub unsafe fn give_block(at: NonNull<u8>, layout: Layout) {
     unsafe { give_to_source(at, layout) }
 }
 
-/// A block of the pool, whose layout has bytes.
-///
-/// # Safety
-/// `layout` has bytes.
-#[cfg(feature = "block-pool")]
-#[inline(always)]
-unsafe fn take_from_source(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
-    pool::POOL.take(layout, zeroed)
-}
-
 /// A block of the global heap, whose layout has bytes.
 ///
 /// # Safety
 /// `layout` has bytes.
-#[cfg(all(feature = "heap", not(feature = "block-pool")))]
+#[cfg(feature = "heap")]
 #[inline(always)]
 unsafe fn take_from_source(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
     // SAFETY: the caller's contract: the layout has bytes.
@@ -115,27 +100,18 @@ unsafe fn take_from_source(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> 
 
 /// # Safety
 /// `at` is a block `take_from_source` answered for `layout`, given back once.
-#[cfg(feature = "block-pool")]
-#[inline(always)]
-unsafe fn give_to_source(at: NonNull<u8>, layout: Layout) {
-    // SAFETY: the caller's contract: the pool gave `at` for this layout.
-    unsafe { pool::POOL.give(at, layout) }
-}
-
-/// # Safety
-/// `at` is a block `take_from_source` answered for `layout`, given back once.
-#[cfg(all(feature = "heap", not(feature = "block-pool")))]
+#[cfg(feature = "heap")]
 #[inline(always)]
 unsafe fn give_to_source(at: NonNull<u8>, layout: Layout) {
     // SAFETY: the caller's contract: the heap gave `at` for this layout, which has bytes.
     unsafe { alloc::alloc::dealloc(at.as_ptr(), layout) }
 }
 
-/// No block: a build of neither the heap nor the pool holds none to give.
+/// No block: a build of no heap holds none to give.
 ///
 /// # Safety
 /// None: nothing is read or written.
-#[cfg(not(any(feature = "heap", feature = "block-pool")))]
+#[cfg(not(feature = "heap"))]
 #[inline(always)]
 unsafe fn take_from_source(_layout: Layout, _zeroed: bool) -> Option<NonNull<u8>> {
     None
@@ -143,83 +119,13 @@ unsafe fn take_from_source(_layout: Layout, _zeroed: bool) -> Option<NonNull<u8>
 
 /// # Safety
 /// None: `take_from_source` answers no block, so no block comes back.
-#[cfg(not(any(feature = "heap", feature = "block-pool")))]
+#[cfg(not(feature = "heap"))]
 #[inline(always)]
 unsafe fn give_to_source(_at: NonNull<u8>, _layout: Layout) {}
 
-#[cfg(all(test, feature = "block-pool"))]
-mod pool_tests {
-    use super::*;
-    use pool::{pool_bytes, ClassSpec};
-    use std::boxed::Box;
-    use std::vec;
-
-    /// A build of `block-pool` takes no block before the program lays its pool out, then every
-    /// block from the pool, of the classes it states alone, and gives each back to it. Turned red by
-    /// a `take_block` that answers from a heap in this build.
-    #[test]
-    fn a_pool_build_takes_from_the_pool_alone() {
-        const CLASSES: [ClassSpec; 1] = [ClassSpec::new(64, 16, 2)];
-        let layout = Layout::from_size_align(64, 16).expect("a layout");
-        assert!(take_block(layout, false).is_none(), "no pool laid out");
-        let span: &'static mut [u8] = Box::leak(vec![0u8; pool_bytes(&CLASSES)].into_boxed_slice());
-        let bytes = span.len();
-        let at = NonNull::new(span.as_mut_ptr()).expect("a span");
-        // SAFETY: the span is leaked, the pool's for the rest of the process.
-        assert!(
-            unsafe { pool::POOL.lay(&CLASSES, at, bytes) },
-            "CONTROL: laid out"
-        );
-        let first = take_block(layout, true).expect("a block of the class");
-        let second = take_block(layout, false).expect("the class's other block");
-        let start = at.as_ptr() as usize;
-        for block in [first, second] {
-            let place = block.as_ptr() as usize;
-            assert!(
-                (start..start + bytes).contains(&place),
-                "a block of the pool's span"
-            );
-        }
-        assert!(
-            take_block(layout, false).is_none(),
-            "the class has no third"
-        );
-        assert!(
-            take_block(Layout::from_size_align(65, 8).expect("a layout"), false).is_none(),
-            "no class holds 65 bytes"
-        );
-        // SAFETY: each taken for `layout` above and given back once.
-        unsafe {
-            give_block(first, layout);
-            give_block(second, layout);
-        }
-        assert_eq!(pool::POOL.out(layout), 0, "both back in the pool");
-        let again = GlobalHeap
-            .alloc(layout)
-            .expect("the allocator's entry is the same body");
-        assert_eq!(again, second, "the block given back last is lent first");
-        let Ok(owned) = Block::try_new([7u8; 64]) else {
-            panic!("the class has its other block");
-        };
-        assert_eq!(
-            pool::POOL.out(layout),
-            2,
-            "a value's block is the pool's too"
-        );
-        drop(owned);
-        assert_eq!(
-            pool::POOL.out(layout),
-            1,
-            "and goes back to it with the value"
-        );
-        // SAFETY: taken above for `layout`, given back once.
-        unsafe { GlobalHeap.dealloc(again, layout) };
-    }
-}
-
-/// A build of neither the heap nor the pool answers no block, whatever the layout, and a value
-/// asked of it is handed back. Turned red by a source that answers from a heap in this build.
-#[cfg(all(test, not(any(feature = "heap", feature = "block-pool"))))]
+/// A build of no heap answers no block, whatever the layout, and a value asked of it is handed
+/// back. Turned red by a source that answers from a heap in this build.
+#[cfg(all(test, not(feature = "heap")))]
 mod no_source_tests {
     use super::*;
 
@@ -236,7 +142,7 @@ mod no_source_tests {
     }
 }
 
-#[cfg(all(test, feature = "heap", not(feature = "block-pool")))]
+#[cfg(all(test, feature = "heap"))]
 mod tests {
     use super::*;
     use core::cell::Cell;

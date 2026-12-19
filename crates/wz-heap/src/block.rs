@@ -3,9 +3,8 @@
 
 //! A value in a block of its own, taken through [`crate::take_block`] and given back through
 //! [`crate::give_block`] when it is dropped ([`Block`]): what a `Box` is for the global
-//! allocator, for the one body every block is taken through, so a block stays this crate's whether
-//! the build takes it of the heap or of the pool (`block-pool`). A `Box` made of such a block
-//! would give it back to the global allocator, which in a pool build never lent it.
+//! allocator, for the one body every block is taken through, so a heap with no room hands the
+//! value back rather than ending the process.
 
 use core::alloc::Layout;
 use core::fmt;
@@ -157,7 +156,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Block<T> {
     }
 }
 
-#[cfg(all(test, feature = "heap", not(feature = "block-pool")))]
+#[cfg(all(test, feature = "heap"))]
 mod tests {
     use super::*;
     use core::cell::Cell;

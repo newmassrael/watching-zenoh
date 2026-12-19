@@ -227,7 +227,8 @@ pair. The policy becomes the allocator the on-use storage is given:
 - `OnUse`'s tables take their blocks from an allocator handle. The heap's handle is
   `GlobalHeap`. It has no size, so a heap build's tables and code are what they are today: 0 B
   in the default build.
-- The pool's handle names the session's `BlockPool`.
+- The pool's handle names the store of the pico ABI's process pools
+  (`crates/wz-capi-pico/src/process_pool.rs`), reserved once and counted by kind.
 - One cfg in `crates/wz-capi-coop/build.rs` names the handle, the pool's in place of
   `wz_face_spans`.
 - The `wz_on_use` and `not(wz_on_use)` arms leave the table code. What is left of the
@@ -270,7 +271,7 @@ so this is the same contract and also outside the area.
 
 | step | what lands | bodies that go to 0 | estimate, B |
 |---|---|---|---:|
-| (1) | `BlockPool` and the allocator handle on the on-use tables, the heap's handle in every image | none | 0 to +200 in every image (the handle is the heap's, its type has no size; the inlining of the generic tables may move) |
+| (1) | the process pools (`process_pool.rs`) as the on-use tables' store and the allocator handle on them, the heap's handle in every image | none | 0 to +200 in every image (the handle is the heap's, its type has no size; the inlining of the generic tables may move) |
 | (2) | the peer's at-open form moved to the pool; the at-open listening bodies deleted | the list below | `pico-peer-coop` -1,500 to -4,500, `pico-api-coop-nostd` -1,000 to -5,000, the clients 0 |
 | (3) | the client's at-open form moved to the same pool; the region's code arm at 0 | `open::region::lend_session` whole (1,308 in the client), `StateRegion::place`, `RegistryRegion::bind`, the region's `SetSource` | `pico-client-coop-nostd` -1,300 to +3,300, read first |
 
@@ -333,8 +334,8 @@ form's, but OI-Z2 (`docs/size/steps/open-close-one-image.md`) names it and this 
 What the on-use form adds in its place is the experiment's to read, not an estimate's. The experiment is
 the peer case built in the on-use form, `pico-peer-coop`'s features with `tables-on-use`, measured
 against `pico-peer-coop` by the coordinating session. It reads the single body in the heap's form. The
-pool adds its take and give-back (`wz_heap::pool`, already linked wherever `chunks` is) and the lay
-of its classes at the open:
+pool adds its take and give-back (`process_pool::take` and `give_back`, linked in every pico image)
+and the kinds its plan holds for the tables:
 
 | | api | peer |
 |---|---:|---:|
@@ -353,14 +354,15 @@ With the lay at 400 to 900, the step reads at most 0 where the on-use bodies add
 against `pico-peer-coop`, asked of the coordinating session) decides, and no code of step (1)
 lands before it reads. Step (1)'s code, in the order it is written once it does:
 
-1. a pico ABI form of the pool: the on-use tables with `wz-heap/block-pool` and the heap off, as a
-   size case of its own beside `pico-peer-coop-on-use`;
+1. a pico ABI form of the pool: the on-use tables taking their blocks from the process pools
+   (`process_pool.rs`) and the heap off, as a size case of its own beside `pico-peer-coop-on-use`;
 2. the keys of the on-use form on the session's key arena where the pool is the store (the table
    below);
 3. a table of pages taking its count's rows at its first row where the pool is the store;
-4. the open laying `POOL` from the plan's counts.
+4. the process pools' plan (`process_pool::Plan`) holding a kind for each class the tables take.
 
-**RAM.** The pool's bytes are `pool_bytes` of the classes the open states, and the classes are cut
+**RAM.** The pool's bytes are the process pools' plan bytes (`Plan::bytes`) of the kinds the open
+states, and the classes are cut
 from the counts the region lays out today, so the RAM does not grow where every take has a class.
 Four takes of the census have none yet (the keys by text, the tables of pages, a declaration's copy
 of its key, a subscriber's sink). Until they do, the pool form's RAM is not proven equal to the
@@ -380,15 +382,14 @@ So the classes the open lays are the columns' (one class each, its blocks the se
 that hold one), the tables of pages' (one block each), and the arena's one block. The pool's code
 is the table of chunks' classes (`ChunkTable`'s `class_for_aligned`, `take_place`,
 `give_place`, `id_of`, `class_of`), of which `give_place` and the free lists are linked in
-the peer already (`wz_heap::chunks::give_place` 220, `ChunkPool` 335), and the lay: the classes
-read off the plan's counts once at the open and one `BlockPool::lay`.
+the peer already (`wz_heap::chunks::give_place` 220, `ChunkPool` 335), and the lay: the kinds
+read off the plan's counts once, in the process pools' one region (`Reserved::region`).
 
-**What is already landed of step (1).** `wz_heap::pool` (`BlockPool`, `ClassSpec`,
-`pool_bytes`) and the `block-pool` feature of `wz-heap` that routes `take_block` and
-`give_block` to it: commits `45be736539`, `7d2bdd89d4` and `0165d7920f`. No crate turns the
-feature on and nothing lays `POOL` yet. What is left of step (1): the pico ABI's form of the pool
-(its feature naming `wz-heap/block-pool`, the heap off) and the open laying `POOL` from the
-plan's counts.
+**The store of step (1).** The store is the pico ABI's process pools
+(`crates/wz-capi-pico/src/process_pool.rs`): one region reserved at the first object or through
+the doors, a pool for each kind, its counts and refusals reported, released when empty. No second
+pool of fixed blocks is kept beside it. What is left of step (1): the on-use tables' kinds in the
+process pools' plan, and their takes through `process_pool::take`.
 
 **The tests.** None moves to another storage: the region's tests become the pool's, run in the
 same builds.

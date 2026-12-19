@@ -337,7 +337,13 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
-#[cfg(any(feature = "group", feature = "router"))]
+// The face's row's acts that a module beside `direct` takes: a group's and the router's, and a
+// send's wait that reads the one its link states.
+#[cfg(any(
+    feature = "group",
+    feature = "router",
+    all(feature = "link-times", wz_send_waits, not(wz_one_link))
+))]
 use direct::DirectRow;
 use direct::SessionRow;
 // The judgement of what a face's peer sends by the session's ingress rules.
