@@ -51,19 +51,15 @@ _prepush_judged() {
     return "$prepush_status"
 }
 
-# Whether this clone is the landing queue's integrator's, main's one writer (pre-push gate 0p).
-_prepush_integrator() {
-    [[ "$(git config --type=bool --get wz.land-integrator 2>/dev/null || true)" == "true" ]]
-}
-
 # Whether this hook passed a line of the push before: the queue's push names in
 # BX_LAND_PRE_PUSH_VERDICT a file of the lines its hook passed already, in the judgment or in an
 # earlier try of the same push (bx RFC 0024, 4.6a). A line is told by what it moves, the last three
-# of its four fields: the first is a name the pusher chose. Only the integrator's clone is believed,
-# and a file of another form, or one that cannot be read, says nothing.
+# of its four fields: the first is a name the pusher chose. A file of another form, or one that
+# cannot be read, says nothing. The variable is the environment's, so a hook asks this of a line only
+# after it has admitted the clone as the integrator's (pre-push gate 0p).
 _prepush_passed_before() {
     local file="${BX_LAND_PRE_PUSH_VERDICT:-}" form said_ref said_object said_remote said_from said_more
-    if [[ -z "$file" || ! -f "$file" || ! -r "$file" ]] || ! _prepush_integrator; then
+    if [[ -z "$file" || ! -f "$file" || ! -r "$file" ]]; then
         return 1
     fi
     {

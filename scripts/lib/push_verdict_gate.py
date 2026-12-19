@@ -41,7 +41,7 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: An `exit` in command position and the word it takes.
 EXIT = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:then|else|do)\s+)exit\b[ \t]*(?P<status>[^\s;&|)}]*)")
 SOURCES = re.compile(r"^\s*(?:source|\.)\s[^\n;]*" + re.escape(VERDICT) + r"\"?\s*$", re.M)
-DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|refuse|settle|integrator|passed_before)\s*\(\)", re.M)
+DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|refuse|settle|passed_before)\s*\(\)", re.M)
 #: A program in command position, which then holds the hook's own pipe.
 HOLDS = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:if|elif|while|until|then|else|do)\s+)(?:!\s+)?"
                    r"(?P<program>python3|bash|bx|cargo|mnemosyne-cli)\s")
@@ -253,19 +253,16 @@ def hook_cases(expect) -> None:
         got = repo.push(repo.line())
         expect("CONTROL: another tree starts it", got[0] == 0 and LONG in got[1], got)
 
+        # Red when a clone that is not the integrator's has the names read.
         line = repo.line()
-        asks = ["bash", "-c", 'source "$1"; _prepush_passed_before $2', "hook", str(ROOT / VERDICT), line.split(" ", 1)[1]]
-        env = dict(repo.env, **{PASSED_VAR: repo.passed(line)})
-
-        def believed() -> int:
-            return subprocess.run(asks, cwd=repo.root, env=env, capture_output=True, check=False).returncode
-
-        inside = believed()
         repo.git("config", "wz.land-integrator", "false")
-        expect("the variable is believed in the integrator's clone and in no other",
-               (inside, believed()) == (0, 1), inside)
         code, _, said = repo.push(line, passed=repo.passed(line))
-        expect("and another clone's push to main is refused with it set", code == 1 and "gate 0p" in said, (code, said))
+        expect("another clone's push to main is refused with the line named",
+               code == 1 and "[gate 0p]" in said and "passed main" not in said, (code, said))
+        branch = repo.line("b", "refs/heads/b")
+        got = repo.push(branch, passed=repo.passed(branch))
+        expect("and its push of a branch is judged with the line named",
+               got[0] == 0 and "merge_keeps_parents_gate.py" in got[1], got)
 
 
 def left_running(home: Path) -> str:
