@@ -8,6 +8,7 @@ to the run that saw it go, read from the hosted runs, the rows of `deploy/red-la
     red_life.py [--repo OWNER/NAME] [--days N] [--json]
     red_life.py --sheriff [--apply | --land] [--repo OWNER/NAME] [--days N]
     red_life.py --confirm [--apply] [--repo OWNER/NAME] [--days N]
+    red_life.py --forms [--apply | --land]
     red_life.py --own UNIT --owner NAME
     red_life.py --selftest
 
@@ -65,6 +66,32 @@ one day land one file. When the runs cannot be read, it changes no row and write
 in the file's `sheriff` note (`red_lanes.with_sheriff`), and it exits 0: a reading that failed is
 no verdict and holds no landing.
 
+## No verdict is red
+
+A lane step that a run cut while it ran (`cancelled`) judged nothing, and a lane that measures or
+compares and ends with nothing measured is no pass either: run-ci.sh fails a lane that ran nothing
+where the run arms `WZ_DECLINED_EXPECT`, as every hosted workflow does, and a measuring lane's
+NOT-MEASURED ends its leg in a failure (Layers Irg, Irs and Ird). So the reading takes a cut step as a
+fail (`unjudged`), and the sheriff opens its row as it opens a red's. A cut step's fingerprint is
+no input it failed at: a later pass at the same inputs is the first verdict there, and clears it.
+
+## Owners
+
+A row the sheriff opens takes its owner from the file's owners table by its unit's area
+(`red_lanes.owner_for`), so each red of a night has an owner the morning after it, written by the
+same reading that writes the row; `--own` names another for one row.
+
+## Forms red after their landing (`--forms`)
+
+The landing queue compiles the first `leg_forms.LAND_FIRST` forms of a candidate before it lands
+(pre-push gate 1l). `--forms` compiles the rest: for each landing on main's first parents since the
+last reading (a mark in the clone's git directory, machine-local), the forms past the cut of that
+landing's change, together, at main's tip, in one `bx --checks land-forms` call, and again the form
+of each open row it wrote. A form that does not compile opens a row (`source: land`) owned by the
+first landing that asked for it, with that item's Change-Id as the culprit and the form's command
+and first error as its note; a row whose form compiles at the tip goes. With `--land` the file
+lands as the sheriff's rows do. deploy/red-sheriff/run.sh runs it before each reading.
+
 ## The confirmation run (red-lifecycle.md 9)
 
 `--confirm` asks for the run that judges a `claimed` unit when only a night does: for each night
@@ -86,6 +113,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
 import subprocess
@@ -136,6 +164,8 @@ class Seen(NamedTuple):
     job_id: int | None = None
     #: of a part of a lane parted by its legs (`by_parts`), the legs of it that failed
     legs: tuple[str, ...] = ()
+    #: a fail that is no verdict: the step was cut while it ran (`No verdict is red`)
+    unjudged: bool = False
 
 
 class Life(NamedTuple):
@@ -177,7 +207,10 @@ def life(row: dict, order: list[str], seen: list[Seen], claims: list[str]) -> Li
     pos = {c: i for i, c in enumerate(order)}
     tip = pos.get(str(row.get("tip")), -1)
     groups = [(c, g) for c, g in by_commit(seen, order) if pos[c] >= tip]
-    failed = {str(row.get("digest"))} | {s.digest for _, g in groups for s in g if s.verdict == FAIL and s.digest}
+    judged = {s.digest for _, g in groups for s in g if s.verdict == FAIL and s.digest and not s.unjudged}
+    cut = {s.digest for s in seen if s.unjudged and s.digest}
+    row_digest = str(row.get("digest"))
+    failed = judged | ({row_digest} if row_digest in judged or row_digest not in cut else set())
     landed = [c for c in claims if c in pos and pos[c] > tip]
     claim = max(landed, key=lambda c: pos[c]) if landed else ""
 
@@ -267,6 +300,7 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
     if problems:
         raise ValueError("; ".join(problems))
     out = red_lanes.with_sheriff(text, None, today.isoformat())
+    owners = red_lanes.owners_of(text)
     closed: list[tuple[str, Life]] = []
     for row in rows:
         unit = str(row.get("lane"))
@@ -300,6 +334,8 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
         more = evidence_of(first)
         if more.get("line"):
             evidence["line"] = str(more["line"])[:LINE_MAX]
+        elif first.unjudged:
+            evidence["line"] = "no verdict: the step was cancelled while it ran"
         if more.get("tests"):
             evidence["tests"] = list(more["tests"])[:red_lanes.TESTS_MAX]
         if first.legs:
@@ -307,6 +343,9 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
         row = {"lane": unit, "digest": digest, "tip": tip, "culprit": None,
                "since": (first.when[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", first.when) else today.isoformat()),
                "source": "hosted", "evidence": evidence}
+        owner = red_lanes.owner_for(owners, unit)
+        if owner:
+            row["owner"] = owner
         bad = red_lanes.check_row(0, row, lane_ids, job_ids)
         if bad:
             skipped.append(f"{unit}: its row would not hold: {'; '.join(bad)}")
@@ -493,12 +532,14 @@ def observations(read, unit_ids: dict[tuple[str, str], str] | None = None) -> li
         job_id, lane = ids[row]
         hosted = commit_verdict.uid_of(row, ids, unit_ids)
         for s in got:
-            verdict = FAIL if s.outcome in commit_verdict.RED else \
+            cut = bool(lane) and s.outcome == "cancelled"
+            verdict = FAIL if s.outcome in commit_verdict.RED or cut else \
                 PASS if s.outcome in commit_verdict.JUDGED + (commit_verdict.REUSED,) else None
             if verdict is None:
                 continue
             out.append(Seen(unit_name(lane, job_id), commit, verdict, s.digest, s.run, s.attempt, row[1], hosted,
-                            s.when, job_ids.get(row[1]) if s.outcome != commit_verdict.REUSED else None))
+                            s.when, job_ids.get(row[1]) if s.outcome != commit_verdict.REUSED else None,
+                            unjudged=cut))
     return out
 
 
@@ -931,6 +972,149 @@ def cmd_confirm(root: Path, repo: str, days: int, apply: bool, today: dt.date) -
     return nd.ask(repo, got.sha, got.titles, apply)
 
 
+#: The mark of the last landing `--forms` read, in the clone's git directory (machine-local).
+FORMS_MARK = "wz-land-forms-read"
+#: The subject of the item of `--forms`.
+FORMS_SUBJECT = "chore(ci): Write the rows of forms red after their landing"
+#: What separates a form row's command from the error in its note.
+FORMS_NOTE = " -- does not compile after its landing: "
+
+
+def landed_item(root: Path, landing: str) -> tuple[str, str]:
+    """A landing's item and who owns a red it left: (its Change-Id or "", the owner's words). The
+    queue lands an item as a merge whose second parent is the item's commit; a landing that is no
+    merge is its own item. The branches of this clone that hold the item are named when there are."""
+    parents = git(root, "rev-list", "--parents", "-n", "1", landing).split()
+    item = parents[2] if len(parents) > 2 else landing
+    message = git(root, "log", "-1", "--format=%B", item)
+    subject = message.strip().splitlines()[0] if message.strip() else ""
+    change = next((m.group(1) for m in re.finditer(r"^Change-Id: (I[0-9a-f]{40})\s*$", message, re.M)), "")
+    branches = [b for b in git(root, "branch", "--format=%(refname:short)", "--contains", item).split()
+                if not b.startswith(SHERIFF_BRANCH)][:3]
+    return change, (f"the item {item[:12]} ({subject})" + (f", branch {', '.join(branches)}" if branches else ""))
+
+
+class Formed(NamedTuple):
+    text: str
+    opened: list[dict]
+    closed: list[str]
+    said: list[str]
+
+
+def forms_rows(text: str | None, tip: str, tree: str, asked: dict[str, tuple[object, str, str, str]],
+               ran, today: dt.date) -> Formed:
+    """The file after a reading of the forms past the cut (`--forms`): `asked` each form's unit id with
+    (the form, the landing that first asked for it, its item's Change-Id, its owner), `ran` what the set
+    said of those forms and of the open form rows' (`leg_forms.Ran`), compiled at `tip` (whose tree is
+    `tree`). A form that fails opens a row, one an open row holds that passes closes it, and a form the
+    set did not measure changes nothing."""
+    import leg_forms  # noqa: PLC0415 -- the forms are read only in this mode
+
+    rows, problems = red_lanes.load(text)
+    if problems:
+        raise ValueError("; ".join(problems))
+    out = text or red_lanes._text([])
+    opened: list[dict] = []
+    closed: list[str] = []
+    said: list[str] = []
+    measured = {name: row.get("exit") for name, row in ran.results.items()}
+    for row in rows:
+        unit = str(row.get("lane"))
+        if row.get("source") != "land" or unit not in measured:
+            continue
+        if measured[unit] == 0:
+            out = red_lanes.opened(out, unit)
+            closed.append(unit)
+            said.append(f"red-sheriff: closes {unit}: its form compiles at {tip[:12]}")
+    for unit, (form, landing, change, owner) in sorted(asked.items()):
+        if red_lanes.row_of(rows, unit) is not None:
+            continue
+        broke = leg_forms.failed([(0, form, 0)], ran)
+        if not broke:
+            continue
+        error = broke[0][2] or "the compiler's first error was not kept"
+        row = {"lane": unit, "digest": hashlib.sha256(f"{tree}\0{form.command()}".encode()).hexdigest(),
+               "tip": landing, "culprit": change or None, "since": today.isoformat(),
+               "note": f"{form.command()}{FORMS_NOTE}{error}", "owner": owner, "source": "land"}
+        out = red_lanes.closed(out, row)
+        opened.append(row)
+        said.append(f"red-sheriff: opens {unit}, asked by {landing[:12]}: {error}")
+    return Formed(out, opened, closed, said)
+
+
+def forms_message(got: Formed) -> str:
+    """The message of the item of `--forms`: what it opens and what it closes, a bullet each."""
+    bullets = []
+    if got.opened:
+        bullets.append(_bullet("opens", [str(r["lane"]) for r in got.opened]))
+    if got.closed:
+        bullets.append(_bullet("closes", got.closed))
+    return FORMS_SUBJECT + "\n\n" + "\n".join(bullets or ["- no row changes, only the file's form"]) + "\n"
+
+
+def cmd_forms(root: Path, apply: bool, land: bool, today: dt.date, run=None) -> int:
+    import leg_forms  # noqa: PLC0415 -- the forms are read only in this mode
+
+    run = run or leg_forms.bx_run
+    path = root / WRITES
+    text = path.read_text(encoding="utf-8") if path.is_file() else None
+    rows, problems = red_lanes.load(text)
+    if problems:
+        print(f"red-sheriff: {'; '.join(problems)}", file=sys.stderr)
+        return EXIT_USAGE
+    mark = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / FORMS_MARK
+    tip = git(root, "rev-parse", "HEAD").strip()
+    last = mark.read_text(encoding="utf-8").strip() if mark.is_file() else ""
+    known = bool(last) and subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", last, tip],
+                                          check=False).returncode == 0
+    landings = git(root, "rev-list", "--first-parent", "--reverse", f"{last}..{tip}").split() if known else [tip]
+    asked: dict[str, tuple[object, str, str, str]] = {}
+    for landing in landings:
+        try:
+            tip_tree, base_tree, changed = leg_forms.of_range(root, f"{landing}^1..{landing}")
+            report = leg_forms.forms(tip_tree, base_tree, changed,
+                                     tip_tree.text(leg_forms.row_table.LEGS_TABLE) or "")
+        except (leg_forms.GitError, leg_forms.Unread, ValueError) as err:
+            print(f"red-sheriff: the forms of {landing[:12]} could not be read: {err}", file=sys.stderr)
+            return EXIT_UNREAD
+        past = report.part(after=leg_forms.LAND_FIRST)
+        if past:
+            change, owner = landed_item(root, landing)
+            for _, form, _ in past:
+                asked.setdefault(form.unit_id(), (form, landing, change, owner))
+    again = {str(r["lane"]): leg_forms.Form.of_command(str(r.get("note", "")).split(FORMS_NOTE, 1)[0])
+             for r in rows if r.get("source") == "land"}
+    units = {unit: leg_forms.unit(form) for unit, form in again.items() if form is not None}
+    units.update({unit: leg_forms.unit(form) for unit, (form, _, _, _) in asked.items()})
+    print(f"red-sheriff: {len(landings)} landing(s) read, {len(asked)} form(s) past the first "
+          f"{leg_forms.LAND_FIRST} asked, {len(again)} open form row(s), compiled at {tip[:12]}")
+    if units:
+        ran = run(root, tip, list(units.values()))
+        if ran.status not in (0, 1):
+            print(f"red-sheriff: the forms' set ended {ran.status}: not every form was measured", file=sys.stderr)
+    else:
+        ran = leg_forms.Ran(0, {}, {})
+    tree = git(root, "rev-parse", f"{tip}^{{tree}}").strip()
+    try:
+        got = forms_rows(text, tip, tree, asked, ran, today)
+    except ValueError as err:
+        print(f"red-sheriff: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    for line in got.said:
+        print(line)
+    if ran.status in (0, 1):
+        mark.write_text(tip + "\n", encoding="utf-8")
+    if land:
+        rc, why = land_change(root, WRITES, f"{SHERIFF_BRANCH}-forms", got.text, forms_message(got), submit_item)
+        print(f"red-sheriff: {why}")
+        return rc
+    if apply and got.text != (text or ""):
+        path.write_text(got.text, encoding="utf-8")
+    elif not apply and got.text != (text or ""):
+        print("red-sheriff: would write the file (dry run)")
+    return EXIT_OK
+
+
 def cmd_own(root: Path, unit: str, owner: str) -> int:
     path = root / red_lanes.RED_LANES
     try:
@@ -1042,6 +1226,65 @@ def selftest() -> int:
                     {"w": ["ci.yml"]}, lambda o: {})
     expect("a second reading of the same runs opens nothing it opened", "N1" not in [r["lane"] for r in again.opened],
            again.opened)
+    # No verdict is red: a step cut while it ran opens its row like a fail, and a later pass at the
+    # same inputs clears it, since a cut step failed at no inputs. Red if a cut step is read as
+    # nothing, or as a fail at its inputs (the pass would then read as a retry and close nothing).
+    cut_seen = [s(c[2], FAIL, red_d, unit="Z8")._replace(unjudged=True)]
+    cut_row = {**row, "tip": c[2]}
+    expect("a step cut while it ran is a red, and a pass after it at the same inputs clears it",
+           red_streak(by_commit(cut_seen, order))[0] == c[2]
+           and life(cut_row, order, cut_seen + [s(c[3], PASS, red_d, 3)], []).state == CLEARED
+           and life(cut_row, order, cut_seen + [s(c[2], FAIL, red_d, 2), s(c[3], PASS, red_d, 3)], []).state == FLAKY,
+           life(cut_row, order, cut_seen + [s(c[3], PASS, red_d, 3)], []))
+    # The owners table names each red the sheriff opens by its area, and a row already owned keeps its
+    # owner. Red if a night's red is opened with no owner while the table names one.
+    owned_text = red_lanes._text([owned_row], None, {"*": "reds", "N*": "n-area", "job:x": "x-area"})
+    cut_owned = sheriff(owned_text, order, {"N1": seen["N1"], "Z8": cut_seen, "Q1": seen["Q1"]}, {},
+                        dt.date(2026, 12, 10), lambda *_: False, lanes, {}, lambda o: {})
+    owned_by = {r["lane"]: r.get("owner") for r in red_lanes.load(cut_owned.text)[0]}
+    z8_cut = red_lanes.row_of(red_lanes.load(cut_owned.text)[0], "Z8") or {}
+    expect("a red the sheriff opens is owned by its area, and an owned row keeps its owner",
+           owned_by == {"N1": "n-area", "Z8": "reds", "Q1": "reds-1210"}
+           and red_lanes.owners_of(cut_owned.text) == {"*": "reds", "N*": "n-area", "job:x": "x-area"}, owned_by)
+    expect("a cut step's row says it has no verdict",
+           z8_cut.get("evidence", {}).get("line") == "no verdict: the step was cancelled while it ran", z8_cut)
+
+    # The forms past the cut: a form that fails opens a row owned by the landing that asked for it,
+    # an open row whose form compiles closes, and a form the set did not measure changes nothing.
+    # Red if a red form waits for someone to name it, or a row closes on no measurement.
+    import leg_forms
+
+    broken = leg_forms.Form("crates", "", "wz-capi-coop", ("pipeline",))
+    fine = leg_forms.Form("crates", "", "wz-capi-coop", ())
+    unread = leg_forms.Form("crates", "", "wz-session-core", ("x",))
+    open_form = leg_forms.Form("crates", "", "wz-zenoh", ("y",))
+    open_row = {"lane": open_form.unit_id(), "digest": red_d, "tip": c[1], "culprit": None, "since": "2026-12-18",
+                "note": f"{open_form.command()}{FORMS_NOTE}error: x", "owner": "the item 111111111111 (a)",
+                "source": "land"}
+    asked = {f.unit_id(): (f, c[3], "I" + "c" * 40, "the item 8ebb4494afa0 (refactor(capi-coop): x)")
+             for f in (broken, fine, unread)}
+    ran = leg_forms.Ran(1, {broken.unit_id(): {"exit": 1}, fine.unit_id(): {"exit": 0}, unread.unit_id(): {"exit": 3},
+                            open_form.unit_id(): {"exit": 0}},
+                        {f"h-{broken.unit_id()}.log": "FAIL\nerror[E0425]: cannot find value `row` in this scope\n"
+                                                      "  --> crates/wz-capi-coop/src/pipeline.rs:4:9\n"})
+    formed = forms_rows(red_lanes.closed(None, open_row), c[4], "d" * 40, asked, ran, dt.date(2026, 12, 19))
+    frows = {r["lane"]: r for r in red_lanes.load(formed.text)[0]}
+    opened_form = frows.get(broken.unit_id(), {})
+    expect("a form that fails after its landing opens a row its item owns, and one that compiles closes its row",
+           set(frows) == {broken.unit_id()} and opened_form.get("owner", "").startswith("the item 8ebb4494afa0")
+           and opened_form.get("tip") == c[3] and opened_form.get("culprit") == "I" + "c" * 40
+           and opened_form.get("note", "").startswith(broken.command() + FORMS_NOTE + "error[E0425]")
+           and formed.closed == [open_form.unit_id()]
+           and red_lanes.check(json.loads(formed.text), lanes) == [], (frows, formed.closed))
+    expect("a form row's command is read back as its form",
+           leg_forms.Form.of_command(opened_form.get("note", "").split(FORMS_NOTE, 1)[0]).unit_id() == broken.unit_id())
+    expect("the item's message names what it opens and closes",
+           forms_message(formed).splitlines()[0] == FORMS_SUBJECT and all(len(x.encode()) <= LINE_BYTES
+                                                                       for x in forms_message(formed).splitlines()))
+    unmeasured = forms_rows(red_lanes.closed(None, open_row), c[4], "d" * 40, {},
+                            leg_forms.Ran(2, {open_form.unit_id(): {"exit": 3}}, {}), dt.date(2026, 12, 19))
+    expect("an open form row the set did not measure stays", unmeasured.closed == [] and unmeasured.opened == [])
+
     states = [(r, life(r, order, seen.get(r["lane"], []), {"Z8": [c[3]]}.get(r["lane"], []))) for r in rows]
     counts = summary(states, {"Q1"})
     expect("the summary counts the open, the unowned and the recurred",
@@ -1082,8 +1325,18 @@ def selftest() -> int:
     # Red when a lane step is not read as its lane's verdict, or a job unit as job:<id> with its job.
     expect("a run is read as its lanes' and its job units' verdicts at the commit it judged",
            obs.get("C1", Seen("", "", "", None, 0, 0, "", "", "")).verdict == PASS and obs["C1"].commit == c[4]
-           and obs.get("job:w") is not None and obs["job:w"].verdict == FAIL and obs["job:w"].job_id == 1002,
-           obs)
+           and obs.get("job:w") is not None and obs["job:w"].verdict == FAIL and obs["job:w"].job_id == 1002
+           and not obs["C1"].unjudged, obs)
+    # A lane step cut while it ran is a fail with no verdict; a job unit cancelled is read as before,
+    # since whether it started is not in what it says. Red if the cut step is no observation.
+    cut_doc = {"jobs": {**doc["jobs"], "night": {"name": "night", "steps": [
+        {"name": "Layer N1", "run": "bash scripts/run-ci.sh --layer N1"}]}}}
+    cut_jobs = jobs + [{"id": 1003, "name": "night", "status": "completed", "conclusion": "cancelled",
+                        "completed_at": "2026-12-10T02:00:00Z", "steps": [{"name": "Layer N1", "conclusion": "cancelled"}]}]
+    cut_obs = {o.unit: o for o in observations(commit_verdict.RunRead(run, "ci.yml", commit_verdict.PUSH, cut_jobs,
+                                                                      None, cut_doc))}
+    expect("a lane step cut while it ran is read as a fail with no verdict",
+           cut_obs.get("N1") is not None and cut_obs["N1"].verdict == FAIL and cut_obs["N1"].unjudged, cut_obs)
 
     with tempfile.TemporaryDirectory() as scratch:
         repo = Path(scratch)
@@ -1282,6 +1535,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--sheriff", action="store_true")
     parser.add_argument("--confirm", action="store_true")
+    parser.add_argument("--forms", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--land", action="store_true")
     parser.add_argument("--own")
@@ -1301,8 +1555,13 @@ def main(argv: list[str]) -> int:
             print("red-life: --own UNIT --owner NAME", file=sys.stderr)
             return EXIT_USAGE
         return cmd_own(ROOT, args.own, args.owner)
+    if args.forms:
+        if args.sheriff or args.confirm:
+            print("red-life: --forms is a reading of its own", file=sys.stderr)
+            return EXIT_USAGE
+        return cmd_forms(ROOT, args.apply or args.land, args.land, today)
     if args.land and not args.sheriff:
-        print("red-life: --land goes with --sheriff", file=sys.stderr)
+        print("red-life: --land goes with --sheriff or --forms", file=sys.stderr)
         return EXIT_USAGE
     if args.sheriff:
         return cmd_sheriff(ROOT, args.repo, args.days, args.apply or args.land, today, args.land)

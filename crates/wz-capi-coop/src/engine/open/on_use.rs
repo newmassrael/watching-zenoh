@@ -57,9 +57,7 @@ pub(in crate::engine) fn lend_session<
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
-    #[cfg(feature = "link-admission")] admit: impl FnOnce(
-        wz_session_core::limit_binding::Quota,
-    ) -> Option<Admission<C>>,
+    #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
 ) -> Result<Lent<L, C, Abi>, OpenError> {
     let LendAsks {
         config,
@@ -90,7 +88,7 @@ pub(in crate::engine) fn lend_session<
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
-    let admission = admission_rows(plan.links(), admit)?;
+    let admission = admit(admission_rows(plan.links())?);
     #[cfg(wz_leaders)]
     let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
     // The room of the waits the read makes at once, the plan's count of them, as the claims' room
@@ -108,7 +106,7 @@ pub(in crate::engine) fn lend_session<
     })?;
     // SAFETY: the rows are the block's, `waits` of them, which moves none of them as it moves and
     // is held beside the room by the reader for as long as the room (`Lent::wait_rows`).
-    let room = unsafe { WaitRoom::over(NonNull::from(&mut *wait_rows).cast(), waits) };
+    let room = unsafe { WaitRows::over(NonNull::from(&mut *wait_rows).cast(), waits) };
     // The session's image, the one block the open takes, zeroed: the state of the session's own
     // values and its key budget, and the place its engine is written in. The state's owner and the
     // engine's claim each hold a count of the block, so a refusal below gives it back once its

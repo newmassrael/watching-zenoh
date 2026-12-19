@@ -1227,7 +1227,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The first row at or after place `from` that stands, whose links `reaches` and that is
     /// `wanted`, what its declaration tells written into `said`, `from` moved past it. The places
     /// are the key expressions' first, since an entity or an Interest may name one, then the
-    /// entities', one kind to a pass ([`entity_pass`]), then the write filters': the one walk of
+    /// entities', one kind to a pass (`entity_pass`), then the write filters': the one walk of
     /// what a peer is told of the rows that stand, a face's replay and an Interest's answer alike,
     /// whether it is told each again or the one that was declared, as `telling` says. `None` past
     /// the last, with `said` emptied.

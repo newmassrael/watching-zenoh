@@ -77,8 +77,8 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 pub use wait::{
-    face_waits, head_wait, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent, RowsLent,
-    SeatHead, WaitRoom, WaitRows, WaitedFaces,
+    put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
+    WaitedFaces,
 };
 
 /// The number a session knows one of its faces by.
@@ -1018,6 +1018,28 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_TELL);
     }
 
+    /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
+    /// ([`SiteFacts::read_wrote`]), and have `told`, what the read tells of the link next, wait
+    /// for the holder of the link's send half where another has it. That holder holds this place
+    /// and tells what it left as it lets go: the read leaves it a tell, so it wakes the read then
+    /// ([`Self::tell_reader_or_next`]), and the read waits on nothing of the link meanwhile
+    /// ([`ReadFacts::waits_for_buffer`]). A wait for the room the facts still owe would end at
+    /// once on a link with room, and the read would turn again without sleeping while the holder
+    /// waits for a turn to finish its write. A kind no other thread holds, or parts whose holders
+    /// wake no reader, leave `told` as it is.
+    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(
+        &self,
+        mark: WriteMark,
+        link: &L,
+        told: &mut ReadFacts,
+    ) {
+        if self.facts.read_wrote(mark, link) || !Self::TELLS {
+            return;
+        }
+        told.waits_for_buffer = true;
+        self.leave(NEXT_TELL);
+    }
+
     /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
     /// a holder of the place may wait for (the session's), so it waits for nothing: at once when
     /// the place is free now, else by whichever holder has it, as it lets go, the calling thread's
@@ -1328,8 +1350,9 @@ pub struct ReadFacts {
     pub holds_input: bool,
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]), or its reader left what it writes under the
-    /// place to the place's holder to wake it for ([`FaceSite::tell_reader_or_next`]): either way
-    /// no wait on the link ends it, and its read steps it each pass.
+    /// place, or what the holder of the link's send half owes it, to the place's holder to wake it
+    /// for ([`FaceSite::tell_reader_or_next`], [`FaceSite::read_wrote`]): either way no wait on
+    /// the link ends it, and its read steps it each pass.
     pub waits_for_buffer: bool,
     /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
@@ -1494,9 +1517,9 @@ const WAIT_OWN_LOOP: u64 = !(u64::MAX >> 3);
 ///   the two differ. A writer that finds the link's send half held by the other tells nothing,
 ///   that one telling as it lets go ([`Self::read_wrote`], [`FaceSite::tell_written`]);
 /// - whether another link's read took input of this one off the socket the two share, since this
-///   link's read last began: told by whoever took it ([`Self::tell_sorted`]), from any thread and
+///   link's read last began: told by whoever took it (`Self::tell_sorted`), from any thread and
 ///   at any time while the place holds the link, and taken by the holder of the face's read as it
-///   begins a step ([`Self::take_sorted`]). Not a bit of the read's word, which that holder writes
+///   begins a step (`Self::take_sorted`). Not a bit of the read's word, which that holder writes
 ///   whole: a step that ends as the input is sorted would write over it;
 /// - the node the link reached: told once per link by the read ([`Self::tell_node`]), and read
 ///   whole or not at all, as a sequence count guards its words across the change of the place's
@@ -1581,7 +1604,7 @@ impl SiteFacts {
     }
 
     /// What the face's read last told of the link, with the input another link's read took off a
-    /// socket the two share since ([`Self::tell_sorted`]) as input it holds.
+    /// socket the two share since (`Self::tell_sorted`) as input it holds.
     #[inline]
     pub fn read(&self) -> ReadFacts {
         let facts = ReadFacts::of_word(self.read.load(Ordering::Acquire));
@@ -1879,16 +1902,19 @@ impl SiteFacts {
     }
 
     /// What the read's step of `link`, begun at `mark`, left owed on it ([`Self::wrote`]), as the
-    /// link answers with its send half free ([`SessionDatagramLink::owes_write_if_free`]). While a
-    /// send holds that half nothing is told: the send holds the face's place and tells what it
-    /// left as it lets go, draining to the mark it took as it began. A write counted here for it
-    /// would come after that mark, and the face would look owing after the send wrote every byte:
-    /// its read would then wait for room it has and step a link that brought nothing.
+    /// link answers with its send half free ([`SessionDatagramLink::owes_write_if_free`]), and
+    /// whether it was. While a send holds that half nothing is told: the send holds the face's
+    /// place and tells what it left as it lets go, draining to the mark it took as it began. A
+    /// write counted here for it would come after that mark, and the face would look owing after
+    /// the send wrote every byte: its read would then wait for room it has and step a link that
+    /// brought nothing.
     #[inline]
-    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(&self, mark: WriteMark, link: &L) {
-        if let Some(owes) = link.owes_write_if_free() {
-            self.wrote(mark, owes);
-        }
+    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(&self, mark: WriteMark, link: &L) -> bool {
+        let Some(owes) = link.owes_write_if_free() else {
+            return false;
+        };
+        self.wrote(mark, owes);
+        true
     }
 
     /// Whether the link owes its stack the rest of what it was handed: a write left owed that no
@@ -2431,7 +2457,7 @@ fn look_of(facts: &SiteFacts) -> WireLook {
 }
 
 /// What the face of the row `row`, at `at` in the face table, gives a read's wait
-/// ([`face_waits`]), read off the row with nothing of the session's record held: none where the
+/// ([`put_face_entries`]), read off the row with nothing of the session's record held: none where the
 /// row holds no link whose pump reads it ([`SiteFacts::placed_wait`]).
 pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
     let facts = row.site().facts();
@@ -3146,7 +3172,7 @@ impl<T> PortRow<T> {
 /// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), one for each port the
 /// configuration lists, at its place in the list (`PortRow`): of the storage `P` of the
 /// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
-/// ([`Lent`], [`Self::lent`]), laid out with its plan, so a port the session listens on takes
+/// ([`Lent`], `Self::lent`), laid out with its plan, so a port the session listens on takes
 /// nothing of the allocator; or, where the session's tables take their memory on use ([`OnUse`]),
 /// rows of the allocator counted to the ports it lists and taken at the first
 /// ([`Self::counted`]). `Default` is a table of no row lent, or one counted to the build's bound,
@@ -3233,7 +3259,7 @@ pub enum Accepted<M> {
     Broken,
     /// The port's open, under way when it was kept, was refused: it never listened. It is kept,
     /// asked for nothing, until the session listens on it again
-    /// ([`LinkSupervisor::port_refused`]) or lets go of it ([`LinkSupervisor::let_go_port`]).
+    /// (`LinkSupervisor::port_refused`) or lets go of it ([`LinkSupervisor::let_go_port`]).
     /// Its row in the list the session listens on, and why its stack refused it.
     Refused(usize, LinkOpenError),
 }
@@ -3630,8 +3656,8 @@ impl<
     /// The supervisor of a session's faces over `links`. The faces are the session's table's,
     /// handed to each method that reads them; the ports' rows are none lent, or, where the tables
     /// take their memory on use, a row for each of the build's endpoints, until the open gives its
-    /// own ([`Self::init_at`], `listen`); the buffer a read gathers its waits in is the reader's
-    /// ([`WaitRoom`]). Faces taken after the dial role's are numbered from 1.
+    /// own ([`Self::init_at`], `listen`); the rows a read puts its waits in are the reader's
+    /// ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
     pub fn new(links: L) -> Self {
         Self::over(
             links,
@@ -4247,7 +4273,7 @@ impl<
     }
 
     /// Hold the ports while `held`, or let them go: a held port has no connection taken off it
-    /// ([`Self::accept_at`]) and no wait names it ([`Self::seat_into`]), so a connection that
+    /// ([`Self::accept_at`]) and no wait names it ([`Self::put_session_waits`]), so a connection that
     /// arrives meanwhile waits on the port, in its stack's queue of connections not yet taken,
     /// and none is taken only to be closed. What a session states while it runs as many
     /// handshakes of taken links as it takes at once, as zenoh-pico's accept task takes no
@@ -4463,7 +4489,7 @@ impl<
     }
 
     /// Put the dial `begun` of one of the session's endpoints in the face at `at`, in place of the
-    /// link it holds ([`Self::put_dial`]), and ask it there once ([`Self::answer_dial`]): the input
+    /// link it holds ([`Self::put_dial`]), and ask it there once (`Self::answer_dial`): the input
     /// the face's life takes, the dial under way while the network has not answered. The endpoint
     /// is the one the face's life dials, which `texts` writes. A dial for a face past the table
     /// is let go of, and reads as under way. The time the dial is given up at is its face's
@@ -4579,7 +4605,7 @@ impl<
     /// What the face at `at` holds: its role, and what its link came to since it
     /// was last read at `now_us`, as the input its life takes. The answer of a dial under way is
     /// asked here; once it answers, the dial is let go of and its answer placed
-    /// ([`Self::answer_dial`]). A handshake that
+    /// (`Self::answer_dial`). A handshake that
     /// completed is read as established even when its link ended after. A face past the table
     /// reads as one taken besides the dial role's whose link moved nothing. The role is the
     /// place's: the first is the dial role's, placed by [`Self::new`] and never dropped
@@ -5515,16 +5541,15 @@ mod tests {
         table
     }
 
-    /// A room holds the waits it was reserved for with no growth, and a count no block can hold is
-    /// refused. Turned red by a room reserved for fewer, or a refusal that ends the program.
+    /// Rows hold the waits they were reserved for with no growth, and a count no block can hold is
+    /// refused. Turned red by rows reserved for fewer, or a refusal that ends the program.
     #[test]
-    fn a_room_for_waits_holds_what_it_was_reserved_for() {
-        let room = WaitRoom::reserved(3).expect("the test's heap");
-        let list = room.waits.as_ref().expect("the buffer is in the room");
+    fn rows_for_waits_hold_what_they_were_reserved_for() {
+        let list = WaitRows::reserved(3).expect("the test's heap");
         assert_eq!((list.len(), list.room()), (0, 3));
-        let none = WaitRoom::reserved(0).expect("no block to ask for");
-        assert!(none.holds_buffer(), "a room for no wait holds its buffer");
-        assert!(WaitRoom::reserved(usize::MAX).is_none());
+        let none = WaitRows::reserved(0).expect("no block to ask for");
+        assert_eq!(none.room(), 0, "rows for no wait");
+        assert!(WaitRows::reserved(usize::MAX).is_none());
     }
 
     /// A test's life of a face, which the test moves itself, with no census: a session's rows
@@ -5541,8 +5566,8 @@ mod tests {
 
     struct Supervised<L: SessionLinks, F: Seed = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
-        /// The reader's buffer of waits, which each wait is gathered in.
-        room: WaitRoom,
+        /// The reader's rows of waits, which each wait is put in.
+        room: WaitRows,
         table: TestTable<F, NP>,
         /// The session's endpoints, none written: a dial these tests ask reaches an endpoint of
         /// no text.
@@ -5562,7 +5587,7 @@ mod tests {
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
             Some(Self {
                 links: LinkSupervisor::new(links),
-                room: WaitRoom::reserved(waits)?,
+                room: WaitRows::reserved(waits)?,
                 table: table(dial, places),
                 texts: EndpointTexts::counted(0, 0),
                 #[cfg(feature = "listen")]
@@ -5789,27 +5814,68 @@ mod tests {
             self.links.first_owing(&self.table)
         }
 
+        /// The wait a read makes now, put in the reader's rows as a read puts it: the faces'
+        /// entries, then the session's half, bounded at most at `most`. The bound, `None` for no
+        /// wait; what it waits on is in `self.room`.
         fn idle_wait(
             &mut self,
             _: &(),
             most: u64,
             others: impl IntoIterator<Item = LinkWait>,
             beside: Option<LinkWait>,
-        ) -> IdleWait {
-            let faces = self
-                .links
-                .wire_waits(&mut self.room, WaitedFaces::every(&self.table));
-            self.links
-                .wait_anew(faces, WaitedFaces::every(&self.table), most, others, beside)
+        ) -> Option<u64> {
+            self.wait_with(NoRowsLent, most, others, beside)
         }
 
-        /// Keep the ports `wait` found ready to ask and put its buffer back, as the reader does.
-        fn waited(&mut self, wait: IdleWait) {
+        /// [`Self::idle_wait`], each face whose row `lent` holds passed over.
+        fn wait_with(
+            &mut self,
+            lent: impl RowsLent,
+            most: u64,
+            others: impl IntoIterator<Item = LinkWait>,
+            beside: Option<LinkWait>,
+        ) -> Option<u64> {
+            self.room.clear();
+            let entries = self
+                .links
+                .wire_entries(WaitedFaces::beside(&self.table, lent));
+            let (look, stack_us) = put_face_entries(&mut self.room, entries)?;
+            let (session_look, session_us) = self.links.put_session_waits(
+                &mut self.room,
+                WaitedFaces::beside(&self.table, lent),
+                others,
+                beside.is_some(),
+            );
+            wait_bound(
+                &mut self.room,
+                lent,
+                most.min(stack_us).min(session_us),
+                look || session_look,
+                beside,
+            )
+        }
+
+        /// Keep the ports the wait in `self.room` found ready (its first `found`) to ask, and
+        /// clear the rows for the next wait, as the reader does.
+        fn waited(&mut self, found: usize) {
             #[cfg(feature = "listen")]
             {
-                self.found = wait.found().iter().filter_map(LinkWait::port_row).collect();
+                self.found = self.room[..found.min(self.room.len())]
+                    .iter()
+                    .filter_map(LinkWait::port_row)
+                    .collect();
             }
-            self.room.put_back(wait);
+            #[cfg(not(feature = "listen"))]
+            let _ = found;
+            self.room.clear();
+        }
+
+        /// The wait bounded at `bound` made with `waits`, then handed back: what a test of the
+        /// ports a wait found makes.
+        #[cfg(feature = "listen")]
+        fn wait_found(&mut self, bound: Option<u64>, waits: &impl LinkWaits) {
+            let found = wait_rows(waits, &mut self.room, bound, |_| panic!("no sleep"));
+            self.waited(found);
         }
 
         fn end_dials_and_ports(&mut self) {
@@ -7186,10 +7252,10 @@ mod tests {
 
     /// A read's wait on a link whose stack has a timer of its own ends when the timer falls due,
     /// sooner than the read's own bound; a link with no timer leaves the bound as it is. A stack
-    /// due now makes no wait at all (`IdleWait::None`), so the read steps every face, as for a
+    /// due now makes no wait at all (no bound), so the read steps every face, as for a
     /// link that holds input: what another user of the socket took off the port waits in the
     /// stack, where a look at the port finds nothing. Turned red by a wait that reads no link's
-    /// timer (`FaceWire::step_due_ms` unread in `face_waits`, or its bound dropped by `head_wait`), one that lets a
+    /// timer (`FaceWire::step_due_ms` unread in `put_face_entries`, or its bound dropped by the read), one that lets a
     /// later timer stretch the bound, or one that makes a stack due now a look of no time on its
     /// port (`holds |= left_ms == 0` dropped: a QUIC link's input a listener's drive took is not
     /// read until the next datagram).
@@ -7210,29 +7276,17 @@ mod tests {
                 due_ms,
             };
             let mut faces = supervisor(Link::Placed(wire_over(session(true, None), task, link)), 1);
-            let Supervised {
-                links, room, table, ..
-            } = &mut faces;
-            let half = links.wire_waits(room, WaitedFaces::beside(&*table, LentRows::of(&[0])));
-            let wait = links.wait_anew(
-                half,
-                WaitedFaces::beside(&*table, LentRows::of(&[0])),
-                10_000,
-                core::iter::empty(),
-                None,
-            );
+            let wait = faces.wait_with(LentRows::of(&[0]), 10_000, core::iter::empty(), None);
+            assert_eq!(wait, bound, "a timer due in {due_ms:?}");
             match bound {
-                Some(bound) => assert!(
-                    matches!(wait, IdleWait::Input { us, ref on, .. }
-                        if us == bound && *on == [LinkWait::input(WaitOn::Socket(3)).of_face(0)]),
+                Some(_) => assert_eq!(
+                    faces.room,
+                    [LinkWait::input(WaitOn::Socket(3)).of_face(0)],
                     "a timer due in {due_ms:?}"
                 ),
-                None => assert!(
-                    matches!(wait, IdleWait::None),
-                    "a stack due now makes no wait"
-                ),
+                None => assert!(faces.room.is_empty(), "a stack due now makes no wait"),
             }
-            faces.waited(wait);
+            faces.waited(0);
         }
     }
 
@@ -7332,12 +7386,13 @@ mod tests {
         ] {
             due.set(due_ms);
             let wait = faces.idle_wait(&(), 10_000, [], None);
-            assert!(
-                matches!(wait, IdleWait::Input { us, ref on, .. }
-                    if us == bound && *on == [LinkWait::port(WaitOn::Socket(9), 0, false)]),
+            assert_eq!(wait, Some(bound), "a timer due in {due_ms:?}");
+            assert_eq!(
+                faces.room,
+                [LinkWait::port(WaitOn::Socket(9), 0, false)],
                 "a timer due in {due_ms:?}"
             );
-            faces.waited(wait);
+            faces.waited(0);
         }
     }
 
@@ -7489,22 +7544,22 @@ mod tests {
                     None,
                 )
                 .expect("the port is bound");
-            let mut wait = faces.idle_wait(&(), 10_000, [], None);
-            assert!(
-                matches!(&wait, IdleWait::Input { on, .. }
-                    if *on == [LinkWait::port(WaitOn::Socket(9), 0, false)]),
+            let wait = faces.idle_wait(&(), 10_000, [], None);
+            assert_eq!(
+                faces.room,
+                [LinkWait::port(WaitOn::Socket(9), 0, false)],
                 "CONTROL: nothing under way, input alone"
             );
-            wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
-            faces.waited(wait);
+            faces.wait_found(wait, &crate::session_drive::NoWaits);
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
-            let wait = faces.idle_wait(&(), 10_000, [], None);
+            assert!(faces.idle_wait(&(), 10_000, [], None).is_some());
             let expected = LinkWait::port(WaitOn::Socket(9), 0, starts);
-            assert!(
-                matches!(&wait, IdleWait::Input { on, .. } if *on == [expected]),
+            assert_eq!(
+                faces.room,
+                [expected],
                 "work under way waits for room too: {starts}"
             );
-            faces.waited(wait);
+            faces.waited(0);
         }
     }
 
@@ -7539,9 +7594,8 @@ mod tests {
                     None,
                 )
                 .expect("the port is bound");
-            let mut wait = faces.idle_wait(&(), 10_000, [], None);
-            wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
-            faces.waited(wait);
+            let wait = faces.idle_wait(&(), 10_000, [], None);
+            faces.wait_found(wait, &crate::session_drive::NoWaits);
             assert!(faces.ports_to_ask(), "the wait found the port ready");
             let moves = faces.moves();
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
@@ -7655,11 +7709,8 @@ mod tests {
             }
             let wake = LinkWait::input(WaitOn::Wake(0));
             let wait = faces.idle_wait(&(), 10_000, [], Some(wake));
-            let us = match &wait {
-                IdleWait::Input { on, us, .. } if *on == [wake] => Some(*us),
-                _ => None,
-            };
-            faces.waited(wait);
+            let us = wait.filter(|_| faces.room == [wake]);
+            faces.waited(0);
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
             if woken {
                 assert_eq!(us, Some(10_000), "the read waits its bound for the wake");
@@ -9450,69 +9501,6 @@ mod tests {
         );
     }
 
-    /// The faces' half stops at a face that holds input, the read then waiting for nothing; an
-    /// entry past the room's buffer, or a link in its own loop, leaves the wait a look; and the
-    /// buffer goes back to the room whatever the wait comes to. Turned red by a gather that goes
-    /// on past held input or grows the buffer (`face_waits`), one that does not answer the held
-    /// input it stopped at (`FacesWaited::holds`), or a supervisor that drops what the faces'
-    /// half found (`head_wait`).
-    #[test]
-    fn the_faces_half_stops_at_held_input_and_never_grows_its_buffer() {
-        use crate::session_drive::{WaitOn, LOOK_US};
-        let mut faces = supervisor(Link::Idle, 1);
-        let Supervised { links, table, .. } = &mut faces;
-        let mut room = WaitRoom::reserved(1).expect("the test's heap");
-        let (one, two) = (
-            LinkWait::input(WaitOn::Socket(1)).of_face(0),
-            LinkWait::input(WaitOn::Socket(2)).of_face(1),
-        );
-        let entry = |on| FaceEntry::Wait {
-            on,
-            #[cfg(wz_link_steps)]
-            left_ms: None,
-        };
-        let mut wait = |room: &mut WaitRoom, entries: &[FaceEntry]| {
-            links.wait_anew(
-                face_waits(room, entries.iter().copied()),
-                WaitedFaces::every(&*table),
-                10_000,
-                [],
-                None,
-            )
-        };
-        let made = wait(&mut room, &[entry(one)]);
-        assert!(
-            matches!(made, IdleWait::Input { us: 10_000, ref on, .. } if *on == [one]),
-            "CONTROL: one face waited on for the whole bound"
-        );
-        room.put_back(made);
-        let made = wait(&mut room, &[entry(one), entry(two)]);
-        assert!(
-            matches!(made, IdleWait::Input { us: LOOK_US, ref on, .. } if *on == [one]),
-            "an entry past the buffer: a look"
-        );
-        room.put_back(made);
-        let made = wait(&mut room, &[FaceEntry::OwnLoop]);
-        assert!(
-            matches!(made, IdleWait::Sleep(LOOK_US)),
-            "a link in its own loop"
-        );
-        assert!(room.holds_buffer(), "a sleep takes no buffer");
-        let gathered = face_waits(&mut room, [entry(one)]);
-        assert!(!gathered.holds(), "CONTROL: a face waited on holds nothing");
-        gathered.none();
-        let gathered = face_waits(&mut room, [FaceEntry::Holds, entry(one)]);
-        assert!(gathered.holds(), "held input told by the gather alone");
-        gathered.none();
-        assert!(
-            room.holds_buffer(),
-            "no wait made: the buffer back in the room"
-        );
-        let made = wait(&mut room, &[FaceEntry::Holds, entry(one)]);
-        assert!(matches!(made, IdleWait::None), "held input: no wait");
-        assert!(room.holds_buffer(), "and the buffer back in the room");
-    }
-
     /// Input another link's read sorted for the link reads as input the link holds until a step of
     /// the link's read takes the tell, whatever the read tells of the link meanwhile: a step that
     /// ends as the input is sorted tells it took none. A place that holds no link hears of none, so
@@ -10182,7 +10170,9 @@ mod tests {
         );
         facts.wrote(facts.write_mark(), false);
         assert!(!facts.owes_write(), "CONTROL: a later drain clears it");
-        read_through(&|mark: WriteMark| facts.read_wrote(mark, &link));
+        read_through(&|mark: WriteMark| {
+            facts.read_wrote(mark, &link);
+        });
         assert!(
             !facts.owes_write(),
             "the read told nothing of a write the send made"
@@ -10192,6 +10182,61 @@ mod tests {
             !facts.owes_write(),
             "CONTROL: a free half tells it owes none"
         );
+    }
+
+    /// A read whose step finds the link's send half held by a send under the place waits for that
+    /// send, not for the link's room: what it tells names no wait on the link, though the place
+    /// still owes the write the send may be making, and the send wakes the reader as it lets go,
+    /// once. CONTROL: a step that finds the half free tells what the link owes and leaves no tell.
+    /// Turned red by a read that still looks to the room (`FaceSite::read_wrote` leaving
+    /// `ReadFacts::waits_for_buffer` unset) or leaves no tell for the holder (`NEXT_TELL`): a
+    /// wait for room ends at once on a link with room, and the read turns again without end.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_read_that_finds_the_send_half_held_waits_for_its_holder_not_for_room() {
+        let sending = Rc::new(Cell::new(false));
+        let (_owner, link) = owning(
+            Sending {
+                sending: Rc::clone(&sending),
+            },
+            (),
+        );
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        assert!(site.hold(read_parts(&told)).is_none());
+        let facts = site.facts();
+        let step = || {
+            let mut read = ReadFacts::default();
+            site.read_wrote(facts.write_mark(), &link, &mut read);
+            facts.tell(read);
+            look_of(facts)
+        };
+        facts.wrote(facts.write_mark(), true);
+        assert_eq!(
+            step(),
+            WireLook::Quiet,
+            "CONTROL: a free half tells it owes none"
+        );
+        assert_eq!(wakes(), 0, "CONTROL: a free half leaves no tell");
+        facts.wrote(facts.write_mark(), true);
+        let send = site.hold_send().expect("a free place is held");
+        sending.set(true);
+        assert_eq!(
+            step(),
+            WireLook::WaitsForBuffer,
+            "a read that met the send waits on nothing of the link"
+        );
+        assert!(
+            facts.owes_write(),
+            "CONTROL: the write owed before the send stays owed"
+        );
+        assert_eq!(wakes(), 0, "nothing told while the send holds the place");
+        sending.set(false);
+        drop(send);
+        assert_eq!(wakes(), 1, "the send woke the reader as it let go");
+        assert_eq!(step(), WireLook::Quiet, "the next step finds the half free");
+        assert_eq!(wakes(), 1, "a step that finds it free leaves no tell");
     }
 
     /// A write left owed while a drain is under way stays owed once the drain ends, and a drain
@@ -13098,18 +13143,11 @@ mod tests {
                 None,
             )
             .expect("a port");
-        match faces.idle_wait(&(), 10_000, [], None) {
-            IdleWait::Input { on, us, .. } => {
-                assert_eq!(on, [LinkWait::port(WaitOn::Socket(7), 0, false)]);
-                assert_eq!(us, 10_000);
-                faces.waited(IdleWait::on(on, us));
-            }
-            _ => panic!("the port's wait"),
-        }
-        assert!(matches!(
-            faces.idle_wait(&(), 10_000, [], None),
-            IdleWait::Sleep(1_000)
-        ));
+        assert_eq!(faces.idle_wait(&(), 10_000, [], None), Some(10_000));
+        assert_eq!(faces.room, [LinkWait::port(WaitOn::Socket(7), 0, false)]);
+        faces.waited(0);
+        assert_eq!(faces.idle_wait(&(), 10_000, [], None), Some(1_000));
+        assert!(faces.room.is_empty(), "a sleep");
     }
 
     /// A read's sleep ends at its bound to the microsecond: a bound of 3,500 µs, read off a face's
@@ -13121,10 +13159,8 @@ mod tests {
         let mut faces = supervisor(Link::Idle, 1);
         set_life(&mut faces, backing_off());
         let wait = faces.idle_wait(&(), 3_500, [], None);
-        assert!(
-            matches!(wait, IdleWait::Sleep(3_500)),
-            "the sleep is the 3,500 µs of its bound"
-        );
+        assert_eq!(wait, Some(3_500), "the sleep is the 3,500 µs of its bound");
+        assert!(faces.room.is_empty(), "a sleep");
     }
 
     /// A read reads no face's life for its bound: a face waiting to dial again, or with a dial
@@ -13142,36 +13178,33 @@ mod tests {
             Some(LinkPhase::Backoff { until_us: 5_000 }),
             "CONTROL: backing off"
         );
-        assert!(
-            matches!(
-                faces.idle_wait(&(), 10_000, [], None),
-                IdleWait::Sleep(10_000)
-            ),
+        assert_eq!(
+            faces.idle_wait(&(), 10_000, [], None),
+            Some(10_000),
             "a face waiting to dial again sleeps the bound"
         );
+        assert!(faces.room.is_empty(), "a sleep");
         faces.put_dial(0, dialing(None));
         set_life(
             &mut faces,
             life_in(&[LinkInput::Open, LinkInput::DialPending]),
         );
-        assert!(
-            matches!(
-                faces.idle_wait(&(), 10_000, [], None),
-                IdleWait::Sleep(10_000)
-            ),
+        assert_eq!(
+            faces.idle_wait(&(), 10_000, [], None),
+            Some(10_000),
             "a dial under way sleeps the bound"
         );
+        assert!(faces.room.is_empty(), "a sleep");
         #[cfg(feature = "listen")]
         {
             faces.put_link(0, Link::Idle);
             set_life(&mut faces, standing_by());
-            assert!(
-                matches!(
-                    faces.idle_wait(&(), 10_000, [], None),
-                    IdleWait::Sleep(10_000)
-                ),
+            assert_eq!(
+                faces.idle_wait(&(), 10_000, [], None),
+                Some(10_000),
                 "a face standing by sleeps the bound"
             );
+            assert!(faces.room.is_empty(), "a sleep");
         }
 
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -13181,8 +13214,9 @@ mod tests {
             Link::Placed(wire(&local, session(true, None), true, false)),
         );
         assert!(faces.holds_input());
-        assert!(
-            matches!(faces.idle_wait(&(), 10_000, [], None), IdleWait::None),
+        assert_eq!(
+            faces.idle_wait(&(), 10_000, [], None),
+            None,
             "a link that holds input"
         );
     }
@@ -13191,7 +13225,7 @@ mod tests {
     /// its look at held input: its input and what its link holds are that step's. What is waited on
     /// beside the links (a group's input) is waited on still. CONTROL: the same face, not lent, is
     /// waited on, and its held input makes no wait. Turned red by a wait that reads a lent row
-    /// (`RowsLent::holds` unread in `LinkSupervisor::put_session_waits` or `face_waits`).
+    /// (`RowsLent::holds` unread in `LinkSupervisor::put_session_waits` or the faces' entries).
     #[test]
     fn a_lent_face_is_passed_over_by_the_wait_and_the_look_at_held_input() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -13203,46 +13237,31 @@ mod tests {
             1,
         );
         let wait_with = |faces: &mut Supervised<Net>, rows: &[u64]| {
-            let Supervised {
-                links, room, table, ..
-            } = faces;
-            let half = links.wire_waits(room, WaitedFaces::beside(&*table, LentRows::of(rows)));
-            links.wait_anew(
-                half,
-                WaitedFaces::beside(&*table, LentRows::of(rows)),
-                10,
-                [group],
-                None,
-            )
+            faces.wait_with(LentRows::of(rows), 10, [group], None)
         };
-        let wait = wait_with(&mut faces, &none);
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)).of_face(0), group]),
+        assert!(wait_with(&mut faces, &none).is_some());
+        assert_eq!(
+            faces.room,
+            [LinkWait::input(WaitOn::Socket(3)).of_face(0), group],
             "CONTROL: the face not lent is waited on"
         );
-        faces.waited(wait);
-        let wait = wait_with(&mut faces, &lent);
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [group]),
-            "a lent face gives the wait no entry"
-        );
-        faces.waited(wait);
+        faces.waited(0);
+        assert!(wait_with(&mut faces, &lent).is_some());
+        assert_eq!(faces.room, [group], "a lent face gives the wait no entry");
+        faces.waited(0);
         faces.put_link(
             0,
             Link::Placed(wire(&local, session(true, None), true, false)),
         );
-        let wait = wait_with(&mut faces, &none);
-        assert!(
-            matches!(wait, IdleWait::None),
+        assert_eq!(
+            wait_with(&mut faces, &none),
+            None,
             "CONTROL: held input makes no wait"
         );
-        faces.waited(wait);
-        let wait = wait_with(&mut faces, &lent);
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [group]),
-            "a lent face's held input ends no wait"
-        );
-        faces.waited(wait);
+        faces.waited(0);
+        assert!(wait_with(&mut faces, &lent).is_some());
+        assert_eq!(faces.room, [group], "a lent face's held input ends no wait");
+        faces.waited(0);
     }
 
     /// A read waits on each link's handle, for its input, and for its room as well while it owes
@@ -13262,13 +13281,8 @@ mod tests {
                 Link::Placed(waited_wire(&local, WaitOn::Socket(3), owes)),
                 1,
             );
-            match faces.idle_wait(&(), 10_000, [group], None) {
-                IdleWait::Input { on, us, .. } => {
-                    assert_eq!(on, [first, group], "owes {owes}");
-                    assert_eq!(us, 10_000);
-                }
-                _ => panic!("a wait on the link and the group"),
-            }
+            assert_eq!(faces.idle_wait(&(), 10_000, [group], None), Some(10_000));
+            assert_eq!(faces.room, [first, group], "owes {owes}");
         }
     }
 
@@ -13306,12 +13320,11 @@ mod tests {
                 reads_stopped: stopped,
                 ..ReadFacts::default()
             });
-            match faces.idle_wait(&(), 10_000, [], None) {
-                IdleWait::Input { on: asked, .. } => {
-                    assert_eq!(asked, [waited], "owed {owed}, stopped {stopped}");
-                }
-                _ => panic!("a wait on the link (owed {owed}, stopped {stopped})"),
-            }
+            assert!(
+                faces.idle_wait(&(), 10_000, [], None).is_some(),
+                "a wait on the link (owed {owed}, stopped {stopped})"
+            );
+            assert_eq!(faces.room, [waited], "owed {owed}, stopped {stopped}");
         }
     }
 
@@ -13339,14 +13352,13 @@ mod tests {
                 room,
             )
             .expect("the heap holds the waits");
-            match faces.idle_wait(&(), 10_000, [group], None) {
-                IdleWait::Input { on, us: bound, .. } => {
-                    assert_eq!(on, waited, "room {room}");
-                    assert_eq!(bound, us, "room {room}");
-                    assert_eq!(on.room(), room, "the buffer is not grown");
-                }
-                _ => panic!("a wait on the link, room {room}"),
-            }
+            assert_eq!(
+                faces.idle_wait(&(), 10_000, [group], None),
+                Some(us),
+                "room {room}"
+            );
+            assert_eq!(faces.room, waited, "room {room}");
+            assert_eq!(faces.room.room(), room, "the rows are not grown");
         }
     }
 
@@ -13427,24 +13439,44 @@ mod tests {
         );
     }
 
-    /// A wait on links is the stack's for the whole time, and leaves in its buffer what the stack
-    /// found ready: every entry, for a stack that cannot tell. Turned red by a wait that bounds
-    /// the links' wait short of its time.
+    /// Rows holding `links`, with room for them alone.
+    fn rows_of(links: &[LinkWait]) -> WaitRows {
+        let mut rows = WaitRows::reserved(links.len()).expect("the test's heap");
+        for link in links {
+            assert!(rows.put(*link));
+        }
+        rows
+    }
+
+    /// A wait on links is the stack's for the whole time, and leaves its rows as they were made.
+    /// A wait with no rows sleeps its bound, and no wait asks nothing. Turned red by a wait that
+    /// bounds the links' wait short of its time, a sleep made a wait, or no wait made one.
     #[test]
     fn a_wait_on_links_is_the_stacks_for_the_whole_time() {
         let link = LinkWait::input(WaitOn::Socket(3));
         let asked = Asked::default();
-        let mut wait = IdleWait::on(vec![link], 10_000);
-        wait.wait(&asked, |_| panic!("no sleep"));
+        let mut rows = rows_of(&[link]);
+        wait_rows(&asked, &mut rows, Some(10_000), |_| panic!("no sleep"));
         assert_eq!(asked.entries.load(Ordering::Relaxed), 1);
         assert_eq!(asked.us.load(Ordering::Relaxed), 10_000);
-        assert!(matches!(wait, IdleWait::Input { ref on, .. } if *on == [link]));
+        assert_eq!(rows, [link]);
+        rows.clear();
+        let slept = Cell::new(None);
+        let found = wait_rows(&asked, &mut rows, Some(7), |us| slept.set(Some(us)));
+        assert_eq!((found, slept.get()), (0, Some(7)), "a sleep finds nothing");
+        let found = wait_rows(&asked, &mut rows, None, |_| panic!("no sleep"));
+        assert_eq!(found, 0, "no wait finds nothing");
+        assert_eq!(
+            asked.entries.load(Ordering::Relaxed),
+            1,
+            "nor asks the stack"
+        );
     }
 
     /// A wait asks its stack which entries were ready only in a build that reads them (`listen`
-    /// or `group`), and leaves those alone in its buffer; a build without either asks for the
-    /// plain wait and leaves the buffer as it was made. Turned red by an arm that asks the other
-    /// call, or a build without ports that cuts its buffer to what was found ready.
+    /// or `group`), and answers how many it found; a build without either asks for the plain
+    /// wait and answers every entry. Both leave the rows whole. Turned red by an arm that asks the
+    /// other call, or a build without ports that cuts its rows to what was found ready.
     #[test]
     fn a_wait_asks_which_entries_were_ready_only_where_they_are_read() {
         /// Counts each kind of wait; its stack finds nothing ready.
@@ -13473,36 +13505,31 @@ mod tests {
 
         let link = LinkWait::input(WaitOn::Socket(3));
         let stack = Counted::default();
-        let mut wait = IdleWait::on(vec![link], 10_000);
-        wait.wait(&stack, |_| panic!("no sleep"));
-        let found = wait.found().to_vec();
-        let IdleWait::Input { on, .. } = wait else {
-            panic!("the wait keeps its buffer");
-        };
-        assert_eq!(on, [link], "CONTROL: the buffer kept whole");
+        let mut rows = rows_of(&[link]);
+        let found = wait_rows(&stack, &mut rows, Some(10_000), |_| panic!("no sleep"));
+        assert_eq!(rows, [link], "CONTROL: the rows kept whole");
         let asked = (
             stack.plain.load(Ordering::Relaxed),
             stack.ready.load(Ordering::Relaxed),
         );
         if cfg!(any(feature = "listen", feature = "group")) {
             assert_eq!(asked, (0, 1), "the wait that tells what was ready");
-            assert!(found.is_empty(), "nothing was found ready");
+            assert_eq!(found, 0, "nothing was found ready");
         } else {
             assert_eq!(asked, (1, 0), "the plain wait");
-            assert_eq!(found, [link], "every entry, as it was made");
+            assert_eq!(found, 1, "every entry, as it was made");
         }
     }
 
-    /// A wait keeps its buffer whole and names the entries its stack found ready, so the same
-    /// buffer serves the next wait on it whole: what a read that leads the session's reads waits on
-    /// across its passes.
+    /// A wait keeps its rows whole and puts the entries its stack found ready first, answering how
+    /// many, so the same rows serve the next wait on them whole: what a read that leads the
+    /// session's reads waits on across its passes.
     ///
     /// # Control
     ///
-    /// The entry found ready is named. A wait that cut its buffer to what it found reds the
-    /// buffer's length, and the second wait would wait on one entry. A `IdleWait::found_any` that
-    /// read the entries rather than what the wait found reds the second wait's answer, and a
-    /// `IdleWait::bound_us` that reads anything but the wait's own time reds its bound.
+    /// The entry found ready is named. A wait that cut its rows to what it found reds their
+    /// length, and the second wait would wait on one entry; a count read off the rows rather than
+    /// the stack's answer reds the second wait's.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it() {
@@ -13534,36 +13561,13 @@ mod tests {
         let first = LinkWait::input(WaitOn::Socket(3));
         let last = LinkWait::input(WaitOn::Socket(5));
         let stack = LastOnce::default();
-        let mut wait = IdleWait::on(vec![first, last], 10_000);
-        assert_eq!(wait.found(), [first, last], "every entry before the wait");
-        wait.wait(&stack, |_| panic!("no sleep"));
-        assert_eq!(wait.found(), [last], "CONTROL: the entry found ready");
-        assert!(
-            wait.found_any(),
-            "a wait that found an entry found something"
-        );
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
-            "the buffer kept whole"
-        );
-        wait.wait(&stack, |_| panic!("no sleep"));
-        assert!(wait.found().is_empty(), "the next wait found nothing");
-        assert!(
-            !wait.found_any(),
-            "a wait that ended at its time found nothing"
-        );
-        assert!(
-            IdleWait::None.found_any(),
-            "input held already is something"
-        );
-        assert!(!IdleWait::Sleep(1).found_any(), "a sleep finds nothing");
-        assert_eq!(wait.bound_us(), Some(10_000), "the wait's bound");
-        assert_eq!(IdleWait::Sleep(7).bound_us(), Some(7), "a sleep's");
-        assert_eq!(IdleWait::None.bound_us(), None, "and none for no wait");
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
-            "and waited on both"
-        );
+        let mut rows = rows_of(&[first, last]);
+        let found = wait_rows(&stack, &mut rows, Some(10_000), |_| panic!("no sleep"));
+        assert_eq!(rows[..found], [last], "CONTROL: the entry found ready");
+        assert_eq!(rows.len(), 2, "the rows kept whole");
+        let found = wait_rows(&stack, &mut rows, Some(10_000), |_| panic!("no sleep"));
+        assert_eq!(found, 0, "the next wait found nothing");
+        assert_eq!(rows.len(), 2, "and waited on both");
     }
 
     /// A network whose ports answer each ask for a connection with `.0`, writing no link.
@@ -13812,13 +13816,13 @@ mod tests {
                 room,
             )
             .expect("the heap holds the waits");
-            let wait = faces.idle_wait(&(), 10_000, [group], None);
+            assert!(faces.idle_wait(&(), 10_000, [group], None).is_some());
             assert_eq!(
-                wait.found().first().and_then(LinkWait::face_row),
+                faces.room.first().and_then(LinkWait::face_row),
                 Some(0),
                 "the face's entry names its row (owes {owes}, room {room})"
             );
-            faces.waited(wait);
+            faces.waited(0);
         }
     }
 
@@ -13894,19 +13898,18 @@ mod tests {
             )
             .expect("the port is bound");
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
-        let mut wait = faces.idle_wait(&(), 10_000, [], None);
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::port(WaitOn::Socket(9), 0, false)]),
+        let wait = faces.idle_wait(&(), 10_000, [], None);
+        assert_eq!(
+            faces.room,
+            [LinkWait::port(WaitOn::Socket(9), 0, false)],
             "the read waits on the port"
         );
-        wait.wait(&NoneReady, |_| panic!("no sleep"));
-        faces.waited(wait);
+        faces.wait_found(wait, &NoneReady);
         for _ in 0..3 {
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         }
-        let mut wait = faces.idle_wait(&(), 10_000, [], None);
-        wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
-        faces.waited(wait);
+        let wait = faces.idle_wait(&(), 10_000, [], None);
+        faces.wait_found(wait, &crate::session_drive::NoWaits);
         for _ in 0..3 {
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         }
@@ -14047,9 +14050,8 @@ mod tests {
             )
             .expect("the port is bound");
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
-        let mut wait = faces.idle_wait(&(), 10_000, [], None);
-        wait.wait(&NoneReady, |_| panic!("no sleep"));
-        faces.waited(wait);
+        let wait = faces.idle_wait(&(), 10_000, [], None);
+        faces.wait_found(wait, &NoneReady);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(
             asked.get(),
@@ -14057,13 +14059,12 @@ mod tests {
             "CONTROL: asked once before any wait, and not after one that found nothing"
         );
         let port = LinkWait::port(WaitOn::Socket(9), 0, false);
-        let mut look = faces.idle_wait(&(), 0, [], None);
+        let look = faces.idle_wait(&(), 0, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, us: 0, .. } if *on == [port]),
+            look == Some(0) && faces.room == [port],
             "a read bounded at nothing looks at the port for no time"
         );
-        look.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
-        faces.waited(look);
+        faces.wait_found(look, &crate::session_drive::NoWaits);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 2, "the port the look found ready is asked");
     }
@@ -14094,12 +14095,12 @@ mod tests {
                 None,
             )
             .expect("the port is bound");
-        let wait = faces.idle_wait(&(), 10_000, [], None);
+        faces.idle_wait(&(), 10_000, [], None);
         assert!(
-            !matches!(wait, IdleWait::Input { .. }),
+            faces.room.is_empty(),
             "the read has no room to wait on the port"
         );
-        faces.waited(wait);
+        faces.waited(0);
         for _ in 0..3 {
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         }
@@ -14441,10 +14442,9 @@ mod tests {
         // The wait a read makes now, handed back.
         let wait_of = |faces: &mut Supervised<Ports>| {
             let wait = faces.idle_wait(&(), 10_000, [], None);
-            let on_port = matches!(wait, IdleWait::Input { ref on, .. } if *on == [port]);
-            let none = matches!(wait, IdleWait::None);
-            faces.waited(wait);
-            (on_port, none)
+            let on_port = wait.is_some() && faces.room == [port];
+            faces.waited(0);
+            (on_port, wait.is_none())
         };
 
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
@@ -14475,17 +14475,15 @@ mod tests {
         assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
     }
 
-    /// A wait written anew for one read puts the session's half in that wait's own buffer, after
-    /// the faces' half, and what it adds beside it in a head that lies in no seat: the port after
-    /// the face, the head's bound the one the turn wrote, and the buffer back in the room once the
-    /// wait is put back, so such a session reserves no seat beside the room. Where a face holds
-    /// input, nothing of the session's half is put and the head stays unwritten: the wait is none.
-    /// CONTROL: the faces' half alone is the face. Turned red by a session's half put before the
-    /// faces' or in another buffer (`LinkSupervisor::seat_into`), by a head not written
-    /// (`SeatHead::write`), or by a session's half put behind a face that holds input.
+    /// A read's wait puts the session's half in the same rows as the faces' half, after it: the
+    /// port after the face. Where a face holds input, the rows are cleared and nothing of the
+    /// session's half is put: the wait is none. CONTROL: the faces' half alone is the face. Turned
+    /// red by a session's half put before the faces' or in other rows
+    /// (`LinkSupervisor::put_session_waits`), or a face's half that leaves its entries behind held
+    /// input (`put_face_entries`).
     #[cfg(feature = "listen")]
     #[test]
-    fn a_wait_written_anew_puts_the_sessions_half_after_the_faces_in_its_own_buffer() {
+    fn a_reads_wait_puts_the_sessions_half_after_the_faces_in_the_same_rows() {
         let mut faces: Supervised<Ports> = Supervised::new(
             Ports(Rc::new(Cell::new(0)), false),
             TestFace {
@@ -14510,63 +14508,33 @@ mod tests {
             #[cfg(wz_link_steps)]
             left_ms: None,
         };
-        let control = head_wait(
-            face_waits(&mut faces.room, [entry()]),
-            &SeatHead::new(),
-            NoRowsLent,
-            10_000,
-            0,
-        );
-        assert!(
-            matches!(control, IdleWait::Input { ref on, .. } if *on == [face]),
-            "CONTROL: the faces' half alone is the face"
-        );
-        faces.room.put_back(control);
-
-        let mut gathered = face_waits(&mut faces.room, [entry()]);
-        let mut head = SeatHead::new();
-        faces.links.seat_into(
-            &mut gathered,
-            &mut head,
-            WaitedFaces::beside(&faces.table, NoRowsLent),
-            [],
-            None,
-            10_000,
-            0,
-        );
-        assert_eq!(head.most_us(), 10_000, "the bound the turn wrote");
-        let wait = head_wait(gathered, &head, NoRowsLent, 10_000, 0);
-        assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [face, port]),
-            "the port after the face, in the wait's own buffer"
-        );
-        faces.room.put_back(wait);
-        assert!(faces.room.holds_buffer(), "the buffer is back in the room");
-
-        let mut held = face_waits(&mut faces.room, [FaceEntry::Holds]);
-        let mut head = SeatHead::new();
-        faces.links.seat_into(
-            &mut held,
-            &mut head,
-            WaitedFaces::beside(&faces.table, NoRowsLent),
-            [],
-            None,
-            10_000,
-            0,
+        assert_eq!(
+            put_face_entries(&mut faces.room, [entry()]),
+            Some((false, u64::MAX))
         );
         assert_eq!(
-            head.most_us(),
-            u64::MAX,
-            "nothing written behind held input"
+            faces.room,
+            [face],
+            "CONTROL: the faces' half alone is the face"
         );
-        assert!(matches!(
-            head_wait(held, &head, NoRowsLent, 10_000, 0),
-            IdleWait::None
-        ));
-        assert!(
-            faces.room.holds_buffer(),
-            "a wait that is none keeps no buffer"
+        let Supervised {
+            links, room, table, ..
+        } = &mut faces;
+        let (look, _) = links.put_session_waits(room, WaitedFaces::every(&*table), [], false);
+        assert!(!look, "both fit");
+        assert_eq!(
+            *room,
+            [face, port],
+            "the port after the face, in the same rows"
         );
+        room.clear();
+
+        assert_eq!(
+            put_face_entries(&mut faces.room, [entry(), FaceEntry::Holds]),
+            None,
+            "held input: no wait"
+        );
+        assert!(faces.room.is_empty(), "and nothing of the faces' half left");
     }
 
     /// A session that listens on no port has none to hold: a hold changes nothing and counts no
@@ -14592,33 +14560,34 @@ mod tests {
         let wake = LinkWait::input(WaitOn::Wake(5));
         let mut faces = supervisor(Link::Idle, 1);
         set_life(&mut faces, backing_off());
-        assert!(
-            matches!(
-                faces.idle_wait(&(), 4_000, [], None),
-                IdleWait::Sleep(4_000)
-            ),
+        assert_eq!(
+            faces.idle_wait(&(), 4_000, [], None),
+            Some(4_000),
             "CONTROL: a sleep to the next dial, its row's due"
         );
-        match faces.idle_wait(&(), 4_000, [], Some(wake)) {
-            IdleWait::Input { on, us, .. } => {
-                assert_eq!(on, [wake]);
-                assert_eq!(us, 4_000, "the sleep's time");
-                // The wait is handed back, as a read does, so the next read has the buffer.
-                faces.waited(IdleWait::on(on, us));
-            }
-            _ => panic!("a sleep beside a wake waits on it"),
-        }
+        assert!(faces.room.is_empty(), "CONTROL: a sleep");
+        assert_eq!(
+            faces.idle_wait(&(), 4_000, [], Some(wake)),
+            Some(4_000),
+            "the sleep's time"
+        );
+        assert_eq!(faces.room, [wake], "a sleep beside a wake waits on it");
+        // The rows are cleared, as a read does, so the next read finds them empty.
+        faces.waited(0);
         #[cfg(feature = "listen")]
         {
             set_life(&mut faces, standing_by());
-            match faces.idle_wait(&(), 10_000, [], Some(wake)) {
-                IdleWait::Input { on, us, .. } => {
-                    assert_eq!(on, [wake], "a face standing by waits on the wake alone");
-                    assert_eq!(us, 10_000, "for the read's whole bound");
-                    faces.waited(IdleWait::on(on, us));
-                }
-                _ => panic!("a read the links give nothing to wait for waits on the wake"),
-            }
+            assert_eq!(
+                faces.idle_wait(&(), 10_000, [], Some(wake)),
+                Some(10_000),
+                "for the read's whole bound"
+            );
+            assert_eq!(
+                faces.room,
+                [wake],
+                "a face standing by waits on the wake alone"
+            );
+            faces.waited(0);
         }
 
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14628,22 +14597,16 @@ mod tests {
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
         );
-        match faces.idle_wait(&(), 10_000, [], Some(wake)) {
-            IdleWait::Input { on, us, .. } => {
-                assert_eq!(on, [link, wake], "the wake after the links");
-                assert_eq!(us, 10_000);
-            }
-            _ => panic!("a wait on the link and the wake"),
-        }
+        assert_eq!(faces.idle_wait(&(), 10_000, [], Some(wake)), Some(10_000));
+        assert_eq!(faces.room, [link, wake], "the wake after the links");
     }
 
-    /// A wait is gathered in the buffer of the room it is handed, not one of its own, and that
-    /// buffer, put back, serves the next wait emptied and with nothing allocated; a wait on no
-    /// entry leaves the buffer in the room. CONTROL: the first wait waits on the link. Turned red by
-    /// a wait gathered anywhere but the room's buffer, or a put-back that leaves in it what the
-    /// last wait waited on.
+    /// A wait is put in the reader's own rows, not rows of its own, and those rows, cleared, serve
+    /// the next wait with nothing allocated; a wait on no entry leaves them empty. CONTROL: the
+    /// first wait waits on the link. Turned red by a wait put anywhere but the reader's rows, or a
+    /// clear that leaves in them what the last wait waited on.
     #[test]
-    fn a_wait_is_gathered_in_the_room_it_is_handed_and_put_back_serves_the_next() {
+    fn a_wait_is_put_in_the_readers_rows_and_cleared_they_serve_the_next() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
@@ -14651,58 +14614,49 @@ mod tests {
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
         );
-        let reserved = faces
-            .room
-            .waits
-            .as_ref()
-            .map(|rows| rows.as_ptr())
-            .expect("the room holds its buffer");
-        let first = faces.idle_wait(&(), 10_000, [], None);
-        let IdleWait::Input {
-            ref on, us: 10_000, ..
-        } = first
-        else {
-            panic!("CONTROL: the first wait waits on the link");
-        };
-        assert_eq!(*on, [link], "CONTROL: the first wait waits on the link");
-        assert!(
-            core::ptr::eq(on.as_ptr(), reserved),
-            "the wait is gathered in the room's buffer"
+        let reserved = faces.room.as_ptr();
+        assert_eq!(
+            faces.idle_wait(&(), 10_000, [], None),
+            Some(10_000),
+            "CONTROL: the first wait waits on the link"
         );
-        assert!(!faces.room.holds_buffer(), "the wait holds the buffer");
-        faces.waited(first);
-        assert!(
-            faces
-                .room
-                .waits
-                .as_ref()
-                .is_some_and(|rows| rows.is_empty()),
-            "the buffer comes back emptied"
+        assert_eq!(
+            faces.room,
+            [link],
+            "CONTROL: the first wait waits on the link"
         );
+        assert!(
+            core::ptr::eq(faces.room.as_ptr(), reserved),
+            "the wait is put in the reader's rows"
+        );
+        faces.waited(0);
+        assert!(faces.room.is_empty(), "the rows come back emptied");
         let (second, made) =
             crate::table_tests::allocations(|| faces.idle_wait(&(), 10_000, [], None));
+        assert_eq!(second, Some(10_000));
         assert!(
-            matches!(second, IdleWait::Input { ref on, us: 10_000, .. } if *on == [link] && core::ptr::eq(on.as_ptr(), reserved)),
-            "the buffer put back serves the next wait"
+            faces.room == [link] && core::ptr::eq(faces.room.as_ptr(), reserved),
+            "the rows cleared serve the next wait"
         );
-        assert_eq!(made, 0, "the buffer put back is the one reserved");
-        faces.waited(second);
+        assert_eq!(made, 0, "the rows cleared are the ones reserved");
+        faces.waited(0);
         let mut idle = supervisor(Link::Idle, 1);
-        assert!(
-            matches!(idle.idle_wait(&(), 0, [], None), IdleWait::None),
+        assert_eq!(
+            idle.idle_wait(&(), 0, [], None),
+            None,
             "CONTROL: nothing to look at makes no wait"
         );
         assert!(
-            idle.room.holds_buffer(),
-            "a wait on no entry leaves the buffer in the room"
+            idle.room.is_empty(),
+            "a wait on no entry leaves the rows empty"
         );
     }
 
     /// A read bounded at nothing waits on its links all the same, for no time, so what the look
     /// finds ready is told to them as any wait's is; with nothing to look at it makes no wait.
     /// CONTROL: a bound above nothing waits on the same link for that long. Turned red by a wait
-    /// bounded at nothing that is none (the last arm of `head_wait`'s match on its waits answering
-    /// `None`): a link a read passed over is then read again only once the links move.
+    /// bounded at nothing that is none (`wait_bound` answering `None` for rows that name
+    /// something): a link a read passed over is then read again only once the links move.
     #[test]
     fn a_read_bounded_at_nothing_looks_at_its_links_for_no_time() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14712,22 +14666,25 @@ mod tests {
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
         );
-        let bounded = faces.idle_wait(&(), 10_000, [], None);
-        assert!(
-            matches!(bounded, IdleWait::Input { ref on, us: 10_000, .. } if *on == [link]),
+        assert_eq!(
+            faces.idle_wait(&(), 10_000, [], None),
+            Some(10_000),
             "CONTROL: a bound above nothing waits on the link for that long"
         );
-        faces.waited(bounded);
-        let look = faces.idle_wait(&(), 0, [], None);
-        assert!(
-            matches!(look, IdleWait::Input { ref on, us: 0, .. } if *on == [link]),
+        assert_eq!(faces.room, [link]);
+        faces.waited(0);
+        assert_eq!(
+            faces.idle_wait(&(), 0, [], None),
+            Some(0),
             "a read bounded at nothing looks at the link for no time"
         );
-        faces.waited(look);
+        assert_eq!(faces.room, [link]);
+        faces.waited(0);
 
         let mut idle = supervisor(Link::Idle, 1);
-        assert!(
-            matches!(idle.idle_wait(&(), 0, [], None), IdleWait::None),
+        assert_eq!(
+            idle.idle_wait(&(), 0, [], None),
+            None,
             "nothing to look at makes no wait"
         );
     }

@@ -1113,14 +1113,16 @@ alone_starve_cycles = 4
 # are paced by, and opcount runs a late trial again and takes no late run (THE COUNT ON ANY MACHINE in the
 # script). So it holds no machine alone, asks for no quiet and does not tolerate `measure`: it never takes the
 # measurement machine from a timed run. `needs` names the tools of its build and its counter. `artifacts` brings
-# back the run's record, per-op.tsv and report, which `scripts/host-bench/opcount_agree.py` reads two of: the
+# back the two libraries the run counted, so that a function whose lines the callgrind file does not name is read by
+# its instructions, and the run's record, per-op.tsv and report, which `scripts/host-bench/opcount_agree.py` reads two of: the
 # same tree on two machines (`--host` each), every cell within its tolerance, is the test that the count does not
 # depend on the machine (docs/pico-perf-matrix.md 3.1). The timed measurements, the parity and the latency, stay
 # held alone above.
 [commands.pico-opcount]
 run = "bash scripts/pico-compare.sh opcount"
 needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
-artifacts = ["target/pico-compare/opcount-last", "target/pico-compare/last/opprofile"]
+artifacts = ["target/pico-compare/opcount-last", "target/pico-compare/last/opprofile",
+             "target/pico-compare/shipped/lib-W/libwz_capi_pico.so", "target/zenoh-pico-build/lib/libzenohpico.so"]
 
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
@@ -2041,6 +2043,22 @@ local = "never"
 # `local = "never"`, as `[checks.ci]`.
 [checks.preflight]
 plan = ["python3", "scripts/lib/preflight_shapes.py", "units"]
+local = "never"
+
+# THE FORMS A LANDING REACHES, compiled before it lands (pre-push gate 1l): a unit is one form of
+# `scripts/lib/leg_forms.py`, `cargo clippy --all-targets -- -D warnings` of one package in one
+# feature set, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
+# from git by the caller, which hands them to the plan as arguments (`nondefault_legs.py forms
+# --judge`, and `red_life.py --forms` for those past the cut after the landing): the plan runs
+# confined, with the candidate's tree and no history. The default plan, with no units, is refused.
+#
+# `cache = true`: a form's verdict is a function of the tree and its command (the toolchain is the
+# tree's `rust-toolchain.toml`); the integrator's hook runs once to judge and once for the landing
+# push, and the second reads the first's verdicts, as a reading after the landing reads a form a
+# landing at the same tree compiled.
+[checks.land-forms]
+plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
+cache = true
 local = "never"
 
 # THE LANDING QUEUE (bx RFC 0024): `bx --land` submits a commit and one integrator per remote branch

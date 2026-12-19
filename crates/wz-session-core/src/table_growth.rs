@@ -40,7 +40,7 @@ pub trait TableGrowth {
     type Index<K: Hash + Eq>: RowIndex<K, Keys = Self::IndexKeys>;
 
     /// The rows up to the table's bound `N`: laid out with the table ([`InlineRows`]), or taken
-    /// as a member first reaches them ([`OnUseTable`]).
+    /// as a member first reaches them (`OnUseTable`).
     type Fixed<T, const N: usize>: FixedRows<T>;
 
     /// The keys of the members' index, drawn from `entropy`, the session's one source, once for

@@ -1967,7 +1967,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// An Interest lent where its frame lies, for a caller that matched the record's kind once and
-    /// hands each kind to its own entry ([`Self::dispatch_declare_record`]): answered into
+    /// hands each kind to its own entry (`Self::dispatch_declare_record`): answered into
     /// `answers` from the session's own subscribers (`SubscriberPeer::take_interest_of_record`),
     /// then by the planes that read an Interest (`Self::planes_of_record`'s Interest arm), each
     /// declaration written where it is made, the whole answer in one window of the writer

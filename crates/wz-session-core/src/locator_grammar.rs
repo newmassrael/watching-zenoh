@@ -823,11 +823,11 @@ pub enum LinkKey {
     /// [`TRANSPORT_KEY`]: the transport a `tls/` link of a pre-shared key runs on, read from the
     /// locator alone beside its key, by no row here.
     Transport,
-    /// [`SERIAL_BAUDRATE_KEY`]: a `serial/` line's rate, the key both presets' serial links read.
+    /// `SERIAL_BAUDRATE_KEY`: a `serial/` line's rate, the key both presets' serial links read.
     Baudrate,
-    /// [`SERIAL_EXCLUSIVE_KEY`]: zenoh's serial link alone reads it; its timeout is [`Self::Tout`].
+    /// `SERIAL_EXCLUSIVE_KEY`: zenoh's serial link alone reads it; its timeout is [`Self::Tout`].
     Exclusive,
-    /// [`SERIAL_RELEASE_ON_CLOSE_KEY`]: zenoh's serial link alone reads it.
+    /// `SERIAL_RELEASE_ON_CLOSE_KEY`: zenoh's serial link alone reads it.
     ReleaseOnClose,
     /// `ethtype`: a `reth/` link's frame type (`crate::raweth_link::parse_reth_locator`).
     Ethtype,
@@ -945,7 +945,7 @@ impl LinkKey {
         None
     }
 
-    /// Whether a link of the build reads the key ([`Self::DECLARED`]).
+    /// Whether a link of the build reads the key (`Self::DECLARED`).
     pub const fn read_by_the_build(self) -> bool {
         Self::slot(self).is_some()
     }

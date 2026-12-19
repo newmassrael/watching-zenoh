@@ -683,7 +683,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Declare the entity `order` names, whose row keeps what `row` asks, in one take: its key
-    /// step ([`Self::name_key`]), then its row, its key named and owned as the step left it and
+    /// step (`Self::name_key`), then its row, its key named and owned as the step left it and
     /// retracted as its kind names. An entity's row callback is made of its order by `make` once,
     /// where the row is written ([`Self::declare_listener_on`]). Made, the declarations its key is
     /// named by are moved to the wire with it and written to `told`, which the caller hands as
