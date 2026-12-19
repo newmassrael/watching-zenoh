@@ -1,0 +1,12 @@
+title = "one read: the one-face pump read in every build, the look, the seat's wait and the dues gone"
+design = "docs/design/one-drive.md"
+section = "4"
+status = "not-started"
+families = ["read-turn", "peers", "lease", "multicast", "rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# Bytes removed in the api: high, the drive part of the bodies below at e4e36427fe; low, the look's
+# choosing, the dues and the wait bodies only the seat calls (note 4.2). The bodies other live rows
+# name (ONE-link, RD-1, ONE-group, G0-f, G0-s2) are steps of this structure too, asked in note 8.
+estimate = [1900, 6261]
+deletes = ["Session::look", "Session::look_input", "Session::row_turn's look test", "faces::wait::gather", "wait::finish_wait", "IdleWait::wait", "LinkSupervisor::put_session_waits", "SeatMonitor::wait", "SiteFacts::wait", "Timing::dues", "StepReads::take_held", "StepReads::serve"]
