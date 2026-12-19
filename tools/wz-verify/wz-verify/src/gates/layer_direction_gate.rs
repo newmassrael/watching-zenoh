@@ -2936,7 +2936,7 @@ mod tests {
     fn layer_direction_gate_extension_rows_hold() {
         let mut report = Report::default();
         assert_eq!(extension_selftest(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 38 + 2 + 2 + 1);
+        assert_eq!(report.stdout.lines().count(), 40 + 2 + 2 + 1);
     }
 
     #[test]
