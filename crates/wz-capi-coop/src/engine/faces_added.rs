@@ -8,6 +8,7 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::{DialNamed, NodeZid};
+use wz_runtime_coop::session_drive::InPlace;
 use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
@@ -203,7 +204,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn dial_face(
         &mut self,
         dial: Beside<'_>,
-        row: impl FnMut(&Self, usize) -> RowFor<RoomAt<L>>,
+        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
         hold: impl FnOnce(usize),
     ) -> Result<FaceId, Refusal>;
 
@@ -216,8 +217,8 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// read's row of each free place and answers what it is (`Session::row_for`).
     fn room_for_taken(
         &mut self,
-        row: impl FnMut(&Self, usize) -> RowFor<RoomAt<L>>,
-    ) -> Result<(HeldFace, RoomAt<L>), Untaken>;
+        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
+    ) -> Result<(HeldFace, BodyRoom<L>), Untaken>;
 
     /// Give a link taken off a port into the row of the place `held` names
     /// ([`Self::room_for_taken`]) a face of its own whose link the read that took it makes in the
@@ -268,8 +269,8 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn place_for(
         &self,
         id: FaceId,
-        row: impl FnMut(&Self, usize) -> RowFor<RoomAt<L>>,
-    ) -> Option<(HeldFace, RoomAt<L>)>;
+        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
+    ) -> Option<(HeldFace, BodyRoom<L>)>;
 
     /// Add a face, with no link yet, at the free place `held` names: its link is placed in its row
     /// once made. It is told the session's declarations at the session's pace, as every face is,
@@ -352,7 +353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn dial_face(
         &mut self,
         dial: Beside<'_>,
-        row: impl FnMut(&Self, usize) -> RowFor<RoomAt<L>>,
+        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
         hold: impl FnOnce(usize),
     ) -> Result<FaceId, Refusal> {
         // An endpoint of the session's own is named in its life's role by its row, in a word.
@@ -372,9 +373,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((held, room)) = self.place_for(id, row) else {
             return Err(Refusal::FacesFull);
         };
-        // SAFETY: the row's room for a link is free (`RowFor::Free`) and lies in the row, which
+        // SAFETY: the row's place for a link is free (`RowFor::Free`) and lies in the row, which
         // is kept while the session is; the session's lock, held here, lets nothing else write it.
-        let mut place = unsafe { room.as_ref().hold() };
+        let mut place = unsafe { InPlace::new(room) };
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
         let begun = match &dial {
@@ -463,8 +464,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn room_for_taken(
         &mut self,
-        row: impl FnMut(&Self, usize) -> RowFor<RoomAt<L>>,
-    ) -> Result<(HeldFace, RoomAt<L>), Untaken> {
+        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
+    ) -> Result<(HeldFace, BodyRoom<L>), Untaken> {
         if self.handshakes_full() {
             return Err(Untaken::Handshaking);
         }
@@ -538,8 +539,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn place_for(
         &self,
         id: FaceId,
-        mut row: impl FnMut(&Self, usize) -> RowFor<RoomAt<L>>,
-    ) -> Option<(HeldFace, RoomAt<L>)> {
+        mut row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
+    ) -> Option<(HeldFace, BodyRoom<L>)> {
         let mut rows = (1..self.faces.places())
             .filter(|&at| self.faces.kind(at).is_none())
             .map(|at| (at, row(self, at)));

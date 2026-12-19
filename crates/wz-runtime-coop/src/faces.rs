@@ -3357,30 +3357,18 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
 /// of what the engine kept of the face before it.
 // Out of line: a face is let go of where it lies (`FacePlaces::free`) through this one body.
 #[inline(never)]
-fn clear<K: PeerLink<N>, N: CountKind>((place, row): (&mut PeerLocked<K>, &PeerRow<K>)) -> bool {
+fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerLocked<K>) -> bool {
     // The next face at the place holds no dial.
-    place.dial = None;
-    if !core::mem::take(&mut place.held) {
+    row.dial = None;
+    if !core::mem::take(&mut row.held) {
         return false;
     }
-    put_in(place, row, Link::Idle);
-    place.replay = Default::default();
-    place.facts = Default::default();
-    place.ingress = Default::default();
-    place.lost = Default::default();
+    row.link = Link::Idle;
+    row.replay = Default::default();
+    row.facts = Default::default();
+    row.ingress = Default::default();
+    row.lost = Default::default();
     true
-}
-
-/// Put `link` in `place`, `row`'s, in place of the link it held, which is let go of: a made link
-/// through the row it lies in ([`PeerParts::let_go_made`]).
-fn put_in<K: PeerParts>(
-    place: &mut PeerLocked<K>,
-    row: &PeerRow<K>,
-    link: Link<K::Placed, K::Made>,
-) {
-    if let Link::Made(made) = core::mem::replace(&mut place.link, link) {
-        K::let_go_made(made, row);
-    }
 }
 
 /// The rows of the session core's table beside one of its places that hold a face
@@ -3513,7 +3501,7 @@ where
         if at == 0 {
             return false;
         }
-        FaceTable::get_with_row_mut(self, at).is_some_and(clear::<K, N>)
+        FaceTable::get_mut(self, at).is_some_and(clear::<K, N>)
     }
 
     fn let_go_place(&mut self, at: usize) {
@@ -4454,19 +4442,14 @@ impl<
     ) -> Option<&'a mut PeerLocked<K>> {
         self.regenerated();
         self.moved();
-        let (place, row) = faces.face_with_row_mut(at)?;
-        self.link_in(place, row, link);
+        let place = faces.face_mut(at)?;
+        self.link_in(place, link);
         Some(place)
     }
 
-    /// Write `link` in `place`, `row`'s, in place of the one it held, which is let go of.
+    /// Write `link` in `place`, in place of the one it held, which is let go of.
     #[inline(always)]
-    fn link_in(
-        &mut self,
-        place: &mut PeerLocked<K>,
-        row: &PeerRow<K>,
-        link: Link<K::Placed, K::Made>,
-    ) {
+    fn link_in(&mut self, place: &mut PeerLocked<K>, link: Link<K::Placed, K::Made>) {
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(&place.link) {
             self.receive_ledger.retire(&gone);
@@ -4479,7 +4462,7 @@ impl<
         if let Some(loss) = place.link.placed().and_then(LinkCounts::link_loss) {
             K::life_lost(place, loss);
         }
-        put_in(place, row, link);
+        place.link = link;
     }
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
@@ -5232,14 +5215,11 @@ impl<
         self.port_moved();
         #[cfg(feature = "listen")]
         self.ports.edit().rows().clear();
-        for at in 0..faces.places() {
+        for (_, face) in faces.placed_mut() {
             // A link made for the face and never placed has no peer to tell: it goes with the
             // dial that made it.
-            if let Some((face, row)) = faces
-                .face_with_row_mut(at)
-                .filter(|(face, _)| matches!(face.link, Link::Made(_)))
-            {
-                put_in(face, row, Link::Idle);
+            if matches!(face.link, Link::Made(_)) {
+                face.link = Link::Idle;
             }
         }
         if P::closes_side_by_side() {

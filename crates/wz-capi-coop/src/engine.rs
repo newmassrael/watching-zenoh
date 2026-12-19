@@ -183,7 +183,7 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::SessionWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, MadeBody, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
+    DynLink, DynSink, PlacedBody, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -8486,9 +8486,7 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
 /// A face row's place for its link's body (`direct::DirectFace::body`), as a dial or an accept
 /// writes the link in it.
 #[cfg(feature = "listen")]
-type RoomAt<L> = core::ptr::NonNull<
-    wz_runtime_coop::session_drive::BodyRoom<<L as SessionLinks<LinkCount>>::Body>,
->;
+type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
 
 /// What a face's record keeps of the endpoint of a link made for the face and not placed yet
 /// (`Link::Made`), and so which role its session is placed in (`Session::begin_handshake`).
@@ -8746,7 +8744,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// A made link not placed yet is held with what the row keeps of its endpoint
     /// (`MadeLink`): the link lies in the face's row, where its dial wrote it
     /// (`direct::DirectFace::body`).
-    type Made = (MadeBody<L::Body>, MadeLink);
+    type Made = (PlacedBody<L::Body, LinkCount>, MadeLink);
     type Dial = wz_runtime_coop::faces::Dial<L::Dial>;
     type Replay = Replay;
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
@@ -8784,7 +8782,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// (`direct::PlacedActions`), or the face's record lets go of it unplaced: the row holds the
     /// link whole, so no cell of the session's table is taken for it. A row holds one link at a
     /// time.
-    type Body = direct::RowBody<L::Body>;
+    type Body = direct::RowRoom<L::Body>;
     /// A face's row stands for no group of its own: a group's members are the rows of the group's
     /// member table, which the group's face holds.
     type Group = ();
@@ -8797,13 +8795,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     fn drop_row(row: &mut PeerRow<Self>) {
         direct::drop_row(row);
     }
-
-    /// The made link lies in the row's room for its body, which lets it go.
-    fn let_go_made((made, _): Self::Made, row: &PeerRow<Self>) {
-        // SAFETY: the link was written in this row's room (`direct::DirectFace::body`), and is
-        // read by nothing while it is made and not placed.
-        unsafe { made.abandon(&row.body) }
-    }
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> PeerLink<LinkCount>
@@ -8812,7 +8803,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     type Pump = L::Pump;
 
     /// The link lies in the face's row, where its dial wrote it (`direct::DirectFace::body`).
-    type MadeBy = MadeBody<L::Body>;
+    type MadeBy = PlacedBody<L::Body, LinkCount>;
 
     /// The made link waits in the face's link for its handshake.
     fn hold_made(row: &mut FaceLocked<C, L, Abi>, made: Self::MadeBy, named: DialNamed) {
