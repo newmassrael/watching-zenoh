@@ -1,0 +1,12 @@
+title = "a receive reads its front and keeps no need of a part"
+design = "docs/size/steps/driver-links.md"
+section = "8.2"
+status = "branch"
+branch = "driver-cells-8-1219"
+change = "I76a0de5dac162eff0990c0baefbba27b882c9661"
+families = ["links", "read-turn"]
+cases = ["*"]
+owner = "lend-view-1219"
+deletes = ["Behind::part", "Behind::need", "StreamFlow::rest", "StreamFraming::rest", "Framing::rest", "stream_link::rest_lean"]
+# Instructions an operation at 38dfc42af7, with drv-dial's last two commits: declare-recv 3,496.7
+# (3,522.9 without them), put 2,393.1, get asking 13,640.6, get answering 11,497.4.

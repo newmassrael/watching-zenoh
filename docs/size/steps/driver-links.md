@@ -343,3 +343,38 @@ Steps, each with its tests:
    datagram instead. As landed: nostd -352, pdef -304, api -384, RAM 0; ship and the peer case
    not read, as in the spike. This completes the replacement.
 2. K3c (`drv-K1`), the named bind from its entry, is closed by reading (section 7.4).
+
+## 8. One body for the dial, one reading for the receive
+
+Read from main at `31acbd12b3`. Neither step makes a type: each leaves one existing body and deletes
+the others beside it.
+
+### 8.1 The dial (`drv-dial`)
+
+A stream dial was three calls of its stack (wait for it, wait at most so long, leave it under way),
+a host's addresses were walked by a step machine beside the loop that does the same, and every open
+claimed its buffers before it had a socket. One call now takes the wait, one loop walks, and one
+place claims the buffers, after the socket is opened as zenoh-pico's open does. A host socket's own
+address is read from the kernel where a report or a bound asks for it, not kept. A dial refused for
+want of buffers has a connection to let go, which
+`every_dial_claims_its_buffers_at_one_site_after_its_protocol_is_checked` holds.
+
+### 8.2 The receive (`drv-rx`)
+
+A link kept, between two receives, how many bytes the part of a batch it held still needed, and
+asked three times whether its buffer was a pool's. The bytes held say the need again, so the
+receive reads their front once more and keeps only whether what lies ahead is unread, a part or
+whole. A wait for room stays in the link's service: in a one-context lwIP image it is the poll of
+the stack (`a_stack_polled_for_its_room_is_polled_by_a_service_that_reads_nothing`).
+
+### 8.3 Instructions
+
+Instructions an operation, of one operation each:
+
+| build | declare-recv | put | get, asking | get, answering |
+|---|---:|---:|---:|---:|
+| `d28ff669c8`, the sockets and the dial's one call | 3,522.9 | 2,393.9 | 13,648.3 | 11,490.4 |
+| `38dfc42af7`, with the receive and the dial's claim | 3,496.7 | 2,393.1 | 13,640.6 | 11,497.4 |
+
+Reading the front again costs a received declaration nothing that shows: the second build reads
+26.2 fewer. The answering side reads 7.0 more.
