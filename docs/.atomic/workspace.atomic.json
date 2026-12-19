@@ -5350,6 +5350,111 @@
       "carry_forward_bullets": [
         "Step 4 (one share_in for the two piece loops) follows."
       ]
+    },
+    "Round 6544": {
+      "decision_summary": "Each handshake and close send of the session core is kept once: the open, init, batch flush and close writers were inlined copies in each caller.",
+      "changes_bullets": [
+        "wz-session-core session_actions: send_open_lent, send_init_lent, flush_open_batch and write_close_on_this_link are one out-of-line body each; send_open_syn/ack, send_init_syn/ack_with_cookie, batch_link, tell_link_end, send_keep_alive and send_close_frame_with_reason call them. No behaviour change."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3: nostd -96, pdef -272, api -272, ship -312, RAM +0 in all four. clippy -p wz-session-core --all-targets -D warnings rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "send_init_lent alone gains nothing (+1) and is folded again with init_caps next."
+      ]
+    },
+    "Round 6545": {
+      "decision_summary": "The network message pull's frame shell is one body: the chain verdict and the frame read are no longer a copy in each control record's lend_view.",
+      "changes_bullets": [
+        "wz-session-core network_message/pull: read_judged (non-generic) holds the chain verdict and the frame read; Declare, Interest, ResponseFinal and Oam hand it only their own view read through &mut dyn FnMut. deploy/stack_call_contracts.json gains the rule lend-where-read for that register call."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3: nostd -120, pdef -540, api -524, ship -996, RAM +0 in all four. Named tests: record_walk_tests 18/18. clippy --all-targets -D warnings rc 0; static gates rc 0; the stack call contracts' --contract rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The kit images' static_bound_bytes may move with the split frames; Layer Qzk reads them."
+      ]
+    },
+    "Round 6546": {
+      "decision_summary": "The pico C API's two loops that cloned a shared table's pieces one by one are one body, Block::share_in.",
+      "changes_bullets": [
+        "wz-capi-pico bytes: own_table's shared-table arm and ChainWriter::append's loop deleted; both call Block::share_in."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3 (steps 1 to 4): nostd -928, pdef -928, api -928, ship -856, RAM +0 in all four. Named tests: wz-capi-pico bytes:: 49/49. clippy -D warnings rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "write_all keeps its refusal contract (a refused write leaves the writer as it was), which zenoh-pico does not give."
+      ]
+    },
+    "Round 6547": {
+      "decision_summary": "A declared entity's row holds one key declaration, its own, or the one its key is named by when it has none, as zenoh-pico's entities hold one (ONE-decl-hold).",
+      "changes_bullets": [
+        "wz-session-core and wz-capi-coop: the HeldKeyexprs pair, admit_key's pair filter and second room check, number_and_hold's loop, undeclare's second release and the coop loop over the pair deleted. On the wire, an entity announced on a caller's declaration that also owns one no longer holds the caller's: the caller's undeclare is sent at once. Design note docs/design/one-decl-hold.md and its register row."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3 (this step alone): nostd -1024, pdef -976, api -1168, ship -1060, RAM +0 in all four. Named tests: session_tables 304/304, coop 2/2, the new an_entity_outlives_the_callers_declaration_its_key_was_announced_on among them; wz-capi-pico integration tests named key or decl 23/26, the three reds (noncanon_keys_refused) the same on main 31acbd12b3. clippy -D warnings rc 0 in three forms; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The three noncanon_keys_refused tests are red on main too and are repaid as their own item. ONE-decl-layer (the engine's and the tables' two declaration layers) follows."
+      ]
+    },
+    "Round 6548": {
+      "decision_summary": "The slot map's single-caller bodies live in their callers, and its second growth path, which no product path reached, is deleted.",
+      "changes_bullets": [
+        "wz-session-core slot_map: add_free_span_slot and grow_region_slot folded into take_span_slot, Core::take_free into RawSlots::take, Core::retire into RawSlots::remove, grow_lent_slot into ChainSlots::take, the copy of unpin_at into unpin; SpanSlots::grow deleted. deploy/one_body.json lists the bodies that remain."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 0d886102a7: nostd -176, pdef -459, api -496, ship -492, RAM +0 in all four. Named tests: slot_map 86/86 and, with commit-rows, 89/89. clippy --all-targets -D warnings rc 0 in both forms; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "crates/wz-capi-pico/link/run-text.ld still lists take_free, which no symbol matches now; its generator drops it at the next measured layout."
+      ]
+    },
+    "Round 6549": {
+      "decision_summary": "The host runtime's lock release, socket options and one-descriptor polls are one body each.",
+      "changes_bullets": [
+        "wz-host-sync: RawLock::hand_over deleted for release_noted, whose end it repeated. wz-runtime-posix and the Windows runtime: the setsockopt calls of set_receive_timeout_ms and bind_to_device go through one set_option_bytes, and the wait_readable polls of the udp, tcp, serial, unixsock and unixpipe links through one poll_one."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3, with item 3092 in it: nostd -184, pdef -812, api -844, ship -1596, RAM +0 in all four; this step alone: nostd -64, pdef -272, api -320, ship -600. Named tests: host-sync 5/5 and model 4/4, runtime-posix with host-multicast 11/11, the new one-descriptor poll test among them. clippy rc 0 in both crates; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The serial, unixsock and unixpipe links' tests were not run for this step; the Windows build was made by the size verdict only."
+      ]
+    },
+    "Round 6550": {
+      "decision_summary": "The session core's leg walk, reliability class settle and express flush are one body each where callers held inlined copies.",
+      "changes_bullets": [
+        "wz-session-core: walk (walk_on and input), settle_class (record_established_at), flush_express (dispatch_reply_parts, send_to, send_as) kept once and called; a loop of two becomes two calls. No behaviour change."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3, with item 3091 in it: nostd -368, pdef -544, api -512, ship -840, RAM +0 in all four; this step alone: nostd -272, pdef -272, api -240, ship -528. Named tests: the session core's link_life, bundle_tests, machine_class, handshake_encode and keep_alive filters 276/277 in the form without the lend selectors and 201/202 in the C1g lend-only form; the one red (a_read_holds_the_wake_where_it_is_nearer_than_the_lease) is red on 31acbd12b3 too; wz-capi-coop c-library-form 48/48. clippy --all-targets rc 0 in the api form, which compiles item 3091's bodies too; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Item 3091's clippy ran in a form that does not compile its bodies; this item's does. The red test is repaid as its own item."
+      ]
     }
   },
   "inventory_entries": {

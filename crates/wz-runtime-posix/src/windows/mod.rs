@@ -364,23 +364,34 @@ pub(crate) fn thread_id() -> u32 {
 
 /// Set the socket option `name` of `level` on `socket` to `value`: the code when the system
 /// refuses.
+#[inline(always)]
 pub(crate) fn set_option<T>(
     socket: winsock::SOCKET,
     level: i32,
     name: i32,
     value: &T,
 ) -> Result<(), i32> {
+    let len = size_of::<T>() as i32;
     // SAFETY: `value` is a live `T` and the length passed is its size.
-    let rc = unsafe {
-        winsock::setsockopt(
-            socket,
-            level,
-            name,
-            (value as *const T).cast::<u8>(),
-            size_of::<T>() as i32,
-        )
-    };
-    if rc == 0 {
+    unsafe { set_option_bytes(socket, level, name, (value as *const T).cast::<u8>(), len) }
+}
+
+/// [`set_option`] of the `len` bytes at `value`. Out of line: the options are of many types, and
+/// each would carry the call and the read of the code of its own.
+///
+/// # Safety
+///
+/// `value` points to `len` readable bytes.
+#[inline(never)]
+unsafe fn set_option_bytes(
+    socket: winsock::SOCKET,
+    level: i32,
+    name: i32,
+    value: *const u8,
+    len: i32,
+) -> Result<(), i32> {
+    // SAFETY: the caller states the bytes, which the call only reads.
+    if unsafe { winsock::setsockopt(socket, level, name, value, len) } == 0 {
         Ok(())
     } else {
         Err(last_error())
@@ -420,9 +431,16 @@ pub(crate) fn keep_from_children(socket: winsock::SOCKET) -> bool {
 pub(crate) fn poll_readable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
     #[cfg(test)]
     READABLE_POLLS.with(|polls| polls.set(polls.get() + 1));
+    poll_one(socket, winsock::POLLRDNORM, timeout_ms)
+}
+
+/// Whether one `WSAPoll` of `socket` for `events` found one, or an error, within `timeout_ms`
+/// milliseconds: the one body of the waits for input and for room.
+#[inline(never)]
+fn poll_one(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> bool {
     let mut fd = winsock::WSAPOLLFD {
         fd: socket,
-        events: winsock::POLLRDNORM,
+        events,
         revents: 0,
     };
     // SAFETY: one live `WSAPOLLFD`; the timeout bounds the wait.
@@ -513,14 +531,7 @@ pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
 pub(crate) fn poll_writable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
     #[cfg(test)]
     WRITABLE_POLLS.with(|polls| polls.set(polls.get() + 1));
-    let mut fd = winsock::WSAPOLLFD {
-        fd: socket,
-        events: winsock::POLLWRNORM,
-        revents: 0,
-    };
-    // SAFETY: one live `WSAPOLLFD`; the timeout bounds the wait.
-    let ready = unsafe { winsock::WSAPoll(&mut fd, 1, timeout_ms) };
-    ready > 0 && fd.revents != 0
+    poll_one(socket, winsock::POLLWRNORM, timeout_ms)
 }
 
 /// The address an IPv4 address is in Winsock's form.
