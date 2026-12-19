@@ -5836,8 +5836,8 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// is the one dial. Turned red by a wait that leaves the dial's answer out
 /// (`LinkSupervisor::put_session_waits`), whose reads find the answer only at the dial's paced look, a
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never. So
-/// does a wait with nothing of the session held (`Session::own_wait`) taken while the dial is under
-/// way, which names no dial's answer: the face's missing entry sends the wait to the lock.
+/// does a wait that keeps the last one's entries (`ReaderOwn::kept_ms`) while the dial is under way:
+/// the dial's answer is put anew at each.
 #[cfg(feature = "dial-in-flight")]
 #[test]
 fn a_session_dials_again_over_a_dial_answered_while_it_reads() {

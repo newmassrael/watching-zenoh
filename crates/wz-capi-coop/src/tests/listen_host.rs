@@ -1327,9 +1327,8 @@ impl Work {
 /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
 /// wake, the one read, the one write and the one try of the face's read slot; its takes of the
 /// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
-/// of its session's mutex and its transmit mutex, and its wait's on a session that listens, whose
-/// ports' entries the wait reads (`LISTENING_TRIP`): one that holds no port waits with nothing held
-/// (`Session::own_wait`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// of its session's mutex and its transmit mutex, and its wait takes none, on the side that listens too,
+/// whose ports' entries the last wait left in its rows (`ReaderOwn::kept_ms`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
 /// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
 /// (`Session::begin_repeat`). The read
 /// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
@@ -1345,13 +1344,6 @@ const ONE_TRIP: Work = Work {
     slots: 1,
     turns: 0,
     dues: 0,
-};
-
-#[cfg(all(not(wz_one_lock), not(wz_owners)))]
-/// [`ONE_TRIP`] on the side that listens, whose wait takes the session's lock for its ports.
-const LISTENING_TRIP: Work = Work {
-    takes: ONE_TRIP.takes + 1,
-    ..ONE_TRIP
 };
 
 #[cfg(all(not(wz_one_lock), not(wz_owners)))]
@@ -1386,8 +1378,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 #[cfg(not(wz_one_lock))]
 /// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
 /// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
-/// bound ([`ONE_TRIP`], [`LISTENING_TRIP`]), and after its callback returned the listener's read task
-/// takes the session's lock once, for its next wait (`Session::seat_wait`), and the client's never. A listener answers each
+/// bound ([`ONE_TRIP`]), and after its callback returned neither read task takes the session's lock, its next
+/// wait included (`Session::seat_wait`). A listener answers each
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
@@ -1485,14 +1477,14 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     for trip in 0..TRIPS {
         let (asked, answered) = round_trip(&ping, &pong, &heard);
         assert_eq!(asked, ONE_TRIP, "trip {trip}: the asking side");
-        assert_eq!(answered, LISTENING_TRIP, "trip {trip}: the answering side");
+        assert_eq!(answered, ONE_TRIP, "trip {trip}: the answering side");
         assert_eq!(
             (
                 ping.takes.core.load(Ordering::SeqCst) - ping_after.load(Ordering::SeqCst),
                 pong.takes.core.load(Ordering::SeqCst) - pong_after.load(Ordering::SeqCst),
             ),
-            (0, 1),
-            "trip {trip}: a read task took the session's lock after its callback returned other than for its ports' wait"
+            (0, 0),
+            "trip {trip}: a read task took the session's lock after its callback returned"
         );
     }
     assert_eq!(

@@ -1186,15 +1186,6 @@ impl CoopConfig {
     }
 }
 
-/// What is due in a session other than input ([`Timing::dues`]).
-struct Dues {
-    /// The earliest of it, in microseconds of the session's clock; `None` for nothing.
-    due_us: Option<u64>,
-    /// Whether a group's socket may hold a datagram not yet read: it is stepped again at once.
-    #[cfg(feature = "group")]
-    group_took: bool,
-}
-
 /// What a step the program made did and left ([`Session::step_reported`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport {
@@ -3244,13 +3235,6 @@ pub struct Session<
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(feature = "group")]
     joins_groups: bool,
-    /// The bound of a read's wait for input and the session's wake beside it (`wait_head`), for a
-    /// session whose config names no port and no scouting group to answer on: the open alone makes
-    /// those, so such a session gives a wait no entry of its own but a dial's answer, which the
-    /// walk of the rows reads, and a quiet read waits with no take of the session's lock
-    /// (`Session::seat_wait`). `None` for any other. Fixed at the open, as `Self::joins_groups` is.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    own_wait: Option<(u64, Option<wz_runtime_coop::session_drive::LinkWait>)>,
     /// Whether the session is a client, whose flush and stop return once its link wrote what they
     /// handed it (`Self::batch_written`): its config's, fixed at the open, and read with no take
     /// of the session's lock, so a session of another kind takes none for it.
@@ -7799,9 +7783,8 @@ struct PlanInputs {
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
 /// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
-/// the part is read as cheaply as a count would be, the part itself (whether a port is to be
-/// asked, when the router's next tick is due). The rest of what the due is read off (the session's wake, a clock the program moves,
-/// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
+/// the part is read as cheaply as a count would be, the part itself (when the router's next tick
+/// is due). The rest of what the due is read off (the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
 /// second (`Timing::left_due_us`), so a let-go that finds it equal to the last one that wrote the
 /// word leaves that word as it stands.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -7810,7 +7793,6 @@ struct DueInputs {
     ledger: u32,
     links: u32,
     written: u64,
-    ports: bool,
     /// The handshakes under way, which decide whether the ports are held
     /// (`FacesAdded::hold_ports_while_handshaking`).
     #[cfg(feature = "listen")]
@@ -7878,8 +7860,6 @@ impl LetGoInputs {
         |at| at.due.links ^= 1,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         |at| at.due.written ^= 1,
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        |at| at.due.ports ^= true,
         #[cfg(all(feature = "threads", feature = "listen"))]
         |at| at.due.handshakes ^= 1,
         #[cfg(all(
@@ -13201,8 +13181,8 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// row's due word holds its link's (`wz_session_core::due_word`), for the word every hold
     /// writes as it lets go
     /// (`direct::SessionDue`): `DUE_READ_ANEW` while the session owes a look of its own whatever
-    /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
-    /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
+    /// the time (its bookkeeping owed, a count it follows moved, a lost link's tokens to retract);
+    /// else the earlier of
     /// the bookkeeping's due and its timers' (a periodic job, a refused port), `NO_DUE` for none:
     /// what the end of a read's pass reads (`Session::end_pass`), its timers due at `timers_us`
     /// (`Self::own_timers_us`).
@@ -13235,17 +13215,12 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn left_due_us(&self) -> u64;
 
     /// How long from now the session can go unstepped before something other than input is due,
-    /// in microseconds of its clock, as a read's wait reads it (`Session::seat_wait`) with no bound of its own:
-    /// `u64::MAX` for nothing due. What a program that steps the session sleeps for
-    /// ([`Session::step_reported`]). `faces_due_us` as [`Self::dues`] takes it.
+    /// in microseconds of its clock: `u64::MAX` for nothing due. What a program that steps the
+    /// session sleeps for ([`Session::step_reported`]), and where no hold writes the session's
+    /// due as it lets go (`direct::SessionDue`) a read's wait is bounded by. `faces_due_us`: when
+    /// the faces a read steps itself are next due, on the session's clock in microseconds,
+    /// `u64::MAX` for none, as their rows hold it (`direct`): the session keeps no copy of it.
     fn left_us(&mut self, faces_due_us: u64) -> u64;
-
-    /// What is due other than input, the earliest of it in microseconds of the session's clock,
-    /// and whether a group's socket may hold a datagram not yet read, a group whose row is `lent`
-    /// passed over: its mark is the thread's that holds it. `faces_due_us`: when the faces a read
-    /// steps itself are next due, on the session's clock in microseconds, `u64::MAX` for none, as
-    /// their rows hold it (`direct`): the session keeps no copy of it.
-    fn dues(&mut self, faces_due_us: u64, #[cfg(feature = "group")] lent: impl RowsLent) -> Dues;
 
     /// Put the session's own entries of a read's wait in `rows`, after the faces'
     /// (`Session::seat_wait`, `Session::one_face_wait`): the ports' (held first by the caller
@@ -13262,11 +13237,6 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         rows: &mut WaitRows,
         lent: impl RowsLent,
     ) -> (u64, u64, Option<LinkWait>, bool);
-
-    /// Whether the session stands on a port or a scouting socket, whose entry its read's wait
-    /// names: what a session with a `Session::own_wait` never comes to.
-    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
-    fn gives_own_entries(&self) -> bool;
 
     /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
     /// whose one link input is a group's to leave out and wait in that group's receive instead
@@ -13286,11 +13256,6 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// millisecond, as it bounds a wait over links (`wake_beside`).
     #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
     fn group_receive_most_us(&self, most_us: u64, lent: impl RowsLent) -> Option<u64>;
-
-    /// How long from now a wait of at most `bound` microseconds may last for what is due at
-    /// `due_us`. The clock is read only where something is due: a face's next look among it, armed
-    /// in its row by the look that answered it, so the wait reads no face's life.
-    fn until_due_us(&self, bound: u64, due_us: Option<u64>) -> u64;
 
     /// Answer the Scouts queued on the scouting group the session answers on (`scout-answer`),
     /// where the read's wait `found` its socket ready, as the session stands now: its role, its
@@ -13312,15 +13277,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn now_us(&self) -> u64 {
         self.engine.now_us()
-    }
-
-    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
-    fn gives_own_entries(&self) -> bool {
-        #[cfg(feature = "scout-answer")]
-        if self.engine.scout_answer.is_some() {
-            return true;
-        }
-        self.engine.transport.links.listens()
     }
 
     #[cfg(feature = "ticker")]
@@ -13367,13 +13323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_due_us(&self, timers_us: u64) -> u64 {
         use wz_session_core::due_word::{DUE_READING, DUE_READ_ANEW, NO_DUE};
-        #[cfg(feature = "time-base")]
-        if self.engine.wake.is_none() && self.engine.config.clock_moves.is_some() {
-            return DUE_READ_ANEW;
-        }
-        let owed = self.engine.ledger.owed()
-            || self.engine.ledger.counts_moved(self.seen())
-            || self.engine.transport.links.ports_to_ask();
+        let owed = self.engine.ledger.owed() || self.engine.ledger.counts_moved(self.seen());
         #[cfg(feature = "liveliness")]
         let owed = owed || self.faces.retracting();
         // What the session's gossip answered is carried out where its own entry is served.
@@ -13401,7 +13351,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ledger: self.engine.ledger.moves(),
             links: self.engine.transport.links.moves(),
             written: self.matching.written(),
-            ports: self.engine.transport.links.ports_to_ask(),
             #[cfg(feature = "listen")]
             handshakes: self.engine.lives.handshakes(),
             #[cfg(feature = "ticker")]
@@ -13421,7 +13370,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ledger,
             links,
             written,
-            ports,
             #[cfg(feature = "listen")]
             handshakes,
             #[cfg(feature = "ticker")]
@@ -13441,9 +13389,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let unmoved = unmoved && router_tick_us == self.engine.router_tick_us;
         #[cfg(feature = "listen")]
         let unmoved = unmoved && handshakes == self.engine.lives.handshakes();
-        unmoved
-            && written == self.matching.written()
-            && ports == self.engine.transport.links.ports_to_ask()
+        unmoved && written == self.matching.written()
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -13451,41 +13397,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.quiet_due_us(self.own_timers_us())
     }
 
-    #[inline(always)]
-    fn until_due_us(&self, bound: u64, due_us: Option<u64>) -> u64 {
-        match due_us {
-            Some(due_us) => wait_until(bound, due_us, self.now_us()),
-            None => bound,
-        }
-    }
-
     fn left_us(&mut self, faces_due_us: u64) -> u64 {
-        let due = self
-            .dues(
-                faces_due_us,
-                #[cfg(feature = "group")]
-                wz_runtime_coop::faces::NoRowsLent,
-            )
-            .due_us;
-        self.until_due_us(u64::MAX, due)
-    }
-
-    fn dues(&mut self, faces_due_us: u64, #[cfg(feature = "group")] lent: impl RowsLent) -> Dues {
         // What is due other than input, the earliest of it in microseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read from the gets' due time with no walk; a get that ended may leave it early, and the
         // sweep that wake runs settles it on the next standing get), and so is the next turn of a replay a link owes
         // its peer, a periodic job the program started, and a group's session when it is next due
         // with nothing arriving (its beacon, its sweep, what the session pushed onto it, its join
-        // again). A group whose socket may hold a datagram not yet read is stepped again at once
-        // (its task took one, or the read's step of it read to its bound), so its own time is
-        // not asked.
-        #[cfg(feature = "group")]
-        let group_took = TransportState::<L, C, Abi>::group_took_input(
-            groups_of(&self.faces)
-                .joins()
-                .filter(move |group| !lent.holds(group.at())),
-        );
+        // again).
         // Where a hold's let-go writes the session's own due, its timers (a periodic job, a port
         // refused after the open) are part of it, and read here as they stand.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -13512,11 +13431,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         .into_iter()
         .flatten()
         .min();
-        Dues {
-            due_us,
-            #[cfg(feature = "group")]
-            group_took,
-        }
+        due_us.map_or(u64::MAX, |due_us| {
+            wait_until(u64::MAX, due_us, self.now_us())
+        })
     }
 
     fn own_waits(
@@ -15955,17 +15872,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(feature = "group")]
         let joins_groups = !core.engine.config.groups.is_empty();
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let own_wait = {
-            #[cfg(feature = "listen")]
-            let entries = core.engine.config.listen.count > 0;
-            #[cfg(not(feature = "listen"))]
-            let entries = false;
-            #[cfg(feature = "scout-answer")]
-            let entries = entries || core.engine.scout_answer.is_some();
-            let bound_us = u64::from(core.engine.config.idle_wait_ms).saturating_mul(1_000);
-            (!entries).then(|| wait_head(core, bound_us))
-        };
         #[cfg(wz_blocking_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(not(wz_on_use))]
@@ -16000,8 +15906,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            addr_of_mut!((*at).own_wait).write(own_wait);
             #[cfg(wz_blocking_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
             #[cfg(feature = "group")]
@@ -16168,8 +16072,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     transmit_holder: _,
                 #[cfg(feature = "group")]
                     joins_groups: _,
-                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                    own_wait: _,
                 #[cfg(wz_blocking_waits)]
                     waits_written: _,
                 #[cfg(feature = "group")]
@@ -23447,14 +23349,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "joins_groups",
             self.joins_groups == !state.config.groups.is_empty(),
-        )]);
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let copies = copies.chain([(
-            "own_wait",
-            self.own_wait.is_none_or(|(most_us, _)| {
-                most_us <= u64::from(state.config.idle_wait_ms).saturating_mul(1_000)
-                    && !core.0.gives_own_entries()
-            }),
         )]);
         #[cfg(wz_blocking_waits)]
         let copies = copies.chain([(

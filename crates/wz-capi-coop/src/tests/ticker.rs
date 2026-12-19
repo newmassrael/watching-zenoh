@@ -82,7 +82,7 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// taking none of their own: the step looks for a due job under the take that serves the session's
 /// own entry, by its own reading of the clock. Where the session keeps its own entries in the
 /// reader's seat (`threads` with `listen` or `group`: `Session::seat_wait`), a read on a quiet
-/// world waits on the seat and takes nothing (`Session::own_wait`); where one thread makes every call (no `threads`, with
+/// world waits on the seat and takes nothing (`ReaderOwn::kept_ms`); where one thread makes every call (no `threads`, with
 /// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
 /// (`Session::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
 /// is a read that runs a due job: two takes more than the pass that found it due, one to take the
@@ -130,7 +130,7 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     engine.stop_ticker(id);
 }
 
-/// A job's time bounds what a read waits for, read with the session's own due (`Timing::dues`):
+/// A job's time bounds what a read waits for, read with the session's own due (`Timing::own_timers_us`):
 /// a job started ends the session's dues at its time, the clock moved on brings that time nearer,
 /// and a job stopped bounds them no longer. CONTROL: before any job nothing is due as soon. Turned
 /// red by dues that leave the jobs out (`Timing::own_timers_us`: the wait runs past the job's
