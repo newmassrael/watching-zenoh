@@ -594,8 +594,6 @@ impl RetryPace {
     }
 
     /// The pace of `retry` under `rule`, counted from `start_us`.
-    // Out of line: a link's life and each retry of a port or a group's join count one.
-    #[inline(never)]
     pub const fn from(retry: OpenRetry, rule: PaceRule, start_us: u64) -> Self {
         let bound = retry.us();
         Self {
@@ -618,13 +616,7 @@ impl RetryPace {
     /// [`Self::next_wait_us`], `of` the rule's wait taken for it, in microseconds: what a wait an
     /// endpoint states in place of the rule's is paced by, the bound still the retry's.
     pub fn next_wait_as(&mut self, now_us: u64, of: impl FnOnce(u64) -> u64) -> Option<u64> {
-        self.paced(of(wait_us_of(self.wait_ms)), now_us)
-    }
-
-    /// The wait `wait_us` at `now_us` as the bound leaves it, the pace moved on.
-    // Out of line: every retry's wait is paced by this one body.
-    #[inline(never)]
-    fn paced(&mut self, wait_us: u64, now_us: u64) -> Option<u64> {
+        let wait_us = of(wait_us_of(self.wait_ms));
         let wait_us = if self.until_us == u64::MAX {
             wait_us
         } else {

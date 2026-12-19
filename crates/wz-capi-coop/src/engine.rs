@@ -788,22 +788,23 @@ impl Default for OpenPersistence {
 }
 
 impl OpenPersistence {
-    /// The next try of a port the network refused at `now_us` on the session's clock after the
-    /// open returned, at the pace of [`Self::listen`]: the pace as the port's last refusal left it
-    /// (`kept`), or counted from now for its first, moved on, and when the try is made; `None`
-    /// once the retry is over, at once where the open tries nothing again. A group's joins are
-    /// paced by its life, given the same pace (`group_join_times`).
-    // Out of line: a port refused as it is listened on again and one refused while it listens
+    /// The next try of a port the network refused at `now_us`, its waits grown by `rule` within
+    /// [`Self::listen`]: the pace as the port's last refusal left it (`kept`), or counted from now
+    /// for its first, moved on, and when the try is made; `None` once the retry is over, at once
+    /// where the open tries nothing again. `now_us` is the session's clock for a port refused after
+    /// the open returned, and what the retry waited so far for one the open retries in its call. A
+    /// group's joins are paced by its life, given the same pace (`group_join_times`).
+    // Out of line: the open's retry of a port and of a group, and a port refused after the open,
     // read the one pace.
-    #[cfg(feature = "listen-in-background")]
+    #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     pub(crate) fn listen_next(
         &self,
+        rule: PaceRule,
         kept: Option<RetryPace>,
         now_us: u64,
     ) -> Option<(RetryPace, u64)> {
-        let mut pace =
-            kept.unwrap_or_else(|| RetryPace::from(self.listen, self.listen_pace, now_us));
+        let mut pace = kept.unwrap_or_else(|| RetryPace::from(self.listen, rule, now_us));
         let wait_us = pace.next_wait_us(now_us)?;
         Some((pace, now_us.saturating_add(wait_us)))
     }
@@ -11680,21 +11681,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         by_network: impl Fn(&E) -> bool,
         mut open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        let persistence = &self.engine.config.persistence;
         #[cfg(not(feature = "link-times"))]
-        let pace = persistence.listen_pace;
-        let mut pace = RetryPace::from(persistence.listen, pace, 0);
+        let pace = self.engine.config.persistence.listen_pace;
+        let mut kept = None;
         let mut waited_us = 0_u64;
         loop {
             let refused = match open(self) {
                 Err(refused) if by_network(&refused) => refused,
                 other => return other,
             };
-            let Some(wait_us) = pace.next_wait_us(waited_us) else {
+            let persistence = &self.engine.config.persistence;
+            let Some((left, again_us)) = persistence.listen_next(pace, kept, waited_us) else {
                 return Err(refused);
             };
-            sleep_us(wait_us);
-            waited_us = waited_us.saturating_add(wait_us);
+            sleep_us(again_us.saturating_sub(waited_us));
+            kept = Some(left);
+            waited_us = again_us;
         }
     }
 
@@ -11830,12 +11832,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ) =>
             {
                 let persistence = self.engine.config.persistence;
-                #[cfg(feature = "link-times")]
-                let persistence = OpenPersistence {
-                    listen_pace,
-                    ..persistence
-                };
-                if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
+                #[cfg(not(feature = "link-times"))]
+                let listen_pace = persistence.listen_pace;
+                if links.port_refused(row, |kept| {
+                    persistence.listen_next(listen_pace, kept, now_us)
+                }) {
                     return Ok(());
                 }
                 false
