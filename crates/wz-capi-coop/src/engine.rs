@@ -205,7 +205,7 @@ use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
-use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
+use wz_session_core::link_admission::{LinkAdmission, LinkBookRows, LinkRegistry};
 pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
 pub use wz_session_core::link_life::Reconnect;
@@ -2736,9 +2736,9 @@ impl From<ArenaRefused> for OpenError {
 }
 
 /// The refusal of an open that had no room left for `asked` bytes it would hold for the session
-/// (the faces' claims, and the waits a read gathers where the tables take their memory on use),
+/// (the faces' claims and the waits a read gathers, where the tables take their memory on use),
 /// as the arena refuses a lend past what it has.
-#[cfg(any(wz_leaders, wz_on_use, all(test, feature = "std")))]
+#[cfg(any(wz_on_use, all(test, feature = "std")))]
 #[inline(always)]
 pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
     ArenaRefused::Lend(wz_session_core::bounded::LendRefused::Exhausted {
@@ -10855,6 +10855,11 @@ pub(crate) struct OpenHolds {
     /// allocation of its own.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) admission: usize,
+    /// The bytes of the place of one face's claim, where reads lead passes and the arena holds the
+    /// places: a session whose tables take their memory on use holds them in an allocation of
+    /// their own.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    pub(crate) claim: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups where the
     /// arena holds it: a session whose tables take their memory on use takes the table of the
     /// allocator at its open.
@@ -10908,7 +10913,16 @@ impl OpenFrom<'_> {
 /// its handshake is a face of its own, as each link is a peer of zenoh-pico's own
 /// (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`).
 #[cfg(feature = "link-admission")]
-pub(crate) type Admission<C> = LinkRegistry<CoopRuntime<C>>;
+pub(crate) type Admission<C> = LinkRegistry<CoopRuntime<C>, AdmissionPolicy>;
+
+/// The policy of the admission's rows: a span of the session's arena where it holds the tables,
+/// laid out beside the admission (`ArenaPlan::lay_admission`), and the heap's, reserved at the
+/// open, where they take their memory on use.
+#[cfg(all(feature = "link-admission", not(wz_on_use)))]
+pub(crate) type AdmissionPolicy = wz_session_core::bounded::Lent;
+/// See the form of a build that lays the session's block out.
+#[cfg(all(feature = "link-admission", wz_on_use))]
+pub(crate) type AdmissionPolicy = wz_session_core::bounded::Heap;
 
 /// The admission as its links' leases ask it.
 #[cfg(feature = "link-admission")]
@@ -10964,6 +10978,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // its own and takes no place of the arena.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(holds.admission);
+    // The claims of a session whose tables take their memory on use lie in an allocation of their
+    // own.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    plan.lay_claims(holds.claim);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -14746,6 +14764,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
             admission: core::mem::size_of::<Admission<C>>(),
+            #[cfg(all(wz_leaders, not(wz_on_use)))]
+            claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -15165,17 +15185,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     OpenError::NoWait { code }
                 }
             })?;
-        // The link admission, a row for each link the plan holds buffers for, asked by the lend of the
-        // heap before the image (`admission_rows`): a link the session takes after its open is
-        // admitted in place. A link taken off a port supersedes the ones its node held that the
-        // session's `link-takeover` answers it takes the place of.
+        // The link admission, over a row for each link the plan holds buffers for, which the lend
+        // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
+        // link taken off a port supersedes the ones its node held that the session's
+        // `link-takeover` answers it takes the place of.
         #[cfg(feature = "link-admission")]
-        let admit = |rows| {
-            let admission = Admission::<C>::try_with_order(&wire, policy.link_tie_order(), rows)?
-                .judging(policy.link_admission());
+        let admit = |rows: LinkBookRows<AdmissionPolicy>| {
+            let admission = Admission::<C>::over(&wire, policy.link_tie_order(), rows);
             #[cfg(feature = "link-takeover")]
             let admission = admission.taking_over(takeover_answer(&policy));
-            Some(admission)
+            admission.judging(policy.link_admission())
         };
         // What the open makes of its image, written where the engine keeps it: every refusal of
         // the open after the image is taken is the lend's, asked before it writes a part, or, where

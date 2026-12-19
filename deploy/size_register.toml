@@ -845,5 +845,9 @@ path = "docs/size/steps/let-go-verdicts.md"
 about = "The let-go's verdicts against zenoh-pico's write filter callback: one mark, one walk (replacement LG)"
 
 [[document]]
+path = "docs/size/steps/open-placement.md"
+about = "OP: the open's stack and heap as one placement in the session's image (replacement OP)"
+
+[[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
