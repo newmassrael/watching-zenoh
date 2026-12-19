@@ -485,6 +485,9 @@ impl CoopSession {
         let key_ids = OpenKeyIds::new(config.resolve_key_ids()?);
         #[cfg(not(feature = "shared-key-ids"))]
         let key_ids = OpenKeyIds::none();
+        // The texts the open is handed views of, made of the plan before its factory takes it.
+        let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
+        let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
         let PlannedOpen {
             config,
             policy,
@@ -528,41 +531,27 @@ impl CoopSession {
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
         // session writes it (docs/design/coop-open-memory.md).
-        #[cfg(not(feature = "app-transport"))]
-        let engine = Session::open_in(
+        let until = if program_turns {
+            wz_capi_coop::OpenUntil::DialBegun
+        } else {
+            wz_capi_coop::OpenUntil::LinkUp
+        };
+        // The open reads the endpoints' texts as views of the plan's, which outlive it.
+        let dial_views: Vec<&str> = dial_texts.iter().map(String::as_str).collect();
+        let listen_views: Vec<&str> = listen_texts.iter().map(String::as_str).collect();
+        let engine = Session::assemble(
             session_links,
             clock,
             host::entropy(),
-            config,
+            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views),
             policy,
             key_ids,
-            &wz_capi_coop::arena::HostPages,
-        );
-        #[cfg(feature = "app-transport")]
-        let engine = {
-            use wz_capi_coop::open_source::OpenSource;
-            let until = if program_turns {
-                wz_capi_coop::OpenUntil::DialBegun
-            } else {
-                wz_capi_coop::OpenUntil::LinkUp
-            };
-            (|| config)
-                .open_with(|input| {
-                    Session::assemble(
-                        session_links,
-                        clock,
-                        host::entropy(),
-                        input,
-                        policy,
-                        key_ids,
-                        wz_capi_coop::arena::OpenStorage {
-                            memory: &wz_capi_coop::arena::HostPages,
-                            plan: wz_capi_coop::arena::PlanFrom::config(),
-                        },
-                    )
-                })
-                .and_then(|engine| Session::open_assembled_until(engine, until))
-        };
+            wz_capi_coop::arena::OpenStorage {
+                memory: &wz_capi_coop::arena::HostPages,
+                plan: wz_capi_coop::arena::PlanFrom::config(),
+            },
+        )
+        .and_then(|engine| Session::open_assembled_until(engine, until));
         let engine = engine.map_err(|error| open_error(error, scope))?;
         let drive = Session::into_drive(engine);
         // The session declares its subscribers and publishers under the configuration's

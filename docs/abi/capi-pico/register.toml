@@ -2160,6 +2160,24 @@ summary = '''
 A group's join given up by the open's timeout and tried again at the open's listen retry before any join was up, in a build with group-join-retry (off by default, as in the zenoh-pico preset); without it a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once.
 '''
 
+[[revision]]
+revision = 124
+major = 1
+records = ["pico-payload-pieces-bounded-by-memory"]
+summary = '''
+A payload's pieces are bounded by the payload memory alone, as zenoh-pico's slices are by its
+heap. z_bytes_writer_write_all and a serializer cut every slice where zenoh-pico cuts it, twice
+the last, of any length and any number, and are refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY only
+where no free block of the payload memory holds the next slice, never cut shorter, the writer as
+it was; z_bytes_writer_append takes in any number of pieces and is refused only where no block
+holds the payload's larger table of pieces. Both were refused past 16 pieces by default, and a
+writer past 69,632 bytes, and that limit of pieces is no longer a value of the build.
+A change of meaning, approved by the owner, 2026-12-19: A writer of zenoh-pico writes until its heap holds no slice, so a program that wrote a payload of
+more than 69,632 bytes, or appended more than sixteen payloads into one, was refused here where
+zenoh-pico's own build writes it. The payload memory is one arena now, so the only bound left is
+the one zenoh-pico has: the memory.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

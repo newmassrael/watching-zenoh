@@ -441,7 +441,10 @@ typedef struct zext_group_binding_t {
  * under the struct, nothing written; Z_EINVAL for a locator that is not
  * UTF-8 or names no group a session joins; ZEXT_ERR_UNSUPPORTED for a key the
  * build does not read (bind= without the multicast-locator-keys capability)
- * and for a group of a kind other than UDP. Nothing is written on a refusal.
+ * where the build reads endpoints by zenoh's rule, and for a group of a kind
+ * other than UDP. By zenoh-pico's rule the reading stops at such a key, as
+ * zenoh-pico's does, and what precedes it is written, with no send address.
+ * Nothing is written on a refusal.
  * Requires: app-transport. Experimental. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL

@@ -16,7 +16,7 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
     OpenStorage, PlanFrom, PlanShape,
 };
-use wz_capi_coop::open_source::OpenSource;
+use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
 use wz_runtime_posix::host;
 use wz_session_core::caps;
@@ -28,6 +28,9 @@ use wz_session_core::session_zid::WireZid;
 use wz_session_core::WhatAmI;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
+
+/// A loopback port nothing answers a session on.
+const NOTHING_ANSWERS: &str = "tcp/127.0.0.1:9";
 
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
@@ -55,11 +58,11 @@ impl ArenaMemory for Counting {
     }
 }
 
-/// A client's config that would dial a loopback port nothing answers a session on.
-fn config() -> CoopConfig {
+/// A client's config that would dial [`NOTHING_ANSWERS`].
+fn config() -> CoopConfig<Counted> {
     let limits = SessionLimits::defaults();
     CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:9".to_owned()],
+        endpoints: Counted::of([NOTHING_ANSWERS]),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
@@ -77,7 +80,7 @@ fn config() -> CoopConfig {
         reconnect: wz_capi_coop::Reconnect::AT_ONCE,
         dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 10,
-        listen: Vec::new(),
+        listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
         groups: Vec::new(),
@@ -111,28 +114,25 @@ fn config() -> CoopConfig {
 
 /// The engine of [`config`] made by `region`, its arena from [`Counting`], held and not dialled.
 fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
-    config
-        .open_with(|input| {
-            Engine::assemble(
-                host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
-                    .counted_by::<wz_capi_coop::LinkCount>()
-                    .waited_by_owner()
-                    .closed(),
-                host::Clock,
-                host::Entropy,
-                input,
-                SessionPolicy::defaults(),
-                OpenKeyIds::none(),
-                OpenStorage {
-                    memory: &Counting,
-                    plan: PlanFrom::Regions {
-                        regions: region,
-                        at: 0,
-                    },
-                },
-            )
-        })
-        .expect("an open that claims no row is refused for none")
+    Engine::assemble(
+        host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
+            .counted_by::<wz_capi_coop::LinkCount>()
+            .waited_by_owner()
+            .closed(),
+        host::Clock,
+        host::Entropy,
+        OpenInput::of(config(), &[NOTHING_ANSWERS], &[]),
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        OpenStorage {
+            memory: &Counting,
+            plan: PlanFrom::Regions {
+                regions: region,
+                at: 0,
+            },
+        },
+    )
+    .expect("an open that claims no row is refused for none")
 }
 
 /// One more engine than the build's `ENGINE_ROWS` made and held at once, each holding its arena,

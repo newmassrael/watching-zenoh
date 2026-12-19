@@ -369,6 +369,34 @@ pub struct OpenInput<'a> {
     pub link_settings: wz_session_core::link_settings::LinkStatements,
 }
 
+impl<'a> OpenInput<'a> {
+    /// The input of `config` whose endpoints' texts are `dial` and `listen`, held as views by
+    /// the ABI, in the order the session dials and listens on them, and which states no link apart
+    /// from the session's. The config counts the lists as they are, so its count is never another
+    /// list's.
+    pub fn of(config: CoopConfig<Counted>, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
+        Self {
+            config: CoopConfig {
+                endpoints: Counted::of(dial.iter().copied()),
+                listen: Counted::of(listen.iter().copied()),
+                ..config
+            },
+            endpoints: OpenEndpoints {
+                dial: EndpointTextList {
+                    views: dial,
+                    strings: &[],
+                },
+                listen: EndpointTextList {
+                    views: listen,
+                    strings: &[],
+                },
+            },
+            #[cfg(feature = "link-settings")]
+            link_settings: wz_session_core::link_settings::LinkStatements::new(),
+        }
+    }
+}
+
 /// What a host's open reads its session's config from, once: the input, handed to `open`, whose
 /// texts are the source's until `open` returns.
 pub trait OpenSource {

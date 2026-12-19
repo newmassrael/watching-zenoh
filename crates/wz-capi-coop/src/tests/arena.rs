@@ -190,7 +190,7 @@ fn an_open_reserves_the_arena_its_plan_lays_out() {
 /// reckoning; the links' cells are read off their type, as a region laid out when the build is
 /// compiled reads them.
 pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    config: &CoopConfig,
+    config: &CoopConfig<impl crate::open_source::EndpointList>,
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
     plan_into::<L, C, { crate::arena::ARENA_ROWS }>(&mut plan, config)?;
@@ -205,7 +205,7 @@ pub(super) fn plan_into<
     const ROWS: usize,
 >(
     plan: &mut ArenaPlan<ROWS>,
-    config: &CoopConfig,
+    config: &CoopConfig<impl crate::open_source::EndpointList>,
 ) -> Result<(), ArenaRefused> {
     plan.count(config, &config.limits)?;
     #[cfg(not(wz_on_use))]
