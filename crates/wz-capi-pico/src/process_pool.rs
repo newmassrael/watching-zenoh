@@ -3383,7 +3383,8 @@ mod tests {
         let pools = reserved.region().expect("the test's heap has the memory");
         let base = pools.table.base();
         assert_eq!(pools.table.bytes(), aside.table.bytes());
-        assert_eq!(Ok(pools.table.bytes()), plan.bytes());
+        assert_eq!(pools.arena_bytes, aside.arena_bytes);
+        assert_eq!(Ok(pools.table.bytes() + pools.arena_bytes), plan.bytes());
         for (pool, &slots) in plan.slots().iter().enumerate() {
             let laid = |pools: &Pools| {
                 (
@@ -3394,9 +3395,9 @@ mod tests {
             };
             assert_eq!(laid(pools), laid(&aside));
             assert_eq!(
-                pools.table.capacity(pool),
+                pools.slots_of(pool),
                 slots,
-                "every pool of the plan lies in the region"
+                "every pool of the plan lies in the region, a payload pool's in its arena"
             );
         }
         assert_eq!(pools.held(), 0);
@@ -3867,8 +3868,13 @@ mod tests {
             block + HEAD,
             "the pools start past the context's head"
         );
-        assert_eq!(Ok(pools.table.bytes()), plan.bytes());
-        let (_, end) = tail.placed(pools.table.bytes()).expect("a tail");
+        let laid = pools.table.bytes() + pools.arena_bytes;
+        assert_eq!(
+            Ok(laid),
+            plan.bytes(),
+            "the slots and the payload arena after them"
+        );
+        let (_, end) = tail.placed(laid).expect("a tail");
         assert_eq!(
             region_bytes(plan, tail),
             Ok(HEAD + end),
