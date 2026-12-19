@@ -5350,10 +5350,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// read off the read's own handles on it (the pump's link and the records' actions), so a
     /// look at the face lends nothing of the place: whether the link owes its stack a write, its
     /// input and its session's state, and, with `listen`, the node it reached, once. The read is
-    /// the facts' one teller (`SiteFacts`): it holds the slot. `took`: whether the step took a
-    /// unit of the link's input, a step that took none leaving none to read at once
-    /// (`ReadFacts::after_step`). Whether the step moved the link's session as the facts told it
-    /// before: established it, ended it or staged its Close, each an event of the face's life.
+    /// the facts' one teller (`SiteFacts`): it holds the slot. A link whose send half another
+    /// holder has leaves the face waiting for that holder (`FaceSite::read_wrote`). `took`:
+    /// whether the step took a unit of the link's input, a step that took none leaving none to
+    /// read at once (`ReadFacts::after_step`). Whether the step moved the link's session as the
+    /// facts told it before: established it, ended it or staged its Close, each an event of the
+    /// face's life.
     /// Nothing while no pump is written. `owes`: the link owes answers it had no room for
     /// (`Session::face_owes`), so it is waited on for its room as well as its input. `stopped`:
     /// its read stops for room (`Session::reads_stop_for_room`), the input it holds left unread,
@@ -5371,7 +5373,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         };
         let link = pump.link();
         let facts = self.site.facts();
-        facts.read_wrote(mark, link);
         let actions = &records.actions;
         // The node a refused handshake's admission was asked about counts as the node its link
         // reached, as the record's own read of it does (`LinkSession::node`). Told before the
@@ -5420,6 +5421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         {
             told.waits_for_buffer = true;
         }
+        self.site.read_wrote(mark, link, &mut told);
         if owes {
             told.waits_for_room = true;
         }
