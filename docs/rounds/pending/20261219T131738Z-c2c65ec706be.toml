@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+z_bytes_to_string copies its text once, as zenoh-pico does: one allocation of the length and its NUL, one walk of the bytes.
+'''
+changes = '''
+wz-capi-pico bytes: z_bytes_to_string's joined and store_owned_string path (the second copy) deleted; copy_range writes the NUL when the text is terminated. New test a_string_of_a_chain_is_its_bytes_and_a_nul.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3 (steps 1 and 2): nostd -688, pdef -672, api -672, ship -632, RAM +0 in all four. Named tests: wz-capi-pico bytes:: 48/48. clippy --all-targets -D warnings rc 0; static gates rc 0.
+'''
+carry = '''
+Step 3 (one copy body for Block::copy_of and copy_of_parts) follows.
+'''
