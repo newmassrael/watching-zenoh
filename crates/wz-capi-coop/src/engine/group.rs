@@ -3225,8 +3225,8 @@ impl<
 pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     row: InRow<GroupRow<K, C, G>>,
     /// What the part holds of its row to leave the row due where a send through it leaves the
-    /// group work (`Self::left`), as a link's parts are lent their row's due word, the rows' bound
-    /// and the reader's waker as they are placed.
+    /// group work (`Self::left`), as a link's parts are lent their row's due word and the
+    /// reader's waker as they are placed.
     wake: super::direct::RowWake,
 }
 
@@ -4806,7 +4806,7 @@ impl<
         // built anew is lent it again only through this. A cell word is reached under the
         // session's lock alone, as the session is stepped and the slot reads it. No bound is lent:
         // the group's due is read off its row's word at the walk's tail (`Self::due_us`).
-        unsafe { DueLend::new(row_due, None) }
+        unsafe { DueLend::new(row_due) }
     }
 
     /// What a wait waits on for the group socket's input while the slot holds a session past its
@@ -6733,7 +6733,7 @@ mod place_tests {
             &mut place,
             Seed {
                 // SAFETY: `row` outlives the place, and only the session it is lent to writes it.
-                due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row), None) }),
+                due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row)) }),
                 ..seed(&second, &again)
             },
         );

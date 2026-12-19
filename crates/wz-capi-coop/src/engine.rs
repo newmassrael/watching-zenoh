@@ -2988,10 +2988,6 @@ pub struct Session<
     /// `DirectFace::word_due_us`).
     #[cfg(any(feature = "listen", feature = "group"))]
     epoch_us: u64,
-    /// The session's timers over its face rows: the one bound of the rows' dues, their entries'
-    /// and their links' due words', a read waits for in their place (`direct`'s `RowsTimers`).
-    #[cfg(any(feature = "listen", feature = "group"))]
-    timers: direct::RowsTimers,
     /// The number of the last take of a publish that read which faces are up (`direct`'s
     /// `next_put`).
     #[cfg(any(wz_face_places, wz_send_lock))]
@@ -16010,8 +16006,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).epoch_us).write(due_epoch_us);
-            #[cfg(any(feature = "listen", feature = "group"))]
-            addr_of_mut!((*at).timers).write(direct::RowsTimers::new());
             #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             #[cfg(wz_transmit_hold)]
@@ -16178,8 +16172,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 direct: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     epoch_us: _,
-                #[cfg(any(feature = "listen", feature = "group"))]
-                    timers: _,
                 #[cfg(any(wz_face_places, wz_send_lock))]
                     put_takes: _,
                 #[cfg(wz_transmit_hold)]
