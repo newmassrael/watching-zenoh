@@ -3897,7 +3897,7 @@ pub(crate) struct Takes {
     /// `Session::seat_wait`).
     pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
-    /// `Session::pass_wait_due`).
+    /// `Session::face_entries`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).

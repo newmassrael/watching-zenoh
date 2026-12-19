@@ -9636,9 +9636,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::pass_wait_due`):
+    /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
     /// its entries' dues and its link's due word.
-    #[cfg(wz_leaders)]
+    #[cfg(any(not(wz_one_face_read), any(feature = "listen", feature = "group")))]
+    #[inline(always)]
     fn row_due_us(&self, face: &DirectFace<L, C, Abi>) -> u64 {
         let due_us = face.words.read.due.earliest_us();
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -10777,7 +10778,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The faces' entries first, in the one walk of the rows a pass makes, with nothing of the
         // session held: a face found holding input ends it, and the wait is none.
         own.room.clear();
-        let put = put_face_entries(&mut own.room, self.face_entries(lent));
+        let mut faces_due_us = u64::MAX;
+        let put = put_face_entries(&mut own.room, self.face_entries(lent, &mut faces_due_us));
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.input_held.load(Ordering::Relaxed));
         let Some((faces_look, faces_stack_us)) = put else {
@@ -10785,7 +10787,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
             return Some((None, u64::MAX));
         };
-        let faces_due_us = self.pass_wait_due(lent);
+        #[cfg(test)]
+        self.takes.pass_wait_dues.fetch_add(1, Ordering::Relaxed);
         // Read by a group's receive and by the read's whole bound.
         #[cfg(all(
             feature = "group",
@@ -11936,35 +11939,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// When the faces are next due, for the wait a pass of the pump gathers (`Self::pump_wait`),
-    /// read as the pass gathers it. A face whose
-    /// row is `lent` to another read's step is passed over: its dues are that step's, and a wait
-    /// bounded by them would end at once, again and again, while the step holds the face. A test
-    /// counts the readings (`Takes::pass_wait_dues`).
-    #[cfg(not(wz_one_face_read))]
-    #[inline(always)]
-    fn pass_wait_due(&self, lent: impl RowsLent) -> u64 {
-        #[cfg(test)]
-        self.takes.pass_wait_dues.fetch_add(1, Ordering::Relaxed);
-        #[cfg(any(feature = "listen", feature = "group"))]
-        {
-            self.unlent_due_us(lent)
-        }
-        // The dial role's row is the one row; lent, its due is its step's.
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        {
-            if lent.none() {
-                self.wait_due(self.direct.dial())
-            } else {
-                u64::MAX
-            }
-        }
-    }
-
     /// The earliest due of the rows that are not `lent`, read off each row with nothing of the
     /// session held: the dues of its entries and its link's due word, the word read anew first
-    /// where its link left it so (`DirectFace::hold_word`). The one walk of the rows for their
-    /// dues: no bound over them is kept, so no write of a due reaches past its row.
+    /// where its link left it so (`DirectFace::hold_word`). What a program asks between reads; a
+    /// read's wait reads them in the walk that gathers its entries (`Self::face_entries`). No
+    /// bound over them is kept, so no write of a due reaches past its row.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn unlent_due_us(&self, lent: impl RowsLent) -> u64 {
@@ -11974,9 +11953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             face.hold_word();
-            due_us = due_us
-                .min(face.words.read.due.earliest_us())
-                .min(face.word_due_us(self.epoch_us));
+            due_us = due_us.min(self.row_due_us(face));
         }
         due_us
     }
@@ -12537,12 +12514,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What each face the read may turn gives its wait, read off its row with nothing of the
-    /// session held (`row_wait`), a face whose row is `lent` to another read's step passed over.
+    /// session held (`row_wait`), a face whose row is `lent` to another read's step passed over:
+    /// its dues are that step's, and a wait bounded by them would end at once, again and again,
+    /// while the step holds the face. The same walk brings `due_us` down to the earliest of the
+    /// rows' dues (`Self::row_due_us`), each link's word read anew first where its link left it so.
     #[cfg(not(wz_one_face_read))]
     #[inline(always)]
     fn face_entries<'s>(
         &'s self,
         lent: impl RowsLent + 's,
+        due_us: &'s mut u64,
     ) -> impl Iterator<Item = wz_runtime_coop::faces::FaceEntry> + 's {
         #[cfg(any(feature = "listen", feature = "group"))]
         let faces = self.direct.walked();
@@ -12550,7 +12531,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let faces = core::iter::once(self.direct.dial());
         faces
             .filter(move |face| !lent.holds(face.at()))
-            .filter_map(|face| wz_runtime_coop::faces::row_wait(face, face.at()))
+            .filter_map(move |face| {
+                #[cfg(any(feature = "listen", feature = "group"))]
+                face.hold_word();
+                *due_us = (*due_us).min(self.row_due_us(face));
+                wz_runtime_coop::faces::row_wait(face, face.at())
+            })
     }
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the
