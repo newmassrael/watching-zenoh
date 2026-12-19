@@ -146,8 +146,8 @@ if [[ -n "$units_only" && "$tip_ref" != origin/main ]]; then
     exit 2
 fi
 # What plan and close are given beside the tip.
-asked=()
-[[ -z "$units_only" ]] || asked=(--only "$units_only")
+unit_args=()
+[[ -z "$units_only" ]] || unit_args=(--only "$units_only")
 
 # Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
 if [[ "$tip_ref" == origin/* ]]; then
@@ -167,7 +167,7 @@ fi
 
 if [[ $plan_only -eq 1 ]]; then
     plan_rc=0
-    python3 -I "$tool" plan --head "$tip" "${asked[@]}" || plan_rc=$?
+    python3 -I "$tool" plan --head "$tip" "${unit_args[@]}" || plan_rc=$?
     case "$plan_rc" in
     0)
         echo "postsubmit: nothing to run at ${tip:0:12}; every lane has a verdict at its digest (above)"
@@ -269,7 +269,7 @@ run_units() {
 
 checkout "$tip"
 plan_rc=0
-python3 -I "$tool" plan --head "$tip" "${asked[@]}" --ids-out "$work/ids" || plan_rc=$?
+python3 -I "$tool" plan --head "$tip" "${unit_args[@]}" --ids-out "$work/ids" || plan_rc=$?
 case "$plan_rc" in
 0) ;;
 1)
@@ -470,7 +470,7 @@ keep_judged() {
 }
 
 close_rc=0
-python3 -I "$tool" close --head "$tip" "${asked[@]}" --red-out "$work/red" || close_rc=$?
+python3 -I "$tool" close --head "$tip" "${unit_args[@]}" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)
     keep_judged

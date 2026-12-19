@@ -97,25 +97,6 @@ enum Fallback {
     Instrumented,
 }
 
-/// The inline timestamp of a reply body, under the gate the owned path reads it
-/// under (`pubsub-timestamp`).
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn lent_timestamp<'r, 'f>(ts: Option<&'r Timestamp<'f>>) -> Option<&'r Timestamp<'f>> {
-    #[cfg(feature = "pubsub-timestamp")]
-    {
-        ts
-    }
-    #[cfg(not(feature = "pubsub-timestamp"))]
-    {
-        let _ = ts;
-        None
-    }
-}
-
 /// An encoding read where its frame lies, as the id word and the schema bytes a lent reply
 /// carries.
 fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Option<&'r [u8]>) {
@@ -162,11 +143,12 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
     }
 }
 
-/// The body of a Reply as a lent reply delivers it: a Put's payload and encoding, or a Del's
-/// none, by its arm, and what the two arms share (the attachment, the source info, the timestamp)
-/// read once after it, so the receive holds one reading of a reply's chain whichever its kind.
-/// `Ok(None)` for an unknown inner body tag or a kind this build does not deliver, which the
-/// owned path drops too, and the fallback for a Put whose payload is sliced.
+/// The body of a Reply as a lent reply delivers it: its Put or its Del read as a publication's
+/// body is ([`PublicationBody::lent`]), the source info decoded under the gate the owned path
+/// reads it under. `Ok(None)` for an unknown inner body tag or a kind this build does not deliver,
+/// which the owned path drops too, and the fallback for a Put whose payload is sliced.
+///
+/// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
 #[cfg(any(
     feature = "pubsub-put",
     feature = "pubsub-delete",
@@ -175,76 +157,34 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
 fn lent_reply_body<'r, 'f>(
     body: &'r ReplyViewVariant<'f>,
 ) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
-    let (kind, payload, encoding, timestamp, attachment, source_info) = match body {
+    use crate::network_message::PublicationBody;
+    let body = match body {
         #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-        ReplyViewVariant::CodecZenohMsgPut(put) => {
-            let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
-                &put.extensions_has_0x12
-            else {
-                return Err(Fallback::Sliced);
-            };
-            #[cfg(feature = "pubsub-encoding")]
-            let encoding = put.encoding.as_option().map(encoding_parts);
-            #[cfg(not(feature = "pubsub-encoding"))]
-            let encoding = None;
-            (
-                ReplyKind::Put,
-                payload.into_inner().as_slice(),
-                encoding,
-                put.timestamp.as_option(),
-                put.attachment.as_option(),
-                put.source_info.as_option(),
-            )
-        }
+        ReplyViewVariant::CodecZenohMsgPut(put) => PublicationBody::Put(put),
         #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-        ReplyViewVariant::CodecZenohMsgDel(del) => (
-            ReplyKind::Del,
-            &[][..],
-            None,
-            del.timestamp.as_option(),
-            del.attachment.as_option(),
-            del.source_info.as_option(),
-        ),
-        // An unknown inner body tag, or a kind this build does not deliver: dropped, as the owned
-        // path drops it.
-        _ => return Ok(None),
+        ReplyViewVariant::CodecZenohMsgDel(del) => PublicationBody::Del(del),
+        _ => PublicationBody::Other,
+    };
+    let body = match body.lent() {
+        Ok(Some(body)) => body,
+        Ok(None) => return Ok(None),
+        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
+        Err(()) => return Err(Fallback::Sliced),
+        // Only a Put is sliced, and this build reads none.
+        #[cfg(not(any(feature = "pubsub-put", feature = "query-reply")))]
+        Err(()) => return Ok(None),
     };
     Ok(Some(LentBody {
-        kind,
-        payload,
-        encoding,
-        attachment: kept_attachment(attachment, kind == ReplyKind::Del),
-        source_info: kept_source_info(source_info),
-        timestamp: lent_timestamp(timestamp),
+        kind: match body.kind {
+            crate::sample_kind::SampleKind::Del => ReplyKind::Del,
+            _ => ReplyKind::Put,
+        },
+        payload: body.payload,
+        encoding: body.encoding.map(encoding_parts),
+        attachment: body.attachment,
+        source_info: kept_source_info(body.source_info),
+        timestamp: body.timestamp,
     }))
-}
-
-/// The attachment of a reply body's chain, under the gate the owned path reads it under
-/// (`pubsub-attachment`), off the entry the body's view kept (`entry`): of a Del's identity
-/// where `del`, else of a Put's.
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn kept_attachment<'r>(
-    entry: Option<&'r wz_codecs::ext_entry::ExtEntryView<'_>>,
-    del: bool,
-) -> Option<&'r [u8]> {
-    #[cfg(feature = "pubsub-attachment")]
-    {
-        let ext_id = if del {
-            crate::attachment::ATTACHMENT_EXT_ID_DEL
-        } else {
-            crate::attachment::ATTACHMENT_EXT_ID_PUSH
-        };
-        crate::attachment::decode_attachment_ext_in(entry, ext_id)
-    }
-    #[cfg(not(feature = "pubsub-attachment"))]
-    {
-        let _ = (entry, del);
-        None
-    }
 }
 
 /// The source info of a reply body's chain, under the gate the owned path reads it under

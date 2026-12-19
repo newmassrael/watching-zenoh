@@ -1401,13 +1401,13 @@ thr_events="${PICO_CMP_THR_EVENTS:-$tool_events}"
 
 thr_tool() {
     local tool="$1" base="${PICO_CMP_THR_BASE:-100000}" count="${PICO_CMP_THR_COUNT:-1000000}" run variant size n
-    local why status=0 measured stem lo hi recv_lo recv_hi units sizes cc=(-d) congestion=drop batched=no said
+    local why status=0 measured stem lo hi recv_lo recv_hi units sizes congestion_args=(-d) congestion=drop batched=no said
     shift
     sizes="${*:-8 64 1024}"
     why="$(tool_refusal PICO_CMP_THR_TOOL "$tool" PICO_CMP_THR_BASE "$base" PICO_CMP_THR_COUNT "$count")"
     [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
     if [ "${PICO_CMP_THR_BLOCK:-0}" = 1 ]; then
-        cc=()
+        congestion_args=()
         congestion=block
     fi
     [ "${PICO_CMP_BATCH:-0}" != 1 ] || batched=yes
@@ -1432,7 +1432,7 @@ thr_tool() {
             for n in "$base" "$count"; do
                 stem="$run/$variant-$size-$n"
                 subprofile_trial "$tool" "$variant" "$n" 1 "$size" "${PICO_CMP_THR_SLACK_S:-5}" "$stem" pub \
-                    "$thr_events" ${cc[@]+"${cc[@]}"}
+                    "$thr_events" ${congestion_args[@]+"${congestion_args[@]}"}
                 echo "  $variant size=$size n=$n: $(tail -n 1 "$stem.pub" 2>/dev/null); $(tail -n 1 "$stem.sub" 2>/dev/null)" \
                     | tee -a "$run/report.txt"
             done

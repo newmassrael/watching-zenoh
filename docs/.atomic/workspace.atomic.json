@@ -4972,6 +4972,61 @@
       "carry_forward_bullets": [
         "The host side (the t2g-kit capability on pc2) is set up by the fleet, outside this repository; the lane runs under the run account once it is in place."
       ]
+    },
+    "Round 6522": {
+      "decision_summary": "The no-heap probe writes its token and final replies with the one declaration writer, LentDeclaration::write_into, instead of the reply builders deleted earlier; the probe turns on session-slot for it.",
+      "changes_bullets": [
+        "deploy/mcu-noheap-probe: session-slot on; token and final replies written as LentDeclaration::{TokenReply,FinalReply} into a stack buffer; QueryRef::new takes the profile's QoS. wz-session-core session_tables.rs: the TryUpdate import is cfg'd as its one use is."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 4bbe80fa50: nostd, pdef, api and ship +0, RAM +0. probe check and clippy -D warnings rc 0 on thumbv7m and thumbv6m; session-core clippy rc 0 in the default and thumbv6m slot forms; static gates and wz-verify gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The probe's bytes and stack are read by the next Layer Q run (Q.0 and Q.0n probe targets)."
+      ]
+    },
+    "Round 6523": {
+      "decision_summary": "A reply's body is read as a publication's body (codec-one-form step AX-7): PublicationBody::lent is the one reader, and the reply's own Put/Del reads, kept_attachment, lent_timestamp and pubsub's LentBody are deleted.",
+      "changes_bullets": [
+        "crates/wz-session-core: reply/in_place.rs and pubsub/in_place.rs read through PublicationBody::lent in network_message.rs, out of line only where codec-response gives it two callers; scripts/host-bench/op_stages.tsv names today's get stages; register row AX-7."
+      ],
+      "verification_bullets": [
+        "size-verdict of 307e654cb5 (same code) against merge-base c1914c8de9: nostd +96, pdef -128, api -496, ship -612, RAM +0. The nostd growth is hand_lent_push_held's shape after LTO and is recorded in the AX-7 row (structural replacement step). clippy -D warnings rc 0 in the session-core forms; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The put path's door step (put-door) is restacked on this landing."
+      ]
+    },
+    "Round 6524": {
+      "decision_summary": "Repay the build, lint and stale-test reds of the 2026-12-18 nightly (run 50408341024) that the merged design moved and no lane compiled at landing. Each red is attributed to the commit that moved it; a test is brought to the design as built, a cfg to the readers that exist.",
+      "changes_bullets": [
+        "wz-session-core locator tests expect a serial text's rate as the build's link reads it (b9992021a8).",
+        "wz-capi-pico dtls test passes tls_files_named its third argument (e56a3f1b34).",
+        "wz-router-core access-control test writes the key as NamedKeyexpr::literal, present in every codec-declare build (18109f6ce3).",
+        "wz-host-sync imports AtomicBool where a record or a test reads it (ee1da9e99a).",
+        "wz-runtime-posix builds Burst::holds and the eventfd wake test inside the heap link seam (5fffe1affb, 609a59ab2c).",
+        "wz-session-core classes a lent Request where rx-request lends one (0adbd44513).",
+        "wz-capi-coop row_site drops the quic clause whose caller is gone (66df27e308).",
+        "pico-compare.sh and postsubmit.sh name arrays apart from scalars (f3fc2752e3, 98c74f023c).",
+        "link_life tests read the attempt timeout a pinned build keeps (77da71d857; 0 is the design under kit:pico-abi)."
+      ],
+      "verification_bullets": [
+        "Worker: each red reproduced at origin/main 13619cd1a8 and green at the tip with the same bx command (locator 127, dtls 5, access_control 21, link_life kit form 1 and link-times 2, clippy of the C1cn slot form, wz-session-mcu and wz-capi-c quic form checks, shellcheck 0); clippy -D warnings in every form touched; 15 static gates rc 0.",
+        "Coordinator: merged origin/main clean; shellcheck -x of both scripts rc 0.",
+        "Not run: Vasan, portability, C1bzr docs; the lanes run once after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Five more Vasan kit-pico session-core test failures (liveliness quota, subscriber retraction key, encoded_push two, lent_response empty key) and the kit-form locator run go to a follow-up branch of the same worker."
+      ]
     }
   },
   "inventory_entries": {
