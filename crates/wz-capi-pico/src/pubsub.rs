@@ -711,11 +711,11 @@ impl SampleMarshal {
         }
     }
 
-    /// Write the views of the sample's attachment and encoding over `attachment` and `schema` as
-    /// its lender lends them, each the chain of the pieces it lies in where it lies in several (a
-    /// held sample's, a reply its own cache answers): the sample itself views a part only where it
-    /// lies in one slice. A reader walks the pieces, and one that needs them in one slice joins them
-    /// in its own call. An encoding the sample does not carry keeps no view.
+    /// Write the views of the sample's attachment and encoding over `attachment` and `schema` where
+    /// its lender lends them as the chain of the pieces they lie in (a held sample's, a reply its
+    /// own cache answers): the sample itself views a part only where it lies in one slice, and a
+    /// part in one is left to its accessor, which views it there. A reader walks the pieces, and one
+    /// that needs them in one slice copies them in its own call.
     ///
     /// # Safety
     /// No reader has asked for either view; `attachment` and `schema` hold no block, and they and
@@ -724,10 +724,12 @@ impl SampleMarshal {
     pub(crate) unsafe fn bind_lent(&self, attachment: &ByteBuf, schema: &ByteBuf) {
         // SAFETY: the caller's.
         unsafe {
-            let _ = self.attachment_over(attachment);
-            if let Some((packed_id, held)) = self.parts().encoding {
-                let state =
-                    crate::encoding::EncodingState::lent_over(packed_id, held.map(|_| schema));
+            if attachment.lent_flat().is_none() {
+                let _ = self.attachment_over(attachment);
+            }
+            // A schema in pieces is one the sample carries, which views it as no byte.
+            if let (None, Some((packed_id, _))) = (schema.lent_flat(), self.parts().encoding) {
+                let state = crate::encoding::EncodingState::lent_over(packed_id, Some(schema));
                 let _ = self.encoding_over(state);
             }
         }
@@ -827,32 +829,38 @@ impl SampleParts {
         let shared = sample.payload_cell.and_then(Block::share_of_cell);
         // The payload as the cell lends it, a lent chain among them, which is laid whole.
         let unlaid = ByteBuf::new();
-        let schema = sample
-            .encoding
-            .and_then(|(_, schema)| schema)
-            .unwrap_or_default();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
-        let [key, attachment, schema, zid] = [
+        let [key, zid] = [
             sample.keyexpr.as_bytes(),
-            sample.attachment.unwrap_or_default(),
-            schema,
             timestamp.map_or(&[][..], |(_, zid)| zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
-        // The attachment and the schema as the marshal's views lend them, the chains of pieces a
-        // held sample or a cached reply is bound over among them, each laid whole.
+        // The attachment and the schema as the marshal's views lend them where a held sample or a
+        // cached reply can be bound over its pieces, each laid whole; the sample's slices where
+        // none can.
+        let own: [ByteBuf; 2];
         let (attachment, schema) = if crate::bytes::LENDS_PIECES {
             // SAFETY: views the marshal writes and holds, over bytes that outlive it.
             unsafe {
-                let lent = crate::encoding::encoding_state(marshal.encoding_view())
-                    .and_then(crate::encoding::EncodingState::schema);
                 (
-                    crate::bytes::bytes_ref(marshal.attachment_view()).unwrap_or(&attachment),
-                    lent.unwrap_or(&schema),
+                    crate::bytes::bytes_ref(marshal.attachment_view()).unwrap_or(&unlaid),
+                    crate::encoding::encoding_state(marshal.encoding_view())
+                        .and_then(crate::encoding::EncodingState::schema)
+                        .unwrap_or(&unlaid),
                 )
             }
         } else {
-            (&attachment, &schema)
+            // SAFETY: as the key's.
+            own = [
+                sample.attachment.unwrap_or_default(),
+                sample
+                    .encoding
+                    .and_then(|(_, schema)| schema)
+                    .unwrap_or_default(),
+            ]
+            .map(|bytes| unsafe { ByteBuf::lent(bytes) });
+            let [attachment, schema] = &own;
+            (attachment, schema)
         };
         let lent = [
             &key,
@@ -6756,6 +6764,64 @@ mod tests {
                     .unwrap_or_default(),
             ));
             z_sample_drop(z_sample_move(&mut copy));
+        }
+    }
+
+    /// A marshal is bound over a part only where it lies in pieces: an attachment and a schema in
+    /// one slice are left to their accessors, which view the sample's own slices, and an
+    /// attachment in pieces is bound with no view written for the schema in one. Turned red by a
+    /// bind that writes a view over a part in one slice (`SampleMarshal::bind_lent`).
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_marshal_is_bound_over_a_part_only_where_it_lies_in_pieces() {
+        use core::sync::atomic::Ordering;
+        use wz_session_core::byte_run::laid_in_chunks;
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::SampleKind;
+        let mut span = [0u8; 128];
+        let chain = laid_in_chunks(&mut span, 4, b"ATTACHED").expect("a chain");
+        let run = chain.run();
+        // SAFETY: the run and the statics outlive the payloads lent over them.
+        let (pieces, att, s) = unsafe {
+            (
+                ByteBuf::lent_run(&run),
+                ByteBuf::lent(b"att"),
+                ByteBuf::lent(b"s"),
+            )
+        };
+        assert!(
+            pieces.pieces() > 1,
+            "CONTROL: the attachment lies in several chunks"
+        );
+        let mut sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
+        sample.attachment = Some(b"att");
+        sample.encoding = Some((0x0B, Some(b"s")));
+        // SAFETY: each marshal is let go before the sample and the payloads.
+        let (flat, chained) = unsafe {
+            let flat = SampleMarshal::lent(&sample, true);
+            flat.bind_lent(&att, &s);
+            let chained = SampleMarshal::lent(&sample, true);
+            chained.bind_lent(&pieces, &s);
+            (flat, chained)
+        };
+        assert_eq!(flat.bound.load(Ordering::Acquire), 0, "no view written");
+        assert_eq!(
+            chained.bound.load(Ordering::Acquire),
+            View::Attachment as u8,
+            "the attachment's view alone"
+        );
+        // SAFETY: the views read are the marshals', over bytes that outlive them.
+        unsafe {
+            let read = |marshal: &SampleMarshal| {
+                crate::bytes::bytes_ref(marshal.attachment_view())
+                    .expect("an attachment")
+                    .copied()
+                    .expect("room")
+                    .as_slice()
+                    .to_vec()
+            };
+            assert_eq!(read(&flat), b"att");
+            assert_eq!(read(&chained), b"ATTACHED");
         }
     }
 
