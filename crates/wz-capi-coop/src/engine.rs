@@ -19336,9 +19336,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let lent = if waits {
                             #[cfg(test)]
                             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-                            face.lend_actions(step).map_or(Lend::Empty, Lend::Lent)
+                            direct::DirectRow::lend_actions(face, step)
+                                .map_or(Lend::Empty, Lend::Lent)
                         } else {
-                            face.try_lend_actions(step)
+                            direct::DirectRow::try_lend_actions(face, step)
                         };
                         let fate = match lent {
                             Lend::Lent(fate) => fate,
