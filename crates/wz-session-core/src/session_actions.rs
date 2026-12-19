@@ -10518,8 +10518,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the peer is told as the session's `link-refusal` policy tells a link the session has no
     /// room for, the refusal zenoh makes of a link past the count it holds. Under
     /// `close-with-reason` it is told why, with the reason zenoh gives a link refused for the node
-    /// it already holds (`MAX_LINKS`); under `fin` nothing is written and the link's end is all
-    /// the peer reads, as zenoh-pico writes nothing on a link it refuses
+    /// it already holds (`MAX_LINKS`); under `fin` nothing is written and the link is closed at
+    /// once, its end all the peer reads, as zenoh-pico writes nothing on a link it refuses
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `_Z_INFO("Refusing connection as max connections currently reached");`).
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -10531,6 +10531,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     pub(crate) fn refuse_link(&self) {
         if self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin {
+            // The end is what the peer reads, so it comes now: a link left standing with nothing
+            // written ends only at its handshake's deadline, and its peer waits for that too.
+            self.link.tx.transport_available.close();
+            self.link
+                .intents
+                .record(crate::link_intent::LinkIntent::Close);
+            self.carry_link_intents();
             return;
         }
         self.send_close_with_reason(CloseReason::MaxLinks);

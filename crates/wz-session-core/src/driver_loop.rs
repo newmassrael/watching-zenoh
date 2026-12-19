@@ -180,8 +180,9 @@ pub enum DriverLoopOutcome {
     InitAckPeerMismatch,
     /// The node refused the link while its handshake was running
     /// ([`crate::link_admission::LinkAdmission`]): it holds, or prefers, another link to the node
-    /// on the other end. The peer has been sent `Close(MAX_LINKS)`, the reason zenoh gives, and the
-    /// FSM stays where it was: nothing was sent or taken over the link that the application, or
+    /// on the other end. The peer has been told as the session's `link-refusal` policy says
+    /// (`Close(MAX_LINKS)`, the reason zenoh gives, or the link's end alone), and the FSM stays
+    /// where it was: nothing was sent or taken over the link that the application, or
     /// the peer's, could have seen, which is what a refusal after the handshake cannot say.
     ///
     /// Its own variant because nothing was wrong with the peer or the link: the open ends, as

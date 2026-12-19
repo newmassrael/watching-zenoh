@@ -595,7 +595,8 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
 /// `_Z_INFO("Refusing connection as max connections currently reached");`). The listener asks its
 /// admission at the OpenSyn, once its InitAck went, so the refused peer reads the InitAck first.
 /// Either way the face that holds the node stands. Turned red by an admission's refusal that does
-/// not read the policy (`refuse_link` of the session core). Run under each seed of `SEEDS`.
+/// not read the policy (`refuse_link` of the session core), or a `fin` refusal that leaves the
+/// link standing until its handshake's deadline. Run under each seed of `SEEDS`.
 #[cfg(feature = "link-admission")]
 #[test]
 fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says() {
@@ -653,10 +654,14 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 "{value:?}: the OpenSyn goes whole"
             );
             let mut read = Vec::new();
-            // A Close is given time to leave before the link ends.
-            sim.turns_with_time(10, "the listener to refuse the link", || {
-                read_to_end(&second, &mut read)
-            });
+            // A Close is given time to leave before the link ends; under `fin` nothing is to leave,
+            // and the link ends with the clock standing, before its handshake's deadline.
+            let refused = || read_to_end(&second, &mut read);
+            if value == LinkRefusal::Fin {
+                sim.turns_until("the listener to end the refused link at once", refused);
+            } else {
+                sim.turns_with_time(10, "the listener to refuse the link", refused);
+            }
             assert_eq!(
                 read, told,
                 "{value:?}: what the refused peer reads past the InitAck {ack:?}"
