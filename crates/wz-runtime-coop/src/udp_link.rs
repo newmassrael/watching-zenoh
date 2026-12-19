@@ -142,6 +142,13 @@ pub enum ReadDatagram<'a> {
     Cut(&'a [u8]),
 }
 
+wz_session_core::thin_fn_mut! {
+    /// What a datagram socket lends the oldest datagram it queued to, with its source
+    /// ([`DatagramSocket::lend_recv`]): `true` where the reader is done with it. A thin callback,
+    /// so each reader's closure is one body in the image and lays no vtable.
+    pub struct LendDatagram: FnMut(datagram: &[u8], from: SocketAddr) -> bool;
+}
+
 /// One UDP socket of a platform's network stack, IPv4 or IPv6 as the address it is bound to is,
 /// bound to an explicit local address (the one the link's locator names). Only the one thread
 /// that drives the link touches it.
@@ -150,13 +157,6 @@ pub enum ReadDatagram<'a> {
 /// to (`vendor/zenoh-pico/src/link/transport/udp/udp_zephyr.c` @
 /// `socket(endpoint._iptcp->ai_family`): a socket bound to an IPv6 address sends to and receives
 /// from IPv6 addresses, and a stack without the family refuses the bind.
-wz_session_core::thin_fn_mut! {
-    /// What a datagram socket lends the oldest datagram it queued to, with its source
-    /// ([`DatagramSocket::lend_recv`]): `true` where the reader is done with it. A thin callback,
-    /// so each reader's closure is one body in the image and lays no vtable.
-    pub struct LendDatagram: FnMut(datagram: &[u8], from: SocketAddr) -> bool;
-}
-
 pub trait DatagramSocket: Sized {
     /// Why a call failed, as the platform reports it. `Copy`, because the driver keeps the last
     /// receive failure for the deploy to report.
