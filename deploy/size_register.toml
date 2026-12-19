@@ -477,6 +477,10 @@ path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
 
 [[document]]
+path = "docs/size/steps/reloc-free.md"
+about = "the shipped C library with no pointer in its constants: each table of addresses read by item, and the value, offset or match that replaces it"
+
+[[document]]
 path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 

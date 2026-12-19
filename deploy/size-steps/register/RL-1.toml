@@ -1,0 +1,11 @@
+title = "a well-known encoding is its id: the constants' loaned views hold marks, no address"
+design = "docs/size/steps/reloc-free.md"
+section = "3.1"
+status = "not-started"
+families = ["payload"]
+cases = ["*"]
+owner = "reloc-free-1219"
+# Step 1 of RL. The shared library: .data.rel.ro -2,120 B and 53 relocations (-1,272 B of
+# .rela.dyn), .rodata +456 B (the table of marks). A static image: .rodata -1,664 B.
+estimate = [1500, 1700]
+deletes = ["ConstantView", "ConstantView::of", "ConstantView::loaned", "VIEWS"]
