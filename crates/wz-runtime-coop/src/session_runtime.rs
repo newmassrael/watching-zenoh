@@ -1407,152 +1407,6 @@ mod cookie_nonce_draw_tests {
         );
     }
 
-    /// Handles that draw beside each other (`try_drawn_beside`, `placed_drawn_beside`) hold a
-    /// source by what it states (`EntropyHolding::SHARED`): one drawn through a shared reference
-    /// takes no lock, in no cell where it has no bytes (no heap asked even when the heap refuses,
-    /// its place not written) and in a cell of no lock where it has bytes, and two threads draw it
-    /// at once; one with state of its own keeps a lock of its own even with no bytes, so a refused
-    /// heap refuses it. Turned red by a lock or a cell for the first kind
-    /// (`drawn_beside_cell_bytes`, `bare_shared`, `DrawnShared::new`), or by the second held
-    /// with no lock.
-    #[cfg(all(
-        feature = "alloc",
-        any(unix, windows),
-        target_has_atomic = "8",
-        target_has_atomic = "64"
-    ))]
-    #[test]
-    fn a_source_drawn_through_a_shared_reference_takes_no_lock_beside_others() {
-        extern crate std;
-
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::entropy::SharedDraw;
-
-        type Beside = SessionEntropy<crate::link_cells::Atomic>;
-        type Cell<V> = CellRc<V, crate::link_cells::Atomic>;
-
-        /// The draws of `Kernel`.
-        static DRAWS: AtomicUsize = AtomicUsize::new(0);
-
-        /// A source of no bytes that keeps no state of the caller's, as a host kernel's.
-        struct Kernel;
-
-        impl Kernel {
-            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-                DRAWS.fetch_add(1, Ordering::Relaxed);
-                buf.fill(0x6b);
-                Ok(())
-            }
-        }
-
-        impl EntropySource for Kernel {
-            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-                self.fill(buf)
-            }
-        }
-
-        impl EntropyHolding for Kernel {
-            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
-        }
-
-        /// A source of bytes drawn through a shared reference.
-        struct Device(u8);
-
-        impl Device {
-            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-                buf.fill(self.0);
-                Ok(())
-            }
-        }
-
-        impl EntropySource for Device {
-            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-                self.fill(buf)
-            }
-        }
-
-        impl EntropyHolding for Device {
-            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
-        }
-
-        /// A source of no bytes with state of its own, which states no shared draw.
-        struct Register;
-
-        impl EntropySource for Register {
-            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-                buf.fill(0x52);
-                Ok(())
-            }
-        }
-
-        impl EntropyHolding for Register {}
-
-        /// Draw four bytes on another thread and here, at once where the source allows it.
-        fn drawn_by_two(mut here: Beside) -> ([u8; 4], [u8; 4]) {
-            let mut there = here.clone();
-            std::thread::scope(|threads| {
-                let theirs = threads.spawn(move || {
-                    let mut buf = [0u8; 4];
-                    there.try_fill_bytes(&mut buf).map(|()| buf)
-                });
-                let mut buf = [0u8; 4];
-                let ours = here.try_fill_bytes(&mut buf).map(|()| buf);
-                (
-                    theirs.join().expect("the other draw").expect("drawn"),
-                    ours.expect("drawn"),
-                )
-            })
-        }
-
-        assert_eq!(
-            (
-                Beside::drawn_beside_cell_bytes::<Kernel>(),
-                Beside::drawn_beside_cell_bytes::<Device>(),
-                Beside::drawn_beside_cell_bytes::<Register>(),
-            ),
-            (
-                0,
-                Cell::<DrawnShared<Device>>::cell_bytes_of(),
-                Cell::<wz_host_sync::in_place::Mutex<Register>>::cell_bytes_of(),
-            )
-        );
-        assert!(
-            core::mem::size_of::<DrawnShared<Device>>()
-                < core::mem::size_of::<wz_host_sync::in_place::Mutex<Device>>(),
-            "CONTROL: a lock has bytes of its own"
-        );
-
-        let held = crate::table_tests::refused(|| Beside::try_drawn_beside(Kernel));
-        let held = held.unwrap_or_else(|_| panic!("a refused heap is not asked for it"));
-        assert_eq!(drawn_by_two(held), ([0x6b; 4], [0x6b; 4]));
-        assert!(DRAWS.load(Ordering::Relaxed) >= 2);
-
-        #[repr(C, align(16))]
-        struct Place([u8; 128]);
-        let mut place = Place([0xee; 128]);
-        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
-        // SAFETY: the place is aligned to sixteen, of more bytes than either cell below, used by
-        // nothing else, and outlives every handle on the sources placed in it.
-        let kernel = unsafe { Beside::placed_drawn_beside(Kernel, at) };
-        assert_eq!(drawn_by_two(kernel), ([0x6b; 4], [0x6b; 4]));
-        assert_eq!(
-            place.0, [0xee; 128],
-            "a source in no cell does not write its place"
-        );
-        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
-        // SAFETY: as above; the handle on `Kernel` reached no byte of the place.
-        let device = unsafe { Beside::placed_drawn_beside(Device(0x44), at) };
-        assert_eq!(drawn_by_two(device), ([0x44; 4], [0x44; 4]));
-
-        let register = crate::table_tests::refused(|| Beside::try_drawn_beside(Register));
-        assert!(
-            register.is_err(),
-            "a source with state of its own keeps its lock's cell, which a refused heap refuses"
-        );
-        let register = Beside::try_drawn_beside(Register).expect("room");
-        assert_eq!(drawn_by_two(register), ([0x52; 4], [0x52; 4]));
-    }
-
     #[test]
     fn a_dry_source_leaves_the_slot_fail_closed() {
         // Not "no binding" but "admit no OpenSyn". A fallback to a constant
@@ -1719,6 +1573,161 @@ mod cookie_nonce_draw_tests {
                 assert_eq!(here.try_next_u64().ok(), Some(second));
             });
         }
+    }
+}
+
+/// Handles on one source drawn from two host threads at once: whether the draws meet with no lock
+/// between them is the subject, which one thread stepping both sides cannot show.
+#[cfg(all(
+    test,
+    feature = "held-sessions",
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+mod drawn_beside_host_tests {
+    use super::*;
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+
+    /// Handles that draw beside each other (`try_drawn_beside`, `placed_drawn_beside`) hold a
+    /// source by what it states (`EntropyHolding::SHARED`): one drawn through a shared reference
+    /// takes no lock, in no cell where it has no bytes (no heap asked even when the heap refuses,
+    /// its place not written) and in a cell of no lock where it has bytes, and two threads draw it
+    /// at once; one with state of its own keeps a lock of its own even with no bytes, so a refused
+    /// heap refuses it. Turned red by a lock or a cell for the first kind
+    /// (`drawn_beside_cell_bytes`, `bare_shared`, `DrawnShared::new`), or by the second held
+    /// with no lock.
+    #[test]
+    fn a_source_drawn_through_a_shared_reference_takes_no_lock_beside_others() {
+        extern crate std;
+
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::entropy::SharedDraw;
+
+        type Beside = SessionEntropy<crate::link_cells::Atomic>;
+        type Cell<V> = CellRc<V, crate::link_cells::Atomic>;
+
+        /// The draws of `Kernel`.
+        static DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+        /// A source of no bytes that keeps no state of the caller's, as a host kernel's.
+        struct Kernel;
+
+        impl Kernel {
+            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                DRAWS.fetch_add(1, Ordering::Relaxed);
+                buf.fill(0x6b);
+                Ok(())
+            }
+        }
+
+        impl EntropySource for Kernel {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.fill(buf)
+            }
+        }
+
+        impl EntropyHolding for Kernel {
+            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
+        }
+
+        /// A source of bytes drawn through a shared reference.
+        struct Device(u8);
+
+        impl Device {
+            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(self.0);
+                Ok(())
+            }
+        }
+
+        impl EntropySource for Device {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.fill(buf)
+            }
+        }
+
+        impl EntropyHolding for Device {
+            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
+        }
+
+        /// A source of no bytes with state of its own, which states no shared draw.
+        struct Register;
+
+        impl EntropySource for Register {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(0x52);
+                Ok(())
+            }
+        }
+
+        impl EntropyHolding for Register {}
+
+        /// Draw four bytes on another thread and here, at once where the source allows it.
+        fn drawn_by_two(mut here: Beside) -> ([u8; 4], [u8; 4]) {
+            let mut there = here.clone();
+            std::thread::scope(|threads| {
+                let theirs = threads.spawn(move || {
+                    let mut buf = [0u8; 4];
+                    there.try_fill_bytes(&mut buf).map(|()| buf)
+                });
+                let mut buf = [0u8; 4];
+                let ours = here.try_fill_bytes(&mut buf).map(|()| buf);
+                (
+                    theirs.join().expect("the other draw").expect("drawn"),
+                    ours.expect("drawn"),
+                )
+            })
+        }
+
+        assert_eq!(
+            (
+                Beside::drawn_beside_cell_bytes::<Kernel>(),
+                Beside::drawn_beside_cell_bytes::<Device>(),
+                Beside::drawn_beside_cell_bytes::<Register>(),
+            ),
+            (
+                0,
+                Cell::<DrawnShared<Device>>::cell_bytes_of(),
+                Cell::<wz_host_sync::in_place::Mutex<Register>>::cell_bytes_of(),
+            )
+        );
+        assert!(
+            core::mem::size_of::<DrawnShared<Device>>()
+                < core::mem::size_of::<wz_host_sync::in_place::Mutex<Device>>(),
+            "CONTROL: a lock has bytes of its own"
+        );
+
+        let held = crate::table_tests::refused(|| Beside::try_drawn_beside(Kernel));
+        let held = held.unwrap_or_else(|_| panic!("a refused heap is not asked for it"));
+        assert_eq!(drawn_by_two(held), ([0x6b; 4], [0x6b; 4]));
+        assert!(DRAWS.load(Ordering::Relaxed) >= 2);
+
+        #[repr(C, align(16))]
+        struct Place([u8; 128]);
+        let mut place = Place([0xee; 128]);
+        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
+        // SAFETY: the place is aligned to sixteen, of more bytes than either cell below, used by
+        // nothing else, and outlives every handle on the sources placed in it.
+        let kernel = unsafe { Beside::placed_drawn_beside(Kernel, at) };
+        assert_eq!(drawn_by_two(kernel), ([0x6b; 4], [0x6b; 4]));
+        assert_eq!(
+            place.0, [0xee; 128],
+            "a source in no cell does not write its place"
+        );
+        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
+        // SAFETY: as above; the handle on `Kernel` reached no byte of the place.
+        let device = unsafe { Beside::placed_drawn_beside(Device(0x44), at) };
+        assert_eq!(drawn_by_two(device), ([0x44; 4], [0x44; 4]));
+
+        let register = crate::table_tests::refused(|| Beside::try_drawn_beside(Register));
+        assert!(
+            register.is_err(),
+            "a source with state of its own keeps its lock's cell, which a refused heap refuses"
+        );
+        let register = Beside::try_drawn_beside(Register).expect("room");
+        assert_eq!(drawn_by_two(register), ([0x52; 4], [0x52; 4]));
     }
 }
 
