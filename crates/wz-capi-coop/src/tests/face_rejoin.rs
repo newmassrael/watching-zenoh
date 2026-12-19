@@ -157,7 +157,9 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
 /// nothing of its message: no partial message is walked and no fragment is left unread waiting for
 /// a buffer. The other face is left up. Turned red by a start that is dropped and the link kept
 /// (`Rejoin::NoBuffer` read as a drop in `drive::fragment_in_face`), or left unread as the
-/// Router leaves a reliable one.
+/// Router leaves a reliable one. A build whose chains grow with its peers lends none at open, so
+/// the session's count lowered to none bounds nothing there.
+#[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn a_first_fragment_that_finds_no_buffer_closes_the_session() {
     let sim = Sim::new(SEED);
@@ -247,4 +249,67 @@ fn each_link_rejoins_its_messages_apart_over_the_sessions_buffers() {
             "no session closed for a buffer"
         );
     });
+}
+
+/// A session whose chains grow with its peers (`grow-with-peers`) rejoins a message of each of
+/// its faces at once, however many more faces they are than the session's `REASSEMBLY_CHAINS`, as
+/// zenoh keeps a defragmentation buffer for each link and zenoh-pico two for each peer: each
+/// face's first fragment is staged, and none finds no buffer, which would close its session. The
+/// CONTROL is that the faces outnumber the session's count. Turned red by a table of the
+/// allocator's chains counted by the session's count (`TransportRows::growing_chains`).
+#[cfg(feature = "grow-with-peers")]
+#[test]
+fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
+    use wz_runtime_coop::reassembly_rx::{ChainStore, SessionFaceRejoin};
+    use wz_session_core::face_rejoin::{FaceFragment, Rejoin};
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::FirstAfterGap;
+
+    type Chains = <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains;
+    const FACES: usize = 4;
+    let config = CoopConfig {
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        max_faces: FACES,
+        ..super::client_config()
+    };
+    let plan = crate::arena::ArenaPlan::of(&config, &config.limits)
+        .expect("the listener's limits lay a plan out");
+    let (_, stated) = plan.reassembly();
+    assert!(
+        stated < FACES,
+        "CONTROL: more faces than the session's count"
+    );
+    let source = plan
+        .transport()
+        .growing_chains()
+        .expect("the allocator has the table's count");
+    let mut faces: Vec<SessionFaceRejoin<Chains>> = (0..FACES)
+        .map(|_| {
+            SessionFaceRejoin::new(<crate::ChainPolicy as ChainStore<
+                crate::arena::LinkCellFlag,
+            >>::chains(&source))
+        })
+        .collect();
+    let first = FaceFragment {
+        reliable: true,
+        follows: true,
+        more: true,
+        priority: Priority::DEFAULT,
+        markers: None,
+        first_after_gap: FirstAfterGap::Drop,
+        payload: &FIRST_ONE[..1_000],
+    };
+    let answers: Vec<Rejoin> = faces
+        .iter_mut()
+        .map(|face| face.fragment(first, usize::MAX, |_| {}).rejoin)
+        .collect();
+    assert_eq!(
+        answers,
+        [Rejoin::Staged; FACES],
+        "each face's first fragment is staged"
+    );
+    assert!(
+        faces.iter().all(|face| face.holds(true)),
+        "each face holds its message's buffer"
+    );
 }

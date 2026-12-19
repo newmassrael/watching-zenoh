@@ -211,7 +211,8 @@ pub const SESSION_CHAIN_CAP: usize = <SessionChains>::CHAIN_CAP;
 /// buffer of the session's table of the allocator's buffers, taken at its first fragment and
 /// given back when it ends, or, kept by its delivery, when the delivery lets it go.
 #[cfg(feature = "alloc")]
-pub type OwnSessionChains = OwnStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>;
+pub type OwnSessionChains<F = Cell<bool>> =
+    OwnStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, F>;
 
 /// Where the chains of a session's Routers take their buffers, as the storage policy of the
 /// session's tables says: a table the open lent ([`Lent`]), whose buffers the session's Routers
@@ -267,14 +268,25 @@ impl<F: CellFlag> ChainStore<F> for Lent {
 /// delivery holding its buffer out of the table as a lent table's cell is held; and the most
 /// chains one Router holds open at once.
 #[cfg(feature = "alloc")]
-#[derive(Clone, Debug)]
-pub struct HeapChains {
-    cells: HeapByteCells,
+#[derive(Debug)]
+pub struct HeapChains<F: CellFlag = Cell<bool>> {
+    cells: HeapByteCells<F>,
     chains: usize,
 }
 
+// A handle of the table, cloned as the table's own handle is, whatever its counts' form.
 #[cfg(feature = "alloc")]
-impl HeapChains {
+impl<F: CellFlag> Clone for HeapChains<F> {
+    fn clone(&self) -> Self {
+        Self {
+            cells: self.cells.clone(),
+            chains: self.chains,
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<F: CellFlag> HeapChains<F> {
     /// A table of `buffers` buffers of `bytes`, each Router holding at most `chains` chains
     /// open in it; `None` where the allocator refuses the table's count. No buffer is taken now.
     pub fn try_sized(bytes: usize, buffers: usize, chains: usize) -> Option<Self> {
@@ -312,13 +324,14 @@ impl HeapChains {
     }
 }
 
-// A chain of the allocator's is lent no cell, so the form of the lent tables is none of its.
+// The table's counts are of the session's form, as a lent table's head is: the faces of one
+// session stepped on several threads claim of it at once.
 #[cfg(feature = "alloc")]
 impl<F: CellFlag> ChainStore<F> for OnUse {
-    type Source = HeapChains;
-    type Chains = OwnSessionChains;
+    type Source = HeapChains<F>;
+    type Chains = OwnSessionChains<F>;
 
-    fn chains(source: &HeapChains) -> OwnSessionChains {
+    fn chains(source: &HeapChains<F>) -> OwnSessionChains<F> {
         OwnSessionChains::over(&source.cells, source.chains)
     }
 }

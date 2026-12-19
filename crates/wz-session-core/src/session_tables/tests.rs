@@ -341,6 +341,18 @@ fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> 
     })
 }
 
+/// The id of the Interest the write filter `filter` holds open, read off its row.
+fn asked_id<F: RowCallbacks<FilterPresence = Present>, P: Storage>(
+    tables: &SessionTables<F, P>,
+    filter: WriteFilterHandle,
+) -> EntityId {
+    tables
+        .write_filter(filter)
+        .and_then(|row| row.interest())
+        .expect("the filter holds an Interest")
+        .id
+}
+
 fn subscribe(
     tables: &mut Tables,
     key: &str,
@@ -2737,15 +2749,16 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap();
     let opened = first.interest.unwrap();
-    let asked = opened.id;
+    let asked = asked_id(&tables, opened);
     let second = tables
         .declare_write_filter(Plane::Subscribers, "k", true)
         .unwrap();
     let again = second
         .interest
         .expect("a second filter on the same kind and key asks apart");
-    assert_ne!(again.id, asked);
-    assert_ne!(again.handle, opened.handle);
+    let again_id = asked_id(&tables, again);
+    assert_ne!(again_id, asked);
+    assert_ne!(again, opened);
     let listener = tables.declare_matching_listener(first.handle, 9).unwrap();
     // Another kind on the same key asks apart too.
     let querier = tables
@@ -2757,12 +2770,13 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
             false,
         )
         .unwrap();
-    assert!(querier
-        .interest
-        .is_some_and(|new| new.id != asked && new.id != again.id));
+    assert!(querier.interest.is_some_and(|new| {
+        let new = asked_id(&tables, new);
+        new != asked && new != again_id
+    }));
     assert_eq!(held_interests(&tables), 3, "the listener opened none");
     assert_eq!(
-        opened.handle, first.handle,
+        opened, first.handle,
         "the Interest is told from its filter's row"
     );
     let interest = tables
@@ -2799,7 +2813,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
             .undeclare_write_filter(second.handle, |_, _| unreachable!("no listener on it"))
             .unwrap()
             .interest_final,
-        Some(again.id)
+        Some(again_id)
     );
     assert_eq!(held_interests(&tables), 1);
 }
@@ -6003,10 +6017,11 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
         filter.interest.is_some(),
         "the filter asks the peers by an Interest"
     );
+    let asked = filter.interest.map(|opened| asked_id(&tables, opened));
     let gone = tables
         .undeclare_write_filter(filter.handle, |_, _| unreachable!("no listener on it"))
         .unwrap();
-    assert_eq!(gone.interest_final, filter.interest.map(|opened| opened.id));
+    assert_eq!(gone.interest_final, asked);
     assert_eq!(gone.keyexpr, None);
     assert_eq!(
         space.counts().used,
@@ -8829,7 +8844,7 @@ fn a_filter_asks_the_groups_by_the_id_its_interest_spent() {
     let asking = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap();
-    let spent = asking.interest.expect("the filter asks").id;
+    let spent = asked_id(&tables, asking.interest.expect("the filter asks"));
     let quiet = tables
         .declare_write_filter_as(Plane::Subscribers, "q", false, None, None)
         .unwrap();
@@ -9067,12 +9082,12 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
         )
         .unwrap();
     let opened = alone.interest.expect("a new Interest");
-    let asked = opened.id;
+    let asked = asked_id(&tables, opened);
     let listener = tables.matching_listeners().get(alone.handle).unwrap();
     assert!(listener.owns_filter());
     let own = listener.filter();
     assert_eq!(
-        opened.handle, own,
+        opened, own,
         "the listener's own filter holds the Interest it opened"
     );
     let interest = tables.write_filters().get(own).unwrap().interest().unwrap();
@@ -9087,7 +9102,8 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     let filters = filter
         .interest
         .expect("the filter asks apart from the listener");
-    assert_ne!(filters.id, asked);
+    let filters_id = asked_id(&tables, filters);
+    assert_ne!(filters_id, asked);
     assert_eq!(held_interests(&tables), 2);
     let sub = subscribe(&mut tables, "m", Locality::Any, 1);
     let mut cursor = 0;
@@ -9111,7 +9127,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
             .undeclare_write_filter(filter.handle, |_, _| {})
             .unwrap()
             .interest_final,
-        Some(filters.id)
+        Some(filters_id)
     );
     assert_eq!(held_interests(&tables), 0);
 }
@@ -9754,7 +9770,7 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
         let filter = tables
             .declare_write_filter(Plane::Subscribers, key, false)
             .unwrap();
-        interests.push(filter.interest.unwrap().handle);
+        interests.push(filter.interest.unwrap());
     }
     let mut queryables = Vec::new();
     for (n, key) in (0u32..).zip(["q0", "q1", "q2", "q3"]) {
@@ -12727,7 +12743,7 @@ fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w", false)
         .unwrap();
-    let asked = filter.interest.expect("a new Interest").id;
+    let asked = asked_id(&tables, filter.interest.expect("a new Interest"));
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
     assert!(
         tables.undeclare_filter_alone(filter.handle).is_none(),
@@ -12838,7 +12854,7 @@ fn one_undeclaration_takes_a_row_of_every_table() {
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w", false)
         .unwrap();
-    let asked = filter.interest.expect("a new Interest").id;
+    let asked = asked_id(&tables, filter.interest.expect("a new Interest"));
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
     let row = DeclaredRow::of(filter.handle);
     assert!(
@@ -12925,7 +12941,10 @@ fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
             6,
         )
         .unwrap();
-    let asked = listener.interest.expect("it spent an id for its links").id;
+    let asked = asked_id(
+        &tables,
+        listener.interest.expect("it spent an id for its links"),
+    );
     let own = tables
         .matching_listeners()
         .get(listener.handle)

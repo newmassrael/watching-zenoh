@@ -1415,41 +1415,27 @@
       "what": "an interest: what it asks and what it was told",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/session/session.h` @ `} _z_session_interest_t;`",
       "owner": [
-        "wz-session-core::session_tables::SessionTables",
-        "wz-session-core::session_tables::OpenedInterest"
+        "wz-session-core::session_tables::SessionTables"
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
-        "wz-session-core::session_tables::Watching.interest"
+        "wz-capi-core::faces::Inner.tables"
       ],
       "lane": "ONE-interest",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::session_tables::OpenedInterest",
-        "wz-session-core::interest_build::InterestAsk",
-        "wz-session-core::app_link_table::LinkInterest",
-        "wz-capi-coop::engine::InterestTimeout"
+        "wz-session-core::interest_build::InterestAsk"
       ],
       "seeds_from": "entity-holders-1218, read from the interest rows",
+      "seeds_why": "wz-capi-coop::engine::InterestTimeout and wz-session-core::app_link_table::LinkInterest are not seeds: InterestTimeout is one number of the session's config, the bound on how long any current interest waits for its end (crates/wz-capi-coop/src/engine.rs:1756, CoopConfig.interest_timeout at :960, read from the open plan's routing/interests/timeout at crates/wz-capi-coop/src/open_plan.rs:470), and names no interest; LinkInterest is what a wait on a link asks, input to read or room to write (crates/wz-session-core/src/app_link_table.rs:1269, read by AppLinkTable::wait_link at :2374), unrelated to a peer's interest (crates/wz-session-core/src/pubsub.rs:745)",
       "identity": [],
       "holders": [
-        "wz-capi-coop::engine::CoopConfig",
-        "wz-capi-coop::engine::EngineHalf",
-        "wz-capi-coop::engine::InterestTimeout",
-        "wz-capi-coop::engine::Session",
-        "wz-capi-coop::engine::open::Lent",
-        "wz-capi-coop::engine::open::on_use::OpenHold",
-        "wz-capi-coop::open_plan::PlannedOpen",
-        "wz-capi-coop::open_source::OpenInput",
-        "wz-session-core::app_link_table::LinkInterest",
         "wz-session-core::interest_build::InterestAsk",
         "wz-session-core::reconnect::CachedDeclaration",
         "wz-session-core::reconnect::DeclarationCache",
         "wz-session-core::reconnect::OwedRetraction",
         "wz-session-core::reconnect::Retraction",
         "wz-session-core::session_slot::SessionSlots",
-        "wz-session-core::session_tables::OpenedInterest",
         "wz-session-core::session_tables::SessionTables"
       ]
     },
@@ -1546,6 +1532,7 @@
   ],
   "carried": [
     {"value": "wz-capi-coop::engine::group::RowCells", "within": ["wz-capi-coop::engine::group::GroupRow"], "why": "the cells each join writes again; GroupRow.cells alone holds them by value"},
-    {"value": "wz-capi-coop::engine::group::GroupRow", "within": ["wz-capi-coop::engine::group::GroupSlot"], "why": "the half of the group's row that names no Abi (GroupTx and the face table's row name it); GroupSlot.row alone holds it by value"}
+    {"value": "wz-capi-coop::engine::group::GroupRow", "within": ["wz-capi-coop::engine::group::GroupSlot"], "why": "the half of the group's row that names no Abi (GroupTx and the face table's row name it); GroupSlot.row alone holds it by value"},
+    {"value": "wz-session-core::interest_build::InterestAsk", "within": ["wz-session-core::reconnect::CachedDeclaration"], "why": "what a session of the second engine (SessionLinkActions, crates/wz-session-core/src/session_actions.rs:1030) asked in an interest it sent, kept for its replay as zenoh-pico's _declaration_cache keeps a _Z_N_INTEREST (`vendor/zenoh-pico/src/net/session.c` @ `void _z_cache_declaration(`); that engine holds no SessionTables, so this is its one copy, deleted with it when the tokio runtime leaves and the MCU slot moves to the coop engine"}
   ]
 }

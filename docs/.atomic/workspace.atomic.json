@@ -12450,6 +12450,70 @@
       "carry_forward_bullets": [
         "NH-coop step 2 A+C: the test bases move to Stated and the host form of CoopConfig, OpenSource for F and the Session::open family are deleted."
       ]
+    },
+    "Round 6488": {
+      "decision_summary": "A face's read facts (its node and wait seqlock) had two tellers: when the read let a link go while a send held the place, the empty was left to that send, which cleared the read facts as it let go, while the read, dialling again, ended its wait on the same facts. In a release build that tears the seqlock. Clearing is now split: the read holder forgets the link on its own thread, and the send's carry-out forgets only its writes; the joined rows of a split build forget through their read beside the pump. The assertion that one teller writes the read facts stands.",
+      "changes_bullets": [
+        "wz-runtime-coop faces: forget_link by the read holder, forget_writes in carry_out, parts let go without the facts",
+        "wz-capi-coop direct and row_site: the joined rows' read forgets the link",
+        "a deterministic test and a model search of the let-go beside the read's tells"
+      ],
+      "verification_bullets": [
+        "the model search fails on the base (17 choices) and passes on the fix; the deterministic test panics on the base",
+        "the wz-capi-pico form that aborted on the assertion, unfiltered --lib with main merged: 813 passed",
+        "clippy -D warnings in four forms of the two crates; nondefault legs, prose feature and facade forward gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "whether a path between 11-30 and 12-05 left the empty to the holder under another name was not traced"
+      ]
+    },
+    "Round 6489": {
+      "decision_summary": "Defect fix (stage 0 of the one-engine ruling): in the zenoh preset (grow-with-peers with read-team) the coop subscriber closed a publisher's session when a first fragment found no chain buffer. D1: the heap chain table's two counts were plain Cells while several owner threads step one session's faces; they now take the session's lock form F::Count, atomic only where faces run on several threads, and a compile-time check holds that a face's chain stage is Send. D2: the growing build no longer caps the table at REASSEMBLY_CHAINS for the whole session; each face's two chains (one per reliability, as zenoh-pico keeps per peer) are the bound. A kept heap buffer exists only in a form whose build lends one, so builds without growing chains keep their old code. No new type.",
+      "changes_bullets": [
+        "crates/wz-session-core (byte_cells, chain_staging, runtime_cell, face_rejoin), crates/wz-runtime-coop/src/reassembly_rx.rs, crates/wz-capi-coop (arena, engine), deploy/wz-config.toml, deploy/Kconfig.limits; tests a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces, a_heap_table_of_the_atomic_form_keeps_its_count_across_two_threads, an_atomic_heap_staging_keeps_a_chain_only_where_chains_grow."
+      ],
+      "verification_bullets": [
+        "Coordinator: bx --command fanin-engines at 2344bef94a (pc5, held alone, outside load 0.00 cores): CC arm 0 DEFECT over 24 rounds (before: rounds 17 and 22 lost 85 and 193 of 200). The tip's later commits change only builds without growing chains. Size-verdict of 8616dae8be against its one merge base (log sv-s0-8616). fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: the new tests red before the fix and green after; clippy -D warnings of wz-session-core (default, reassembly, growing-chains), wz-runtime-coop and wz-capi-coop forms rc 0; cargo check of zenoh (engine-coop,transport_tcp) rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The tokio engine arm (WW) of fanin-engines loses 1 of 200 samples in some rounds; that engine is being retired (tokio exit), so it is recorded, not repaired here."
+      ]
+    },
+    "Round 6490": {
+      "decision_summary": "Structural replacement LWIP-coop (stage 2 of the one-engine ruling), design note: the lwIP and FreeRTOS hosts move onto the coop engine's port layer as a third platform module beside os-host and os-zephyr. The note sorts every body of wz-session-lwip into port (existing coop trait impls, moved into wz-link-lwip), delete and test; compares each with zenoh-pico's freertos_lwip by path and needle; names eight places the existing port does not yet meet (G1 to G8) by file and line; lists the second engine's lwIP bodies the replacement deletes and which later stages wait on it. Documents only; no code.",
+      "changes_bullets": [
+        "docs/design/coop-os-lwip-port.md (new); deploy/size-steps/register/LWIP-coop.toml (new row, not-started)."
+      ],
+      "verification_bullets": [
+        "Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: static gates rc 0, size_register_gate --check rc 0. The four images link none of wz-session-lwip, wz-link-lwip and wz-runtime-freertos (cargo tree -i, no match), so their target is 0; the os-lwip image is recorded as not measured (no ledger case and no zenoh-pico freertos_lwip lane yet)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LWIP-coop steps 1 to 3: the port, an lwIP image on the coop engine, and the deletion of wz-session-lwip."
+      ]
+    },
+    "Round 6491": {
+      "decision_summary": "Structural replacement ONE-interest, by deletion: OpenedInterest, a copied record of an interest, is deleted and the interest id is read from its write filter's row; the slot-profile fuzz target, a package that kept its own session slot beside the session's, is deleted. No new type.",
+      "changes_bullets": [
+        "The interest steps b2a2d6bfc9 and f25172035c, the fuzz package deletion 1bd0349b0c, and a conflict-free merge of origin/main 4a87edd171; deploy/fact_owners.json. The slot profile's fuzz target, whose retirement 1bd0349b0c carried, is kept (aaea72bedb, Supersedes its Change-Id): the slot profile retires only after its builds move onto the coop engine (owner ruling of 2026-12-19)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 277d42560b against its one merge base 4a87edd171: every image (nostd, pdef, api, ship) at or below the base, RAM 0 (log sv-int-277d). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: cargo check and clippy of the crates touched rc 0 before the merge. After aaea72bedb: bx cargo check --manifest-path crates/wz-fuzz/session-slot/Cargo.toml --bins rc 0; the four images are those of 277d42560b (the commit changes only the fuzz workspace and gate tables)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "interest stays RED: the rest of its holders is the second engine stack's, carried by the tokio exit."
+      ]
     }
   },
   "inventory_entries": {
