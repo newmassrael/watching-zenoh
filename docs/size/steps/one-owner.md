@@ -604,7 +604,8 @@ folded rows' low estimates leave of the gap (5.2).
   the door's own form too. Every door that sends takes a moved payload by one body
   (`bytes::take_moved_bytes`): the caller's as it is, a borrow as a payload that lends the same
   bytes and holds no block, so letting it go lets go of none, and a chain joined. The entity stays
-  RED while wz-capi-c's `BytesState` stands, which the shipped library does not link.
+  RED: `Reservation`, `HeldEncoding`, `SampleParts` and `EscapedParts` are forms of it still, and
+  wz-capi-c's `BytesState` stays, as the shipped library does not link it.
 
 A type in a list (`DirectFace`, `LinkSupervisor`, `FacePlace`) is the holder deleted with every
 body that is its own; its bytes are those of its named bodies, and the bodies inlined into its
