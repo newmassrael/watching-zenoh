@@ -285,8 +285,9 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 
     /// The legs of the places whose bit `links` sets taken back, a link's one Final each, and by
     /// the faces' column what each place still owes, a group's whole count among it: the legs a
-    /// get's issue sent to nobody, in one write.
-    fn take_links(&mut self, links: &[u64]);
+    /// get's issue sent to nobody, in one write. A count, which names no place, takes besides
+    /// the `members` a group's leg among them owed past its first.
+    fn take_links(&mut self, links: &[u64], members: u16);
 
     /// A Final came from the face at place `at`: whether it ends one of the get's legs. A link's
     /// clears its bit; a group member's takes one from its group's count, the bit clearing at the
@@ -297,11 +298,6 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// was lost or left. The legs it still owed: a link's one, a group's remaining count, none for
     /// a face that owed nothing. A count names no face, so it takes nothing.
     fn take(&mut self, at: usize) -> u16;
-
-    /// The leg [`Self::owe`] owed on the face at place `at`, owing what `leg` said, went out to
-    /// nobody: what it owed is taken back whole. Whether a leg was taken: none where nothing was
-    /// owed there.
-    fn take_back(&mut self, at: usize, leg: LegOwes) -> bool;
 }
 
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
@@ -345,7 +341,8 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
         }
     }
 
-    fn take_links(&mut self, links: &[u64]) {
+    // The face's own bit names what it owed, a group's whole count with it.
+    fn take_links(&mut self, links: &[u64], _: u16) {
         let mut from = 0;
         while let Some(at) = first_bit_from(links, from) {
             from = at.saturating_add(1);
@@ -378,11 +375,6 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
             Some(group) => core::mem::take(&mut group.finals),
             None => 1,
         }
-    }
-
-    // The face's own bit names what it owed, a group's whole count with it.
-    fn take_back(&mut self, at: usize, _: LegOwes) -> bool {
-        self.take(at) > 0
     }
 }
 
@@ -438,8 +430,9 @@ impl LegColumn for FinalCount {
         self.0 = self.0.saturating_add(Self::places(links));
     }
 
-    fn take_links(&mut self, links: &[u64]) {
-        self.0 = self.0.saturating_sub(Self::places(links));
+    fn take_links(&mut self, links: &[u64], members: u16) {
+        let finals = Self::places(links).saturating_add(u32::from(members));
+        self.0 = self.0.saturating_sub(finals);
     }
 
     fn answer(&mut self, _: usize) -> bool {
@@ -452,16 +445,6 @@ impl LegColumn for FinalCount {
 
     fn take(&mut self, _: usize) -> u16 {
         0
-    }
-
-    fn take_back(&mut self, _: usize, leg: LegOwes) -> bool {
-        match Self::of(leg).and_then(|finals| self.0.checked_sub(finals)) {
-            Some(left) => {
-                self.0 = left;
-                true
-            }
-            None => false,
-        }
     }
 }
 

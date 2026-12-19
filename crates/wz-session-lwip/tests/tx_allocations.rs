@@ -685,7 +685,7 @@ fn a_get_with_its_qos_is_sent_without_the_heap() {
     let parts = GetParts {
         rid: 9,
         key: WireKey::literal(KEY).expect("a literal key"),
-        query: QueryParts {
+        query: &QueryParts {
             qos: QOS_DECLARE,
             ..QueryParts::PLAIN
         },

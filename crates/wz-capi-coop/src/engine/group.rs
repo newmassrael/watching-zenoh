@@ -2797,9 +2797,11 @@ impl<
         rid: RequestId,
         keyexpr: &str,
         wire: &WireKey,
-        query: QueryParts<'_>,
+        query: &QueryParts<'_>,
         #[cfg(feature = "transport-shm")] shm: super::InShm<'_>,
     ) -> bool {
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
+        let overwritten;
         // A query the egress rules of a governed group refuse is not written, and is refused as a
         // link's refused query is; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2819,7 +2821,10 @@ impl<
             match verdict {
                 EgressVerdict::Refuse => return false,
                 #[cfg(feature = "access-qos-overwrite")]
-                EgressVerdict::AdmitWith(qos) => QueryParts { qos, ..query },
+                EgressVerdict::AdmitWith(qos) => {
+                    overwritten = QueryParts { qos, ..*query };
+                    &overwritten
+                }
                 _ => query,
             }
         };

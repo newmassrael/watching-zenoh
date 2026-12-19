@@ -10021,7 +10021,7 @@ struct GetSend<'a> {
     /// Whether the face the request goes to next is one of `whole_on` (`SendTo::to_face`).
     whole_now: core::cell::Cell<bool>,
     /// A query's parts; none for a snapshot, whose Interest names the key alone.
-    request: Option<wz_session_core::query_parts::QueryParts<'a>>,
+    request: Option<&'a wz_session_core::query_parts::QueryParts<'a>>,
     /// The id every leg carries, written by the decision once the get's row is begun.
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
     /// Why the last link that did not take the request refused it.
@@ -10324,9 +10324,9 @@ fn shm_request(
         })
         .unwrap_or_default();
     let parts = wz_session_core::query_parts::GetParts {
-        query: wz_session_core::query_parts::QueryParts {
+        query: &wz_session_core::query_parts::QueryParts {
             value: None,
-            ..parts.query
+            ..*parts.query
         },
         ..parts
     };
@@ -20305,7 +20305,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
         // come, under the key gate of the session's dialect alone
         // (`ReplyKeyDialect::snapshot_accepts`).
-        let request = asked_for.query.map(|query| query.parts);
+        let request = asked_for.query.map(|query| &query.parts);
         // The get's one callback, its token and what completes a reply, until the first hold
         // fills its reserved row with them: dropped with no lock held where that hold fills none.
         let mut by: Option<GetBy<Abi>> = Some(GetBy {
@@ -20793,6 +20793,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // went before the walk is not: no refusal of its is the get's.
             #[cfg(feature = "group")]
             let mut back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
+            // The Finals a group's leg taken back owed past the one its place states.
+            #[cfg(feature = "group")]
+            let mut members = 0;
+            #[cfg(not(feature = "group"))]
+            let members = 0;
             #[cfg(not(feature = "group"))]
             let back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
             if !back.less(&notes.passed()).is_empty() {
@@ -20816,11 +20821,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // leg owes the members it is written to, one that joined since the get began among them.
             #[cfg(feature = "group")]
             if let (Some((at, _)), Some(query), Some(request)) = (row, asked_for.query, request) {
-                // Cancelled, or past its deadline, since its first hold: no group is asked, the get
-                // being handed out by the hold that ended it.
-                if tables_mut(&mut core.app).settle_get(get).is_none() {
-                    return Ok(issued);
-                }
                 let reached = core
                     .groups_reached(reach)
                     .is_none_or(|reached| reached.contains(at));
@@ -20837,6 +20837,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 if finals > 0 {
                     let rows = tables_mut(&mut core.app);
+                    // Refused of a get cancelled, or past its deadline, since its first hold, which
+                    // the settle below tells.
                     let owed =
                         rows.owe_leg(get, at, wz_session_core::get_legs::LegOwes::Members(finals));
                     if !owed {
@@ -20883,13 +20885,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if written {
                         issued = issued.saturating_add(1);
                     } else if owed {
-                        // Nothing was queued: the leg goes, and with it its count on the get's row,
-                        // taken back by the members it owed, as a count knows no face's share.
-                        let _ = tables_mut(&mut core.app).unsent_leg(
-                            get,
-                            at,
-                            wz_session_core::get_legs::LegOwes::Members(finals),
-                        );
+                        // Nothing was queued: the leg goes back with the hold's others, and with it
+                        // its count on the get's row, stated by its members past the first, as a
+                        // count knows no face's share.
+                        let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
+                        members = finals.saturating_sub(1);
                     }
                 }
                 #[cfg(feature = "multicast-beside-unicast")]
@@ -20920,16 +20920,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_session_core::get_legs::LegOwes::Final,
                 );
             }
-            self.settle_issue(
+            let stands = self.settle_issue(
                 core,
                 get,
                 &back,
+                members,
                 ended,
                 refuses(&get_outcome(issued, unsent)),
             );
             drop(guard);
             #[cfg(test)]
             self.hand_out_mid_issue(ended);
+            // Cancelled, or past its deadline, since its first hold: no group was asked, the get
+            // being handed out by the hold that ended it.
+            #[cfg(feature = "group")]
+            if asks_groups && !stands {
+                return Ok(issued);
+            }
+            #[cfg(not(feature = "group"))]
+            let _ = stands;
         }
         // And the session's own queryables, which a query alone asks, their leg held under the first
         // hold: asked once the legs to the peers were, as zenoh-pico asks them only once the send
@@ -20965,24 +20974,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// does of the get's legs and took back those of `back`'s places, in one write
     /// (`SessionTables::settle_get_issue`): a get that owes nothing ends answered, which the
     /// delivery after the hold hands out, and is refused in this same hold when the call answers
-    /// an error (`refused`), before any delivery can retire it.
+    /// an error (`refused`), before any delivery can retire it. `members` is how many Finals a
+    /// group's leg among `back`'s owed past the one its place states. Whether the get stood.
     #[cfg(feature = "query")]
     fn settle_issue(
         &self,
         core: &mut EngineState<L, C, Abi>,
         get: PendingGetHandle,
         back: &registry::LinkLegs,
+        members: u16,
         ended: &core::cell::Cell<Option<EndedGets>>,
         refused: bool,
-    ) {
-        let over =
-            tables_mut(&mut core.app).settle_get_issue(get, back.words()) == Some(LegEnded::Over);
-        if over {
+    ) -> bool {
+        let left = tables_mut(&mut core.app).settle_get_issue(get, back.words(), members);
+        if left == Some(LegEnded::Over) {
             if refused {
                 refuse_get_in(&core.app, get);
             }
             self.note_ended_gets(core, ended);
         }
+        left.is_some()
     }
 
     /// [`Takes::hands_out_mid_issue`]: what the issue's holds ended so far (`ended`) handed out here,
