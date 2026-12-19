@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn hook_gate_boundary_gate_every_selftest_case_holds() {
         assert_eq!(selftest_failures(), Vec::<Vec<String>>::new());
-        assert_eq!(cases().len(), 27);
+        assert_eq!(cases().len(), 28);
     }
 
     #[test]
