@@ -11227,7 +11227,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return (false, false);
                 }
                 JoinStep::End => {
-                    face.read.due.life.clear();
+                    face.words.read.due.life.clear();
                     self.end_with_links();
                     return (false, true);
                 }
