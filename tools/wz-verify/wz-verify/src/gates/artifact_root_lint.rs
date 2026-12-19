@@ -72,6 +72,11 @@ const EXEMPT: &[Exemption] = &[
         "builds a fake SCE workspace in a temporary directory, whose target/ is the fixture",
     ),
     (
+        "crates/wz-cdylib-build/tests/link_place.rs",
+        Some("ws.join(\"target\")"),
+        "a scene's work tree in a temporary directory, whose target/ is the fixture the link rule names",
+    ),
+    (
         "scripts/run-ci.sh",
         Some("wz_packet_socket-[a-f0-9]+"),
         "parses cargo's own output for the test executable's name by its suffix, which is the same under a root; the next line puts the root in front of it",

@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 124,
+ "revision": 125,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -1720,7 +1720,7 @@
   "struct <zext_advanced_subscriber_losses_t>": "struct <zext_advanced_subscriber_losses_t> size=16 {struct_size@0:size_t; unattributed@8:uint64_t}",
   "struct <zext_advanced_subscriber_options_t>": "struct <zext_advanced_subscriber_options_t> size=56 {struct_size@0:size_t; storage@8:zext_history_storage_t; link_history@48:_Bool; reserved_link_history@49:uint8_t[7]}",
   "struct <zext_channel_counts_t>": "struct <zext_channel_counts_t> size=88 {struct_size@0:size_t; capacity@8:size_t; held@16:size_t; most_held@24:size_t; taken@32:uint64_t; refused@40:uint64_t; dropped@48:uint64_t; not_kept@56:uint64_t; closed@64:_Bool; reserved@65:uint8_t[7]; held_bytes@72:size_t; most_held_bytes@80:size_t}",
-  "struct <zext_channel_options_t>": "struct <zext_channel_options_t> size=32 {struct_size@0:size_t; capacity@8:size_t; full@16:zext_channel_full_t; reserved@17:uint8_t[7]; max_bytes@24:size_t}",
+  "struct <zext_channel_options_t>": "struct <zext_channel_options_t> size=40 {struct_size@0:size_t; capacity@8:size_t; full@16:zext_channel_full_t; reserved@17:uint8_t[7]; max_bytes@24:size_t; element_bytes@32:size_t}",
   "struct <zext_close_options_t>": "struct <zext_close_options_t> size=40 {struct_size@0:size_t; declarations@8:zext_declaration_t *; count@16:size_t; on_failure@24:zext_close_failure_t; pending@28:zext_close_pending_t; timeout_ms@32:uint32_t; reserved_timeout@36:uint32_t}",
   "struct <zext_config_plan_t>": "struct <zext_config_plan_t> size=696 {struct_size@0:size_t; session_bytes@8:size_t; session_align@16:size_t; region_bytes@24:size_t; region_align@32:size_t; object_pool_bytes@40:size_t; violations@48:size_t; violation@56:zext_limit_violation_t[10]}",
   "struct <zext_datagram_meta_t>": "struct <zext_datagram_meta_t> size=32 {struct_size@0:size_t; source@8:const char *; destination@16:const char *; iface@24:const char *}",
@@ -2892,7 +2892,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 124",
+  "ZEXT_ABI_REVISION": "= 125",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

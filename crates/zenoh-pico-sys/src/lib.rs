@@ -65,5 +65,5 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 // zenoh-pico's reading of a `tls/` endpoint's config ([`tls_config_header`]), bound apart from
 // the library's own bindings: its declarations are seen only with the `tls/` link on, which the
-// library's layout is not built with.
+// library's layout is built without.
 include!(concat!(env!("OUT_DIR"), "/bindings_tls.rs"));

@@ -4812,6 +4812,166 @@
       "carry_forward_bullets": [
         "NH-coop steps 2 to 6 per the note's 10.7."
       ]
+    },
+    "Round 6512": {
+      "decision_summary": "Structural replacement SLOT-coop, step 1b, the design note's rows 2.4 and 2.5 with no code. 2.4: a peer held by its zid and its lifecycle verbs keep the existing ConnectManager; the coop session becomes its Dialer (dial to attach_face, a dial that verifies the node to attach_face_for, established and remote to each_peer, ended to the face lost with its link); what is missing is a public hang-up that calls lose_face_link and ControlledOpener's tie to the slot session. 2.5: on Cortex-M0 the session core's deferred fire is the only body its atomic cfg holds back and the coop crates do not use it; what holds the coop engine off thumbv6m is the coop runtime's five modules built only where pointer atomics exist. The steps are renumbered to six.",
+      "changes_bullets": [
+        "docs/design/coop-slot-nodes.md; deploy/size-steps/register/SLOT-coop.toml; a merge of origin/main."
+      ],
+      "verification_bullets": [
+        "Lane: size-verdict against merge base 9b311bf509: nostd, pdef, api and ship +0, RAM +0; 15 static gates rc 0; fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and deterministic_test_layer_gate rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SLOT-coop steps 2 to 6 per the note."
+      ]
+    },
+    "Round 6513": {
+      "decision_summary": "Three app-transport listen tests asked for the group join retry, which since the join retry was put behind a switch runs only with group join retry built; without it a join has no deadline and a refusal before up ends the open, as pico does. The three tests now stand under the switch with their assertions, three tests pin the build without it, and a leg builds the form with the switch, weighed from its run, so the retry tests keep a leg.",
+      "changes_bullets": [
+        "wz-capi-coop tests app_listen: the under-way tests split by the join retry switch",
+        "scripts/lib/nondefault_test_legs.toml: the app-listen leg with group join retry",
+        "scripts/lib/c1bnl_leg_weights.tsv: that leg's weight from its run"
+      ],
+      "verification_bullets": [
+        "the app-transport leg: three failed before, twenty pass after; the new leg with the switch passes twenty",
+        "clippy -D warnings in both forms; nondefault legs check and selftest"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "three older failures of the advanced form follow"
+      ]
+    },
+    "Round 6514": {
+      "decision_summary": "Step four of the payload arena replacement, its first part: a zext channel reserves its slots when it is made, capacity times element bytes in one span of arena blocks, and refuses at its making when the arena cannot admit them, so a kept copy is laid in a claimed slot and never refused on the data path. The options gain element bytes; the default capacity is the fewer of the largest payloads a build holds and the most its empty arena admits at the worst-case element, the largest message and its key, so a default channel uses only the large class's budget and the small and medium budgets stay for other payloads, as the owner ruled. Ship grows by the reservation; the other images and RAM do not move; the replacement is judged at its completion.",
+      "changes_bullets": [
+        "wz-capi-pico placed_channel, reservation, process_pool: the slot reservation and the default capacity",
+        "zext memory header: element bytes in the channel options, the default capacity's meaning",
+        "payload-arena note 5.4 and 3.10, register row PA-4, ABI pending record, fact owners"
+      ],
+      "verification_bullets": [
+        "placed-channels tests of wz-capi-pico, among them the default capacity under both of its terms and owned payloads admitted beside a default channel",
+        "clippy -D warnings in the default and placed-channels forms",
+        "size verdict: nostd, pdef, api 0, ship +1,620, RAM 0 in all four",
+        "nondefault legs, prose feature and facade forward gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the readers' part of step four lends a session's own held pieces unflattened, then step five gives payload memory one limit"
+      ]
+    },
+    "Round 6515": {
+      "decision_summary": "Two reds on main. The config generator's selftest expected the set of features refused alone beside the engine without lwIP, which the change naming lwIP on FreeRTOS as a system of the library made one; the set now holds it, compared as before. The sources' mutable walk of the ext-pubsub crate lost its only reader in an advanced-recovery build when a callback's call came to be walked at once; it is now built where a reader is.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py selftest: lwIP among the systems refused alone",
+        "wz-ext-pubsub state/sources.rs: the mutable walk's cfg"
+      ],
+      "verification_bullets": [
+        "wz_config selftest and check; clippy -D warnings of wz-ext-pubsub in four forms, red before in the advanced-recovery form",
+        "nondefault legs check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6516": {
+      "decision_summary": "Fold a place's left-change carry into one body: FaceSite::carry_late is deleted and carry_out (out of line) is the one carry for take, let go and leave.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/faces.rs: carry_late deleted; taken_here and hold_send call carry_out; leave calls carry_out where another thread can hold the place and carry_here otherwise."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 946d475d81: nostd +0, pdef -768, api -832, ship -816, RAM +0 in all four. wz-runtime-coop faces::tests (session-unicast,alloc) 96 passed; clippy -D warnings in three forms rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The remaining link-life bodies (drain_closes, end_links, dial::begin, stop_reader, leave_group_rows) exist once each in the api image."
+      ]
+    },
+    "Round 6517": {
+      "decision_summary": "A get reads a moved payload where it lies, as a put does: the second body that copied a borrowed value into the get's own block is deleted (ONE-query door step 1).",
+      "changes_bullets": [
+        "crates/wz-capi-pico: MovedBytes::kept, SentBytes::kept and Flat::try_clone deleted; take_moved_bytes stays one out-of-line body without the copy; z_get and z_querier_get forward to their substr doors. docs/design/door-get-one-read.md and register row ONE-query-door-1."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base c1914c8de9: nostd +0, pdef -144, api -208, ship -176, RAM +0. clippy wz-capi-pico -D warnings rc 0; three named tests passed, one new test asserts a borrowed payload is not copied; static gates rc 0; fact_owner_gate --entities query GREEN."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "keep_query, SampleParts::write_kept, lend_runs and send_reply are the door's next steps, each beside its pico body in the note."
+      ]
+    },
+    "Round 6518": {
+      "decision_summary": "Repay main's reds: the Windows pico DLL package job's input reads, the Cortex-M0 build of the allocator, lwIP's atoi dependency, the slot querier, frt2's spawn arguments, and five static-gate jobs.",
+      "changes_bullets": [
+        "scripts/lib/build_inputs.py dep_info_reads reads a dep-info directory as a tree; crates/wz-heap/src/tlsf.rs uses load and store where the M0 has no fetch_or/fetch_and; crates/lwip-sys/shim.c finds a netif by its two letters and number without netif_find; slot_querier.rs, frt2 scenarios, self_report wording, artifact_root and root_relative fixes."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base f312f7492f: nostd +0, pdef +0, api +0, ship -16, RAM +0. thumbv6m check rc 0; tlsf tests 11 passed; lwip netif tests 5 passed; clippy -D warnings rc 0 over the touched crates; static gates and wz-verify gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "mcu-noheap-probe, the frt stack and zephyr slot records, and the multicast-e2e text growth stay open."
+      ]
+    },
+    "Round 6519": {
+      "decision_summary": "Send a key's canon form only where the build carries outbound-key-canon: pico sends a key as the program gave it, so the pico preset's api image no longer rewrites keys before declare, get and put.",
+      "changes_bullets": [
+        "wz-capi-pico keyexpr.rs SENDS_CANON_FORM gates declared_form and with_sent_key; wz-capi-coop engine.rs carried_form keeps declare_row and issue_order from reading the dialect without the feature. The existing outbound-key-canon switch carries it (on in ship). Policy help text in deploy/wz-config.toml and Kconfig.policies, contract-switches C32."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base f312f7492f: nostd -2368, pdef -3584, api -4064, ship +0, RAM +0. Named tests: pico default 2, pico+outbound-key-canon 2, pico door_tests 1, coop default 2, coop+query 2, all passed; three new tests fail if the gate is removed. clippy -D warnings rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The with-outbound-key-canon ratchet row is expected unchanged and is read by the next ratchet run."
+      ]
+    },
+    "Round 6520": {
+      "decision_summary": "One wait for a session's turn (one-drive step 1a): the kept seat and its second wait path are deleted; every wait is written under its take of the session lock.",
+      "changes_bullets": [
+        "wz-runtime-coop and wz-capi-coop: SeatWaits, faces::seat_wait, LinkSupervisor::seat_waits/entries_moves/hold_owed, seat_wait_room, SeatTarget's Kept, Timing::seat_moved, DueInputs.seat, EngineHalf.seat_at, gather, finish_wait, count_port and ports_moves deleted; a wait is bounded by the due word where the session owes no turn. RD-1, G0-f, G0-s2 and the ONE-link drive rows fold into the one-drive register row."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 8e04a749b5: nostd +0, pdef -2416, api -2736, ship -3704, RAM +0 in all four. Named tests: wz-runtime-coop 7/7, wz-capi-coop default 3/3, quic/tls/app/serial/unixpipe form 24/24, listen/query/queryable/udp-listen form 18/19; the one red (a_udp_source_arriving_during_a_quiet_read_is_taken_at_once) is the same on the base 41700eb83e. clippy -D warnings rc 0 in three forms; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The udp-listen quiet-read test is red on the base too and is its own item. The leaders form takes the session lock once more per wait; its speed is read by the next opcount."
+      ]
+    },
+    "Round 6521": {
+      "decision_summary": "The kit lane runs without sudo on a host that sets it up: the host's lab file comes first, the lock is the lab's, the cable address may be held by the host, and the capture may use a tcpdump the host gives CAP_NET_RAW.",
+      "changes_bullets": [
+        "scripts/kit-lane.sh: lab order KIT_LAB_ENV, /etc/wz-kit/lab.env, ~/.config/wz-kit-lab.env; the lock is decided after the lab (KIT_LANE_LOCK, the lab's KIT_LOCK, the old default); the five address adds are one take_address, which only checks the address with KIT_ADDRESS_HELD=1; the two captures are one start_capture, run without sudo with KIT_TCPDUMP; preflight asks for sudo only where the lab leaves a step to it."
+      ],
+      "verification_bullets": [
+        "shellcheck: no new warning against origin/main; bash -n rc 0; pre-commit hook rc 0; static gates rc 0. A lab without the new keys keeps the old sudo paths."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The host side (the t2g-kit capability on pc2) is set up by the fleet, outside this repository; the lane runs under the run account once it is in place."
+      ]
     }
   },
   "inventory_entries": {

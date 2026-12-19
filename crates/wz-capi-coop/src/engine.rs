@@ -6617,6 +6617,37 @@ impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
     }
 }
 
+/// The dialect a door asked a key to be declared, asked or sent in, where the build carries the
+/// outbound key gate (`outbound-key-canon`), and none where it does not: such a build sends every
+/// key as the program holds it, as zenoh-pico sends the text a key holds
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `ret = _z_write(session, &pub->_key, payload_bytes, &encoding, Z_SAMPLE_KIND_PUT, pub->_congestion_control,`),
+/// so it keeps and writes no form and holds none of the code that would.
+#[inline(always)]
+fn carried_form(canon: Option<KeyexprDialect>) -> Option<KeyexprDialect> {
+    canon.filter(|_| cfg!(feature = "outbound-key-canon"))
+}
+
+#[cfg(test)]
+mod carried_form_tests {
+    use super::{carried_form, KeyexprDialect};
+
+    /// A door's dialect reaches the engine only where the build carries the outbound key gate; a
+    /// build without it reads none, and no dialect is none either way. Turned red by
+    /// `carried_form` passing a dialect through in a build without the gate, or dropping it in one
+    /// with it.
+    #[test]
+    fn a_dialect_is_carried_only_where_the_build_sends_a_form() {
+        let carried = carried_form(Some(KeyexprDialect::Pico));
+        if cfg!(feature = "outbound-key-canon") {
+            assert_eq!(carried, Some(KeyexprDialect::Pico));
+        } else {
+            assert_eq!(carried, None, "the key goes as given");
+        }
+        assert_eq!(carried_form(None), None, "CONTROL: no dialect asked");
+    }
+}
+
 /// Run `step` on the session's tables with the ids a key step of the session's own may take
 /// beside them ([`OwnIds`]), and what the tables' one declaration reads of the session beside
 /// them ([`TakeSide`]).
@@ -19321,7 +19352,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: EntityLinks,
         row: RowOrder<'k, '_, Abi>,
         // The dialect whose canonical form of the key the entity is declared on, kept first under
-        // the take below; `None` for the key as `key` names it.
+        // the take below; `None` for the key as `key` names it, as every dialect is in a build
+        // that sends no form (`carried_form`).
         canon: Option<KeyexprDialect>,
     ) -> Result<(Declared<EntityRow>, Made<'static>), DeclareRefusal> {
         // What the key step is asked: the take below adds to it the links as the session's table
@@ -19401,7 +19433,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // the entity is declared on the form the session keeps: its row, its own declaration
                 // and its Interest read the form, which this key holds until the take ends, the
                 // row holding it by then.
-                let form = match canon {
+                let form = match carried_form(canon) {
                     // Refused at the key, as the key step refuses a key it cannot keep.
                     Some(dialect) => {
                         Some(core.keys.canon_key(ask.key(), dialect).map_err(|why| {
@@ -20073,7 +20105,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        if let Some(dialect) = order.canon {
+        if let Some(dialect) = carried_form(order.canon) {
             return wz_capi_port::in_canon_form(order.keyexpr, dialect, move |form| {
                 self.issue_order(
                     &order.in_form(form, &WireKey::literal()),

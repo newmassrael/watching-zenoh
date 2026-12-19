@@ -3831,7 +3831,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// for it. Out of line: every step of the link writes through it, one body for all of them.
     #[inline(never)]
     fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
-        // Every write of what is owed writes what was left for later too.
+        // Every write of what is owed writes what was parked too.
         tx.region().unpark();
         let mut took = false;
         loop {
@@ -4284,7 +4284,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(lent) = tx.region().lend_for(want, headroom, lane) {
             return Some(lent);
         }
-        // A ring full of what was left for later is written now, to lend its bytes again.
+        // A ring full of what was parked is written now, to lend its bytes again.
         if !self.owes_held(tx) && !tx.region().parked() {
             return None;
         }
@@ -4497,7 +4497,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let Some(through) = through else {
             if spoken {
-                // What was left for later speaks the line in its place, so it may not wait longer.
+                // What was parked speaks the line in its place, so it may not wait longer.
                 if ring.parked() {
                     self.write_owed(&tx);
                 }
@@ -9521,7 +9521,7 @@ mod tests {
         assert!(ring_is_free(&link));
     }
 
-    /// A KeepAlive behind batches left for later is let go and they are written in its place: a
+    /// A KeepAlive behind parked batches is let go and they are written in its place: a
     /// stream that sent nothing for a lease's quarter speaks the line with them. Turned red by a
     /// KeepAlive let go with the batches still waiting.
     #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]

@@ -12090,8 +12090,8 @@ def cmd_selftest() -> int:
     alone_coop = {f for f in good if f != "default"
                   and crate_refused([BASE_ENGINE_FEATURE, f], good, [BASE_ENGINE_FEATURE])}
     expect("the engine is refused what the pico crate's source refuses it, and no more",
-           alone_coop == {"transport-link-quic", "link-tls", "os-zephyr", "pinning-lock",
-                          "tls-material-at-link", "tls-empty-roots-refused"})
+           alone_coop == {"transport-link-quic", "link-tls", "os-zephyr", "os-lwip",
+                          "pinning-lock", "tls-material-at-link", "tls-empty-roots-refused"})
     expect("a feature the crate refuses on the cooperative engine is refused by name there, and "
            "built with what it asks for",
            "transport-link-quic"

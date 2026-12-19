@@ -1467,10 +1467,7 @@ mod tests {
 
         let pieces = Pieces(&[&b"cd"[..], &b"e"[..]]);
         let rest = Rest::walked(&pieces);
-        let Some(walked) = RunRef::along(b"ab", &rest) else {
-            // A build whose run is its slice has no put of pieces to write.
-            return;
-        };
+        let walked = RunRef::along(b"ab", &rest).expect("a put's run lends its rest (PUT_REST)");
         let whole = RunRef::of(b"abcde");
         let qos = QosLevel::from_raw(0x05);
         let plain = |value: &RunRef<'_>| {

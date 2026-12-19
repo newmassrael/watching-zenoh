@@ -388,6 +388,41 @@ the control) holds 31 elements of the default e (4,352) in all, or 1,068 of e = 
 64 and a payload of 32); ship, e left at its default (300,256), holds 20, so a ship program that
 keeps many elements states its e.
 
+As built (PA-4, the zext channels): a reservation is one block of the arena, its span: after the
+block's head, the span's counts (the slots and the bytes each holds) and a word of free bits for
+each 64 slots (32 on a 32-bit target), in whole granules, then the d slots, each laid out as a
+block of 16 + round16(e) + 16 bytes. A slot's last granule holds the span's address, which the
+slot's last holder reads to give it back: a block's room word holds whole granules and its top four
+bits are the holder's, so neither the slot's index nor the span's address fits there, and an index
+in the word would bring back the branch in `room` that PA-3 removed (coordinator, 2026-12-19). So a
+reservation takes 16 + round16(W x (2 + ceil(d / 64))) + d x (32 + round16(e)) bytes where this
+section states d x round16(16 + e): 16 bytes a slot more, and 48 or more for the span. Four slots
+of the default e take 17,584 bytes against 17,472 (+112, 0.6 %); 256 of them 1,122,368. A put
+claims a free bit by compare-and-swap with one share of the span; the copy is laid in the claimed
+slot (`Block::laid`, the claim handed down through the element's keep copy), and a copy past e
+leaves the claim unfilled and is counted refused, the arena untouched. The slot's last holder sets
+its bit back and lets its share go; the channel lets its own share go at its release, so the span
+goes back to the arena once the channel is gone and the program has dropped the last element it
+received.
+
+The default capacity (owner, 2026-12-19) is min(HELD_LARGE_PAYLOAD_BLOCKS, the most places of
+the default e whose reservation the build's arena takes while it holds nothing else), at least 1
+(`placed_channel.rs` `default_capacity`, worked out when the library is compiled from
+`process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`). The limits already state
+how many payloads of the largest size a program holds at once, so the default channel takes the
+largest blocks' share of the arena and leaves the small and middle blocks' share to the payloads
+the program owns; a channel of the default options is made in every profile, the smallest among
+them. No count in the limits divides the arena among several channels: a program with a second
+channel states its capacity or its e, as a zenoh-pico or zenoh-c program states every channel's
+capacity (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `if (capacity < 1) {`).
+Per profile, e = round16(message + key + 16) - 16 and the arena its counts state:
+
+| profile | e | arena (blocks' area) | admitted | HELD_LARGE | default capacity | arena left |
+|---|---|---|---|---|---|---|
+| the limits' defaults | 4,352 | 136,784 | 31 | 20 | 20 | 49,056 |
+| host-peer-ext | 4,352 | 187,984 | 42 | 20 | 20 | 100,256 |
+| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 20 | 20 | 100,128 |
+
 ## 4. Every wz body the replacement deletes
 
 No old path stays beside the new one: at PA-5 none of these exists.
@@ -587,6 +622,34 @@ past e is refused and counted; a full channel drops or refuses by its options wi
 untouched; an element the program holds keeps its slot; the advanced cache and recovery the same at
 their declarations; a zenoh-pico channel's element the arena refuses is dropped and counted, the
 constructor `Z_OK` as zenoh-pico's. Estimate -300 to -700 in each image (growth); RAM 0.
+
+As built: PA-4 lands in four parts, each a row of the register, so each is measured and judged as
+it lands: PA-4, the reservation and the zext channels; PA-4b, the advanced cache and recovery;
+PA-4c, the admin space's texts at open; PA-4d, the zenoh-pico channels' drop and count and the
+inventory of the session thread's blocks. PA-4 adds `element_bytes` after `max_bytes` (an
+addition of the ABI) and the channels' slots taken at `new_in` (a meaning, the owner's rule of
+3.10). A put that finds no free slot is handled as a full channel's: the refusing channel refuses
+the newest, the ring drops its oldest until a slot is free, and a ring whose slots the program
+holds alone refuses it. The tests are the reservation's own (`bytes::reservation`), a kept
+reply laid in a claimed slot and refused past it with -78 (`get`), and the reply channel's
+(`placed_channel`): the slots taken at `new_in` and given back at the drop, of e and of the
+default; -78 at `new_in` with nothing taken; a reply past e refused and counted; a full channel
+refusing or dropping by its options with the arena untouched, a received reply keeping its slot;
+the span given back when the last reply the program held after the channel's drop is dropped.
+
+Measured at b831720a8c (base 1d93e91be7): nostd 0, pdef 0, api 0, ship +1,620 (text +1,536,
+rodata +84); RAM 0 in all four. At edd7457066 pdef was +16 and api +64: they leave
+`placed-channels` off, so those bytes were the claim's argument and its branch, kept by every
+copy where no claim is ever made (`keep_sample` +11, `keep_reply_into` +6, `take_into_block`
++2; in api also `write_kept` +8, `keep_query` +6, `lend_runs` +3). Where a kept copy lays its
+bytes is now `bytes::LayIn`, of no size where `placed-channels` is off, so those copies pass and
+test nothing for it. Read at edd7457066 (ship +1,604), the anonymous constants of the rodata
+are the same sizes under the crate's new hash (+25,012 and -25,012, paired one for one),
+so none of the growth is data: it is `placed_channel` (+843 net: `put`, `new_in`, `release`
+and `evict_oldest` over the old `handle_drop` and `callback_dropped`), the slot's give-back in
+`Block`'s drop (+224), the slot in `Block::laid` (+199), the claim's drop (+93), the copies'
+claim (+130, the `z_*_clone` and `take_from_loaned` doors and the copies above), and 24 of unwind
+tables.
 
 ### 5.5 PA-5: one limit
 
