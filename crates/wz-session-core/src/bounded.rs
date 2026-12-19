@@ -2164,6 +2164,18 @@ impl<T, const N: usize> BoundedVec<T, N, Heap> {
     pub const fn new_heap() -> Self {
         Self { inner: Vec::new() }
     }
+
+    /// The table of the heap policy over `rows`, the heap's room they hold kept: a table whose
+    /// rows are reserved before it is made.
+    pub fn from_heap(rows: Vec<T>) -> Self {
+        Self { inner: rows }
+    }
+
+    /// The rows the heap holds room for, held or not.
+    #[cfg(test)]
+    pub(crate) fn heap_room(&self) -> usize {
+        self.inner.capacity()
+    }
 }
 
 impl<T, const N: usize> BoundedVec<T, N, Profile> {

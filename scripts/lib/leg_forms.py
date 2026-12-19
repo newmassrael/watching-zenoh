@@ -57,18 +57,36 @@ conditions still open, the fewest tokens among equals, until none answers one.
 
 An item left without a use in some form, which the compiler warns of, is seen only in the forms
 taken. Whether a form compiles is the compiler's to say.
+
+## Ranked, and cut where a landing is judged
+
+The forms are printed in one order across every workspace the change reaches (`ranked`): the plain
+build of each changed package first, then the others by how many conditions each was the first to
+answer, most first. A cut after the first n forms therefore keeps the most conditions any n of
+them can, as far as the cover's order can tell. `--first N` prints the forms up to the cut and
+`--after N` those past it; `--units` prints them as the units of bx.toml's `[checks.land-forms]`,
+one JSON line a form, each run by `shape_runner.py` (the runner of `[checks.preflight]`).
+
+The landing queue's integrator compiles the first `LAND_FIRST` forms of each candidate before it
+lands (pre-push gate 1l, `land_judge`): a form that does not compile returns the item with the
+form, its command and the compiler's first error. The forms past the cut are compiled right after
+the landing, by the red sheriff (`red_life.py --forms`), and a form that does not compile there is
+a row of deploy/red-lanes.json owned by the landing's item. Both are compile checks of the change's
+forms, not a run of a lane.
 """
 
 from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import posixpath
 import re
 import subprocess
 import sys
 import tempfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterable, NamedTuple
@@ -88,6 +106,17 @@ WHOLE = frozenset({"struct", "enum", "union", "trait", "macro_rules!"})
 BLOCK = re.compile(r"\b((?:impl\b|trait\s)[^{};]*)\{")
 IMPL_FOR = re.compile(r"\bfor\s+(?!<)")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+#: How many forms of a candidate the landing queue compiles before it lands it; the rest compile
+#: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
+LAND_FIRST = 30
+#: The set of checks a form is a unit of (bx.toml).
+LAND_SET = "land-forms"
+#: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
+FORM_UNIT = "form"
+#: A form's command as `Form.command` writes it.
+COMMAND = re.compile(r"bx -- (?:env (?P<env>(?:\S+=\S* )+))?cargo clippy --manifest-path (?P<manifest>\S*Cargo\.toml) "
+                     r"-p (?P<package>\S+)(?P<nodef> --no-default-features)?(?: --features (?P<features>\S+))? "
+                     r"--all-targets -- -D warnings")
 
 
 class Unread(ValueError):
@@ -131,13 +160,34 @@ class Form:
     def features(self) -> tuple[str, ...]:
         return tuple(t for t in self.tokens if t != "-default" and not t.startswith("@"))
 
-    def command(self) -> str:
+    def cargo(self) -> list[str]:
+        """The words after `cargo` of the form's clippy."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
+        return (["clippy", "--manifest-path", manifest, "-p", self.package]
+                + ([] if self.default else ["--no-default-features"])
+                + (["--features", ",".join(self.features)] if self.features else [])
+                + ["--all-targets", "--", "-D", "warnings"])
+
+    def command(self) -> str:
         env = f"env {' '.join(self.env)} " if self.env else ""
-        return (f"bx -- {env}cargo clippy --manifest-path {manifest} -p {self.package}"
-                + ("" if self.default else " --no-default-features")
-                + (f" --features {','.join(self.features)}" if self.features else "")
-                + " --all-targets -- -D warnings")
+        return f"bx -- {env}cargo {' '.join(self.cargo())}"
+
+    @classmethod
+    def of_command(cls, command: str) -> "Form | None":
+        """The form a command `command()` wrote, its key and legs left out; None for another text."""
+        m = COMMAND.fullmatch(command.strip())
+        if not m:
+            return None
+        manifest = m["manifest"]
+        root = "" if manifest == "Cargo.toml" else manifest[:-len("/Cargo.toml")]
+        tokens = tuple(f"@env:{w}" for w in (m["env"] or "").split()) + (("-default",) if m["nodef"] else ()) \
+            + tuple(f for f in (m["features"] or "").split(",") if f)
+        return cls(root, "", m["package"], tokens)
+
+    def unit_id(self) -> str:
+        """The form's name as a unit of `LAND_SET` and as a row of deploy/red-lanes.json: its
+        package and the CRC of its command, so two forms of one package never share it."""
+        return f"{FORM_UNIT}:{self.package}.{zlib.crc32(self.command().encode()):08x}"
 
 
 # -- what a change touches --------------------------------------------------------------------------
@@ -581,6 +631,15 @@ def cover(asked: set[Condition], answers: dict[Form, set[Condition]], first: Ite
     return taken
 
 
+def ranked(taken: list[tuple[Form, int]], first: set[Form]) -> list[tuple[Form, int]]:
+    """The forms of every workspace in one order: those of `first` (the plain builds of the changed
+    packages) as they stand, then the rest by how many conditions each was the first to answer, most
+    first. Within one workspace the cover's counts never rise, so the order keeps each workspace's
+    own; among equal counts the order they were taken in."""
+    return [t for t in taken if t[0] in first] + sorted((t for t in taken if t[0] not in first),
+                                                        key=lambda t: -t[1])
+
+
 @dataclass
 class Report:
     forms: list[tuple[Form, int]]
@@ -592,19 +651,51 @@ class Report:
     unplaced: list[str]
     tried: int
 
-    def lines(self) -> list[str]:
+    def part(self, first: int | None = None, after: int | None = None) -> list[tuple[int, Form, int]]:
+        """The forms up to the cut `first`, or past the cut `after` (neither: every form), each with
+        its rank (from 1) and the conditions it was the first to answer."""
+        numbered = [(i + 1, form, count) for i, (form, count) in enumerate(self.forms)]
+        if first is not None:
+            return numbered[:first]
+        if after is not None:
+            return numbered[after:]
+        return numbered
+
+    def lines(self, first: int | None = None, after: int | None = None) -> list[str]:
+        shown = self.part(first, after)
         out = [f"# {len(self.asked)} condition(s) of the change, {len(self.names)} name(s) it redefines; "
-               f"{len(self.forms)} of {self.tried} form(s)"]
-        for form, count in self.forms:
-            held = f"leg {form.legs[0]}" + (f" and {len(form.legs) - 1} more" if len(form.legs) > 1 else "") \
-                if form.legs else "the plain build"
-            out += [f"# {held}: {count} condition(s)", form.command()]
+               f"{len(self.forms)} of {self.tried} form(s)"
+               + (f", ranks {shown[0][0]} to {shown[-1][0]} shown" if shown and len(shown) < len(self.forms)
+                  else ", none past the cut" if not shown and self.forms else "")]
+        for rank, form, count in shown:
+            out += [f"# {rank}. {held_by(form)}: {count} condition(s)", form.command()]
         for asked, place, unknown in self.open:
             said = " and ".join(sorted(map(surface.render, asked.trees))) or "no predicate"
             out.append(f"# {'UNKNOWN' if unknown else 'NO FORM'} {place}: {said}")
         out += [f"# UNREAD {d}/build.rs: {why}" for d, why in sorted(self.unread.items())]
         out += [f"# UNPLACED {p}: no target's modules load it" for p in self.unplaced]
         return out
+
+
+def held_by(form: Form) -> str:
+    """What a form stands for: the legs that build it, or the plain build."""
+    if not form.legs:
+        return "the plain build"
+    return f"leg {form.legs[0]}" + (f" and {len(form.legs) - 1} more" if len(form.legs) > 1 else "")
+
+
+def unit(form: Form) -> dict:
+    """The form as a unit of `LAND_SET`: run by the runner of `[checks.preflight]`, which prints the
+    compiler's first error of a failed build, and holding its workspace's target directory as a
+    unit of that set does (`preflight_shapes.unit`)."""
+    import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
+
+    argv = ["python3", preflight_shapes.RUNNER, "--cwd", "."]
+    for word in form.env:
+        argv += ["--env", word]
+    return {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
+            "exclusive": [preflight_shapes.target_key(form.root or ".")],
+            "unmeasured_status": list(preflight_shapes.UNMEASURED_STATUSES)}
 
 
 def rustc(*args: str) -> str:
@@ -640,6 +731,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     asked_all: dict[Condition, str] = {}
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
+    firsts: set[Form] = set()
     if not at:
         report.unplaced = sorted(touched)
         return report
@@ -675,12 +767,14 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     yes, unsure = reader.answers(form, k, conds)
                     answers[form] |= yes
                     unknown |= unsure
+            firsts |= {plain[k] for k in keys}
             report.forms += cover(set(asked), answers, [plain[k] for k in sorted(keys)])
             answered = set().union(*answers.values()) if answers else set()
             report.open += [(c, asked[c], c in unknown) for c in sorted(set(asked) - answered, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached)
+    report.forms = ranked(report.forms, firsts)
     return report
 
 
@@ -707,9 +801,15 @@ def of_files(root: Path, paths: list[str]) -> tuple[GitTree, None, dict[str, Cha
     return tip, None, out
 
 
-def main(root: Path, span: str | None, paths: list[str]) -> int:
+def main(root: Path, span: str | None, paths: list[str], first: int | None = None, after: int | None = None,
+         units: bool = False) -> int:
+    """The mode `forms`: the forms of a range or of files, those up to the cut `first` or past the cut
+    `after`, as commands or (`units`) as the units of `LAND_SET`, the report then on stderr."""
     if (span is None) == (not paths):
         print("leg-forms: give --range <base>..<tip> or files, and not both", file=sys.stderr)
+        return 2
+    if first is not None and after is not None:
+        print("leg-forms: give --first or --after, and not both", file=sys.stderr)
         return 2
     try:
         tip, base, changed = of_range(root, span) if span is not None else of_files(root, paths)
@@ -717,7 +817,137 @@ def main(root: Path, span: str | None, paths: list[str]) -> int:
     except (GitError, Unread, ValueError) as err:
         print(f"leg-forms: {err}", file=sys.stderr)
         return 2
-    print("\n".join(report.lines()))
+    if units:
+        for _, form, _ in report.part(first, after):
+            print(json.dumps(unit(form), sort_keys=True))
+    print("\n".join(report.lines(first, after)), file=sys.stderr if units else sys.stdout)
+    return 0
+
+
+# -- the landing's compile -------------------------------------------------------------------------
+
+
+class Ran(NamedTuple):
+    """What a run of the set said: bx's status (0 every unit passed, 1 a unit failed, 2 none failed
+    and one was not measured, anything else no verdict), its results lines by unit, and the whole
+    output bx kept of each unit that did not pass, by the log file's name."""
+    status: int
+    results: dict[str, dict]
+    logs: dict[str, str]
+
+
+#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it.
+FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
+
+
+def plan_units(words: list[str]) -> list[dict]:
+    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), each a
+    JSON object a form's `unit` printed. The plan runs confined (bx RFC 0066), so what it plans is
+    handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
+    out = []
+    for word in words:
+        got = json.loads(word)
+        if not (isinstance(got, dict) and isinstance(got.get("name"), str)
+                and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
+            raise ValueError(f"{word[:80]!r} is no unit of a form")
+        out.append(got)
+    return out
+
+
+def first_error(log: str) -> str:
+    """The compiler's first error of a unit's output and the place it names, or "" when it has none."""
+    m = FIRST_ERROR.search(log)
+    if not m:
+        return ""
+    after = log[m.end():].lstrip("\n").splitlines()
+    place = after[0].strip() if after and after[0].strip().startswith("-->") else ""
+    return m.group(1).strip() + (f" {place}" if place else "")
+
+
+def log_of(name: str, logs: dict[str, str]) -> str:
+    """The output bx kept of the unit `name` (`<machine>-<unit>.log`), whichever of the spellings of
+    its name a file system took; "" when it kept none."""
+    spellings = {name, name.replace(":", "_"), name.replace(":", "-")}
+    for file_name, text in sorted(logs.items()):
+        if any(file_name.endswith(f"{s}.log") for s in spellings):
+            return text
+    return ""
+
+
+def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
+    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet."""
+    with tempfile.TemporaryDirectory(prefix="wz-land-forms-") as work:
+        results, kept = Path(work) / "results.jsonl", Path(work) / "units"
+        argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
+                "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
+                *(json.dumps(u, sort_keys=True) for u in units)]
+        try:
+            status = subprocess.run(argv, cwd=root, check=False,
+                                    env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
+        except OSError as err:
+            print(f"land-forms: bx did not start: {err}", file=sys.stderr)
+            return Ran(2, {}, {})
+        rows: dict[str, dict] = {}
+        for line in (results.read_text(encoding="utf-8").splitlines() if results.is_file() else []):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                rows[row["name"]] = row
+        logs = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in kept.rglob("*.log")} \
+            if kept.is_dir() else {}
+    return Ran(status, rows, logs)
+
+
+def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, Form, str]]:
+    """The forms the run failed, each with its rank and the compiler's first error: a unit whose
+    results line exits other than 0 and other than the statuses it said measure nothing."""
+    out = []
+    for rank, form, _ in chosen:
+        row = ran.results.get(form.unit_id())
+        if row is None or row.get("exit") in (0, *unit(form)["unmeasured_status"]):
+            continue
+        out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
+    return out
+
+
+def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
+    """Pre-push gate 1l: the first `first` forms of the landing `span` (`<main's tip>..<the commit
+    for main>`) compiled at the commit for main. 0 every one compiled (or none is asked), 1 one did
+    not, each said with its rank, its command and the compiler's first error, 2 no verdict (the
+    forms could not be read, or the set measured nothing it was asked)."""
+    try:
+        tip, base, changed = of_range(root, span)
+        report = forms(tip, base, changed, tip.text(row_table.LEGS_TABLE) or "")
+    except (GitError, Unread, ValueError) as err:
+        print(f"land-forms: the forms of {span} could not be read: {err}", file=sys.stderr)
+        return 2
+    chosen = report.part(first=first)
+    later = len(report.part(after=first))
+    for line in report.lines(first=first):
+        print(f"land-forms: {line}")
+    if later:
+        print(f"land-forms: {later} form(s) past the first {first} compile right after the landing "
+              f"(red_life.py --forms); a red there is a row of deploy/red-lanes.json owned by this item")
+    if not chosen:
+        print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
+        return 0
+    ran = run(root, tip.commit, [unit(form) for _, form, _ in chosen])
+    broke = failed(chosen, ran)
+    for rank, form, error in broke:
+        print(f"land-forms: FAIL form {rank} of {len(report.forms)}, {form.unit_id()} ({held_by(form)})",
+              file=sys.stderr)
+        print(f"  command: {form.command()}", file=sys.stderr)
+        print(f"  first error: {error or 'none printed; the unit whole output is in the run above'}",
+              file=sys.stderr)
+    if broke:
+        return 1
+    if ran.status != 0:
+        print(f"land-forms: the set ended {ran.status} with no form failed: not every form was measured, "
+              f"so the landing is not judged", file=sys.stderr)
+        return 2
+    print(f"land-forms: the {len(chosen)} form(s) up to rank {chosen[-1][0]} compile at {tip.commit[:12]}")
     return 0
 
 
@@ -907,6 +1137,84 @@ def selftest() -> None:
             and not any("--features group,team " in x for x in lines), lines
         for wrong in ((None, []), (f"{start}..{tip}", [group]), (tip, []), (None, ["w/gone.rs"]), (None, ["w/Cargo.toml"])):
             assert said(*wrong)[0] == 2, wrong
+
+        # The cut: --first N prints the ranks up to N, --after N the ranks past it, and --units each as
+        # a unit of the set, the report then on stderr. Red if the two parts overlap or leave a form out.
+        whole_lines = said(f"{later}..{tip}", [])[1]
+        commands = [x for x in whole_lines if x.startswith("bx -- ")]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            assert main(repo.root, f"{later}..{tip}", [], first=1, units=True) == 0
+        planned = [json.loads(x) for x in out.getvalue().splitlines()]
+        argv = planned[0]["argv"] if len(planned) == 1 else []
+        assert argv and argv[argv.index("cargo") + 1:] == commands[0].split()[3:], planned
+        assert "ranks 1 to 1 shown" in err.getvalue(), err.getvalue()
+        with contextlib.redirect_stdout(io.StringIO()) as rest:
+            assert main(repo.root, f"{later}..{tip}", [], after=1) == 0
+        assert [x for x in rest.getvalue().splitlines() if x.startswith("bx -- ")] == commands[1:], rest.getvalue()
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert said(f"{later}..{tip}", [])[0] == 0 and main(repo.root, f"{later}..{tip}", [], first=1, after=1) == 2
+
+        # The landing's compile (pre-push gate 1l), over a run that stands in for the fleet: the pair
+        # of features that left the use behind fails, and the item is returned with that form, its
+        # command and the compiler's first error. Red if a failed form passes, if a form a run did
+        # not measure reads as a pass, or if the first error is not the one the compiler printed.
+        pair = next(f for _, f, _ in forms(MemoryTree({**FIXTURE, group: gone}), before, removed, legs).part()
+                    if f.tokens == ("group", "team"))
+        error = ("error[E0599]: no method named `read_to_bound` found for struct `Pump` in the current scope\n"
+                 "  --> w/engine/src/reader.rs:9:31\n")
+
+        def run_of(exits: dict[str, int], status: int):
+            def run(_root: Path, commit: str, units_: list[dict]) -> Ran:
+                assert commit == tip and units_, (commit, units_)
+                names = [u["name"] for u in units_]
+                return Ran(status, {n: {"name": n, "exit": exits.get(n, 0)} for n in names},
+                           {f"host-{n.replace(':', '_')}.log": f"FAIL\n{error}" for n in names if exits.get(n, 0)})
+            return run
+
+        def judged(run, first=LAND_FIRST) -> tuple[int, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = land_judge(repo.root, f"{later}..{tip}", first, run)
+            return status, out.getvalue() + err.getvalue()
+
+        status, text = judged(run_of({pair.unit_id(): 1}, 1))
+        assert status == 1 and f"command: {pair.command()}" in text and pair.unit_id() in text \
+            and "first error: error[E0599]: no method named `read_to_bound` found for struct `Pump` in the " \
+                "current scope --> w/engine/src/reader.rs:9:31" in text, text
+        assert judged(run_of({}, 0))[0] == 0
+        assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
+        assert judged(run_of({}, 2))[0] == 2
+        status, text = judged(run_of({}, 0), first=1)
+        assert status == 0 and "past the first 1 compile right after the landing" in text, text
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert land_judge(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)) == 0
+
+    # Ranked: the plain builds of the changed packages first, then by the conditions each was the
+    # first to answer, across workspaces; equal counts keep the order they were taken in. Red if a
+    # workspace's forms are kept together ahead of another's that answer more.
+    p1, p2 = Form("w", "k", "a", ()), Form("v", "k", "b", ())
+    x1, x2, y1 = Form("w", "k", "a", ("x",)), Form("w", "k", "a", ("x2",)), Form("v", "k", "b", ("y",))
+    assert ranked([(p1, 0), (x1, 4), (x2, 1), (p2, 2), (y1, 3)], {p1, p2}) == [(p1, 0), (p2, 2), (x1, 4), (y1, 3), (x2, 1)]
+    cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
+    assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
+    assert cut.part(after=3) == [] and cut.lines(after=3)[0].endswith(", none past the cut"), cut.lines(after=3)
+    assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
+    # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
+    # form's cargo words, and a form's environment words reach the runner.
+    locked_unit = unit(locked)
+    assert re.fullmatch(r"form:engine\.[0-9a-f]{8}", locked.unit_id()) and locked_unit["name"] == locked.unit_id()
+    assert locked_unit["argv"][:6] == ["python3", "scripts/lib/shape_runner.py", "--cwd", ".", "--env", "ENGINE_LOCKS=off"]
+    assert locked_unit["argv"][6:] == ["--", "cargo", *locked.cargo()] and locked_unit["exclusive"], locked_unit
+    assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
+    assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
+    assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
+    # A command read back is the form it was written from: a row of a form red after its landing
+    # keeps the command, and the sheriff compiles it again from there. Red if a word is lost.
+    for form in (locked, Form("w", "k", "engine", ("-default", "lone")), Form("", "", "p", ()), pair):
+        again = Form.of_command(form.command())
+        assert again is not None and again.command() == form.command() and again.unit_id() == form.unit_id(), form
+    assert Form.of_command("cargo clippy -p x") is None
 
     # The forms that answer more come first, and the fewest tokens among equals.
     a, b, c = (Condition("d", False, frozenset({("id", x)})) for x in "abc")
