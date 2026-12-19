@@ -49,13 +49,15 @@ what is carried between the two, or read twice.
 | step | what goes | estimate, api bytes |
 |---|---|---:|
 | 1 | the answer's copies: `ListenerFacts`, `Made::{told,interest,listener}`, `Made::past_take`, `NotDeclared`, `SessionTables::untell`, `ListenerAsk::carrying` | -700 to -1,200 |
-| 2 | the key's name read again: `row_keys`, `retraction`, `interest_name`, the second read of `DeclareOrder::new` | -400 to -800 |
-| 3 | the place carried by value: `EntityPlace`, `SubscriberPlace` | -500 to -900 |
-| 4 | the retraction's answer (`RowGone`) moved through `release_entity` and `undeclare_row_as` | -600 to -1,000 |
+| 2 | a declaration's row found again: `own_at`, `row_keys`, the second lookups of `tell_keyexpr`, `declare_own`, `declare_keyexpr_on`, `admit_key` and `entity_over` | -200 to -500 |
+| 3 | the retraction's answer (`RowGone`) moved through `release_entity` and `undeclare_row_as` | -600 to -1,000 |
+| 4 | the place carried by value: `EntityPlace`, `SubscriberPlace` | -500 to -900 |
 | 5 | the key row's two bodies, `declare_keyexpr_on` and `declared_as` | -400 to -700 |
 
 The estimates are read off the line table; each step's measured bytes go to its own record under
-`deploy/size-steps/register/`, and the rest of the table is read again after step 1.
+`deploy/size-steps/register/`. Step 1 measured api -1,200, nostd -864, pdef -1,052 and ship
+-1,712, and the order after it follows what a declaration costs as it runs: finding a row of the
+tables is the part where a queryable costs most over a subscriber.
 
 ## 4. Step 1: nothing is answered twice
 
@@ -80,3 +82,30 @@ row, the evicted one left to retract), `a_declaration_takes_its_key_and_row_in_o
 `an_asks_facts_reach_the_row_and_come_back_with_a_refusal`, and
 `a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name` (the groups' name read of
 the row).
+
+## 6. Step 2: a declaration's row is found once
+
+One declaration of a queryable on a key not declared before looked the same key expression row up
+seven times, a subscriber's five; every lookup but the one that reads it is deleted. The whole
+declaration runs under one take of the session, so no row can go between the find and the use, and
+the handle the first find answers names it to the end.
+
+| body | queryable, before | after | subscriber, before | after |
+|---|---:|---:|---:|---:|
+| `declare_own`: whether it is told, whether the gate refuses it | 2 | 1 | 2 | 1 |
+| the key's form: the declaration it is named by, the one it owns | 2 | 0 | 1 | 0 |
+| `admit_key`: its count, at the same two | 2 | 1 | 1 | 1 |
+| `tell_keyexpr`: the entity's own, told as it was made | 1 | 0 | 1 | 0 |
+| | 7 | 2 | 5 | 2 |
+
+A declaration the program made and hands is found once by `keyexpr_at`, as the handle the caller
+keeps may be of a row that went before the call. A key declared again is held at the row the walk
+found (`declare_keyexpr_on`), a retired one alone being looked up again, as it is changed. The
+address of an entity's own words answers the row with its handle (`SlotsRef::row_over`).
+`evict_retired_keyexpr` keeps its second lookup: the walk reads and the entry it takes out
+changes the table, and it runs on a full table alone.
+
+Tests: `a_declaration_held_back_names_no_key_until_its_first_entity_tells_it` and those of `declare_own` and
+`declare` in `crates/wz-session-core/src/session_tables/tests.rs`, which read what is told, held
+and given back, and `a_paged_table_reads_and_changes_rows_across_its_pages` in
+`crates/wz-session-core/src/slot_map/tests.rs`.
