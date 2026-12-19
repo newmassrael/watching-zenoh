@@ -5523,6 +5523,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         #[cfg(wz_joins_apart)]
         if self.joined() {
             self.drop_pump(read);
+            // Forgotten here, by the read: the payer of the parts may be another thread.
+            self.site.facts().forget_link();
             return;
         }
         self.drop_link(
@@ -7711,7 +7713,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // face (`Session::pay_joined`, below), and the row's take-out leaves them
             // (`DirectFace::let_go`). The pump is the row's own, and goes now.
             #[cfg(wz_joins_apart)]
-            self.face.drop_pump(self.slot);
+            {
+                self.face.drop_pump(self.slot);
+                // Forgotten here, by the read: the payer of the parts may be another thread.
+                self.face.site.facts().forget_link();
+            }
             #[cfg(not(wz_joins_apart))]
             self.face.drop_recorded_link(
                 state,
@@ -10723,6 +10729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_joins_apart)]
         if face.joined() {
             face.drop_pump(slot);
+            face.site.facts().forget_link();
             self.pay_joined(face, core);
             return;
         }
@@ -14066,7 +14073,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         face.words.left.set(Left::None);
-        face.site.empty_under(PlaceKey::under(core));
+        // The row's read forgot the link's facts as it let the link go; this may be another thread.
+        face.site.empty_parts_under(PlaceKey::under(core));
         true
     }
 

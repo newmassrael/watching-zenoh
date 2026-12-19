@@ -1024,7 +1024,18 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// own hold included. No holder writes on the link after: one that takes the place later lets
     /// the parts go as it takes it. The parts are dropped where they lie, under the hold, so a part
     /// whose drop tried the place would find it held rather than reach the parts it is part of.
+    /// Asked by the holder of the face's read, which forgets the link's facts here, on its own
+    /// thread ([`SiteFacts::forget_link`]): the holder that makes the let go later writes the
+    /// write counts alone.
     pub fn empty_or_next(&self) {
+        self.facts.forget_link();
+        self.leave(NEXT_EMPTY);
+    }
+
+    /// [`Self::empty_or_next`] asked by a caller that does not hold the face's read, whose holder
+    /// forgot the link's facts as it let the link go ([`SiteFacts::forget_link`]): the parts
+    /// alone go, and nothing of the read's facts is written.
+    pub fn empty_parts_or_next(&self) {
         self.leave(NEXT_EMPTY);
     }
 
@@ -1096,7 +1107,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             wake_reader(parts);
         }
         if next & NEXT_EMPTY != 0 {
-            self.facts.clear();
+            // The read's facts are the read's to forget (`Self::empty_or_next`): this holder may
+            // be another thread, beside the read's tells.
+            self.facts.forget_writes();
             // Dropped where they lie, under the hold.
             drop(Self::parts_go(place));
         }
@@ -1466,7 +1479,10 @@ const WAIT_OWN_LOOP: u64 = !(u64::MAX >> 3);
 ///
 /// - the read's word ([`ReadFacts`]): written whole, after each step of the link's receive, by
 ///   the holder of the face's read alone, who also clears the facts as the place is given a link
-///   or emptied of one ([`FaceSite::hold`], [`FaceSite::take`]);
+///   or emptied of one ([`FaceSite::hold`], [`FaceSite::take`]) and forgets them as it lets the
+///   link go ([`FaceSite::empty_or_next`], [`SiteFacts::forget_link`]). A holder of the place
+///   that makes a let go left to it writes none of the read's facts: on another thread it would
+///   write them beside the read's own tells;
 /// - whether the link owes its stack a write: two counts, as a producer's and a consumer's. Whoever
 ///   leaves bytes owed on the link (a send under the place, or the read's step outside it) moves
 ///   `written` on, and whoever leaves nothing owed sets `drained` to the count of `written` it
@@ -1878,11 +1894,18 @@ impl SiteFacts {
         self.drained.load(Ordering::Acquire) != self.written.load(Ordering::Acquire)
     }
 
-    /// The facts of no link, as the place is given a link or emptied of one: by the holder of
-    /// the face's read.
+    /// The facts of no link, as the place is given a link or emptied of one under a hold the
+    /// holder of the face's read took: the read's, and the write counts.
+    fn clear(&self) {
+        self.forget_link();
+        self.forget_writes();
+    }
+
+    /// The read's facts of no link, by the holder of the face's read as it lets the link go,
+    /// whichever holder of the place lets the parts go.
     // Out of line: each place given a link or emptied of one inlined the node's write.
     #[inline(never)]
-    fn clear(&self) {
+    pub fn forget_link(&self) {
         let _one = self.one_teller();
         self.read.store(0, Ordering::Release);
         #[cfg(feature = "udp-listen")]
@@ -1903,6 +1926,11 @@ impl SiteFacts {
         self.send_wait_ms.store(0, Ordering::Relaxed);
         #[cfg(feature = "link-times")]
         self.no_progress_us.store(0, Ordering::Relaxed);
+    }
+
+    /// No write owed, as the parts go: by whichever holder of the place lets them go, as every
+    /// holder that writes the link tells what it left ([`Self::wrote`]).
+    fn forget_writes(&self) {
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
@@ -9130,6 +9158,48 @@ mod tests {
             "a send after a let go left to a holder reaches no parts"
         );
         assert_eq!(sent.load(Ordering::SeqCst), 10, "and writes nothing");
+    }
+
+    /// The read lets its link go with a send holding the place: it forgets the link's facts at once,
+    /// on its own thread, and the send that makes the let go as it lets go of the place writes the
+    /// write counts alone, none of the read's facts, which the read may be telling again meanwhile on
+    /// another thread. Turned red by a holder that writes the read's facts as it lets the parts go
+    /// (`FaceSite::carry_out`), one that leaves a write owed past the parts, or a let go that
+    /// leaves the read's facts to that holder (`FaceSite::empty_or_next`).
+    #[test]
+    fn a_holder_that_lets_the_parts_go_writes_none_of_the_reads_facts() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        let (last, next) = (
+            SessionZid::from_array([5; 16]),
+            SessionZid::from_array([6; 16]),
+        );
+        site.facts().tell_node(&last, false);
+        let mark = site.facts().write_mark();
+        assert!(
+            site.facts().wrote(mark, true),
+            "CONTROL: the link owes a write"
+        );
+        let inside = site.lend(|_| {
+            site.empty_or_next();
+            let forgot = site.facts().node();
+            // What the read tells while the holder still has the place.
+            site.facts().tell_node(&next, false);
+            (forgot, site.holds_next())
+        });
+        assert_eq!(
+            inside,
+            Some((None, true)),
+            "the read forgot the link's node at once, the parts left to the holder"
+        );
+        assert!(!holds_parts(&site), "the holder let the parts go");
+        assert!(!site.facts().owes_write(), "and the write owed with them");
+        assert_eq!(
+            site.facts().node(),
+            Some(next),
+            "and wrote nothing of the read's facts"
+        );
     }
 
     /// A link whose parts lie in a face's place is read off the facts its read told the place, with
