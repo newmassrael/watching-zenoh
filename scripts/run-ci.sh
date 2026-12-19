@@ -31288,9 +31288,29 @@ layer_vmiri_interpreter() {
         return 1
         ;;
     esac
+    # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
+    # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
+    # `verify_plan.py --shard` deals it, so the shards of one count run every part once.
+    local -a shard_units=()
+    if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
+        if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
+            echo "  Layer Vmiri FAIL: WZ_VMIRI_SHARD and WZ_VMIRI_SHARDS name a shard together, and only one is set" >&2
+            return 1
+        fi
+        local dealt shard_part
+        if ! dealt="$(python3 scripts/lib/verify_plan.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/verify_plan.py --parts miri --shard)" >&2
+            return 1
+        fi
+        while IFS= read -r shard_part; do
+            if [[ -n "$shard_part" ]]; then
+                shard_units+=("${shard_part%%.*}/${shard_part#*.}")
+            fi
+        done <<<"$dealt"
+    fi
     _runci_legs_open Vmiri || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri
+    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 
