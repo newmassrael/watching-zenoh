@@ -9195,6 +9195,30 @@ mod tests {
         assert_eq!(*link.pipe().writes.borrow(), [batch(b"late")]);
     }
 
+    /// A stack that learns of its peer's acknowledgements only as it is polled (lwIP in one context)
+    /// has room once the link's wait for it polled it. A face whose read stopped for room is served
+    /// and not read, so on a link that names its owner no wait, that wait in its service is the
+    /// stack's one poll, whatever time the service is told of. Turned red by a service that does not
+    /// wait for the room of such a link (`serve_datagram_within`'s reading of 0 given to a stream).
+    #[test]
+    fn a_stack_polled_for_its_room_is_polled_by_a_service_that_reads_nothing() {
+        let link = trying();
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        assert_eq!(link.input_wait(), None, "CONTROL: no wait its owner makes");
+        link.pipe().takes.set(Some(0));
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert!(link.owes(), "CONTROL: no room until the stack is polled");
+        link.pipe().room_after_wait.set(Some(64));
+        let reads = link.pipe().reads.get();
+        link.service_within(0);
+        assert_eq!(link.pipe().reads.get(), reads, "CONTROL: nothing read");
+        assert!(!link.owes(), "the wait for room polled the stack");
+        assert_eq!(*link.pipe().writes.borrow(), [batch(b"late")]);
+    }
+
     /// A frame offered behind one the stream would not take is published behind it, nothing of it
     /// written: the offer asks the stream for room once, by the write of what is owed before it.
     /// Once the stream takes bytes, the owed frame is written and then the one behind it. Turned

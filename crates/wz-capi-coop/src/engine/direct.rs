@@ -12968,6 +12968,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let stopped = false;
         #[cfg(feature = "interest-answer")]
         let stopped = stopped || answer_stops;
+        // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
+        // is polled by the link's own wait for room alone (`StreamFlow::service_within`).
         let input = match (gated, stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
             (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
