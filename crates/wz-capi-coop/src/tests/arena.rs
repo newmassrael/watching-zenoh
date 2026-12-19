@@ -204,7 +204,6 @@ pub(super) fn plan_into<
     plan: &mut ArenaPlan<ROWS>,
     config: &CoopConfig,
 ) -> Result<(), ArenaRefused> {
-    plan.count(config, &config.limits)?;
     #[cfg(not(wz_on_use))]
     let tables = crate::engine::RuntimeTables;
     #[cfg(not(wz_on_use))]
@@ -225,12 +224,7 @@ pub(super) fn plan_into<
         lookup: config.look_ask().map(|ask| ask.port.layout()),
         ..holds
     };
-    crate::engine::lay_out_open(
-        plan,
-        &holds,
-        #[cfg(not(wz_on_use))]
-        &config.limits,
-    )
+    crate::engine::lay_out_open(plan, &holds, PlanShape::of(config), &config.limits)
 }
 
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
@@ -3970,9 +3964,37 @@ fn an_open_plan_lays_out_the_runtimes_span_of_its_layouts_bytes() {
     let config = dialer_client(caps::MAX_STATIC_CONNECT);
     let walked = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
     assert_eq!(runtime_rows(&walked), [(1, bytes)], "the walk's span, once");
-    let region = SimEngine::open_region(dialer_rows(), engine_places())
-        .expect("the engine's places lay out");
-    assert_eq!(region.region().runtime_bytes(), bytes, "the region's span");
+    assert_eq!(SimEngine::RUNTIME_BYTES, bytes, "what the open reads");
+}
+
+/// The tables the engine's types alone size lie first in the arena of every session, the faces'
+/// rooms, then the runtime's span, then the ABI's places, each where the engine's constants say,
+/// whatever the config dials or the limits are: the open makes each at its constant and reads no
+/// offset of the plan. Turned red by a row laid out before or between them (`lay_out_open`), or by
+/// a constant of another size than its row's.
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_tables_the_engines_types_size_lie_first_where_its_constants_say() {
+    use crate::arena::ArenaPart;
+    use wz_session_core::bounded::At;
+    let lowered = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    for (dials, limits) in [(1, SessionLimits::defaults()), (2, lowered)] {
+        let config = dialer_client(dials).with(|config| CoopConfig { limits, ..config });
+        let plan = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
+        let mut at = At::START;
+        let laid: Vec<_> = plan
+            .rows()
+            .map(|row| {
+                let here = at;
+                at = at.past(row.count * row.entry_bytes);
+                (row.name, here)
+            })
+            .collect();
+        assert_eq!(laid[0], (ArenaPart::LinkRooms, At::START));
+        assert_eq!(laid[1], (ArenaPart::RuntimeState, SimEngine::RUNTIME_AT));
+        // This ABI keeps no place, so the rows its places would lie before start where they would.
+        assert_eq!(laid[2].1, SimEngine::ABI_PLACES_AT);
+    }
 }
 
 /// For a config of each shape a region is laid out for, under the region's limits, the walk an

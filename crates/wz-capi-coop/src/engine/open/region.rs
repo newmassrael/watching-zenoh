@@ -206,7 +206,7 @@ pub(in crate::engine) fn lend_session<
     });
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
         &laid,
-        plan.places().places_at(),
+        Session::<L, C, Abi>::ABI_PLACES_AT,
         &crate::arena::of_limits!(crate::arena::abi_rows, resolve_limits(config))?,
     );
     #[cfg(feature = "lookup-walk")]
@@ -236,8 +236,11 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the plan laid the span out for the runtime alone.
     let place = unsafe {
         arena.runtime_place(
-            laid.span(plan.places().runtime_at(), from.runtime_bytes()),
-            from.runtime_bytes(),
+            laid.span(
+                Session::<L, C, Abi>::RUNTIME_AT,
+                Session::<L, C, Abi>::RUNTIME_BYTES,
+            ),
+            Session::<L, C, Abi>::RUNTIME_BYTES,
         )
     };
     // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
@@ -246,7 +249,7 @@ pub(in crate::engine) fn lend_session<
     // The places the open fills once nothing after it refuses: the link admission's
     // (`ArenaPlan::lay_admission`) and the faces' rooms'.
     let places = OpenPlaces {
-        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(plan.places().rooms_at()),
+        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(wz_session_core::bounded::At::START),
         #[cfg(feature = "link-admission")]
         admission_at: laid.vacant::<Admission<C>>(plan.places().admission_at()),
         #[cfg(feature = "link-admission")]
