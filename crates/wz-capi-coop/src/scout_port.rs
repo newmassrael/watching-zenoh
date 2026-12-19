@@ -358,6 +358,8 @@ impl Scouting {
     /// keeps there ([`HelloRecord::read_from`]) and each Hello the window takes into `takes`, and
     /// the clock at `now_us`: whether the scout goes on. It ends when its budget has passed, its
     /// sockets are gone, or a window that ends at the first Hello took one.
+    // Out of line: the lookup's walk and the scout's own loop each call it.
+    #[inline(never)]
     pub(crate) fn step(
         &mut self,
         at: &PortPlace,
