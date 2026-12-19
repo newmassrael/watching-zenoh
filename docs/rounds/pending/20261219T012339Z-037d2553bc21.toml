@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Register correction for ONE-query, no code: a kept reply is a value, not a pending get's state. wz-capi-pico::get::KeptReply (get.rs:222) holds a ReplyMarshal and SampleParts and none of a get's fields (id, legs, deadline, mode); it is made by z_reply_clone and outlives the get, as zenoh-pico keeps _z_reply_t apart from _z_pending_query_t. It is taken out of query's seeds and holders; its SampleParts stays a holder of the value entity (pubsub.rs:718). query is GREEN with its 4 owners and one place in every form.
+'''
+changes = '''
+deploy/fact_owners.json (query: seeds and holders).
+'''
+verification = '''
+Coordinator on 037d2553bc: fact_owner_gate --entities shows query GREEN, 4 holders (SessionTables, GetRow, HeldReply, OwedLegs), one place per form; value still lists SampleParts; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. No code changed, so no build or size-verdict.
+'''
+carry = '''
+HeldReply.rid (reply_hold.rs:235) repeats the get's request id; deleting it is the next query step, measured on its own.
+'''
