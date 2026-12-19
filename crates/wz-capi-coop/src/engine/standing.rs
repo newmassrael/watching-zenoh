@@ -49,17 +49,19 @@ pub(super) struct HeldFacts {
     ended: bool,
 }
 
-impl HeldFacts {
+impl Default for HeldFacts {
     /// The facts of a face whose link has not come up.
-    // A function and not a constant: a constant of this size is copied from the image's read-only
-    // data wherever it is written, where this writes the two fields alone.
-    pub(super) fn none() -> Self {
+    // Not a constant: a constant of this size is copied from the image's read-only data wherever
+    // it is written, where this writes the two fields alone.
+    fn default() -> Self {
         Self {
             facts: None,
             ended: false,
         }
     }
+}
 
+impl HeldFacts {
     /// The facts, while the link is up, whether or not its session stands.
     pub(super) fn get(&self) -> Option<&UpFacts> {
         self.facts.as_ref()

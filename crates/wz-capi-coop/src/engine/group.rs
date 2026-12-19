@@ -44,12 +44,16 @@ use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::face_read::{FaceRead, ReadInput};
+use wz_session_core::face_table::{PlaceStore, Strided};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final};
-use wz_session_core::link_life::{LinkInput, LinkPhase};
+#[cfg(any(feature = "group-join-retry", feature = "link-times"))]
+use wz_session_core::link_life::PaceRule;
+#[cfg(feature = "group-join-retry")]
+use wz_session_core::link_life::{OpenRetry, RetryPace};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
@@ -121,6 +125,8 @@ use crate::prelude::*;
 use wz_session_core::judged::{JudgedFacts, JudgedKey, JudgedKind};
 #[cfg(feature = "access-acl-multicast")]
 use wz_session_core::session_actions::EgressVerdict;
+#[cfg(feature = "access-acl-multicast")]
+use {wz_router_core::interceptor::InterceptorChain, wz_session_core::link::LinkSubject};
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
@@ -203,8 +209,8 @@ pub(crate) const GROUP_CHAINS: Option<usize> = wz_session_core::chain_staging::l
     <SessionReassembly as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
 );
 
-/// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
-/// the config states and kept where it lies for the session's life: the group's current join, held
+/// What a group alone has, its row of the session's groups' rows ([`GroupRows`]), reached through
+/// the face table's groups' store ([`GroupPlaces`]), made at the open for a group the config states and kept where it lies for the session's life: the group's current join, held
 /// from its first and reached by the key its face's place names ([`GroupKey`]); the
 /// transport, transmit state and
 /// cells each join places in it ([`GroupRow`]); and the group's member table, which each join's
@@ -241,6 +247,9 @@ pub(super) struct GroupSlot<
     /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
     /// group whose endpoint was refused.
     plan: core::cell::UnsafeCell<Option<GroupPlan>>,
+    /// The life of the group's joins, kept across them, which the read's look at the group's row
+    /// moves under the session's lock.
+    life: Cell<JoinLife>,
 }
 
 impl<
@@ -269,6 +278,7 @@ impl<
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
+            core::ptr::addr_of_mut!((*at).life).write(Cell::new(JoinLife::NEW));
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -285,10 +295,10 @@ impl<
     }
 }
 
-/// The key of a group's row of the session's table of groups, found from the place of the group's
-/// face ([`GroupTable::key_at`]): how the face table, which holds what every face has, names what a
-/// group alone has. The row's join is reached through the table by its key ([`GroupTable::group`]),
-/// so a join is borrowed as the table is, apart from the face table.
+/// The key of a group's row of the face table's groups' store, found from the place of the group's
+/// face ([`Groups::key_at`]): how the face table, which holds what every face has, names what a
+/// group alone has. The row's join is reached through the range by its key ([`Groups::group`]),
+/// so a join is borrowed as the face table is.
 #[cfg(feature = "multicast-beside-unicast")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupKey(usize);
@@ -345,7 +355,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     SlotRef<K, C, G, Abi>
 {
     fn slot(&self) -> &GroupSlot<K, C, G, Abi> {
-        // SAFETY: the row lies where the open made it while a handle is used (`GroupTable::slot`),
+        // SAFETY: the row lies where the open made it while a handle is used (`Groups::slot`),
         // and is reached through shared references alone.
         unsafe { self.0.as_ref() }
     }
@@ -385,8 +395,9 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     /// govern its groups: what a member's records are judged by as they are read
     /// (`direct::RecordActions::ingress_peer`).
     #[cfg(feature = "access-acl-multicast")]
-    pub(super) fn governed(&self) -> Option<&super::ingress::GroupPeer> {
-        self.row().cells().governed.get()
+    pub(super) fn governed(&self) -> Option<&RowCells> {
+        let cells = self.row().cells();
+        cells.governs().then_some(cells)
     }
 }
 
@@ -411,42 +422,118 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
     }
 }
 
-/// The rows of the session's table of groups: lent by the arena at the open, or, where the tables
-/// take their memory on use, taken of the allocator at the open, all at once, as a counted table's
-/// first push takes its rows. A row never moves while the table stands.
-#[cfg(not(wz_on_use))]
-type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, Lent>;
+/// The face table's groups' store: each place a group's row, of the rows the session's groups'
+/// owner holds ([`GroupRows`]), one after another.
+pub(super) type GroupPlaces<K, C, G, Abi> = Strided<GroupSlot<K, C, G, Abi>>;
 
-/// The rows of the session's table of groups as the open's lend lent them, none made: each is made
-/// where it lies once the keys its member table hashes under are drawn (`GroupTable::over`).
+/// The groups' rows: lent by the arena at the open, or, where the tables take their memory on use,
+/// taken of the allocator at the open, all at once, as a counted table's first push takes its
+/// rows. A row never moves while the rows stand.
+#[cfg(not(wz_on_use))]
+type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, Lent>;
+#[cfg(wz_on_use)]
+type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
+
+/// The groups' rows as the open's lend lent them, none made: each is made where it lies once the
+/// keys its member table hashes under are drawn (`GroupRows::over`).
 #[cfg(not(wz_on_use))]
 pub(super) struct LentGroupRows<
-    K: ?Sized + DynSink,
-    C: ClockSource,
-    G: SplitGroup,
+    K: ?Sized + DynSink + 'static,
+    C: ClockSource + 'static,
+    G: SplitGroup + 'static,
     Abi: EngineCallbacks,
 >(UnmadeTable<GroupSlot<K, C, G, Abi>, { usize::MAX }>);
 
-/// No rows: what the open's hold keeps once the table is made over the rows it held.
+/// No rows: what the open's hold keeps once the rows are made over what it held.
 #[cfg(not(wz_on_use))]
-impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> Default
-    for LentGroupRows<K, C, G, Abi>
+impl<
+        K: ?Sized + DynSink + 'static,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > Default for LentGroupRows<K, C, G, Abi>
 {
     fn default() -> Self {
         Self(UnmadeTable::default())
     }
 }
-#[cfg(wz_on_use)]
-type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
+
+// The bytes the holders of a group's state that name no type of the stack take on the 32-bit MCU
+// target, in the form `--no-default-features --features group` (`forms coop-group-image` of
+// scripts/lib/lane_forms.toml, which Layer G checks): the line the group's state, held in one row,
+// is held to. The holders that name the stack's types are read on the host
+// (`Session::GROUP_HELD_BYTES`).
+#[cfg(all(target_pointer_width = "32", target_os = "none"))]
+const _: () = {
+    use core::mem::size_of;
+    assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
+    assert!(size_of::<RowCells>() == 56, "a group row's cells");
+    assert!(size_of::<MemberPlace>() == 5_736, "a group's member table");
+    assert!(size_of::<MemberRejoin>() == 56, "a group's member buffers");
+    assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
+};
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     super::Session<L, C, Abi>
 {
-    /// The bytes of one group's row of the session's table of groups, a row of the table the open
-    /// lays out where the arena holds it (`crate::arena::ArenaPlan::lay_group_rows`).
+    /// The bytes of one group's row of the session's groups' rows, a row the open lays out where
+    /// the arena holds it (`crate::arena::ArenaPlan::lay_group_rows`).
     #[cfg(not(wz_on_use))]
     pub(crate) const GROUP_ROW_BYTES: usize =
         core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>();
+
+    /// The bytes of each holder of a group's state in this session's form, by name: first the
+    /// three held apart (the group's row of the table of groups, its row of the read slots and its
+    /// send part), then the parts of the group's row.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group-host",
+        feature = "connectivity",
+        target_os = "linux",
+        target_pointer_width = "64",
+        not(feature = "threads")
+    ))]
+    pub(crate) const GROUP_HELD_BYTES: [(&'static str, usize); 14] = [
+        (
+            "group row",
+            core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
+        ),
+        (
+            "read slot",
+            core::mem::size_of::<GroupPump<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
+        ),
+        (
+            "send part",
+            core::mem::size_of::<GroupTx<super::SinkOf<L>, C, super::GroupOf<L>>>(),
+        ),
+        (
+            "join",
+            core::mem::size_of::<Option<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>>(),
+        ),
+        (
+            "session place",
+            core::mem::size_of::<GroupPlace<SessionLink<super::GroupOf<L>>>>(),
+        ),
+        (
+            "join row",
+            core::mem::size_of::<GroupRow<super::SinkOf<L>, C, super::GroupOf<L>>>(),
+        ),
+        (
+            "transmit state",
+            core::mem::size_of::<GroupCore<super::SinkOf<L>, C, super::GroupOf<L>>>(),
+        ),
+        (
+            "link cell",
+            core::mem::size_of::<FaceLinkCell<super::GroupOf<L>>>(),
+        ),
+        ("join facts", core::mem::size_of::<Option<JoinFacts>>()),
+        ("row cells", core::mem::size_of::<RowCells>()),
+        ("member table", core::mem::size_of::<MemberPlace>()),
+        ("member buffers", core::mem::size_of::<MemberRejoin>()),
+        ("plan", core::mem::size_of::<Option<GroupPlan>>()),
+        ("join life", core::mem::size_of::<Cell<JoinLife>>()),
+    ];
 
     /// Where the session in the place of the group in row `row` of the config's groups holds its
     /// transport's receive half, by its address, and whether the session was opened: `None` where
@@ -455,7 +542,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_session_at(&self, row: usize) -> Option<(usize, bool)> {
         let held = self.lock();
-        let slot = held.0.engine.groups.slot(row)?;
+        let slot = super::groups_of(&held.0.faces).slot(row)?;
         // SAFETY: the place lies in the group's row while the session stands, and no step of the
         // group, its one writer, is under way while the session's lock is held between two steps.
         let place = unsafe { slot.place().as_ref() };
@@ -468,24 +555,25 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     }
 }
 
-/// The session's table of groups (`EngineHalf::groups`), the face table's subtype table: a row for
-/// each group the config states, in the config's order, made at the open
-/// (`crate::arena::ArenaPlan::lay_group_rows`), holding what a group alone has. The place of a group's
-/// face names its row (`GroupTable::key_at`), and the session keeps no index of its groups beside
-/// the faces.
-pub(super) struct GroupTable<
-    K: ?Sized + DynSink,
-    C: ClockSource,
-    G: SplitGroup,
+/// The rows of the session's groups (`EngineHalf::groups`), a row for each group the config
+/// states, in the config's order, made at the open (`crate::arena::ArenaPlan::lay_group_rows`)
+/// and dropped before the session's transport, each row's group part holding what a group alone
+/// has. What owns the rows, and nothing more: they are read through the face table's groups' store
+/// alone ([`Self::places`], [`Groups`]), so the session keeps no index of its groups beside its
+/// faces.
+pub(super) struct GroupRows<
+    K: ?Sized + DynSink + 'static,
+    C: ClockSource + 'static,
+    G: SplitGroup + 'static,
     Abi: EngineCallbacks,
 > {
-    rows: GroupSlots<K, C, G, Abi>,
+    rows: GroupRowStore<K, C, G, Abi>,
 }
 
 /// The endpoints of the session's groups, as written, by the config's row of each: what a member's
 /// row is reported by (`wz_session_core::face::RowTexts::endpoint`), read off the plan each
 /// group's joins are opened from, the session's one copy of the text. A trait so the faces' texts
-/// name the table of groups with no type of its stack. Read by the connectivity reader alone.
+/// name the face table's groups' store with no type of its stack. Read by the connectivity reader alone.
 #[cfg(feature = "connectivity")]
 pub(super) trait GroupEndpoints {
     /// The endpoint of the config's group `row`, as written; empty where none is read.
@@ -494,23 +582,25 @@ pub(super) trait GroupEndpoints {
 
 #[cfg(feature = "connectivity")]
 impl<
-        K: ?Sized + DynSink,
+        K: ?Sized + DynSink + 'static,
         C: ClockSource + 'static,
         G: SplitGroup + 'static,
         Abi: EngineCallbacks,
-    > GroupEndpoints for GroupTable<K, C, G, Abi>
+    > GroupEndpoints for GroupPlaces<K, C, G, Abi>
 {
     fn endpoint(&self, row: usize) -> &str {
-        self.plan(row).map_or("", |plan| plan.locator().endpoint())
+        Groups::of(self)
+            .plan(row)
+            .map_or("", |plan| plan.locator().endpoint())
     }
 }
 
 impl<
-        K: ?Sized + DynSink,
+        K: ?Sized + DynSink + 'static,
         C: ClockSource + 'static,
         G: SplitGroup + 'static,
         Abi: EngineCallbacks,
-    > GroupTable<K, C, G, Abi>
+    > GroupRows<K, C, G, Abi>
 {
     /// The rows of `rows` groups at `at` of `laid`, where the plan laid them out, none made.
     #[cfg(not(wz_on_use))]
@@ -518,7 +608,7 @@ impl<
         LentGroupRows(laid.unmade(at, rows))
     }
 
-    /// The table over the rows `lent` holds, `rows` of them made where each lies.
+    /// The rows `lent` holds, `rows` of them made where each lies.
     #[cfg(not(wz_on_use))]
     pub(super) fn over(
         lent: LentGroupRows<K, C, G, Abi>,
@@ -529,38 +619,38 @@ impl<
         Self::filled(lent.0.table(), rows, chains, member_keys)
     }
 
-    /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies.
-    /// Refused when the allocator has no room for them.
+    /// The rows of `rows` groups, taken of the allocator now, each made where it lies. Refused
+    /// when the allocator has no room for them.
     #[cfg(wz_on_use)]
     pub(super) fn counted(
         rows: usize,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Result<Self, ArenaRefused> {
-        let table = Self::filled(BoundedVec::counted(rows), rows, chains, member_keys);
-        if table.rows.len() < rows {
+        let made = Self::filled(BoundedVec::counted(rows), rows, chains, member_keys);
+        if made.rows.len() < rows {
             return Err(ArenaRefused::NoMemory {
                 bytes: rows.saturating_mul(core::mem::size_of::<GroupSlot<K, C, G, Abi>>()),
             });
         }
-        Ok(table)
+        Ok(made)
     }
 
     /// `rows` rows made in `table`, as many as it takes and the build's groups count
     /// (`GROUP_FACES`), its members' buffers claimed of `chains` and their tables hashing under
     /// `member_keys`.
     fn filled(
-        mut table: GroupSlots<K, C, G, Abi>,
+        mut table: GroupRowStore<K, C, G, Abi>,
         rows: usize,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Self {
         for _ in 0..rows.min(crate::arena::GROUP_FACES) {
             let keys = member_keys.clone();
-            let made = |slot: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
-                GroupSlot::init_in(slot, chains, keys);
+            let made = |row: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
+                GroupSlot::init_in(row, chains, keys);
             };
-            // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
+            // SAFETY: `made` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(made) }.is_none() {
                 break;
             }
@@ -568,57 +658,137 @@ impl<
         Self { rows: table }
     }
 
-    /// The row of the config's group `row`; `None` past the table.
+    /// The face table's groups' store over these rows: what an open lays the table's store over
+    /// once the rows are made (`FaceTable::replace_group_store`).
+    pub(super) fn places(&self) -> GroupPlaces<K, C, G, Abi> {
+        let rows: &[GroupSlot<K, C, G, Abi>] = &self.rows;
+        // SAFETY: the rows lie one after another in the table's buffer, a row apart, which stays
+        // where it is while the rows stand; the face table that holds the store goes before the
+        // rows (`Session`'s drop), and reaches them through shared references alone.
+        unsafe {
+            Strided::over(
+                core::ptr::NonNull::from(rows).cast(),
+                core::mem::size_of::<GroupSlot<K, C, G, Abi>>(),
+                rows.len(),
+            )
+        }
+    }
+
+    /// The store of no row: what the face table's groups' store is written over before the rows
+    /// are made.
+    pub(super) fn no_places() -> GroupPlaces<K, C, G, Abi> {
+        // SAFETY: a store of no row hands out no place.
+        unsafe {
+            Strided::over(
+                core::ptr::NonNull::dangling(),
+                core::mem::size_of::<GroupSlot<K, C, G, Abi>>(),
+                0,
+            )
+        }
+    }
+}
+
+/// The session's groups as the face table's groups' store reaches them ([`GroupPlaces`]): each
+/// group's row by the config's row of the group, or by the key the place of the group's face
+/// names. Read through shared references alone.
+pub(super) struct Groups<
+    'a,
+    K: ?Sized + DynSink + 'static,
+    C: ClockSource + 'static,
+    G: SplitGroup + 'static,
+    Abi: EngineCallbacks,
+>(&'a GroupPlaces<K, C, G, Abi>);
+
+impl<
+        K: ?Sized + DynSink + 'static,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > Clone for Groups<'_, K, C, G, Abi>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<
+        K: ?Sized + DynSink + 'static,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > Copy for Groups<'_, K, C, G, Abi>
+{
+}
+
+impl<
+        'a,
+        K: ?Sized + DynSink + 'static,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > Groups<'a, K, C, G, Abi>
+{
+    /// The groups the face table's groups' store `places` reaches.
+    pub(super) fn of(places: &'a GroupPlaces<K, C, G, Abi>) -> Self {
+        Self(places)
+    }
+
+    /// The group part of the range's row `at`; `None` past the rows.
+    fn at(self, at: usize) -> Option<&'a GroupSlot<K, C, G, Abi>> {
+        let row = self.0.made(at)?;
+        // SAFETY: a row the store names lies whole in the rows the open made (`GroupRows::filled`),
+        // which stand while the face table that holds the store does, and is reached through shared
+        // references alone.
+        Some(unsafe { row.as_ref() })
+    }
+
+    /// How many rows the range holds.
+    fn rows(self) -> usize {
+        self.0.places()
+    }
+
+    /// The row of the config's group `row`; `None` past the rows.
     #[cfg(feature = "multicast-beside-unicast")]
-    fn row(&self, row: usize) -> Option<&GroupSlot<K, C, G, Abi>> {
-        self.rows.get(row)
+    fn row(self, row: usize) -> Option<&'a GroupSlot<K, C, G, Abi>> {
+        self.at(row)
     }
 
     /// The row of the config's group `row`: the session's one group's, the first; `None` past
     /// it, or where the config names no group.
     #[cfg(not(feature = "multicast-beside-unicast"))]
-    fn row(&self, row: usize) -> Option<&GroupSlot<K, C, G, Abi>> {
-        self.rows.first().filter(|_| row == 0)
+    fn row(self, row: usize) -> Option<&'a GroupSlot<K, C, G, Abi>> {
+        self.at(0).filter(|_| row == 0)
     }
 
     /// The row `key` names.
     #[cfg(feature = "multicast-beside-unicast")]
-    fn keyed(&self, key: GroupKey) -> Option<&GroupSlot<K, C, G, Abi>> {
-        self.rows.get(key.0)
+    fn keyed(self, key: GroupKey) -> Option<&'a GroupSlot<K, C, G, Abi>> {
+        self.at(key.0)
     }
 
     /// The row `key` names: the session's one group's.
     #[cfg(not(feature = "multicast-beside-unicast"))]
-    fn keyed(&self, GroupKey: GroupKey) -> Option<&GroupSlot<K, C, G, Abi>> {
-        self.rows.first()
+    fn keyed(self, GroupKey: GroupKey) -> Option<&'a GroupSlot<K, C, G, Abi>> {
+        self.at(0)
     }
 
-    /// What the joins of the config's group `row` are opened from; `None` past the table, or
+    /// What the joins of the config's group `row` are opened from; `None` past the rows, or
     /// before it is read.
-    pub(super) fn plan(&self, row: usize) -> Option<&GroupPlan> {
-        // SAFETY: the plan is written only with the table borrowed unique (`Self::set_plan`), so no
-        // unique borrow of it is live beside this shared one.
+    pub(super) fn plan(self, row: usize) -> Option<&'a GroupPlan> {
+        // SAFETY: the plan is written only with the face table borrowed unique
+        // (`GroupsMut::set_plan`), so no unique borrow of it is live beside this shared one.
         self.row(row)
             .and_then(|slot| unsafe { &*slot.plan.get() }.as_ref())
     }
 
-    /// Keep `plan`, read at the session's open, as what the joins of the config's group `row` are
-    /// opened from.
-    pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
-        if let Some(slot) = self.row(row) {
-            // SAFETY: as in `Self::plan`: the table is borrowed unique.
-            unsafe { *slot.plan.get() = Some(plan) };
-        }
-    }
-
-    /// The handle on the row of the config's group `row`; `None` past the table.
-    pub(super) fn slot(&self, row: usize) -> Option<SlotRef<K, C, G, Abi>> {
+    /// The handle on the row of the config's group `row`; `None` past the rows.
+    pub(super) fn slot(self, row: usize) -> Option<SlotRef<K, C, G, Abi>> {
         self.row(row)
             .map(|slot| SlotRef(core::ptr::NonNull::from(slot)))
     }
 
-    /// The key of the row of the config's group `row`; `None` past the table.
-    pub(super) fn key(&self, row: usize) -> Option<GroupKey> {
+    /// The key of the row of the config's group `row`; `None` past the rows.
+    pub(super) fn key(self, row: usize) -> Option<GroupKey> {
         #[cfg(feature = "multicast-beside-unicast")]
         let key = GroupKey(row);
         #[cfg(not(feature = "multicast-beside-unicast"))]
@@ -627,71 +797,111 @@ impl<
     }
 
     /// The key of the row of the group whose face lies at place `at` of the face table
-    /// ([`group_place`]); `None` for a place before the groups' or past the table. Whether the
+    /// ([`group_place`]); `None` for a place before the groups' or past the rows. Whether the
     /// place holds a group is its kind's to say, which the caller reads.
-    pub(super) fn key_at(&self, at: usize) -> Option<GroupKey> {
+    pub(super) fn key_at(self, at: usize) -> Option<GroupKey> {
         self.key(group_row(at)?)
     }
 
     /// The group the row `key` names holds, while it holds a join of it.
-    pub(super) fn group(&self, key: GroupKey) -> Option<&GroupFace<K, C, G, Abi>> {
-        // SAFETY: a join is changed only with the table borrowed unique (`Self::group_mut`,
-        // `Self::hold`, `Self::let_go_next`), and the row's other handles (`SlotRef`) never reach it,
-        // so no unique borrow of it is live beside this shared one.
+    pub(super) fn group(self, key: GroupKey) -> Option<&'a GroupFace<K, C, G, Abi>> {
+        // SAFETY: a join is changed only with the face table borrowed unique (`GroupsMut`), and
+        // the row's other handles (`SlotRef`) never reach it, so no unique borrow of it is live
+        // beside this shared one.
         self.keyed(key)
             .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
-    }
-
-    /// The group the row `key` names holds, to change it.
-    pub(super) fn group_mut(&mut self, key: GroupKey) -> Option<&mut GroupFace<K, C, G, Abi>> {
-        // SAFETY: the table is borrowed unique, so this is the one borrow of the row's join.
-        self.keyed(key)
-            .and_then(|slot| unsafe { &mut *slot.held.get() }.as_mut())
-    }
-
-    /// Hold `group` in the row of the config's group `row`, the join it replaces let go of.
-    pub(super) fn hold(&mut self, row: usize, group: GroupFace<K, C, G, Abi>) {
-        if let Some(slot) = self.row(row) {
-            // SAFETY: as in `Self::group_mut`.
-            unsafe { *slot.held.get() = Some(group) };
-        }
-    }
-
-    /// Let go of the first join the rows hold, answering the place of its face; `None` once no row
-    /// holds one. The rows stay.
-    pub(super) fn let_go_next(&mut self) -> Option<usize> {
-        // SAFETY: as in `Self::group_mut`.
-        let group = self
-            .rows
-            .iter()
-            .find_map(|slot| unsafe { (*slot.held.get()).take() })?;
-        Some(group.at())
     }
 
     /// The groups the rows hold, in the order of the rows: the session's walk of every group it
     /// joined, which needs no face.
     #[cfg(feature = "multicast-beside-unicast")]
-    pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G, Abi>> {
+    pub(super) fn joins(self) -> impl Iterator<Item = &'a GroupFace<K, C, G, Abi>> + 'a {
         // SAFETY: as in `Self::group`.
-        self.rows
-            .iter()
+        (0..self.rows())
+            .filter_map(move |at| self.at(at))
             .filter_map(|slot| unsafe { &*slot.held.get() }.as_ref())
     }
 
-    /// The group the session's transport is, while a join of it is held: no walk, as the table
+    /// The group the session's transport is, while a join of it is held: no walk, as the range
     /// holds its one row.
     #[cfg(not(feature = "multicast-beside-unicast"))]
-    pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G, Abi>> {
+    pub(super) fn joins(self) -> impl Iterator<Item = &'a GroupFace<K, C, G, Abi>> + 'a {
         // SAFETY: as in `Self::group`.
-        self.rows
-            .first()
+        self.at(0)
             .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
             .into_iter()
     }
 
     /// [`Self::joins`], each with the place of its face in the face table.
-    pub(super) fn placed(&self) -> impl Iterator<Item = (usize, &GroupFace<K, C, G, Abi>)> {
+    pub(super) fn placed(self) -> impl Iterator<Item = (usize, &'a GroupFace<K, C, G, Abi>)> + 'a {
         self.joins().map(|group| (group.at(), group))
+    }
+}
+
+/// [`Groups`], to change: made of the face table borrowed unique (`super::groups_of_mut`), so it
+/// is the one borrow of every group's join and plan while it stands.
+pub(super) struct GroupsMut<
+    'a,
+    K: ?Sized + DynSink + 'static,
+    C: ClockSource + 'static,
+    G: SplitGroup + 'static,
+    Abi: EngineCallbacks,
+>(Groups<'a, K, C, G, Abi>);
+
+impl<
+        'a,
+        K: ?Sized + DynSink + 'static,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > GroupsMut<'a, K, C, G, Abi>
+{
+    /// The groups the face table's groups' store `places` reaches, to change.
+    ///
+    /// # Safety
+    ///
+    /// The face table whose groups' store `places` is stays borrowed unique for `'a`, this
+    /// shared borrow of its range made of that one.
+    pub(super) unsafe fn of(places: &'a GroupPlaces<K, C, G, Abi>) -> Self {
+        Self(Groups(places))
+    }
+
+    /// The group the row `key` names holds, to change it, for as long as the face table is
+    /// borrowed.
+    pub(super) fn into_group_mut(self, key: GroupKey) -> Option<&'a mut GroupFace<K, C, G, Abi>> {
+        // SAFETY: the face table is borrowed unique for `'a` (`Self::of`), so this is the one
+        // borrow of the row's join.
+        self.0
+            .keyed(key)
+            .and_then(|slot| unsafe { &mut *slot.held.get() }.as_mut())
+    }
+
+    /// Hold `group` in the row of the config's group `row`, the join it replaces let go of.
+    pub(super) fn hold(&mut self, row: usize, group: GroupFace<K, C, G, Abi>) {
+        if let Some(slot) = self.0.row(row) {
+            // SAFETY: as in `Self::into_group_mut`.
+            unsafe { *slot.held.get() = Some(group) };
+        }
+    }
+
+    /// Keep `plan`, read at the session's open, as what the joins of the config's group `row`
+    /// are opened from.
+    pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
+        if let Some(slot) = self.0.row(row) {
+            // SAFETY: as in `Self::into_group_mut`, for the row's plan.
+            unsafe { *slot.plan.get() = Some(plan) };
+        }
+    }
+
+    /// Let go of the first join the rows hold, answering the place of its face; `None` once no
+    /// row holds one. The rows stay.
+    pub(super) fn let_go_next(&mut self) -> Option<usize> {
+        let groups = self.0;
+        // SAFETY: as in `Self::into_group_mut`.
+        let group = (0..groups.rows())
+            .filter_map(|at| groups.at(at))
+            .find_map(|slot| unsafe { (*slot.held.get()).take() })?;
+        Some(group.at())
     }
 }
 
@@ -759,11 +969,23 @@ pub(super) struct RowCells {
     /// the session's epoch (`GroupPlace::reads`), and so holds no absolute time.
     #[cfg(feature = "resource-snapshot")]
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
-    /// The group as the session's traffic policy judges it, where the session governs its groups
+    /// The link the group runs over as the session's traffic policy reads it, the subject of each
+    /// member's records and of the group's sends, where the session governs its groups
     /// (`govern-multicast`): written once by the join once its transport is placed
-    /// (`GroupFaces::join_group`), and empty otherwise.
+    /// (`Self::govern`), and empty otherwise, which no rule judges. The rules read no zid of a
+    /// member, as its JOIN states one no handshake checks, and no name it authenticated as.
     #[cfg(feature = "access-acl-multicast")]
-    governed: core::cell::OnceCell<super::ingress::GroupPeer>,
+    governed: core::cell::OnceCell<LinkSubject>,
+    /// One chain of rate limits for the whole governed group, made on its first ask: upstream's
+    /// group transport is one face and keeps nothing per member, and a limit per member would be
+    /// one its sender chooses.
+    #[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+    rate: core::cell::OnceCell<InterceptorChain>,
+    /// The chain of the egress rules every send of the governed group asks
+    /// (`super::egress::group_verdict`), the group's own as a link's gate is the link's; empty
+    /// where no rule judges what the session sends.
+    #[cfg(feature = "access-acl-multicast")]
+    egress: core::cell::OnceCell<InterceptorChain>,
     /// The rest of the answer to a member's Interest the group had no room for, gone on with by
     /// the row's walk (`GroupNotes::answer_owed`): one at most, kept and gone on with where it
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
@@ -795,6 +1017,10 @@ impl RowCells {
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
             #[cfg(feature = "access-acl-multicast")]
             governed: core::cell::OnceCell::new(),
+            #[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+            rate: core::cell::OnceCell::new(),
+            #[cfg(feature = "access-acl-multicast")]
+            egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
             put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
@@ -820,8 +1046,67 @@ impl RowCells {
         #[cfg(feature = "access-acl-multicast")]
         {
             self.governed = core::cell::OnceCell::new();
+            self.egress = core::cell::OnceCell::new();
+        }
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+        {
+            self.rate = core::cell::OnceCell::new();
         }
         *self.owed.get_mut() = None;
+    }
+
+    /// Govern this join of the group by the session's rules: the group over `transport`, of the
+    /// group `locator` names, read as a UDP group on the NIC its `#iface=` names
+    /// (`group_subject`), and a raw Ethernet group, which no link kind names, as a link its rules
+    /// read as undetermined (`LinkSubject::UNKNOWN`), so a rule narrowed by protocol or NIC holds
+    /// it as one it cannot tell, and NICs past `interfaces`, the runtime's bounds, as not told.
+    /// Its sends are judged by the egress rules of `policy`, the policy a link of the session
+    /// judges its own by. Written once a join, after the join renewed the cells.
+    #[cfg(feature = "access-acl-multicast")]
+    fn govern<T: GroupTransport + ?Sized>(
+        &self,
+        transport: &T,
+        locator: &wz_session_core::group_locator::GroupLocator,
+        interfaces: wz_session_core::link::InterfaceBounds,
+        policy: Option<&super::SessionTrafficPolicy>,
+    ) {
+        let subject = match locator.udp() {
+            Some(udp) => wz_runtime_coop::group_transport::group_subject(
+                transport,
+                wz_session_core::link::LinkKind::Udp,
+                udp.iface(),
+                interfaces,
+            ),
+            None => LinkSubject::UNKNOWN,
+        };
+        let _ = self.governed.set(subject);
+        if let Some(chain) = policy
+            .map(|policy| policy.build_chain(wz_router_core::interceptor::InterceptorFlow::Egress))
+            .filter(|chain| !chain.is_empty())
+        {
+            let _ = self.egress.set(chain);
+        }
+    }
+
+    /// Whether the session's rules judge this join of the group (`Self::govern`).
+    #[cfg(feature = "access-acl-multicast")]
+    fn governs(&self) -> bool {
+        self.governed.get().is_some()
+    }
+
+    /// The chain of the egress rules the governed group's sends ask, `None` where none judges
+    /// them or the group is not governed.
+    #[cfg(feature = "access-acl-multicast")]
+    fn egress(&self) -> Option<&InterceptorChain> {
+        self.egress.get()
+    }
+
+    /// The link the governed group runs over as the rules read it: what the session's router
+    /// judges the group by once it holds it (`Session::route_groups`); `None` for a group not
+    /// governed.
+    #[cfg(all(feature = "access-acl-multicast", feature = "router"))]
+    pub(super) fn link_subject(&self) -> Option<&LinkSubject> {
+        self.governed.get()
     }
 
     /// Ask the session for its JOIN at its next step, beside its cadence, as zenoh-pico's
@@ -901,6 +1186,30 @@ impl RowCells {
     }
 }
 
+/// A governed group as the session's rules read each of its members, the join's cells being the
+/// group's one face (`SlotRef::governed`, which hands them out only once `RowCells::govern` wrote
+/// them): no zid and no name, the link the group runs over as the subject, and one chain of rate
+/// limits for the whole group.
+#[cfg(feature = "access-acl-multicast")]
+impl super::ingress::FacePeer for RowCells {
+    fn peer_zid_routing(&self) -> Option<wz_router_core::interceptor::Zid> {
+        None
+    }
+
+    fn peer_username(&self) -> Option<alloc::string::String> {
+        None
+    }
+
+    fn lend_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        read(self.governed.get());
+    }
+
+    #[cfg(feature = "access-downsampling")]
+    fn ingress_rate(&self) -> Option<&core::cell::OnceCell<InterceptorChain>> {
+        Some(&self.rate)
+    }
+}
+
 /// A handle on the cells of a group's join, as a test holds them apart from any row.
 #[cfg(test)]
 type JoinShared = InRow<RowCells>;
@@ -973,14 +1282,12 @@ impl<T: MulticastReplyEnqueue> MulticastReplyEnqueue for InRow<T> {
 pub(super) struct GroupRow<K: ?Sized + DynSink, C: ClockSource, G> {
     core: core::cell::UnsafeCell<core::mem::MaybeUninit<GroupCore<K, C, G>>>,
     link: core::cell::UnsafeCell<core::mem::MaybeUninit<FaceLinkCell<G>>>,
-    /// What the current join is, written with its transmit state, which holds nothing to drop.
-    facts: core::cell::UnsafeCell<core::mem::MaybeUninit<JoinFacts>>,
+    /// What the current join is, written with its transmit state, which holds nothing to drop:
+    /// `None` before a join placed them. The one mark of what the row holds: the transport and the
+    /// transmit state are whole values while it is `Some` (`Self::holds`), and neither is before.
+    facts: core::cell::UnsafeCell<Option<JoinFacts>>,
     /// Dropped after the transmit state and the transport (`Drop`), which a step reads it beside.
     cells: core::cell::UnsafeCell<RowCells>,
-    /// Whether a join placed its transport.
-    linked: Cell<bool>,
-    /// Whether a join placed its transmit state and its facts.
-    joined: Cell<bool>,
 }
 
 /// What a join of the group is, written once in the group's row as the join places its transmit
@@ -1029,10 +1336,8 @@ where
         Self {
             core: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
             link: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-            facts: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+            facts: core::cell::UnsafeCell::new(None),
             cells: core::cell::UnsafeCell::new(RowCells::new()),
-            linked: Cell::new(false),
-            joined: Cell::new(false),
         }
     }
 
@@ -1044,7 +1349,8 @@ where
     /// state of what `hold` held, written where the row keeps it once the state before is let go
     /// of, so it is built in its place and not copied there. `None` when `hold` held no driver:
     /// the transport is closed, which lets go of what it holds of the stack's, and the transmit
-    /// state, the facts and the cells of the join before stay.
+    /// state, the facts and the cells of the join before stay; with no join before, which nothing
+    /// reaches the transport by, the transport goes then too.
     ///
     /// The transport of the join before goes first, while its transmit state stays: that join's
     /// session ended and its transport was closed (`GroupFace::take_outcome`), and a transmit state
@@ -1064,27 +1370,31 @@ where
     ) -> Option<FaceLink<G>> {
         let link_at = self.link.get().cast::<FaceLinkCell<G>>();
         let core_at = self.core.get().cast::<GroupCore<K, C, G>>();
-        let facts_at = self.facts.get().cast::<JoinFacts>();
+        let facts_at = self.facts.get();
         let cells_at = self.cells.get();
-        // SAFETY: each place holds a whole value while its flag says so, and the cells always,
-        // which no reference reaches now (the caller's contract): each is dropped once and written
-        // whole, and the handles are made of places that hold whole values and do not move while
-        // they are used.
+        // SAFETY: the transport and the transmit state hold whole values while the facts are
+        // `Some`, and the cells always, which no reference reaches now (the caller's contract):
+        // each is dropped once and written whole, and the handles are made of places that hold
+        // whole values and do not move while they are used.
         unsafe {
-            if self.linked.replace(true) {
+            let held_before = (*facts_at).is_some();
+            if held_before {
                 core::ptr::drop_in_place(link_at);
             }
             link_at.write(GroupLinkCell::new(transport));
             let mut link = GroupLink::at(core::ptr::NonNull::new_unchecked(link_at));
             let Some(held) = hold(link) else {
                 link.close();
+                if !held_before {
+                    core::ptr::drop_in_place(link_at);
+                }
                 return None;
             };
-            if self.joined.replace(true) {
+            if (*facts_at).take().is_some() {
                 core::ptr::drop_in_place(core_at);
             }
             core_at.write(make(held));
-            facts_at.write(facts);
+            *facts_at = Some(facts);
             (*cells_at).renew();
             Some(link)
         }
@@ -1093,10 +1403,7 @@ where
     /// The handle of the transport of the row's current join, which its session opens and the
     /// row's send part sends on.
     fn link(&self) -> FaceLink<G> {
-        debug_assert!(
-            self.linked.get(),
-            "read only once a join placed its transport"
-        );
+        debug_assert!(self.holds(), "read only once a join placed its transport");
         // SAFETY: the cell holds a whole transport from the first join's placing on, which comes
         // before every reader of it (`Self::core`), and lies in the row, which does not move.
         unsafe { GroupLink::at(core::ptr::NonNull::new_unchecked(self.link.get().cast())) }
@@ -1105,12 +1412,19 @@ where
     /// The parameters the row's current join runs on, which a join again runs on too; `None`
     /// before the group's first join placed its transmit state, which holds them.
     fn params(&self) -> Option<&MulticastParams> {
-        self.joined.get().then(|| self.core().params())
+        self.holds().then(|| self.core().params())
     }
 }
 
 // Under bounds a holder of the row's handle reads it by in its drop: the cells name no transport.
 impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
+    /// Whether a join placed its transport, transmit state and facts, which the row holds from then.
+    fn holds(&self) -> bool {
+        // SAFETY: the facts are written only by a join's placing, which no reference made through
+        // the row is live across (`Self::place`).
+        unsafe { (*self.facts.get()).is_some() }
+    }
+
     /// The cells of the row's current join, those of a join that has not begun before the first.
     fn cells(&self) -> &RowCells {
         // SAFETY: the cells lie whole in the row, written only by a join's placing, which no
@@ -1122,7 +1436,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
     /// (its face, the read slot that steps its session, the row's send part), each made once the
     /// group's first join placed its transmit state, which no join after it takes out of the row.
     fn core(&self) -> &GroupCore<K, C, G> {
-        debug_assert!(self.joined.get(), "read only once a join placed its state");
+        debug_assert!(self.holds(), "read only once a join placed its state");
         // SAFETY: the place holds a whole value from the first join's placing on, which comes
         // before every reader of it, written only by a join's placing, which no reference made
         // through the row is live across (`Self::place`).
@@ -1131,9 +1445,10 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
 
     /// What the row's current join is, read as [`Self::core`] is.
     fn facts(&self) -> &JoinFacts {
-        debug_assert!(self.joined.get(), "read only once a join placed its facts");
-        // SAFETY: as `Self::core`'s: the facts are written with the transmit state.
-        unsafe { (*self.facts.get()).assume_init_ref() }
+        debug_assert!(self.holds(), "read only once a join placed its facts");
+        // SAFETY: as `Self::core`'s: the facts are written with the transmit state, `Some` from
+        // the first join's placing on.
+        unsafe { (*self.facts.get()).as_ref().unwrap_unchecked() }
     }
 }
 
@@ -1141,12 +1456,11 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
 // a field dropped after this body.
 impl<K: ?Sized + DynSink, C: ClockSource, G> Drop for GroupRow<K, C, G> {
     fn drop(&mut self) {
-        // SAFETY: each place holds a whole value while its flag says so, dropped once.
+        // SAFETY: the transport and the transmit state hold whole values while the facts are
+        // `Some` (`Self::place`), each dropped once.
         unsafe {
-            if self.joined.replace(false) {
+            if self.facts.get_mut().take().is_some() {
                 self.core.get_mut().assume_init_drop();
-            }
-            if self.linked.replace(false) {
                 self.link.get_mut().assume_init_drop();
             }
         }
@@ -1337,41 +1651,443 @@ impl<C: ClockSource, W: LinkWaits> Pace for ClockPace<C, W> {
     }
 }
 
-/// What a group brings its row's life at a look (`UnicastLink::input`), read off where the life
-/// stands (`life`), whether the session of the join the group is at ended (`end`, as
-/// `GroupFace::finished` reads it), where the stack's answer stands for the join the row's column
-/// holds unbuilt (`waiting`), and whether the look follows a step of the group's session that ran
-/// on (`ran_on`). The row's first look opens the life, the open's join read as its dial's answer
-/// ([`join_answer`]); an end to read is the end of the link; an answer the stack gave after the
-/// call that asked for the join is the dial's answer; and a session that went past its first step
-/// joined the group, as zenoh-pico's open of a group is over once its JOIN left
-/// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
-/// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`).
-pub(super) fn life_input(
-    life: LinkPhase,
-    end: Option<bool>,
-    waiting: Option<GroupOpen>,
-    ran_on: bool,
-) -> LinkInput {
-    match (life, end, waiting) {
-        (LinkPhase::Idle, ..) => LinkInput::Open,
-        (_, Some(true), _) => LinkInput::Ended,
-        (_, _, Some(GroupOpen::Joined)) => LinkInput::DialMade,
-        (_, _, Some(GroupOpen::Refused)) => LinkInput::DialRefused,
-        (LinkPhase::Handshaking { .. }, Some(false), None) if ran_on => LinkInput::Established,
-        _ => LinkInput::Tick,
-    }
+/// Where a join of a group stands in the group's life ([`JoinLife`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinPhase {
+    /// Not opened: the open's turn of the group's row opens it.
+    Idle,
+    /// A join asked of the engine at this look, the stack's answer to it not read yet.
+    Asking,
+    /// A join the stack has not answered, given up at `deadline_us`.
+    Asked { deadline_us: u64 },
+    /// A join the stack made, whose session is not past its first step: stopped at `deadline_us`.
+    Joined { deadline_us: u64 },
+    /// Joined: the join's session went past its first step.
+    Up,
+    /// Joined again at `until_us`.
+    Waiting { until_us: u64 },
+    /// Joined again no more: the session goes on without the group.
+    Rested,
+    /// The session ended with the group.
+    Ended,
 }
 
-/// What a join of the group came to at once, as the row's life asks of its dial, by where the
-/// stack's answer to it stands (`waiting`): under way while the stack has not said whether it
-/// joined (a program that answers after the call that asked returned), made where it said it
-/// joined, refused where it said it did not.
-pub(super) fn join_answer(waiting: GroupOpen) -> LinkInput {
-    match waiting {
-        GroupOpen::UnderWay => LinkInput::DialPending,
-        GroupOpen::Joined => LinkInput::DialMade,
-        GroupOpen::Refused => LinkInput::DialRefused,
+/// What a look at a group's row reads of the group for its life ([`GroupFace::join_read`]): where
+/// the stack's answer stands for the join the row's column holds unbuilt (`waiting`), whether the
+/// session of the join is past its end with that end unread (`finished`, `Some(false)` while it
+/// runs, as `GroupFace::finished` reads it), and what the look brought before it read that end:
+/// the end (`ended`), or a step that ran on past the join's first (`ran_on`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct JoinRead {
+    pub(super) waiting: Option<GroupOpen>,
+    pub(super) finished: Option<bool>,
+    pub(super) ended: bool,
+    pub(super) ran_on: bool,
+}
+
+/// The times a group's life is counted in, as the session's config and the group's endpoint state
+/// them (`Session::group_join_times`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct JoinTimes {
+    /// How long a join and its session's first step may take, in microseconds.
+    #[cfg(feature = "group-join-retry")]
+    pub(super) open_us: u64,
+    /// How long a join again after the group was up may take, in microseconds; `0` for
+    /// `open_us`.
+    #[cfg(feature = "group-join-retry")]
+    pub(super) attempt_us: u64,
+    /// The bound the group's endpoint states for a join and its first step, over both.
+    #[cfg(all(feature = "group-join-retry", feature = "link-settings"))]
+    pub(super) bound_us: Option<u64>,
+    /// How long a group lost once joined waits to be joined again, in microseconds; `None` for a
+    /// session that joins no group again.
+    pub(super) redial_us: Option<u64>,
+    /// How long a join refused before any join was up is tried again, counted from the open.
+    #[cfg(feature = "group-join-retry")]
+    pub(super) retry: OpenRetry,
+    /// How the waits between those tries grow.
+    #[cfg(feature = "group-join-retry")]
+    pub(super) pace: PaceRule,
+    /// How the waits after a round grow where the group's endpoint states its own.
+    #[cfg(feature = "link-times")]
+    pub(super) stated: Option<PaceRule>,
+}
+
+/// What a look at a group's life ([`JoinLife::look`]) asks of the engine next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinStep {
+    /// Join the group again, then look again: the life asks for a join and the row holds none.
+    Join,
+    /// Nothing more: look again at this time, or on an input alone where `None`.
+    Wake(Option<u64>),
+    /// The session goes on without the group.
+    Rest,
+    /// The session ends with the group.
+    End,
+}
+
+/// What a look at a group's life ([`JoinLife::look`]) came to: its next step, and what the
+/// engine does to the join the row holds on the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct JoinMove {
+    pub(super) step: JoinStep,
+    /// Let go of the join the stack did not answer in time (`GroupPump::give_up`).
+    pub(super) give_up: bool,
+    /// Stop the join whose session did not go past its first step in time.
+    pub(super) stop: bool,
+    /// The join's session went past its first step: the group is joined.
+    pub(super) up: bool,
+}
+
+/// The look at a join's deadline `deadline_us` asks for: at the deadline itself.
+#[cfg(feature = "group-join-retry")]
+const fn wake_by(deadline_us: u64) -> JoinStep {
+    JoinStep::Wake(Some(deadline_us))
+}
+
+/// The look at a join's deadline asks for: none, a join having none (`JoinLife::deadline_from`);
+/// an input moves the life on.
+#[cfg(not(feature = "group-join-retry"))]
+const fn wake_by(_deadline_us: u64) -> JoinStep {
+    JoinStep::Wake(None)
+}
+
+/// The life of a group's joins, kept in the group's row across them: zenoh-pico's multicast
+/// transport in shape. The open joins the group; the join is up once its session went past its
+/// first step, as zenoh-pico's open of a group is over once its JOIN left
+/// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+/// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); a join that fails once up is joined again once
+/// the reopen wait is over, as zenoh-pico's failed transport is reopened by its reopen task
+/// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+/// `_z_fut_fn_result_t _zp_multicast_failed_result(`). A join that comes to nothing before any
+/// was up goes to the session, which goes on without the group or ends with it as a listen locator
+/// is judged, as zenoh-pico's open fails with its transport.
+///
+/// With `group-join-retry`, beyond zenoh-pico: a join the stack did not answer by the open's
+/// timeout is given up and one whose session did not go past its first step by then is stopped,
+/// and a join that came to nothing before any was up is tried again at the pace of the open's
+/// listen retry while it lasts.
+///
+/// The one holder of the group's join state: the life across the joins and what the join held now
+/// owes and has read (its stack's answer, its end, its asks), so a join's face is a handle on the
+/// row alone (`GroupFace`). Its phase is held as its stand and the time it waits on apart.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct JoinLife {
+    /// The time the stand waits on: the deadline of `Asked` and `Joined`, the end of
+    /// `Waiting`'s wait; `0` for the others.
+    at_us: u64,
+    stand: Stand,
+    /// Where the stack's answer stands for the join the group row's pump column holds unbuilt, as
+    /// the holder of that column last read it (`GroupPump::waiting`): `None` once its session is
+    /// built there. Kept here because the face is read where the column is not.
+    waiting: Option<GroupOpen>,
+    /// The life's marks (`Self::JOINED_ONCE` and the rest), one bit each.
+    marks: u8,
+    /// The pace of the retry of a join refused before any was up, counted from the open.
+    #[cfg(feature = "group-join-retry")]
+    pace: RetryPace,
+    /// How many rounds of joins ended with no join up since the open or since a join was last up.
+    #[cfg(feature = "link-times")]
+    rounds: u32,
+}
+
+/// Where a join stands in its group's life: the shape of [`JoinPhase`] with its time held apart
+/// (`JoinLife::at_us`), so the life's marks lie beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    Idle,
+    Asking,
+    Asked,
+    Joined,
+    Up,
+    Waiting,
+    Rested,
+    Ended,
+}
+
+impl JoinLife {
+    /// A join of the group was up.
+    const JOINED_ONCE: u8 = 1;
+    /// The session goes on without the group where no join of it came up by the end of the retry
+    /// (`Groups::judge_group`).
+    const RESTS_UNREACHED: u8 = 1 << 1;
+    /// The end of the join that is up warrants no join again (`Groups::read_group_end`).
+    const RESTS_LOST: u8 = 1 << 2;
+    /// The look at the group's row being made follows a step of the join's session that ran on, as
+    /// the look noted it (`GroupFace::note_look`) before the life was brought anything.
+    const RAN_ON: u8 = 1 << 3;
+    /// The end the read that stepped the join's session left was read (`GroupFace::take_outcome`),
+    /// or the join was given up before the stack answered it (`GroupFace::give_up`).
+    const END_READ: u8 = 1 << 4;
+    /// The join is still to ask the group for its members' keyexprs
+    /// (`GroupFace::owes_keyexpr_ask`).
+    const KEYEXPR_ASK_OWED: u8 = 1 << 5;
+    /// The join, a join of the group again, is still to ask the group for the tokens of the
+    /// session's liveliness subscribers (`GroupFace::take_liveliness_ask`).
+    #[cfg(feature = "liveliness")]
+    const LIVELINESS_ASK_OWED: u8 = 1 << 6;
+
+    /// A group's life before its open.
+    const NEW: Self = Self {
+        at_us: 0,
+        stand: Stand::Idle,
+        waiting: None,
+        marks: 0,
+        #[cfg(feature = "group-join-retry")]
+        pace: RetryPace::from(OpenRetry::Once, PaceRule::PICO, 0),
+        #[cfg(feature = "link-times")]
+        rounds: 0,
+    };
+
+    /// Where the group's join stands.
+    pub(super) const fn phase(&self) -> JoinPhase {
+        match self.stand {
+            Stand::Idle => JoinPhase::Idle,
+            Stand::Asking => JoinPhase::Asking,
+            Stand::Asked => JoinPhase::Asked {
+                deadline_us: self.at_us,
+            },
+            Stand::Joined => JoinPhase::Joined {
+                deadline_us: self.at_us,
+            },
+            Stand::Up => JoinPhase::Up,
+            Stand::Waiting => JoinPhase::Waiting {
+                until_us: self.at_us,
+            },
+            Stand::Rested => JoinPhase::Rested,
+            Stand::Ended => JoinPhase::Ended,
+        }
+    }
+
+    /// The join moves to `phase`.
+    fn set_phase(&mut self, phase: JoinPhase) {
+        (self.stand, self.at_us) = match phase {
+            JoinPhase::Idle => (Stand::Idle, 0),
+            JoinPhase::Asking => (Stand::Asking, 0),
+            JoinPhase::Asked { deadline_us } => (Stand::Asked, deadline_us),
+            JoinPhase::Joined { deadline_us } => (Stand::Joined, deadline_us),
+            JoinPhase::Up => (Stand::Up, 0),
+            JoinPhase::Waiting { until_us } => (Stand::Waiting, until_us),
+            JoinPhase::Rested => (Stand::Rested, 0),
+            JoinPhase::Ended => (Stand::Ended, 0),
+        };
+    }
+
+    /// Whether the life holds `mark`.
+    const fn marked(&self, mark: u8) -> bool {
+        self.marks & mark != 0
+    }
+
+    /// Set `mark` where `on`, and clear it otherwise.
+    fn mark(&mut self, mark: u8, on: bool) {
+        if on {
+            self.marks |= mark;
+        } else {
+            self.marks &= !mark;
+        }
+    }
+
+    /// Clear `mark`: whether the life held it.
+    fn take_mark(&mut self, mark: u8) -> bool {
+        let held = self.marked(mark);
+        self.mark(mark, false);
+        held
+    }
+
+    /// A join is held in the group's row now: nothing of it read yet, and what it owes the group
+    /// to ask, its members' keyexprs where `keyexpr_ask` and the tokens of the session's liveliness
+    /// subscribers where `liveliness_ask`.
+    fn seat(&mut self, keyexpr_ask: bool, liveliness_ask: bool) {
+        self.waiting = None;
+        self.mark(Self::RAN_ON | Self::END_READ, false);
+        self.mark(Self::KEYEXPR_ASK_OWED, keyexpr_ask);
+        #[cfg(feature = "liveliness")]
+        self.mark(Self::LIVELINESS_ASK_OWED, liveliness_ask);
+        #[cfg(not(feature = "liveliness"))]
+        let _ = liveliness_ask;
+    }
+
+    /// Whether `read` brings the life something to move it apart from its time: its open, an end
+    /// to read, a late answer of the stack's, or a first step the join's session went past.
+    fn brings(&self, read: &JoinRead) -> bool {
+        match self.phase() {
+            JoinPhase::Idle => true,
+            _ if read.ended => true,
+            JoinPhase::Joined { .. } if read.ran_on && read.waiting.is_none() => true,
+            _ => matches!(read.waiting, Some(GroupOpen::Joined | GroupOpen::Refused)),
+        }
+    }
+
+    /// Move the life on `read` at `now_us`, its times `times`: what the engine does next.
+    pub(super) fn look(&mut self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinMove {
+        let mut moved = JoinMove {
+            step: JoinStep::Wake(None),
+            give_up: false,
+            stop: false,
+            up: false,
+        };
+        moved.step = match self.phase() {
+            JoinPhase::Idle => {
+                #[cfg(feature = "group-join-retry")]
+                {
+                    self.pace = RetryPace::from(times.retry, times.pace, now_us);
+                }
+                self.ask(read, times, now_us)
+            }
+            JoinPhase::Asking => self.ask(read, times, now_us),
+            // An end read at this look is no answer: the join is held to its deadline.
+            JoinPhase::Asked { deadline_us } => match read.waiting.filter(|_| !read.ended) {
+                Some(GroupOpen::Joined) => self.joined(deadline_us),
+                Some(GroupOpen::Refused) => self.walk_on(times, now_us),
+                _ if now_us >= deadline_us => {
+                    moved.give_up = true;
+                    self.walk_on(times, now_us)
+                }
+                _ => wake_by(deadline_us),
+            },
+            JoinPhase::Joined { deadline_us } => {
+                if read.ended {
+                    self.walk_on(times, now_us)
+                } else if read.ran_on && read.waiting.is_none() {
+                    self.set_phase(JoinPhase::Up);
+                    self.mark(Self::JOINED_ONCE, true);
+                    #[cfg(feature = "link-times")]
+                    {
+                        self.rounds = 0;
+                    }
+                    moved.up = true;
+                    JoinStep::Wake(None)
+                } else if now_us >= deadline_us {
+                    moved.stop = true;
+                    self.walk_on(times, now_us)
+                } else {
+                    wake_by(deadline_us)
+                }
+            }
+            JoinPhase::Up if read.ended => self.lost(times, now_us),
+            JoinPhase::Waiting { until_us } if now_us >= until_us => self.ask(read, times, now_us),
+            JoinPhase::Waiting { until_us } => JoinStep::Wake(Some(until_us)),
+            JoinPhase::Up | JoinPhase::Rested | JoinPhase::Ended => JoinStep::Wake(None),
+        };
+        moved
+    }
+
+    /// The join the life asks for, read off where the stack's answer stands for the join the row
+    /// holds unbuilt: made, under way or refused. Where the row holds none, it is refused while
+    /// the session of the join before runs or its end is unread, which holds the group's place,
+    /// and otherwise asked of the engine once, and refused where the row holds none after it.
+    fn ask(&mut self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinStep {
+        match read.waiting.or(read.finished.map(|_| GroupOpen::Refused)) {
+            Some(GroupOpen::Joined) => {
+                let deadline_us = self.deadline_from(times, now_us);
+                self.joined(deadline_us)
+            }
+            Some(GroupOpen::UnderWay) => {
+                let deadline_us = self.deadline_from(times, now_us);
+                self.set_phase(JoinPhase::Asked { deadline_us });
+                wake_by(deadline_us)
+            }
+            Some(GroupOpen::Refused) => self.walk_on(times, now_us),
+            None if self.stand == Stand::Asking => self.walk_on(times, now_us),
+            None => {
+                self.set_phase(JoinPhase::Asking);
+                JoinStep::Join
+            }
+        }
+    }
+
+    /// The join is made: its session's first step is waited for until `deadline_us`.
+    fn joined(&mut self, deadline_us: u64) -> JoinStep {
+        self.set_phase(JoinPhase::Joined { deadline_us });
+        wake_by(deadline_us)
+    }
+
+    /// When a join asked at `now_us` and its session's first step are given up: by the reconnect
+    /// attempt's bound for a join again after the group was up, where the session states one,
+    /// else by the open's timeout, and by the bound the group's endpoint states over both.
+    #[cfg(feature = "group-join-retry")]
+    fn deadline_from(&self, times: &JoinTimes, now_us: u64) -> u64 {
+        let bound_us = if self.marked(Self::JOINED_ONCE) && times.attempt_us != 0 {
+            times.attempt_us
+        } else {
+            times.open_us
+        };
+        #[cfg(feature = "link-settings")]
+        let bound_us = times.bound_us.unwrap_or(bound_us);
+        now_us.saturating_add(bound_us)
+    }
+
+    /// A join and its session's first step are waited for with no deadline, as zenoh-pico's open
+    /// of a group waits on its socket's join.
+    #[cfg(not(feature = "group-join-retry"))]
+    fn deadline_from(&self, _times: &JoinTimes, _now_us: u64) -> u64 {
+        u64::MAX
+    }
+
+    /// The join came to nothing at `now_us`: before any join was up, joined again past the next
+    /// wait of the retry while it lasts (`group-join-retry`), else the session goes on without the
+    /// group where it rests unreached; a group that was up is joined again past the reopen wait;
+    /// and the session ends where it joins nothing again.
+    fn walk_on(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
+        let round = self.end_round(times);
+        let joined_once = self.marked(Self::JOINED_ONCE);
+        if !joined_once {
+            #[cfg(feature = "group-join-retry")]
+            if let Some(wait_us) = self
+                .pace
+                .next_wait_as(now_us, |wait_us| round.unwrap_or(wait_us))
+            {
+                return self.wait(now_us, wait_us);
+            }
+            if self.marked(Self::RESTS_UNREACHED) {
+                self.set_phase(JoinPhase::Rested);
+                return JoinStep::Rest;
+            }
+        }
+        match times.redial_us {
+            Some(us) if joined_once => self.wait(now_us, round.unwrap_or(us)),
+            _ => {
+                self.set_phase(JoinPhase::Ended);
+                JoinStep::End
+            }
+        }
+    }
+
+    /// The join that was up ended at `now_us`: joined again past the reopen wait, or the session
+    /// goes on without the group where it joins nothing again or the end warrants no join again.
+    fn lost(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
+        match times.redial_us {
+            Some(us) if !self.marked(Self::RESTS_LOST) => {
+                let round = self.end_round(times);
+                self.wait(now_us, round.unwrap_or(us))
+            }
+            _ => {
+                self.set_phase(JoinPhase::Rested);
+                JoinStep::Rest
+            }
+        }
+    }
+
+    /// Joined again `wait_us` after `now_us`.
+    fn wait(&mut self, now_us: u64, wait_us: u64) -> JoinStep {
+        let until_us = now_us.saturating_add(wait_us);
+        self.set_phase(JoinPhase::Waiting { until_us });
+        JoinStep::Wake(Some(until_us))
+    }
+
+    /// A round of joins ended with no join up: the wait after it the group's endpoint states, in
+    /// microseconds, `None` where it states none and the session's own is waited.
+    #[cfg(feature = "link-times")]
+    fn end_round(&mut self, times: &JoinTimes) -> Option<u64> {
+        let wait_us = times.stated.map(|rule| rule.round_wait_us(self.rounds));
+        self.rounds = self.rounds.saturating_add(1);
+        wait_us
+    }
+
+    /// A round of joins ended with no join up: the session's own wait follows it.
+    #[cfg(not(feature = "link-times"))]
+    fn end_round(&mut self, _times: &JoinTimes) -> Option<u64> {
+        None
     }
 }
 
@@ -1389,44 +2105,19 @@ pub(super) struct GroupFace<
     /// join's session is stepped over and its face reads under the session's lock. What the join
     /// is (its face, its declarations, its row of the config's groups, its waits) is read there
     /// ([`JoinFacts`]), not kept here.
+    /// What the join has read and owes is the row's too, in its life (`JoinLife`), the one holder
+    /// of the group's join state.
     slot: SlotRef<K, C, G, Abi>,
-    /// Whether the end the read that stepped the group's session left was read
-    /// ([`Self::take_outcome`]), or the join was given up before the stack answered it
-    /// ([`Self::give_up`]).
-    end_read: bool,
-    /// Whether a join of the group was joined, its session past its first step (the row's life up
-    /// once), carried from each join to the join again that takes its place.
-    joined_once: bool,
-    /// Whether the session passed the group over, its first join refused with nothing to try
-    /// again: it is joined again no more, and holds no transport.
-    passed_over: bool,
-    /// Whether the look at the group's row being made follows a step of the join's session that
-    /// ran on, as the look noted it ([`Self::note_look`]) before its life was brought anything.
-    ran_on: bool,
-    /// Where the stack's join stands while the group row's pump column holds this join unbuilt, as
-    /// the holder of that column last read it (`GroupPump::waiting`, `Self::note_waiting`):
-    /// `None` once its session is built there. Kept here because the face is read where the
-    /// column is not (`Self::joined`, `Self::due_us`).
-    waiting: Option<GroupOpen>,
-    /// Whether this join is still to ask the group for its members' keyexprs
-    /// ([`Self::owes_keyexpr_ask`]).
-    keyexpr_ask_owed: Cell<bool>,
-    /// Whether this join, a join of the group again, is still to ask the group for the tokens of
-    /// the session's liveliness subscribers, which the read's turn asks once it holds the group's
-    /// row's send place (`Groups::ask_group`).
-    #[cfg(feature = "liveliness")]
-    liveliness_ask_owed: Cell<bool>,
 }
 
 /// What a join of a group runs on, as its caller has it (`GroupFaces::join_group`): the open's join
 /// the parameters the open read beside the group's plan (`GroupFaces::group_params`), and a join
-/// again whether a join of the group was joined before it, the parameters it runs on being that
-/// join's, which the group's row keeps.
+/// again the parameters the join before it ran on, which the group's row keeps.
 pub(super) enum JoinOf<'p> {
     /// The open's join, on the parameters it read.
     Open(&'p MulticastParams),
-    /// A join again, whether one before it was joined.
-    Again(bool),
+    /// A join again.
+    Again,
 }
 
 /// A group's face: made over the column of its join, and each of its members' rows.
@@ -1494,9 +2185,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 {
     #[cfg(feature = "connectivity")]
     fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
-        let endpoint = self
-            .engine
-            .groups
+        let endpoint = super::groups_of(&self.faces)
             .plan(row)
             .map_or("", |plan| plan.locator().endpoint());
         let is_shm = self
@@ -1527,9 +2216,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // join before left it; the config's one copy of the group, which no join copies; and the
         // plan the group's joins are opened from, read once at the open (`Groups::plan_group`).
         let (Some(slot), Some(group), Some(plan)) = (
-            self.engine.groups.slot(row),
+            super::groups_of(&self.faces).slot(row),
             self.engine.config.groups.get(row),
-            self.engine.groups.plan(row),
+            super::groups_of(&self.faces).plan(row),
         ) else {
             return Err(OpenError::NoTask(
                 wz_runtime_core::error::SpawnRefusal::NoTaskCell,
@@ -1548,12 +2237,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // they are read once, at the open, as the group's plan is.
         let kept;
         let (params, again) = match of {
-            JoinOf::Open(params) => (params, None),
-            JoinOf::Again(joined) => {
+            JoinOf::Open(params) => (params, false),
+            JoinOf::Again => {
                 kept = slot.row().params().cloned().ok_or(OpenError::NoTask(
                     wz_runtime_core::error::SpawnRefusal::NoTaskCell,
                 ))?;
-                (&kept, Some(joined))
+                (&kept, true)
             }
         };
         // The origin the group's conduits start at, where its endpoint states it (`link-settings`).
@@ -1670,16 +2359,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // its subject is read off the transport the row now holds, once for the join.
         #[cfg(feature = "access-acl-multicast")]
         if self.engine.policy.govern_multicast() {
-            let _ = slot
-                .row()
-                .cells()
-                .governed
-                .set(super::ingress::GroupPeer::of(
-                    &link,
-                    plan.locator(),
-                    wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
-                    self.engine.config.link_traffic_policy(),
-                ));
+            slot.row().cells().govern(
+                &link,
+                plan.locator(),
+                wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
+                self.engine.config.link_traffic_policy(),
+            );
         }
         // The group is a transport of the session's registry where its admin space reads one,
         // labelled by the addresses its datagrams go to and leave from.
@@ -1733,21 +2418,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         if let Some(on) = room {
             self.engine.rooms.hold(face.at(), on);
         }
+        // The join's state is its row's life's: nothing of the join read yet, and the asks it owes,
+        // the members' keyexprs where the group is told them and, a join again, the tokens of the
+        // liveliness subscribers alone.
+        let life = &slot.slot().life;
+        let mut seated = life.get();
+        seated.seat(declarations.declares_keyexprs(), again);
+        life.set(seated);
         // Written in the row whole, with no copy of the join in a frame on its way there.
-        self.engine.groups.hold(
-            row,
-            GroupFace {
-                slot,
-                end_read: false,
-                joined_once: again.unwrap_or(false),
-                passed_over: false,
-                ran_on: false,
-                waiting: None,
-                keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
-                #[cfg(feature = "liveliness")]
-                liveliness_ask_owed: Cell::new(again.is_some()),
-            },
-        );
+        super::groups_of_mut(&mut self.faces).hold(row, GroupFace { slot });
         Ok(())
     }
 
@@ -2221,7 +2900,7 @@ impl<
     /// Whether the group's session finished, while its end is still to be read: `None` once it
     /// was.
     fn finished(&self) -> Option<bool> {
-        (!self.end_read).then(|| self.cells().end_written())
+        (!self.life().get().marked(JoinLife::END_READ)).then(|| self.cells().end_written())
     }
 
     /// How the group's session ended, read once: `None` while it runs, and after it was read.
@@ -2231,20 +2910,20 @@ impl<
         if !self.finished()? {
             return None;
         }
-        self.end_read = true;
+        self.with_life(|life| life.mark(JoinLife::END_READ, true));
         self.cells().take_end()
     }
 
     /// Where the join the group row's pump column holds unbuilt stands, as its receive said when
     /// last read; joined once its session was built.
     fn seat_opening(&self) -> GroupOpen {
-        self.waiting.unwrap_or(GroupOpen::Joined)
+        self.life().get().waiting.unwrap_or(GroupOpen::Joined)
     }
 
     /// Note where the join the group row's pump column holds unbuilt stands (`GroupPump::waiting`),
     /// read by the holder of that column: `None` where it holds none.
     pub(super) fn note_waiting(&mut self, waiting: Option<GroupOpen>) {
-        self.waiting = waiting;
+        self.with_life(|life| life.waiting = waiting);
     }
 
     /// Note what a look at the group's row read of its pump column before its life is brought
@@ -2252,56 +2931,91 @@ impl<
     /// [`Self::note_waiting`]), and whether the look follows a step of the session that ran on
     /// (`ran_on`).
     pub(super) fn note_look(&mut self, waiting: Option<GroupOpen>, ran_on: bool) {
-        self.waiting = waiting;
-        self.ran_on = ran_on;
+        self.with_life(|life| {
+            life.waiting = waiting;
+            life.mark(JoinLife::RAN_ON, ran_on);
+        });
     }
 
-    /// What the group brings its row's life at a look, the life standing at `life`, after a step
-    /// of its session that ran on where the look noted one ([`Self::note_look`],
-    /// [`life_input`]).
-    pub(super) fn life_input(&self, life: LinkPhase) -> LinkInput {
-        life_input(life, self.finished(), self.waiting, self.ran_on)
+    /// The life of the group's joins, kept in the group's row across them.
+    fn life(&self) -> &Cell<JoinLife> {
+        &self.slot.slot().life
     }
 
-    /// What the join the row's pump column holds unbuilt came to at once, as the row's life asks of
-    /// its dial ([`join_answer`]): refused while the session of the join before runs or its end
-    /// is unread, which holds the group's place, so the join is tried again at the life's pace;
-    /// `None` where neither holds, a join to be made.
-    pub(super) fn join_answer(&self) -> Option<LinkInput> {
-        match self.waiting {
-            Some(waiting) => Some(join_answer(waiting)),
-            None if self.finished().is_some() => Some(LinkInput::DialRefused),
-            None => None,
+    /// `change` made to the group's life, and what it returns.
+    fn with_life<R>(&self, change: impl FnOnce(&mut JoinLife) -> R) -> R {
+        let mut life = self.life().get();
+        let answer = change(&mut life);
+        self.life().set(life);
+        answer
+    }
+
+    /// What a look at the group's row reads of the group for its life: as the look noted it
+    /// ([`Self::note_look`]) and as the join stands now. The end and the step that ran on are read
+    /// by a look before it reads the end; a life not opened reads neither.
+    pub(super) fn join_read(&self) -> JoinRead {
+        let finished = self.finished();
+        let life = self.life().get();
+        let opened = life.phase() != JoinPhase::Idle;
+        JoinRead {
+            waiting: life.waiting,
+            finished,
+            ended: opened && finished == Some(true),
+            ran_on: life.marked(JoinLife::RAN_ON) && finished == Some(false),
         }
     }
 
-    /// Give up the join the stack did not answer by the deadline of the row's life
+    /// Whether `read`, what the look read of the group ([`Self::join_read`]), brings its life
+    /// something to move it apart from its time.
+    pub(super) fn brings(&self, read: &JoinRead) -> bool {
+        self.life().get().brings(read)
+    }
+
+    /// Move the group's life on `read` at `now_us`, its times `times` ([`JoinLife::look`]).
+    pub(super) fn look_life(&self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinMove {
+        self.with_life(|life| life.look(read, times, now_us))
+    }
+
+    /// Where the group's join stands in the group's life.
+    pub(super) fn join_phase(&self) -> JoinPhase {
+        self.life().get().phase()
+    }
+
+    /// Have the session go on without the group where `rests`, or end with it otherwise, should
+    /// no join of it come up by the end of the retry.
+    pub(super) fn rest_when_unreached(&self, rests: bool) {
+        self.with_life(|life| life.mark(JoinLife::RESTS_UNREACHED, rests));
+    }
+
+    /// The end of the join that is up warrants no join again: the session goes on without the
+    /// group once the end is told to its life. Nothing for a join that was not up, which already
+    /// ended as a refusal.
+    pub(super) fn rest_when_lost(&self) {
+        self.with_life(|life| {
+            if life.stand == Stand::Up {
+                life.mark(JoinLife::RESTS_LOST, true);
+            }
+        });
+    }
+
+    /// Give up the join the stack did not answer by the deadline of the group's life
     /// (`GroupPump::give_up`): no answer and no end of it is read.
     pub(super) fn give_up(&mut self) {
-        self.waiting = None;
-        self.end_read = true;
+        self.with_life(|life| {
+            life.waiting = None;
+            life.mark(JoinLife::END_READ, true);
+        });
     }
 
-    /// The join's session went past its first step, the row's life up: the group is joined.
-    pub(super) fn went_up(&mut self) {
-        self.joined_once = true;
-    }
-
-    /// Whether a join of the group was joined: the row's life was up once.
+    /// Whether a join of the group was up.
     pub(super) fn was_joined(&self) -> bool {
-        self.joined_once
+        self.life().get().marked(JoinLife::JOINED_ONCE)
     }
 
-    /// Whether the session passed the group over ([`Self::pass_over`]).
+    /// Whether the session passed the group over: its life at rest, it is joined again no more and
+    /// holds no transport.
     pub(super) fn passed_over(&self) -> bool {
-        self.passed_over
-    }
-
-    /// Pass the group over: the row's life at rest, it is joined again no more and holds no
-    /// transport. A session seated on a refused join all the same ends at its open. Whether it
-    /// was not passed over before.
-    pub(super) fn pass_over(&mut self) -> bool {
-        !core::mem::replace(&mut self.passed_over, true)
+        self.join_phase() == JoinPhase::Rested
     }
 
     /// The group's address and the port its socket was bound on, where its stack named them.
@@ -2317,17 +3031,16 @@ impl<
     /// session did not pass it over. A group whose session ended on its own counts until it is
     /// joined again, as the open holds its row from the open to the close.
     pub(super) fn joined(&self) -> bool {
-        if !self.joined_once || self.seat_opening() != GroupOpen::Joined {
+        if !self.was_joined() || self.seat_opening() != GroupOpen::Joined {
             return false;
         }
-        !self.passed_over
+        !self.passed_over()
     }
 
     /// Whether the group still stands for the session: joined, under way, or to be joined again,
-    /// as long as the session did not pass it over, which it does once the row's life rests
-    /// (`Groups::group_rested`).
+    /// as long as the session did not pass it over, which it does once the group's life rests.
     pub(super) fn stands(&self) -> bool {
-        !self.passed_over
+        !self.passed_over()
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -2460,25 +3173,28 @@ impl<
     /// not be open yet, and every member drops a frame of a session whose JOIN it has not heard,
     /// so an ask made then would be spent and reach no one.
     pub(super) fn owes_keyexpr_ask(&self) -> bool {
-        self.counts().announced() && self.keyexpr_ask_owed.replace(false) && !self.has_ended()
+        self.counts().announced()
+            && self.with_life(|life| life.take_mark(JoinLife::KEYEXPR_ASK_OWED))
+            && !self.has_ended()
     }
 
     /// Whether the join owed the group the asks of the session's liveliness subscribers, which
     /// the caller now asks: owed no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_liveliness_ask(&self) -> bool {
-        self.liveliness_ask_owed.replace(false)
+        self.with_life(|life| life.take_mark(JoinLife::LIVELINESS_ASK_OWED))
     }
 
     /// Whether the join owes the group an ask the read's turn makes through the row's send place:
     /// its members' keyexprs once its first JOIN has left, or the tokens of the session's
     /// liveliness subscribers. Read under the session's lock, owing nothing it reads.
     pub(super) fn owes_asks(&self) -> bool {
+        let life = self.life().get();
         #[cfg(feature = "liveliness")]
-        if self.liveliness_ask_owed.get() {
+        if life.marked(JoinLife::LIVELINESS_ASK_OWED) {
             return true;
         }
-        self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
+        life.marked(JoinLife::KEYEXPR_ASK_OWED) && self.counts().announced() && !self.has_ended()
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -2603,10 +3319,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// reply is judged by the rules before it is written (`StageReplies`).
     #[cfg(feature = "access-acl-multicast")]
     fn judges_egress(&self) -> bool {
-        self.cells()
-            .governed
-            .get()
-            .is_some_and(|peer| peer.egress().is_some())
+        self.cells().egress().is_some()
     }
 
     /// Whether the egress rules of a governed group admit the owned reply `send`, read off the
@@ -2971,10 +3684,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     // Judged at the group's clock, the one its driver paces its waits with.
     #[cfg(feature = "access-acl-multicast")]
     fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict {
-        match self.cells().governed.get() {
-            Some(peer) => {
-                super::egress::group_verdict(peer, facts, self.stage().driver().pace().now_us())
-            }
+        let cells = self.cells();
+        match cells.egress() {
+            Some(chain) => super::egress::group_verdict(
+                chain,
+                cells,
+                facts,
+                self.stage().driver().pace().now_us(),
+            ),
             None => EgressVerdict::Admit,
         }
     }
@@ -3720,7 +4437,7 @@ impl<
     pub(super) fn governed(&self) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         {
-            self.cells().governed.get().is_some()
+            self.cells().governs()
         }
         #[cfg(not(feature = "access-acl-multicast"))]
         {
@@ -4865,6 +5582,54 @@ mod row_cells_tests {
         assert!(!row.took.get() && !row.stop.get());
         assert!(!row.end_written(), "no end");
         assert!(!row.take_join_ask(), "no JOIN asked");
+    }
+
+    /// A join renews what the rules govern the join before by: its subject, its egress chain and
+    /// its rate chain, so a join the session no longer governs is judged by no rule. The CONTROL
+    /// is each read before the renewal. Turned red by a renewal that leaves the subject
+    /// (`governs`) or the egress chain (`egress`) of the join before, or the rate chain made
+    /// on its first ask.
+    #[cfg(feature = "access-acl-multicast")]
+    #[test]
+    fn a_join_renews_what_the_rules_governed_the_join_before_by() {
+        let mut row = RowCells::new();
+        assert!(
+            !row.governs() && row.egress().is_none(),
+            "a row no join governed"
+        );
+        let _ = row.governed.set(LinkSubject::UNKNOWN);
+        let _ = row.egress.set(InterceptorChain::new());
+        #[cfg(feature = "access-downsampling")]
+        let _ = row.rate.set(InterceptorChain::new());
+        assert!(row.governs() && row.egress().is_some(), "CONTROL: governed");
+        #[cfg(feature = "access-downsampling")]
+        assert!(row.rate.get().is_some(), "CONTROL: a rate chain made");
+        row.renew();
+        assert!(!row.governs(), "no subject");
+        assert!(row.egress().is_none(), "no egress chain");
+        #[cfg(feature = "access-downsampling")]
+        assert!(row.rate.get().is_none(), "no rate chain");
+    }
+
+    /// A governed group as its rules read each member: no zid and no name, its link's subject,
+    /// and the one rate chain of the row. Turned red by a peer that answers a zid or a name, or
+    /// lends a subject that is not the one `RowCells::govern` wrote.
+    #[cfg(feature = "access-acl-multicast")]
+    #[test]
+    fn a_governed_groups_member_is_read_as_the_group() {
+        use super::super::ingress::FacePeer;
+        let row = RowCells::new();
+        let _ = row.governed.set(LinkSubject::UNKNOWN);
+        assert!(row.peer_zid_routing().is_none(), "no zid");
+        assert!(row.peer_username().is_none(), "no name");
+        let mut lent = None;
+        row.lend_link_subject(&mut |subject| lent = Some(subject.cloned()));
+        assert_eq!(lent, Some(Some(LinkSubject::UNKNOWN)));
+        #[cfg(feature = "access-downsampling")]
+        assert!(
+            core::ptr::eq(row.ingress_rate().expect("the group's chain"), &row.rate),
+            "the row's one rate chain"
+        );
     }
 
     /// The frame a message left open is owed the session's next step once however many messages
@@ -6710,26 +7475,28 @@ mod place_tests {
         }
     }
 
-    /// The session's table of groups holds a row for each group its config states, made at the
-    /// open, holding no join until one is held in it: a handle on a row reaches the row's member
+    /// The session's groups' rows hold a row for each group its config states, made at the open,
+    /// holding no join until one is held in it, and the face table's groups' store over them
+    /// reaches each row's group part inside its row: a handle on a row reaches the row's member
     /// table, which no session built yet, and the row's one place of its session, which holds
-    /// none; a row past the table is none; the key a group's place names of a row reads no group
-    /// before a join is held in it, and none is let go of. Where the session's transport is its one
-    /// group (no `multicast-beside-unicast`), the table makes that group's row alone, whatever the
-    /// config names. Turned red by a table that makes no row, or a row past its one group where
-    /// that group is the transport (`GroupTable::filled`), hands a handle or a key past its rows
-    /// (`GroupTable::row`, `GroupTable::key`), or reads a row holding no join as a group
-    /// (`GroupTable::joins`, `GroupTable::let_go_next`).
+    /// none; a row past them is none; the key a group's place names of a row reads no group before
+    /// a join is held in it, and none is let go of; a range over no row reaches none. Where the
+    /// session's transport is its one group (no `multicast-beside-unicast`), that group's row
+    /// alone is made, whatever the config names. Turned red by rows that make none, or one past the
+    /// transport's one group (`GroupRows::filled`), by a range that reaches a group part outside
+    /// its row or past the rows (`GroupRows::places`, `Groups::at`), by a handle or a key past the
+    /// rows (`Groups::row`, `Groups::key`), or by a row holding no join read as a group
+    /// (`Groups::joins`, `GroupsMut::let_go_next`).
     #[test]
-    fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
-        type Table = GroupTable<
+    fn the_groups_rows_have_a_row_for_each_group_and_the_range_reaches_each_inside_it() {
+        type Table = GroupRows<
             dyn wz_session_core::link::BoxedLinkDriver,
             Frozen,
             wz_runtime_coop::group_transport::NoGroup,
             wz_capi_port::PortCallbacks,
         >;
         #[cfg(not(wz_on_use))]
-        let mut table = {
+        let table = {
             use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
             #[derive(Clone, Copy)]
@@ -6780,23 +7547,31 @@ mod place_tests {
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
         // Counted as the plan counts the groups a config names, the one way an open counts them.
-        let mut table = Table::counted(crate::arena::group_rows(2), &chains, member_keys())
+        let table = Table::counted(crate::arena::group_rows(2), &chains, member_keys())
             .expect("the allocator holds the rows");
-        let first = table.slot(0).expect("the first group's row");
+        let places = table.places();
+        let groups = Groups::of(&places);
+        let first = groups.slot(0).expect("the first group's row");
+        let row = places.made(0).expect("the store reaches the first row");
+        assert_eq!(
+            row.as_ptr().cast_const(),
+            core::ptr::from_ref(first.slot()),
+            "the group's handle reaches its row of the store"
+        );
         #[cfg(feature = "multicast-beside-unicast")]
-        assert!(table.slot(1).is_some(), "the second group's row");
+        assert!(groups.slot(1).is_some(), "the second group's row");
         #[cfg(not(feature = "multicast-beside-unicast"))]
         {
             assert!(
-                table.slot(1).is_none(),
+                groups.slot(1).is_none(),
                 "the transport's one group's row alone"
             );
             assert!(
-                table.key(1).is_none(),
+                groups.key(1).is_none(),
                 "no key past the transport's one group"
             );
         }
-        assert!(table.slot(2).is_none(), "no row past the config's groups");
+        assert!(groups.slot(2).is_none(), "no row past the config's groups");
         // SAFETY: read on this thread, with no step of the table under way.
         assert!(
             unsafe { first.members().read() }.is_none(),
@@ -6808,29 +7583,34 @@ mod place_tests {
             "the row's place holds no session before a read slot builds one"
         );
         assert_eq!(
-            table.slot(0).map(|again| again.place()),
+            groups.slot(0).map(|again| again.place()),
             Some(first.place()),
             "every handle on the row reaches its one place"
         );
-        let first_key = table.key(0).expect("the first group's key");
+        let first_key = groups.key(0).expect("the first group's key");
         assert_eq!(
-            table.key_at(FIRST_GROUP_PLACE),
+            groups.key_at(FIRST_GROUP_PLACE),
             Some(first_key),
             "the first group's place names its row"
         );
         assert!(
-            table.key_at(0).is_none(),
+            groups.key_at(0).is_none(),
             "CONTROL: the dial role's place names no group"
         );
-        assert!(table.group(first_key).is_none(), "no row holds a join yet");
-        assert!(table.group_mut(first_key).is_none());
-        assert_eq!(table.joins().count(), 0);
-        assert_eq!(table.let_go_next(), None, "no join to let go of");
-        assert!(table.key(2).is_none(), "no key past the config's groups");
+        assert!(groups.group(first_key).is_none(), "no row holds a join yet");
+        assert_eq!(groups.joins().count(), 0);
+        // SAFETY: this test holds the range alone, as a face table borrowed unique would.
+        let mut changed = unsafe { GroupsMut::of(&places) };
+        assert_eq!(changed.let_go_next(), None, "no join to let go of");
+        assert!(changed.into_group_mut(first_key).is_none());
+        assert!(groups.key(2).is_none(), "no key past the config's groups");
         assert!(
-            group_place(2).and_then(|at| table.key_at(at)).is_none(),
+            group_place(2).and_then(|at| groups.key_at(at)).is_none(),
             "no key at a place past the config's groups"
         );
+        let none = Table::no_places();
+        assert!(none.made(0).is_none(), "a store over no row reaches none");
+        assert!(Groups::of(&none).slot(0).is_none());
     }
 
     /// What a test's join is: the group's first place, no waits, nothing its endpoint states.
@@ -7002,6 +7782,54 @@ mod place_tests {
         );
     }
 
+    /// A first join refused at its driver's hold, with no join before it, closes its transport and
+    /// lets it go at once, as nothing reaches it, and the row holds no join: nothing to run again
+    /// on, and a join placed after it is the row's first, let go of with the row. Turned red by a
+    /// row that keeps the refused transport with nothing marking it (`GroupRow::place` leaving it
+    /// where no join was held before), which the row's drop then never lets go of, or one that
+    /// reads the refused join as held (`GroupRow::holds`).
+    #[test]
+    fn a_first_join_refused_lets_its_transport_go_and_the_row_holds_nothing() {
+        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
+        let noted = |gone, closed| Noted {
+            log: Rc::clone(&log),
+            gone,
+            closed,
+        };
+        let row = GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>::vacant();
+        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
+        // reference made through one is live across a placement.
+        let refused = unsafe {
+            row.place(
+                noted("first transport", "first closed"),
+                test_facts(),
+                |_link| None,
+                made,
+            )
+        };
+        assert!(refused.is_none(), "the hold refused the join");
+        assert_eq!(
+            *log.borrow(),
+            ["first closed", "first transport"],
+            "closed, then let go of"
+        );
+        assert!(row.params().is_none(), "the row holds no join");
+        // SAFETY: as above.
+        unsafe {
+            row.place(
+                noted("second transport", ""),
+                test_facts(),
+                joined_over(noted("second pace", "")),
+                made,
+            )
+        }
+        .expect("the heap takes the driver");
+        assert!(row.params().is_some(), "CONTROL: the join placed is held");
+        log.borrow_mut().clear();
+        drop(row);
+        assert_eq!(*log.borrow(), ["second transport"]);
+    }
+
     /// A join again runs on the parameters the join before it ran on, which the row keeps with
     /// that join's transmit state (`JoinOf::Again`): none before the group's first join, the
     /// made join's after it, and still those after a join refused at its hold. The CONTROL is the
@@ -7124,82 +7952,386 @@ mod on_use_row_tests {
 }
 
 #[cfg(test)]
-mod life_input_tests {
-    use super::{join_answer, life_input, GroupOpen};
-    use wz_session_core::link_life::{LinkInput, LinkPhase};
+mod join_life_tests {
+    use super::{wake_by, GroupOpen, JoinLife, JoinMove, JoinPhase, JoinRead, JoinStep, JoinTimes};
+    #[cfg(feature = "group-join-retry")]
+    use wz_session_core::link_life::OpenRetry;
+    #[cfg(any(feature = "group-join-retry", feature = "link-times"))]
+    use wz_session_core::link_life::PaceRule;
 
-    const DIALING: LinkPhase = LinkPhase::Dialing { row: 0 };
-    const HANDSHAKING: LinkPhase = LinkPhase::Handshaking {
-        row: 0,
-        deadline_us: 9,
+    /// A lost group joined again 5 ms after; with `group-join-retry`, a join and its first step
+    /// by 1 ms and a join refused before any was up tried once.
+    const TIMES: JoinTimes = JoinTimes {
+        #[cfg(feature = "group-join-retry")]
+        open_us: 1_000,
+        #[cfg(feature = "group-join-retry")]
+        attempt_us: 0,
+        #[cfg(all(feature = "group-join-retry", feature = "link-settings"))]
+        bound_us: None,
+        redial_us: Some(5_000),
+        #[cfg(feature = "group-join-retry")]
+        retry: OpenRetry::Once,
+        #[cfg(feature = "group-join-retry")]
+        pace: PaceRule::PICO,
+        #[cfg(feature = "link-times")]
+        stated: None,
     };
 
-    /// What a group brings its row's life: the open at the row's first look whatever the join
-    /// stands at, the end of a session to read, the stack's late answer, and the join over once a
-    /// step ran on past it. The CONTROL is a step that ran on with the life up, which brings
-    /// nothing. Turned red by a first look read as anything but the open (`LinkPhase::Idle`), by
-    /// an end read as the life's time only, by a late answer not told, and by a join held over
-    /// past a step that ran on (`Established` not read for a life in its handshake).
-    #[test]
-    fn a_group_brings_its_life_the_open_its_end_its_answer_and_its_first_step() {
-        for waiting in [None, Some(GroupOpen::UnderWay), Some(GroupOpen::Joined)] {
-            assert_eq!(
-                life_input(LinkPhase::Idle, Some(false), waiting, false),
-                LinkInput::Open,
-                "{waiting:?}: the row's first look opens the life"
-            );
+    /// What a look reads where the stack answered `waiting` and the join's session runs.
+    fn answered(waiting: Option<GroupOpen>) -> JoinRead {
+        JoinRead {
+            waiting,
+            finished: Some(false),
+            ..JoinRead::default()
         }
+    }
+
+    /// What a look reads after a step that ran on past the join's first.
+    const RAN_ON: JoinRead = JoinRead {
+        waiting: None,
+        finished: Some(false),
+        ended: false,
+        ran_on: true,
+    };
+
+    /// What a look reads of a join whose session ended, before it reads the end.
+    const ENDED: JoinRead = JoinRead {
+        waiting: None,
+        finished: Some(true),
+        ended: true,
+        ran_on: false,
+    };
+
+    /// What a look reads where the row holds no join and no end is unread.
+    const NONE_HELD: JoinRead = JoinRead {
+        waiting: None,
+        finished: None,
+        ended: false,
+        ran_on: false,
+    };
+
+    fn step(step: JoinStep) -> JoinMove {
+        JoinMove {
+            step,
+            give_up: false,
+            stop: false,
+            up: false,
+        }
+    }
+
+    /// A life whose open's join the stack made at 0 and whose session went past its first step.
+    fn up() -> JoinLife {
+        let mut life = JoinLife::NEW;
+        let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0);
+        let _ = life.look(RAN_ON, &TIMES, 10);
+        life
+    }
+
+    /// The open's join made at once waits for its session's first step (by the open's timeout
+    /// with `group-join-retry`) and is up once a step ran on past it; lost, it is joined again
+    /// past the reopen wait, as zenoh-pico's failed group is reopened by its reopen task, a join
+    /// asked of the engine where the row holds none, and that join waits for its first step
+    /// again. Turned red by a join made read as up before its first step (`JoinPhase::Joined`
+    /// skipped), a lost group not joined again (`JoinLife::lost` resting with a redial), or a
+    /// join again asked before its wait is over.
+    #[test]
+    fn a_lost_group_is_joined_again_past_the_reopen_wait() {
+        let mut life = JoinLife::NEW;
         assert_eq!(
-            life_input(LinkPhase::Up, Some(true), None, false),
-            LinkInput::Ended,
-            "an end to read"
+            life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0),
+            step(wake_by(1_000)),
+            "the join made, its first step waited for"
+        );
+        let mut moved = step(JoinStep::Wake(None));
+        moved.up = true;
+        assert_eq!(
+            life.look(RAN_ON, &TIMES, 10),
+            moved,
+            "up once a step ran on"
+        );
+        assert!(life.marked(JoinLife::JOINED_ONCE), "CONTROL: a join was up");
+        assert_eq!(
+            life.look(ENDED, &TIMES, 100),
+            step(JoinStep::Wake(Some(5_100))),
+            "lost: joined again past the reopen wait"
         );
         assert_eq!(
-            life_input(DIALING, Some(false), Some(GroupOpen::Joined), false),
-            LinkInput::DialMade,
-            "joined after the call returned"
+            life.look(NONE_HELD, &TIMES, 5_099),
+            step(JoinStep::Wake(Some(5_100))),
+            "nothing before the wait is over"
         );
         assert_eq!(
-            life_input(DIALING, Some(false), Some(GroupOpen::Refused), false),
-            LinkInput::DialRefused,
-            "refused after the call returned"
+            life.look(NONE_HELD, &TIMES, 5_100),
+            step(JoinStep::Join),
+            "the join again asked of the engine"
         );
         assert_eq!(
-            life_input(DIALING, Some(false), Some(GroupOpen::UnderWay), false),
-            LinkInput::Tick,
-            "still under way"
-        );
-        assert_eq!(
-            life_input(HANDSHAKING, Some(false), None, true),
-            LinkInput::Established,
-            "a step ran on past the join's first"
-        );
-        assert_eq!(
-            life_input(HANDSHAKING, Some(false), None, false),
-            LinkInput::Tick,
-            "a look with no step before it holds the join in its handshake"
-        );
-        assert_eq!(
-            life_input(HANDSHAKING, None, None, true),
-            LinkInput::Tick,
-            "a join whose end was read went past nothing"
-        );
-        assert_eq!(
-            life_input(LinkPhase::Up, Some(false), None, true),
-            LinkInput::Tick,
-            "CONTROL: a step that ran on with the life up"
+            life.look(answered(Some(GroupOpen::Joined)), &TIMES, 5_200),
+            step(wake_by(6_200)),
+            "the join again made, its first step waited for again"
         );
     }
 
-    /// What a join came to at once, as the life's dial reads it: under way, made or refused.
-    /// Turned red by a join under way read as made, which builds a session on a group the stack
-    /// has not joined, and by a refusal read as under way, which waits out the deadline for an
-    /// answer given.
+    /// A join asked of the engine that leaves the row holding none is refused: the life walks on
+    /// past it rather than asking again in the same look. Turned red by a second ask
+    /// (`JoinPhase::Asking` read as `Waiting`).
     #[test]
-    fn a_groups_join_answers_its_lifes_dial_as_the_stack_stands() {
-        assert_eq!(join_answer(GroupOpen::UnderWay), LinkInput::DialPending);
-        assert_eq!(join_answer(GroupOpen::Joined), LinkInput::DialMade);
-        assert_eq!(join_answer(GroupOpen::Refused), LinkInput::DialRefused);
+    fn a_join_asked_once_and_not_held_is_refused() {
+        let mut life = up();
+        let _ = life.look(ENDED, &TIMES, 100);
+        assert_eq!(life.look(NONE_HELD, &TIMES, 5_100), step(JoinStep::Join));
+        assert_eq!(
+            life.look(NONE_HELD, &TIMES, 5_100),
+            step(JoinStep::Wake(Some(10_100))),
+            "refused: joined again past the next reopen wait"
+        );
+    }
+
+    /// A join refused where the session of the join before is still unread is refused at once,
+    /// with no join asked of the engine, which would find the group's place held. Turned red by
+    /// a join asked while the end is unread (`JoinLife::ask` reading the answer alone).
+    #[test]
+    fn a_join_is_refused_while_the_end_before_it_is_unread() {
+        let mut life = up();
+        let _ = life.look(ENDED, &TIMES, 100);
+        let unread = JoinRead {
+            finished: Some(true),
+            ..NONE_HELD
+        };
+        assert_eq!(
+            life.look(unread, &TIMES, 5_100),
+            step(JoinStep::Wake(Some(10_100))),
+            "refused, no join asked"
+        );
+    }
+
+    /// A join the stack has not answered by the open's timeout is given up, and one made whose
+    /// session did not go past its first step by then is stopped; before any join was up, with the
+    /// retry over, the session goes on without the group where it rests unreached, and ends
+    /// otherwise. Turned red by a deadline not kept (`JoinPhase::Asked` or `Joined` waiting on),
+    /// or a refusal before any join was up joined again past the reopen wait.
+    #[cfg(feature = "group-join-retry")]
+    #[test]
+    fn a_join_not_up_by_the_open_timeout_rests_or_ends_the_session() {
+        for rests in [true, false] {
+            let end = if rests { JoinStep::Rest } else { JoinStep::End };
+            let mut life = JoinLife::NEW;
+            life.mark(JoinLife::RESTS_UNREACHED, rests);
+            assert_eq!(
+                life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0),
+                step(JoinStep::Wake(Some(1_000))),
+                "under way: given up at the open's timeout"
+            );
+            let mut moved = step(end);
+            moved.give_up = true;
+            assert_eq!(
+                life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 1_000),
+                moved,
+                "rests {rests}: the join given up"
+            );
+            let mut life = JoinLife::NEW;
+            life.mark(JoinLife::RESTS_UNREACHED, rests);
+            let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0);
+            let mut moved = step(end);
+            moved.stop = true;
+            assert_eq!(
+                life.look(answered(None), &TIMES, 1_000),
+                moved,
+                "rests {rests}: the join stopped"
+            );
+            assert_eq!(
+                life.phase(),
+                if rests {
+                    JoinPhase::Rested
+                } else {
+                    JoinPhase::Ended
+                }
+            );
+        }
+    }
+
+    /// A join refused before any was up is tried again at the pace of the open's retry while it
+    /// lasts. Turned red by a retry that waits the reopen wait, or none.
+    #[cfg(feature = "group-join-retry")]
+    #[test]
+    fn a_join_refused_before_any_was_up_is_tried_again_at_the_retry_pace() {
+        let times = JoinTimes {
+            retry: OpenRetry::For { ms: 10_000 },
+            ..TIMES
+        };
+        let mut life = JoinLife::NEW;
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::Refused)), &times, 0),
+            step(JoinStep::Wake(Some(100_000))),
+            "the retry's first wait"
+        );
+    }
+
+    /// Without `group-join-retry`, as zenoh-pico's open of a group: a join under way and a join
+    /// made whose session has not gone past its first step are waited for with no deadline, and a
+    /// join that comes to nothing before any was up goes to the session at once, which goes on
+    /// without the group where it rests unreached and ends otherwise, with no join tried again.
+    /// Turned red by a deadline kept (`wake_by` naming a time, `JoinLife::deadline_from` a
+    /// bound), or a join tried again before any was up (`JoinLife::walk_on` reading a retry).
+    #[cfg(not(feature = "group-join-retry"))]
+    #[test]
+    fn a_join_not_up_waits_with_no_deadline_and_a_refusal_goes_to_the_session() {
+        let mut life = JoinLife::NEW;
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0),
+            step(JoinStep::Wake(None)),
+            "under way: waited for an answer"
+        );
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, u64::MAX - 1),
+            step(JoinStep::Wake(None)),
+            "under way: never given up"
+        );
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::Joined)), &TIMES, u64::MAX - 1),
+            step(JoinStep::Wake(None)),
+            "made: its first step waited for"
+        );
+        assert_eq!(
+            life.look(answered(None), &TIMES, u64::MAX - 1),
+            step(JoinStep::Wake(None)),
+            "made: never stopped"
+        );
+        for rests in [true, false] {
+            let mut life = JoinLife::NEW;
+            life.mark(JoinLife::RESTS_UNREACHED, rests);
+            assert_eq!(
+                life.look(answered(Some(GroupOpen::Refused)), &TIMES, 0),
+                step(if rests { JoinStep::Rest } else { JoinStep::End }),
+                "rests {rests}: refused, gone to the session"
+            );
+        }
+    }
+
+    /// A lost group whose end warrants no join again, or whose session joins nothing again, rests.
+    /// Turned red by a rest not read (`JoinLife::rests_lost`), or a loss with no redial that ends
+    /// the session.
+    #[test]
+    fn a_lost_group_rests_where_it_joins_nothing_again() {
+        let mut life = up();
+        let mut life_no_redial = life;
+        life.mark(JoinLife::RESTS_LOST, true);
+        assert_eq!(life.look(ENDED, &TIMES, 100), step(JoinStep::Rest));
+        let mut times = TIMES;
+        times.redial_us = None;
+        assert_eq!(
+            life_no_redial.look(ENDED, &times, 100),
+            step(JoinStep::Rest)
+        );
+        assert_eq!(life_no_redial.phase(), JoinPhase::Rested);
+    }
+
+    /// A join seated in the row clears what the join before it read and owed and takes its own
+    /// asks, and keeps the life across it: the life's phase, and whether a join was up. Turned red
+    /// by a seat that leaves the join before's end read (`JoinLife::seat` keeping `END_READ`),
+    /// its answer or its step that ran on, or one that clears a mark of the life's.
+    #[test]
+    fn a_join_seated_reads_nothing_of_the_join_before_and_keeps_the_life() {
+        let mut life = up();
+        life.waiting = Some(GroupOpen::Refused);
+        life.mark(
+            JoinLife::RAN_ON | JoinLife::END_READ | JoinLife::RESTS_LOST,
+            true,
+        );
+        let phase = life.phase();
+        life.seat(true, false);
+        assert_eq!(life.waiting, None, "no answer of the join before");
+        assert!(!life.marked(JoinLife::RAN_ON), "no step of the join before");
+        assert!(!life.marked(JoinLife::END_READ), "no end read");
+        assert!(
+            life.marked(JoinLife::KEYEXPR_ASK_OWED),
+            "its own keyexpr ask"
+        );
+        assert!(life.marked(JoinLife::JOINED_ONCE), "CONTROL: a join was up");
+        assert!(
+            life.marked(JoinLife::RESTS_LOST),
+            "CONTROL: the life's own mark"
+        );
+        assert_eq!(life.phase(), phase, "CONTROL: the phase kept");
+        assert!(
+            life.take_mark(JoinLife::KEYEXPR_ASK_OWED),
+            "the ask taken once"
+        );
+        assert!(!life.marked(JoinLife::KEYEXPR_ASK_OWED), "and owed no more");
+    }
+
+    /// The life holds every phase with its time, its marks beside it, in 16 bytes on a 64-bit host
+    /// where the build has no retry: its time, and its stand, answer, marks and rounds beside it. Turned red by a phase read back other than set
+    /// (`JoinLife::set_phase`, `JoinLife::phase`), or a life that grows past them.
+    #[test]
+    fn a_life_holds_each_phase_and_its_time_in_its_bytes() {
+        for phase in [
+            JoinPhase::Idle,
+            JoinPhase::Asking,
+            JoinPhase::Asked { deadline_us: 7 },
+            JoinPhase::Joined { deadline_us: 8 },
+            JoinPhase::Up,
+            JoinPhase::Waiting { until_us: 9 },
+            JoinPhase::Rested,
+            JoinPhase::Ended,
+        ] {
+            let mut life = JoinLife::NEW;
+            life.mark(JoinLife::JOINED_ONCE, true);
+            life.set_phase(phase);
+            assert_eq!(life.phase(), phase);
+            assert!(
+                life.marked(JoinLife::JOINED_ONCE),
+                "{phase:?}: the mark kept"
+            );
+        }
+        #[cfg(all(not(feature = "group-join-retry"), target_pointer_width = "64"))]
+        assert_eq!(core::mem::size_of::<JoinLife>(), 16);
+    }
+
+    /// What brings the life something apart from its time: its open, an end, a late answer, a
+    /// first step run past. The CONTROL is a step that ran on with the join up, which brings
+    /// nothing. Turned red by a first look not read as the open, or a step past the first read
+    /// as a move of a join that is up.
+    #[test]
+    fn a_group_brings_its_life_the_open_its_end_its_answer_and_its_first_step() {
+        assert!(JoinLife::NEW.brings(&NONE_HELD), "the open");
+        let mut life = JoinLife::NEW;
+        let _ = life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0);
+        assert!(
+            life.brings(&answered(Some(GroupOpen::Joined))),
+            "a late answer"
+        );
+        assert!(
+            life.brings(&answered(Some(GroupOpen::Refused))),
+            "a late refusal"
+        );
+        assert!(
+            !life.brings(&answered(Some(GroupOpen::UnderWay))),
+            "under way"
+        );
+        let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 10);
+        assert!(life.brings(&RAN_ON), "a step past the join's first");
+        let life = up();
+        assert!(life.brings(&ENDED), "an end");
+        assert!(!life.brings(&RAN_ON), "CONTROL: a step with the join up");
+    }
+
+    /// A group whose endpoint states the waits between its tries waits those after a round,
+    /// counted from its open again once a join was up. Turned red by the session's wait read where
+    /// the endpoint states one (`JoinLife::end_round`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_group_waits_what_its_endpoint_states_after_a_round() {
+        let stated = PaceRule::PICO;
+        let times = JoinTimes {
+            stated: Some(stated),
+            ..TIMES
+        };
+        let mut life = up();
+        assert_eq!(
+            life.look(ENDED, &times, 100),
+            step(JoinStep::Wake(Some(100 + stated.round_wait_us(0))))
+        );
     }
 }
 

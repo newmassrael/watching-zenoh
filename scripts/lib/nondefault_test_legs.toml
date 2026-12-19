@@ -1157,6 +1157,15 @@
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
 
+# A group's join life with `group-join-retry` (`engine::group::join_life_tests::`): the open's
+# timeout, the attempt bound and the listen retry read where the switch is on, the bound and the
+# waits its endpoint states beside them; the default form's legs above read the life without it.
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c" = "wz-capi-coop|hook|engine::group::join_life_tests::|"
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c group" = ""
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c group-join-retry" = ""
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c link-settings" = ""
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c link-times" = ""
+
 # The stop of a session's read task with a close that waits for its threads (`held-close`): a stop
 # ends the run that close ended ahead of it too.
 "wz-capi-coop:engine::held:::7f5c1497" = "wz-capi-coop|hook|engine::held::|"
@@ -1731,6 +1740,25 @@
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 app-transport" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 group" = ""
 
+# The bytes each holder of a group's state takes over the simulated world's links, in the form of
+# one thread that reads its faces' changes, where each change of the declarations is told at once:
+# the line the holders, folded into one row, are held to
+# (`the_holders_of_a_sessions_group_take_these_bytes`, 1).
+"wz-capi-coop:tests::arena::the_holders_of_a_sessions_group_take_these_bytes:2f720a31" = "wz-capi-coop|hook|tests::arena::the_holders_of_a_sessions_group_take_these_bytes|"
+"wz-capi-coop:tests::arena::the_holders_of_a_sessions_group_take_these_bytes:2f720a31 -default" = ""
+"wz-capi-coop:tests::arena::the_holders_of_a_sessions_group_take_these_bytes:2f720a31 connectivity" = ""
+"wz-capi-coop:tests::arena::the_holders_of_a_sessions_group_take_these_bytes:2f720a31 group-host" = ""
+"wz-capi-coop:tests::arena::the_holders_of_a_sessions_group_take_these_bytes:2f720a31 std" = ""
+
+# The arena rows of a session's group in the form of one thread that reads its faces' changes,
+# where each change of the declarations is told at once: the line the group's rows, held in one
+# row, are held to (`the_rows_of_a_sessions_group_take_these_bytes`, 1).
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31" = "wz-capi-coop|hook|tests::arena::the_rows_of_a_sessions_group_take_these_bytes|"
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 -default" = ""
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 connectivity" = ""
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 group-host" = ""
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 std" = ""
+
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
 # not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
@@ -2151,6 +2179,14 @@
 "wz-capi-coop:tests::group:::b68839c6 query" = ""
 "wz-capi-coop:tests::group:::b68839c6 queryable" = ""
 
+# And with `group-join-retry` (`tests::group::`): every test of the module where a group's join
+# is held to the open's timeout and tried again at its listen retry, as it is beside zenoh's
+# preset; the legs above run the module in zenoh-pico's form, where it is not.
+"wz-capi-coop:tests::group:::f5af590a" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::f5af590a app-transport" = ""
+"wz-capi-coop:tests::group:::f5af590a group" = ""
+"wz-capi-coop:tests::group:::f5af590a group-join-retry" = ""
+
 # And with `liveliness` (`tests::group::alive::`): a liveliness subscriber asks the group for
 # its members' tokens, which a member answers from the tokens its session holds. Each of the
 # four runs the module's own tests too, a JOIN asked between two beacons among them.
@@ -2344,6 +2380,16 @@
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
+
+# The endpoint a session reads its group by, as its admin space reads it, over a group transport
+# the program supplies, in a build of one thread that reads its faces' changes
+# (`tests::group_held::`, 1).
+"wz-capi-coop:tests::group_held:::3104d4cc" = "wz-capi-coop|hook|tests::group_held::|"
+"wz-capi-coop:tests::group_held:::3104d4cc -default" = ""
+"wz-capi-coop:tests::group_held:::3104d4cc app-transport" = ""
+"wz-capi-coop:tests::group_held:::3104d4cc connectivity" = ""
+"wz-capi-coop:tests::group_held:::3104d4cc group" = ""
+"wz-capi-coop:tests::group_held:::3104d4cc std" = ""
 
 # A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
 # and the open says so.
@@ -3778,6 +3824,7 @@
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
 "wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
@@ -8272,13 +8319,6 @@
 "wz-session-core:link_life:::ee56a85f carries-reconnect-pace" = ""
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
-
-# A group's row's link life (`group-role`): a group lost once joined waits out the redial, one
-# whose end warrants no join again rests, a refused join keeps the open's pace and one the stack
-# does not answer is given up at the open's timeout (`link_life::tests::a_group_`).
-"wz-session-core:link_life::tests::a_group_:fc086958" = "wz-session-core|hook|link_life::tests::a_group_|"
-"wz-session-core:link_life::tests::a_group_:fc086958 group-role" = ""
-"wz-session-core:link_life::tests::a_group_:fc086958 session-unicast" = ""
 
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held

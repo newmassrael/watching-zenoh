@@ -2965,6 +2965,12 @@ pub trait SessionRuntime: Runtime + Sized {
     /// one; everything else is the owning profile's business.
     type IterationWork: Default;
 
+    /// What the session's kernel keeps of its peer where nothing else of the runtime's does
+    /// ([`crate::peer_row::KernelPeer`]): a runtime whose peers' rows keep each peer's gates
+    /// ([`crate::peer_row::PeerRow`]) binds `()` and keeps them there alone; one that keeps no
+    /// rows binds [`crate::peer_row::PeerCommon`] and lends it to each call that judges the peer.
+    type KernelPeer: crate::peer_row::KernelPeer<Self::Word>;
+
     /// A flag the session's holders write without a lock (a sender inside its conduit, the
     /// batching window, a close ordered for congestion), in the form the profile's concurrency
     /// needs, as [`Self::Shared`] is: `AtomicBool` where the holders are threads, `Cell<bool>`

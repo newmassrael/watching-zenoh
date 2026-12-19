@@ -3571,7 +3571,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Lay out the table of the groups' rows where the arena lends it, a row of `bytes` for each
     /// group the plan counts (`group`): each row holds its group's joins, the transport, transmit
     /// state and cells each join places there, and the group's member table, for the session's life
-    /// (`crate::engine::group::GroupTable`). A plan that counts no group lays none out. Laid out
+    /// (`crate::engine::group::GroupRows`). A plan that counts no group lays none out. Laid out
     /// once, at the open, the plan not settled.
     #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) const fn lay_group_rows(&mut self, bytes: usize) {

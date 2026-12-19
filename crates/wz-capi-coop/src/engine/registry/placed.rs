@@ -9,15 +9,13 @@
 //! (`RegistryRegion::open`), and held to the session's limits as it is bound
 //! (`RegistryRegion::bind`); a face's set is written over its place and handed the
 //! region's key arena as the face is made (`sets::SetSource::build`), the dial role's among them. A
-//! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
-//! out at the open), so the region holds one face's row.
+//! face's place lies in its row, which the engine holds (`direct::FaceSlots`), so the region holds
+//! none.
 //!
 //! The half lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
 //! order, as values it held by value would go.
 
-#[cfg(not(wz_face_spans))]
-use core::mem::size_of;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
@@ -34,11 +32,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
-#[cfg(all(test, feature = "std", not(wz_face_spans)))]
-use super::FaceRow;
 use super::{App, AppHold};
-#[cfg(not(wz_face_spans))]
-use super::{FacePlace, FaceTable, FACE_SETS};
 use crate::engine::CoopTables;
 use crate::region::RegionField;
 
@@ -95,26 +89,21 @@ pub(crate) const fn app_table<Abi: EngineCallbacks>(
     (rows, bytes)
 }
 
-/// The application's half of a session of the build's shape, a field of the session's region, and,
-/// for a session of its dial role's face alone, the places of its table of faces. The half's rows
-/// lie in the session's image after its head (`RegistryRegion::open`); where faces come and go a
-/// face's place and its set's rows lie together in a block of the arena after the head
-/// (`wz_face_spans`, `super::Sets::face_table`), so the region keeps none of either.
-pub(crate) struct RegistryRegion<Rec, Abi: EngineCallbacks> {
+/// The application's half of a session of the build's shape, a field of the session's region. The
+/// half's rows lie in the session's image after its head (`RegistryRegion::open`); a face's place
+/// lies in its face's row (`super::FacePlaceStore`), so the region keeps none.
+pub(crate) struct RegistryRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     app: MaybeUninit<AppHold<Abi>>,
-    /// The places of the session's table of faces, each holding the engine's record `Rec` of its
-    /// face beside the face's row, its set columns written where it lies before the region is
-    /// placed; the table writes the rest as a face takes the place (`Self::faces`).
-    #[cfg(not(wz_face_spans))]
-    sets: [MaybeUninit<FacePlace<Rec>>; FACE_SETS],
-    #[cfg(wz_face_spans)]
     _records: core::marker::PhantomData<fn() -> Rec>,
 }
 
-// SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and a marker of no bytes.
-unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRegion<Rec, Abi> {}
+// SAFETY: a `MaybeUninit`, valid as any bytes and dropped by nothing, and a marker of no bytes.
+unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
+    for RegistryRegion<Rec, Abi>
+{
+}
 
-impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
+impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
     const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
@@ -226,65 +215,23 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     }
 }
 
-impl<Rec: 'static, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
-    /// The session's table of its faces over the places of the placed registry region at `at`,
-    /// none held, `sets` building each face's set as the face takes a place: the dial role's face
-    /// takes the first as its record is made.
-    ///
-    /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`), whose
-    /// places are reached by nothing else and neither move nor are given back before the table is
-    /// dropped.
-    #[cfg(not(wz_face_spans))]
-    pub(in crate::engine) unsafe fn faces(at: NonNull<Self>, sets: super::Sets) -> FaceTable<Rec> {
-        // SAFETY: the caller's contract; the places are an array of `FACE_SETS` places, each
-        // aligned for one and a place's size apart, inside the region.
-        unsafe {
-            let places = NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).sets)).cast::<u8>();
-            FaceTable::made_by(
-                wz_session_core::face_table::Strided::over(
-                    places,
-                    size_of::<FacePlace<Rec>>(),
-                    FACE_SETS,
-                ),
-                sets,
-            )
-        }
-    }
-
-    /// The row of the first place of the registry region at `at`: the dial role's face's.
-    ///
-    /// # Safety
-    /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`).
-    #[cfg(all(test, feature = "std", not(wz_face_spans)))]
-    pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceRow> {
-        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
-        // null either, and the row is a column of the first of the places.
-        unsafe {
-            let place = addr_of_mut!((*at.as_ptr()).sets).cast::<FacePlace<Rec>>();
-            NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
-        }
-    }
-}
-
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::super::FaceRow;
     use super::*;
     use crate::arena::{AllocatorMemory, ArenaPlan, PlanShape, SessionArena};
     use crate::region::StateRegion;
-    #[cfg(wz_face_spans)]
     use core::mem::size_of;
     use core::ptr::addr_of;
 
-    /// A region whose engine keeps a record of some bytes beside each face's row, so the dial
-    /// role's set lies past a record as an engine's does.
-    type Region = StateRegion<[usize; 3], wz_capi_port::PortCallbacks>;
+    /// A region whose faces' rows keep no link, the dial role's set lying in its peer's row as
+    /// an engine's does.
+    type Region = StateRegion<super::super::NoLink, wz_capi_port::PortCallbacks>;
 
     /// A zeroed region of callback set `Abi`, its engine's record of a face as `Region`'s, and an
     /// arena of the bytes its application's half's rows take alone; given back when dropped.
     struct RegionOf<Abi: EngineCallbacks> {
-        region: NonNull<StateRegion<[usize; 3], Abi>>,
+        region: NonNull<StateRegion<super::super::NoLink, Abi>>,
         rows: SessionArena,
     }
 
@@ -293,7 +240,7 @@ mod tests {
 
     impl<Abi: EngineCallbacks> RegionOf<Abi> {
         fn zeroed() -> Self {
-            let layout = std::alloc::Layout::new::<StateRegion<[usize; 3], Abi>>();
+            let layout = std::alloc::Layout::new::<StateRegion<super::super::NoLink, Abi>>();
             // SAFETY: the layout is of a type of some bytes.
             let block = unsafe { std::alloc::alloc_zeroed(layout) };
             Self {
@@ -329,7 +276,7 @@ mod tests {
                 core::ptr::drop_in_place(self.region.as_ptr());
                 std::alloc::dealloc(
                     self.region.as_ptr().cast::<u8>(),
-                    std::alloc::Layout::new::<StateRegion<[usize; 3], Abi>>(),
+                    std::alloc::Layout::new::<StateRegion<super::super::NoLink, Abi>>(),
                 );
             }
         }
@@ -370,26 +317,9 @@ mod tests {
         );
         assert_eq!(peer.subscribers().alias_count(), 0);
         assert_eq!(peer.remote_subscribers().declared_count(), 0);
-        let times = wz_session_core::link_life::LinkTimes {
-            open_timeout_ms: 1_000,
-            redial_ms: None,
-            dial_look_ms: 10,
-            accept_timeout_ms: 1_000,
-            open_retry: wz_session_core::link_life::OpenRetry::Once,
-            pace: wz_session_core::link_life::PaceRule::PICO,
-            reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
-            holds_retried_endpoint: false,
-        };
-        // SAFETY: the row's face is written once, which makes it whole; it is dropped once, in
+        // SAFETY: the row's set columns are written, which makes it whole; it is dropped once, in
         // place, and the block goes back with the layout it was given with.
         unsafe {
-            FaceRow::write_face(
-                row,
-                super::super::DIAL_FACE,
-                times,
-                wz_session_core::link_life::LinkRole::Dial,
-                1,
-            );
             core::ptr::drop_in_place(row);
             std::alloc::dealloc(block, layout);
         }
@@ -598,27 +528,53 @@ mod tests {
         );
     }
 
-    /// Where faces come and go the head keeps no place of a face: its registry is the same bytes
-    /// whatever the engine's record of a face is, a face's place lying with its set's rows in the
-    /// arena. Turned red by a head that lays the places of the table of faces out again.
-    #[cfg(wz_face_spans)]
+    /// An engine whose row of a face keeps some kilobytes of its link.
+    struct WideLink;
+
+    impl wz_session_core::peer_row::PeerParts for WideLink {
+        type Row = super::super::RowHold;
+        type Told = super::super::Told;
+        type Placed = ();
+        type Made = core::convert::Infallible;
+        type Dial = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = [u8; 4096];
+        type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
+        type Group = ();
+        type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
+    }
+
+    /// The head keeps no place of a face: its registry is the same bytes whatever the engine's
+    /// record of a face is, a face's place lying in its row. Turned red by a head that lays the
+    /// places of the table of faces out again.
     #[test]
-    fn a_head_whose_faces_come_and_go_keeps_no_place_of_a_face() {
+    fn a_head_keeps_no_place_of_a_face() {
         assert_eq!(
-            size_of::<RegistryRegion<[usize; 3], wz_capi_port::PortCallbacks>>(),
-            size_of::<RegistryRegion<[u8; 4096], wz_capi_port::PortCallbacks>>(),
+            size_of::<RegistryRegion<super::super::NoLink, wz_capi_port::PortCallbacks>>(),
+            size_of::<RegistryRegion<WideLink, wz_capi_port::PortCallbacks>>(),
             "no record of a face lies in the head"
         );
     }
 
     #[cfg(not(wz_face_spans))]
-    /// The region's placed registry with its application's half bound, the sets of its places
-    /// and the key arena they keep their keys in: what a test makes a face's set from.
+    /// The region's placed registry with its application's half bound, the sets of its places,
+    /// the key arena they keep their keys in and the dial role's row, which an engine keeps beside
+    /// the region: what a test makes a face's set from.
     struct Placed {
         app: RegionField<AppHold<wz_capi_port::PortCallbacks>>,
         sets: super::super::Sets,
         keys: KeySpace,
-        block: Block,
+        dial: std::boxed::Box<MaybeUninit<super::super::RowHold>>,
+        /// The region the half lies in, given back after it.
+        _block: Block,
     }
 
     #[cfg(not(wz_face_spans))]
@@ -637,45 +593,17 @@ mod tests {
                     app: RegistryRegion::bind(registry, &limits, &plan.tables()),
                     sets: super::super::Sets::region(keys, limits),
                     keys,
-                    block,
+                    dial: std::boxed::Box::new_uninit(),
+                    _block: block,
                 }
             }
         }
 
         /// The row of the dial role's place, its set made there by the region's source.
         fn make_dial_set(&mut self) -> *mut FaceRow {
-            // SAFETY: the first place of the placed region, reached by this test alone; a
-            // `RowHold` is its row.
-            let row = unsafe { RegistryRegion::dial_set(Region::registry_at(self.block.region)) };
-            // SAFETY: as above: the row's place is a `RowHold`'s, whose set is made over it.
-            self.sets.make_set(0, unsafe {
-                &mut *row.as_ptr().cast::<MaybeUninit<super::super::RowHold>>()
-            });
-            row.as_ptr()
-        }
-
-        /// Write the face at `row` whole: its number and a life.
-        fn write_face(row: *mut FaceRow) {
-            let times = wz_session_core::link_life::LinkTimes {
-                open_timeout_ms: 1_000,
-                redial_ms: None,
-                dial_look_ms: 10,
-                accept_timeout_ms: 1_000,
-                open_retry: wz_session_core::link_life::OpenRetry::Once,
-                pace: wz_session_core::link_life::PaceRule::PICO,
-                reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
-                holds_retried_endpoint: false,
-            };
-            // SAFETY: the row's set columns were made; its number and life are written once.
-            unsafe {
-                FaceRow::write_face(
-                    row,
-                    super::super::DIAL_FACE,
-                    times,
-                    wz_session_core::link_life::LinkRole::Dial,
-                    1,
-                );
-            }
+            self.sets.make_set(0, &mut self.dial);
+            // A `RowHold` is its row.
+            self.dial.as_mut_ptr().cast::<FaceRow>()
         }
 
         /// Declare to the face at `row` its peer's subscriber `sub` of `key`.
@@ -708,7 +636,6 @@ mod tests {
             .is_ok();
         let mut placed = Placed::new(limits);
         let row = placed.make_dial_set();
-        Placed::write_face(row);
         if quota {
             // SAFETY: the row is whole, read alone.
             let peer = unsafe { FaceRow::peer_at(row) };
@@ -745,12 +672,10 @@ mod tests {
     fn the_next_face_at_a_place_finds_its_set_empty() {
         let mut placed = Placed::new(SessionLimits::BUILD);
         let row = placed.make_dial_set();
-        Placed::write_face(row);
         placed.declare(row, 1, "demo/region/first");
         // SAFETY: the row is whole and dropped once, in place, as its face goes.
         unsafe { core::ptr::drop_in_place(row) };
         let row = placed.make_dial_set();
-        Placed::write_face(row);
         // SAFETY: the row is whole, read alone.
         let peer = unsafe { FaceRow::peer_at(row) };
         assert_eq!(peer.remote_subscribers().declared_count(), 0);
@@ -775,7 +700,6 @@ mod tests {
         let mut placed = Placed::new(SessionLimits::BUILD);
         let before = placed.keys.counts().used;
         let row = placed.make_dial_set();
-        Placed::write_face(row);
         placed.declare(row, 1, "demo/region/kept");
         assert!(
             placed.keys.counts().used > before,

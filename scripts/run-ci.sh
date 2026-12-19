@@ -4710,6 +4710,12 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
+    # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
+    # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
+    # --check holds the cases and the declared command of bx.toml to the module. A text read.
+    _runci_leg measure_tier.selftest -- python3 scripts/lib/measure_tier.py --selftest
+    _runci_leg measure_tier --after measure_tier.selftest -- python3 scripts/lib/measure_tier.py --check
     # The quarantine list of flaky lanes (deploy/quarantine.json, RFC 0001, 8.3) against the lane
     # declaration and the calendar: an entry with no expiry is refused, and one past its date turns
     # this leg red on its own. A text read.
@@ -21822,6 +21828,23 @@ _layer_g_target() {
         echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     fi
+    # G.20 the cooperative engine with its groups alone, on each triple the row of
+    # scripts/lib/lane_forms.toml names: the bytes of a group's holders that name no type of the
+    # stack are held to the line written beside them (crates/wz-capi-coop/src/engine/group.rs),
+    # by a const assert that only a 32-bit bare-metal build compiles.
+    local -a _coop_group_triples _coop_group_features
+    local i
+    _runci_forms_into _coop_group_triples _coop_group_features coop-group-image || fail=1
+    for i in "${!_coop_group_features[@]}"; do
+        [[ "${_coop_group_triples[i]}" == "$t" ]] || continue
+        if (cd crates && cargo check -p wz-capi-coop --target "$t" --no-default-features \
+            --features "${_coop_group_features[i]}" --quiet); then
+            echo "  G.20 coop group image $t OK"
+        else
+            echo "  G.20 coop group image $t FAIL" >&2
+            fail=1
+        fi
+    done
     return "$fail"
 }
 

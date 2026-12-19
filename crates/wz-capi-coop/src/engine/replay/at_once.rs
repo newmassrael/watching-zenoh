@@ -24,9 +24,9 @@ use core::cell::Cell;
 use core::ops::Range;
 
 use wz_capi_port::EngineCallbacks;
+use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 #[cfg(not(wz_in_place))]
-use wz_runtime_coop::faces::FaceWire;
-use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
+use wz_runtime_coop::faces::{FaceWire, LinkWire};
 #[cfg(not(wz_in_place))]
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::ClockSource;
@@ -73,7 +73,7 @@ fn room_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     core: &EngineState<L, C, Abi>,
     at: usize,
 ) -> Option<WaitOn> {
-    core.faces.place(at)?.face.link.wire()?.room_wait()
+    core.faces.wire(at)?.room_wait()
 }
 
 /// End the link of the face at `at`, `wire`, for a change it has no room for where its sender may
@@ -94,8 +94,8 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     if !core.engine.seat.seated()
         || !core
             .faces
-            .place(at)
-            .is_some_and(|place| place.face.up.replay.finished())
+            .face(at)
+            .is_some_and(|place| place.replay.finished())
     {
         return false;
     }
@@ -124,8 +124,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
 ) -> Sent {
     let Some(wire) = core
         .faces
-        .place(at)
-        .and_then(|place| place.face.up_wire(place.row))
+        .face_with_row(at)
+        .and_then(|(place, row)| super::super::FaceRec::up_wire(place, row))
     else {
         return Sent::Took;
     };
@@ -256,10 +256,10 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     most: usize,
     walk: Walk,
 ) -> (usize, Walked, usize) {
-    let Some(place) = core.faces.place(at) else {
+    let Some(place) = core.faces.face(at) else {
         return (rows.end, Walked::Whole, 0);
     };
-    let link = link_sets::face_link(place.row);
+    let link = link_sets::face_link(&place.row);
     let mut from = rows.start;
     let mut left = most;
     loop {
@@ -278,7 +278,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         };
         let change = change
             .as_ref()
-            .filter(|change| place.face.up.replay.asked(row, change));
+            .filter(|change| place.replay.asked(row, change));
         if let Some(change) = change.filter(|change| !matches!(change, Delta::Unnamed)) {
             if left == 0 {
                 return (from, Walked::Spent, most);
@@ -345,8 +345,8 @@ fn told_now<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     at: usize,
     row: usize,
 ) -> bool {
-    core.faces.place(at).is_some_and(|place| {
-        place.face.up(place.row).is_some() && place.face.up.replay.reaches(row)
+    core.faces.face(at).is_some_and(|place| {
+        super::super::FaceRec::up(place).is_some() && place.replay.reaches(row)
     })
 }
 
@@ -401,11 +401,11 @@ pub(super) fn retracted<
     };
     for at in 0..core.faces.places() {
         // `told_now`, the face admitted and its peer asked, read off one look at the face's place.
-        let told = core.faces.place(at).is_some_and(|place| {
-            place.face.up(place.row).is_some()
-                && place.face.up.replay.reaches(told_at)
-                && links.admits(link_sets::face_link(place.row))
-                && place.face.up.replay.asked(row, gone)
+        let told = core.faces.face(at).is_some_and(|place| {
+            super::super::FaceRec::up(place).is_some()
+                && place.replay.reaches(told_at)
+                && links.admits(link_sets::face_link(&place.row))
+                && place.replay.asked(row, gone)
         });
         if told {
             // The row went: a retraction the link refuses is told by none.
@@ -431,7 +431,7 @@ pub(super) fn transfer<
     legs: &Legs<'_, C, L, Abi>,
 ) -> TurnEnd {
     let pacing = core.replay_pacing;
-    let Some(replay) = core.faces.face(at).map(|face| &face.up.replay) else {
+    let Some(replay) = core.faces.face(at).map(|face| &face.replay) else {
         return TurnEnd::Kept;
     };
     let Some(most) = replay.budget(now_ms, pacing).filter(|_| !replay.finished()) else {
@@ -449,8 +449,8 @@ pub(super) fn transfer<
         return TurnEnd::Kept;
     };
     #[cfg(feature = "link-loss-detail")]
-    face.up.facts.declare_to();
-    let replay = &mut face.up.replay;
+    face.facts.declare_to();
+    let replay = &mut face.replay;
     replay.next = next;
     let told = next != from;
     #[cfg(not(wz_initial_final))]

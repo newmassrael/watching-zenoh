@@ -1261,7 +1261,7 @@ fn a_reopen_mid_window_gives_the_open_frames_slot_back() {
         .expect("push");
     assert_eq!(old.free(), 0, "CONTROL: the open frame holds the slot");
     // The supervisor's order: reset first, then place the re-dialled link.
-    actions.reset_for_reopen();
+    actions.reset_for_reopen(actions.kernel_peer());
     place_and_establish(&actions, new.clone());
     actions.batch_stop().expect("batch_stop");
     assert_eq!(old.aborts(), 1, "the slot went back to its lender");

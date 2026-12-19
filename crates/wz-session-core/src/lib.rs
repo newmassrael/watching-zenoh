@@ -952,12 +952,8 @@ pub mod credential_identity;
 // came (the `handshake-stray-message` policy among its inputs). Ungated: a pure judgement on
 // values.
 pub mod link_step;
-// One row of what a transport keeps for one peer it receives from, a link's peer and a group's
-// member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
-// allocates nothing and reads only ungated modules.
-pub mod peer_rx;
 // Whether a transport spoke in its keep-alive tick, a link's and a group's alike, and the one rule
-// that ends the tick. Ungated, as `peer_rx` is.
+// that ends the tick. Ungated: a pure judgement on values.
 pub mod transmitted;
 // A session's own zid as a value that is one to sixteen bytes by construction.
 // Ungated for the reason [`credential_identity`] is: it allocates nothing, and
@@ -1041,6 +1037,12 @@ pub mod face_row;
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
 // the session's form (arena spans, a region's array, allocations made on use).
 pub mod face_table;
+// One peer's row: everything the session keeps of one face and its link in one value of the
+// table of faces, and the part of a peer a link's and a group's member keep alike, identity,
+// channel gates, the lease and the patch level of its chains. The row is gated as the life of the
+// link ([`link_life`]) is; the common part is not: it allocates nothing and reads only ungated
+// modules.
+pub mod peer_row;
 
 // What a subscriber's machine, walked as a column of its row, hands on after the session's lock.
 pub mod column_out;
