@@ -288,6 +288,14 @@ int main(void) {
         show_owned("join",
                    z_keyexpr_join(&ke, z_view_keyexpr_loan(&left), z_view_keyexpr_loan(&right)),
                    &ke);
+        z_view_keyexpr_t ill_formed;
+        z_view_keyexpr_from_str_unchecked(&ill_formed, "tail//x");
+        show_owned("join.ill_formed_right",
+                   z_keyexpr_join(&ke, z_view_keyexpr_loan(&left),
+                                  z_view_keyexpr_loan(&ill_formed)), &ke);
+        show_owned("join.ill_formed_left",
+                   z_keyexpr_join(&ke, z_view_keyexpr_loan(&ill_formed),
+                                  z_view_keyexpr_loan(&left)), &ke);
 
         z_keyexpr_clone(&ke, z_view_keyexpr_loan(&left));
         printf("clone.check=%d\n", (int)z_internal_keyexpr_check(&ke));

@@ -781,6 +781,10 @@ pub unsafe extern "C" fn z_keyexpr_concat(
 
 /// Join two keyexprs with a `/` (zenoh-c `z_keyexpr_join`).
 ///
+/// The joined text is canonized, and one no canonizing makes a key of is `Z_EGENERIC`: zenoh-c
+/// answers every refusal of a join with it, where its constructors answer `Z_EINVAL`
+/// (`src/keyexpr.rs` @ `match left.join(right.as_str()) {`, 1.10.2).
+///
 /// # Safety
 /// `this_` must be valid and writable; both keyexprs must be null or valid
 /// loaned keyexprs.
@@ -806,7 +810,7 @@ pub unsafe extern "C" fn z_keyexpr_join(
                 unsafe { install_owned(this_, text) };
                 Z_OK
             }
-            Err(code) => code,
+            Err(_) => crate::result::Z_EGENERIC,
         }
     })
 }
@@ -1336,6 +1340,22 @@ mod tests {
             );
             assert_eq!(keyexpr_str(z_keyexpr_loan(&made)), Some("a/*/**"));
             z_keyexpr_drop((&mut made as *mut z_owned_keyexpr_t).cast());
+
+            // A key no canonizing makes one of, which an unchecked view alone can hold.
+            let mut ill_formed = z_view_keyexpr_t::null_value();
+            z_view_keyexpr_from_str_unchecked(&mut ill_formed, c"a//b".as_ptr());
+            for (left, right) in [(&left, &ill_formed), (&ill_formed, &right)] {
+                let mut made = z_owned_keyexpr_t::null_value();
+                assert_eq!(
+                    z_keyexpr_join(
+                        &mut made,
+                        z_view_keyexpr_loan(left),
+                        z_view_keyexpr_loan(right)
+                    ),
+                    Z_EGENERIC
+                );
+                assert!(!z_internal_keyexpr_check(&made), "nothing is left behind");
+            }
         }
     }
 
