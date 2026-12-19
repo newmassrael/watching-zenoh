@@ -7999,7 +7999,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// moved none of it publishes nothing.
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
     /// What the write filters' plans stand on as the last hold left it
-    /// ([`Self::publish_verdicts`]): a hold that moved it forgets every plan.
+    /// ([`Self::publish_verdicts`]): a hold that moved it forgets every plan. A build that keeps
+    /// the puts themselves forgets them with the verdicts (`HeldPuts::forget_all`).
+    #[cfg(not(wz_prepared_puts))]
     plans_at: core::cell::Cell<Option<PlanInputs>>,
     /// What the verdicts and the session's own due were read off as the last let-go that wrote
     /// them left the session ([`LetGoInputs`]): a let-go that reads them equal writes neither.
@@ -12944,13 +12946,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let tables = tables(&self.app);
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
-        // the next take of each plan's put prepares it again (`Session::prepared_of`).
+        // the next take of a bare put of its filter keeps it again (`Session::keep_plan`).
         #[cfg(wz_prepared_puts)]
         published.prepared.forget_all();
         // A plan made under a hold that moved what it stands on is forgotten as that hold lets go,
         // before any put of a later hold reads it: a put decides at the start of its take, where
         // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
-        #[cfg(feature = "push")]
+        #[cfg(all(feature = "push", not(wz_prepared_puts)))]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
         // What the faces' peers declare reaches the router and not the session once the router
         // speaks for it: the router routes each write by its own tables, and no filter holds
@@ -12993,7 +12995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         published
             .verdicts
             .publish(tables.kept_write_filter_rows(), |row, before| {
-                #[cfg(feature = "push")]
+                #[cfg(all(feature = "push", not(wz_prepared_puts)))]
                 if forget {
                     row.forget_plan();
                 }
@@ -15579,6 +15581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.ledger).write(ledger);
             addr_of_mut!((*at).engine.ended_by).write(None);
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
+            #[cfg(not(wz_prepared_puts))]
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
@@ -15735,7 +15738,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         verdicts_at: _,
-                        plans_at: _,
+                        #[cfg(not(wz_prepared_puts))]
+                            plans_at: _,
                         let_go_at: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
@@ -17134,9 +17138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn write_a_plan_stands_on(&self, filter: FilterId) -> bool {
         let core = self.lock();
-        let stood = row_of(filter)
-            .and_then(|handle| tables(&core.0.app).write_filter(handle))
-            .is_some_and(|row| row.planned_put(row.key()).is_some());
+        let stood = row_of(filter).is_some_and(|row| self.prepared.marked(row));
         core.0.matching.wrote();
         stood
     }
@@ -17170,7 +17172,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the row of write filter `filter` holds of its plain way: whether it keeps a head, and
-    /// whether a plan stands now, for a test that tells which is missing. Read under the lock,
+    /// whether a plan stands now, its put kept where the build keeps puts, for a test that tells
+    /// which is missing. Read under the lock,
     /// uncounted as a take.
     #[cfg(all(feature = "push", all(test, feature = "std")))]
     pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool, Option<bool>) {
@@ -17186,7 +17189,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .named_at(key.keyexpr, key.wire.get().declared())
             .zip(head)
             .map(|(named, head)| head.names(named.wire()));
-        (head.is_some(), row.planned_put(row.key()).is_some(), names)
+        #[cfg(wz_prepared_puts)]
+        let stands = row_of(filter).is_some_and(|handle| self.prepared.marked(handle));
+        #[cfg(not(wz_prepared_puts))]
+        let stands = row.planned_put(row.key()).is_some();
+        (head.is_some(), stands, names)
     }
 
     /// How many links a put's plan asked how they name its key since the open

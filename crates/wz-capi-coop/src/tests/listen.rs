@@ -3266,8 +3266,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         }
         assert_eq!(
             prepared() - ready,
-            1,
-            "CONTROL: the third is sent as prepared"
+            2,
+            "CONTROL: each after the first is sent as prepared"
         );
         sim.turns_until("CONTROL: every client to hear the three", || {
             heard_each() == [3; 4]
@@ -3340,7 +3340,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
 /// send-lock form, is written to every face its take reached, each face once and marked as the
 /// send's (`SendingOn`), from the head the plan kept, and every client hears it once: a lane of one
 /// face read off its set once, one of four walked. CONTROL: of the three bare puts before it the
-/// third is sent as prepared, each heard by every client. Turned red by a prepared put's lane that
+/// second and the third are sent as prepared, each heard by every client. Turned red by a prepared put's lane that
 /// stops at a face before the set's last (`Session::write_lane` walking one face), sends a face
 /// twice, or writes a face unmarked or from no head. Run under each seed of `SEEDS`, every session
 /// handed to the world.
@@ -3414,8 +3414,8 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     }
     assert_eq!(
         read(&takes.prepared) - ready,
-        1,
-        "CONTROL: the third is sent as prepared, {faces} faces"
+        2,
+        "CONTROL: each after the first is sent as prepared, {faces} faces"
     );
     sim.turns_until("CONTROL: every client to hear the three", || {
         heard_each() == vec![3; every]

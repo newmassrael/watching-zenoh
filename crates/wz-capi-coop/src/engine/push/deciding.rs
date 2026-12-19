@@ -123,7 +123,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the record is made from, read in one place, so it is written once whichever way the
         // put goes: its facts, the head it is written from, its plan while that stands, and
         // whether it plans its way.
-        let (facts, head, planned, plans) = 'found: {
+        #[cfg(not(wz_prepared_puts))]
+        let mut planned = None;
+        let (facts, head, plans) = 'found: {
             let plans = match (put.by, row) {
                 (PutBy::Bare(_), Some(row))
                     if key.matching.is_none()
@@ -134,12 +136,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let groups_left = !groups_of(&core.faces).joins().next().is_some();
                     #[cfg(not(feature = "group"))]
                     let groups_left = true;
+                    // A put a take kept (`HeldPuts`) comes to no decision, so the row keeps no
+                    // plan beside it.
+                    #[cfg(not(wz_prepared_puts))]
                     if groups_left {
-                        if let Some(planned) = row.planned_put(key.keyexpr) {
+                        if let Some(standing) = row.planned_put(key.keyexpr) {
+                            planned = Some(standing);
                             break 'found (
-                                PutFacts::Plain(planned.params()),
-                                Some(planned.head()),
-                                Some(planned),
+                                PutFacts::Plain(standing.params()),
+                                Some(standing.head()),
                                 false,
                             );
                         }
@@ -169,7 +174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             return PutGoes::Unsent(Answer::NodesUnreached);
                         }
                     }
-                    break 'found (PutFacts::Options(opts), head, None, false);
+                    break 'found (PutFacts::Options(opts), head, false);
                 }
                 PutBy::Plain(params) => params,
                 // The way is read off the levels the row's facts word keeps, which the put rides
@@ -182,11 +187,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !params.destination.allows_remote() {
                 return PutGoes::Unsent(Answer::Through(key.keyexpr));
             }
-            (PutFacts::Plain(params), head, None, plans)
+            (PutFacts::Plain(params), head, plans)
         };
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        PutGoes::Sent(put.decided(key, facts, head, planned, plans))
+        PutGoes::Sent(put.decided(
+            key,
+            facts,
+            head,
+            #[cfg(not(wz_prepared_puts))]
+            planned,
+            plans,
+        ))
     }
 }

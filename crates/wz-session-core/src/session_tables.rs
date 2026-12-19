@@ -3040,13 +3040,27 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if named.text() != self.key.as_str() {
             return false;
         }
-        let holds = self
-            .plain
-            .get()
-            .and_then(|way| way.head)
-            .is_some_and(|head| head.names(named.wire()));
+        let holds = self.way_named(named).is_some();
         self.planned.set(holds);
         holds
+    }
+
+    /// The head and the facts of the plain way where `named` is the filter's key named by that
+    /// head's declaration alone, what a put of the way is written from: `None` for a key named
+    /// otherwise and for a way that keeps no head.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn way_named(
+        &self,
+        named: crate::named_key::NamedKey<'_>,
+    ) -> Option<(
+        crate::lent_push::PutHead,
+        crate::publish_options::PlainPutParams,
+    )> {
+        let head = self.plain.get()?.head?;
+        if named.text() != self.key.as_str() || !head.names(named.wire()) {
+            return None;
+        }
+        Some((head, self.words.facts.levels().plain_params()?))
     }
 
     /// Forget the plan, if one stands: what it was made for moved, and the next put plans again.
