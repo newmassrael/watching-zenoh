@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-scout, step 4, by deletion: the scouting holders the coop engine and the pico ABI kept beside the owner ScoutedHello are folded into it, down to the two pico forms the ABI's loan rule and zp_hello_locators require (HelloState keeps the loaned pointer's first word; KeptHello because zp_hello_locators returns the hello's own locators); the Delivery duplicate is gone. No new type.
+'''
+changes = '''
+The scout steps on scout-1-1219 (493d141381) and a conflict-free merge of origin/main c4d87ff984 (deploy/fact_owners.json, crates/wz-capi-c/src/session/coop_engine.rs, crates/wz-zenoh/src/api/session/coop_engine.rs auto-merged).
+'''
+verification = '''
+Lane: size-verdict against merge base c4d87ff984: nostd, pdef, api and ship +0, RAM +0; bx cargo check -p wz-capi-c and -p zenoh rc 0 after the merge; fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and deterministic_test_layer_gate rc 0 (fact_owner_gate --entities: scout RED with three forms). Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+ONE-scout: the two pico forms stay while the ABI's loan rule and zp_hello_locators hold them.
+'''
