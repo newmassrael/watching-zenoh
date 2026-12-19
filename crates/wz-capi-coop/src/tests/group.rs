@@ -5805,7 +5805,7 @@ mod woken {
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
     /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
-    /// way by its facts (`Session::publish_as_kept`). Turned red by a put on the groups that
+    /// way by its facts (`Session::put_as_kept`). Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]

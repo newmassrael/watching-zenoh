@@ -32,7 +32,6 @@ use crate::abi::{
     z_view_string_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::bytes::{BytesState, LentBytes, Payload};
-use crate::encoding::EncodingState;
 use crate::ffi::guard_val;
 use crate::keyexpr::KeyexprState;
 use crate::publisher::{
@@ -164,7 +163,7 @@ pub(crate) struct SampleMarshal {
     /// `Encoding` VALUE, so it can never be NULL and no C program checks it.
     /// A sample that carried no E-flag therefore reports the DEFAULT encoding,
     /// which is what the absent flag means on the wire.
-    encoding: EncodingState,
+    encoding: EncodingHint,
     /// R311y568 — the outer QoS ext byte, or `None` when the sample carried no
     /// ext at all. The three accessors each report the wire's meaning for an
     /// absent ext, which is not the same value for all three.
@@ -202,10 +201,9 @@ impl SampleMarshal {
             source_info: meta.source_info,
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
-            encoding: match meta.encoding.as_ref() {
-                Some(hint) => EncodingState::from_hint(hint),
-                None => EncodingState::default_encoding(),
-            },
+            encoding: meta
+                .encoding
+                .unwrap_or_else(crate::encoding::default_encoding),
             qos: meta.qos,
             reliability: meta.reliability,
             plain: false,
@@ -233,7 +231,7 @@ impl SampleMarshal {
             None => z_loaned_bytes_t::null_value(),
         };
         self.loaned_encoding =
-            z_loaned_encoding_t::from_handle(&self.encoding as *const EncodingState as *mut c_void);
+            z_loaned_encoding_t::from_handle(&self.encoding as *const EncodingHint as *mut c_void);
         #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         {
             self.source_info_c = match self.source_info.as_ref() {
@@ -330,11 +328,9 @@ impl SampleMarshal {
             None => rebind |= self.source_info.take().is_some(),
         }
         match view.encoding {
-            Some((packed_id, schema)) => {
-                self.encoding = EncodingState::from_parts(packed_id, schema)
-            }
-            None if !self.encoding.is_default() => {
-                self.encoding = EncodingState::default_encoding()
+            Some(parts) => self.encoding = EncodingHint::of(parts),
+            None if self.encoding != crate::encoding::default_encoding() => {
+                self.encoding = crate::encoding::default_encoding()
             }
             None => {}
         }
@@ -1022,6 +1018,49 @@ mod tests {
         with_marshalled(&view, check);
     }
 
+    /// A clone of a sample's encoding is an encoding of its own, which reads on after the sample
+    /// is gone, as zenoh-c clones the value (`src/encoding.rs` @
+    /// `.write(this.as_rust_type_ref().clone());`). Turned red by a clone that copies the handle of
+    /// the encoding the sample's marshal holds.
+    #[test]
+    fn a_clone_of_a_samples_encoding_outlives_the_sample() {
+        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
+            .map(|id| (id as u32) << 1)
+            .expect("text/plain is in the table");
+        let mut view = SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable);
+        view.encoding = Some((text_plain | 1, Some(&b"utf8"[..])));
+        let mut owned = crate::abi::z_owned_encoding_t::null_value();
+        let lent = with_marshalled(&view, |sample| {
+            // SAFETY: `sample` is a live marshal's borrowed view, for this call.
+            unsafe {
+                let loaned = z_sample_encoding(sample);
+                crate::encoding::z_encoding_clone(&mut owned, loaned);
+                (*loaned).handle
+            }
+        });
+        assert_ne!(owned.handle, lent, "the clone holds an encoding of its own");
+        // SAFETY: local values, valid for the calls.
+        unsafe {
+            let mut out = crate::abi::z_owned_string_t::null_value();
+            crate::encoding::z_encoding_to_string(
+                crate::encoding::z_encoding_loan(&owned),
+                &mut out,
+            );
+            let loaned = crate::string::z_string_loan(&out);
+            let text = std::slice::from_raw_parts(
+                z_string_data(loaned) as *const u8,
+                z_string_len(loaned),
+            )
+            .to_vec();
+            let mut moved = crate::abi::z_moved_string_t { _this: out };
+            z_string_drop(&mut moved);
+            assert_eq!(text, b"text/plain;utf8");
+            crate::encoding::z_encoding_drop(
+                &mut *(&mut owned as *mut _ as *mut crate::abi::z_moved_encoding_t),
+            );
+        }
+    }
+
     /// A sample whose caller says whether its key is the last one's.
     fn keyed(key: &'static str, unchanged: bool) -> SampleRef<'static> {
         SampleRef {
@@ -1157,7 +1196,7 @@ mod tests {
                     "sample {index}: its source info"
                 );
                 assert_eq!(
-                    m.encoding.is_default(),
+                    m.encoding == crate::encoding::default_encoding(),
                     view.encoding.is_none(),
                     "sample {index}: its encoding"
                 );
@@ -1350,7 +1389,7 @@ impl SampleMarshal {
             // what must not happen is the copy pointing into the source
             // marshal's allocation, which is why this goes through the state's
             // own clone rather than the loaned view.
-            encoding: self.encoding.deep_copy(),
+            encoding: self.encoding.clone(),
             qos: self.qos,
             reliability: self.reliability,
             plain: false,

@@ -303,7 +303,7 @@ pub(crate) struct ReplyMarshal {
     /// ([`ReplyRef::encoding`]), and `z_reply_err_encoding` must report the
     /// ERROR's. Reading it off the sample half — which the sibling pico ABI does — would report the Put
     /// encoding of a reply that has no Put arm, i.e. always the default.
-    err_encoding: crate::encoding::EncodingState,
+    err_encoding: wz_session_core::sample::EncodingHint,
     loaned_err_payload: z_loaned_bytes_t,
     loaned_err_encoding: crate::abi::z_loaned_encoding_t,
     /// The node and entity the Response names in its responder extension, `None` for one that
@@ -380,10 +380,8 @@ impl ReplyMarshal {
                     .with_encoding(encoding_hint_from_wire(put_encoding)),
             ),
             err_payload: BytesState::whole(err_payload),
-            err_encoding: match encoding_hint_from_wire(err_encoding) {
-                Some(hint) => crate::encoding::EncodingState::from_hint(&hint),
-                None => crate::encoding::EncodingState::default_encoding(),
-            },
+            err_encoding: encoding_hint_from_wire(err_encoding)
+                .unwrap_or_else(crate::encoding::default_encoding),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -403,7 +401,7 @@ impl ReplyMarshal {
         self.loaned_err_payload =
             z_loaned_bytes_t::from_handle(&self.err_payload as *const BytesState as *mut c_void);
         self.loaned_err_encoding = crate::abi::z_loaned_encoding_t::from_handle(
-            &self.err_encoding as *const crate::encoding::EncodingState as *mut c_void,
+            &self.err_encoding as *const wz_session_core::sample::EncodingHint as *mut c_void,
         );
     }
 
@@ -415,7 +413,7 @@ impl ReplyMarshal {
             is_ok: self.is_ok,
             sample: self.sample.deep_copy()?,
             err_payload: BytesState::of(self.err_payload.payload.kept()?),
-            err_encoding: self.err_encoding.deep_copy(),
+            err_encoding: self.err_encoding.clone(),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -2060,14 +2058,14 @@ mod tests {
             let sample = z_reply_ok(reply);
             assert!(!sample.is_null());
             let label = crate::encoding::encoding_label(crate::sample::z_sample_encoding(sample));
-            assert_eq!(label, Some("text/plain;utf8"));
+            assert_eq!(label.as_deref(), Some("text/plain;utf8"));
             let stamp = crate::sample::z_sample_timestamp(sample);
             assert!(!stamp.is_null(), "the timestamp it holds as parts");
             let stamp = *stamp;
             assert_eq!(stamp._time, 0x99);
             assert_eq!(stamp._id[..3], [0x05, 0x06, 0]);
         }
-        assert!(marshal.err_encoding.is_default());
+        assert_eq!(marshal.err_encoding, crate::encoding::default_encoding());
     }
 
     /// An Err reply's encoding is its error's, and its sample reads the default.
@@ -2076,7 +2074,13 @@ mod tests {
         let view = parts_reply(ReplyKind::Err, Some((text_plain(), Some(&b"utf8"[..]))));
         let mut marshal = ReplyMarshal::new(&view);
         marshal.bind();
-        assert_eq!(marshal.err_encoding.label, "text/plain;utf8");
+        assert_eq!(
+            wz_session_core::encoding_hint::hint_to_string_in(
+                &marshal.err_encoding,
+                wz_session_core::encoding_hint::EncodingDialect::ZenohC,
+            ),
+            "text/plain;utf8"
+        );
         let reply = &marshal as *const ReplyMarshal as *const z_loaned_reply_t;
         // SAFETY: as above; the sample half is there for an Err, inert.
         let label = unsafe {
@@ -2084,7 +2088,7 @@ mod tests {
                 marshal.sample.as_loaned(),
             ))
         };
-        assert_eq!(label, Some("zenoh/bytes"));
+        assert_eq!(label.as_deref(), Some("zenoh/bytes"));
         // SAFETY: as above.
         assert!(
             unsafe { z_reply_ok(reply) }.is_null(),

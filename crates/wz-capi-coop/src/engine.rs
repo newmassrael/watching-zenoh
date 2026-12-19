@@ -414,7 +414,8 @@ use filter_scope::Reach;
 pub(crate) use registry::placed::app_table;
 #[cfg(not(wz_on_use))]
 pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
-#[cfg(test)]
+// Named only by the tests of a host (`std`), which build a session of no link.
+#[cfg(all(test, feature = "std"))]
 pub(crate) use registry::NoLink;
 /// The bytes a declaration watcher takes in the application's lists of them.
 #[cfg(all(wz_on_use, feature = "memory-rows"))]
@@ -3736,7 +3737,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
     /// The bare puts not plain on the session, sent the general way by their row's facts
-    /// (`Session::publish_as_kept`).
+    /// (`Session::put_as_kept`).
     #[cfg(feature = "push")]
     pub(crate) kept: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
@@ -19333,9 +19334,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let lent = if waits {
                             #[cfg(test)]
                             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-                            face.lend_actions(step).map_or(Lend::Empty, Lend::Lent)
+                            direct::DirectRow::lend_actions(face, step)
+                                .map_or(Lend::Empty, Lend::Lent)
                         } else {
-                            face.try_lend_actions(step)
+                            direct::DirectRow::try_lend_actions(face, step)
                         };
                         let fate = match lent {
                             Lend::Lent(fate) => fate,
