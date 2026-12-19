@@ -6,12 +6,12 @@ branch = "group-join-open-1219"
 change = "I31532ef9c5e7a6d6cd629d6c728dd4967d122fb3"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1).
 owner = "group-join-open-1219"
-# The seat at a look serves a program's transport alone (app-link); every stack answers at the
-# join. Basis: GroupPump::seat 1,042 B whole at 7fa31a59d7 and the seat's parts of group_life,
-# whose line read is asked for; built with app-link the seat stays until G0-s1b.
+# Basis: GroupPump::seat 1,042 B whole at 7fa31a59d7 and the seat's parts of the group's look.
+# Measured against the tip of G0-s1a, the step before it: pico-default -1480, the ship DLL
+# -96.
 estimate = [1000, 2500]
+measured = ["pico-api-coop-nostd=-1544", "pico-client-coop-nostd=+0"]
 deletes = ["GroupPump::seat"]
 after = ["G0-s1a"]
