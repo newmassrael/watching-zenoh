@@ -1136,7 +1136,13 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         FilteredPut::Sent(Ok(0)),
         "CONTROL: the first plain put is sent"
     );
-    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let frames = || {
         network
             .datagrams
@@ -1184,7 +1190,13 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "a datagram of the member's carries each put"
     );
 
-    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let (taken, ready) = (takes(), prepared());
     bare_puts(2);
     assert_eq!(
@@ -1245,7 +1257,13 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
         FilteredPut::Sent(Ok(0)),
         "CONTROL: the first plain put is sent"
     );
-    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let frames = || {
         network
             .datagrams
@@ -1303,7 +1321,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
-    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilteredPut, FilteredWrite};
     use wz_session_core::qos::CongestionControl;
 
     let network = Arc::new(Network::default());
@@ -1352,13 +1370,22 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         .with_congestion_control(CongestionControl::Block)
         .plain_put_params()
         .expect("a plain put");
-    let bare = || FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+        &params,
+    ));
+    let bare = || FilteredWrite::Bare(facts);
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
         "CONTROL: the first plain put is sent"
     );
-    first.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    first.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let prepared = || first.takes.prepared.load(Ordering::SeqCst);
     let bare_put = || first.publish_filtered(filter, b"v", bare());
     let kept_now = |what: &str| {
@@ -4211,7 +4238,7 @@ mod mapped {
         let subscriber = member
             .declare_entity_on_wire(
                 "demo/mapped/k/tail",
-                WireKey::aliased_tail(held.mapping_id(), "/tail".len()),
+                WireKey::aliased_tail(crate::tests::held_mapping(&held), "/tail".len()),
                 None,
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::Any,
@@ -4288,7 +4315,7 @@ mod mapped {
         let subscriber = member
             .declare_entity_on_wire(
                 "demo/mapped/told",
-                WireKey::aliased_tail(prefix.mapping_id(), "/told".len()),
+                WireKey::aliased_tail(crate::tests::held_mapping(&prefix), "/told".len()),
                 Some(RetractionKey::literal()),
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::Any,
@@ -4354,10 +4381,11 @@ mod mapped {
         let network = Arc::new(Network::default());
         let first = open_mapped(&network, 1).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let id = first
-            .acquire_keyexpr("demo/mapped/q")
-            .expect("a session with ids left declares a keyexpr")
-            .mapping_id();
+        let id = crate::tests::held_mapping(
+            &first
+                .acquire_keyexpr("demo/mapped/q")
+                .expect("a session with ids left declares a keyexpr"),
+        );
         // The first told the group the key while it was alone: what carries the key from the
         // first after this is its answer to the second's ask.
         network.datagrams.lock().unwrap().clear();
@@ -4482,7 +4510,7 @@ mod mapped {
         let held = first
             .acquire_keyexpr("demo/mapped/b")
             .expect("a session with ids left declares a keyexpr");
-        let id = held.mapping_id();
+        let id = crate::tests::held_mapping(&held);
         let second = open_mapped(&network, 2).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
@@ -5781,8 +5809,8 @@ mod woken {
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
-    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is still answered
-    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
+    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
+    /// way by its facts (`Session::publish_as_kept`). Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]
@@ -5792,7 +5820,7 @@ mod woken {
         let hold = member
             .acquire_keyexpr("demo/group/plain")
             .expect("a session with ids left declares a keyexpr");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         // Each filter is declared on the key's own declaration, which its row names its puts by.
         let declare = || {
             member
@@ -5808,16 +5836,24 @@ mod woken {
                 .id
         };
         let bare = declare();
-        assert_eq!(
-            member.publish_filtered(bare, b"general", crate::tests::bare()),
-            wz_capi_port::FilteredPut::NotPlain,
-            "CONTROL: a row that keeps no plain way sends nothing itself"
+        assert!(
+            matches!(
+                member.publish_filtered(bare, b"general", crate::tests::bare()),
+                wz_capi_port::FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: a row that keeps no plain way is sent the general way"
         );
         let filter = declare();
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        member.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        member.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         let sent_before = stack.sent.lock().unwrap().len();
         let (takes, namings) = (
             member.takes.core.load(SeqCst),
@@ -7267,6 +7303,13 @@ mod in_place {
             fn end_records(&mut self) {
                 self.ended.push(self.keys.len());
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         /// The transport messages it was told of, and the member each lent record came from.

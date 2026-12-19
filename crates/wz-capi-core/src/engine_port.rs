@@ -302,7 +302,6 @@ impl wz_capi_port::SessionApi for SharedSession {
                 })
                 .map(|id| Declared {
                     id: EntityRow::by_id(id),
-                    key: wz_capi_port::KeyView::ABSENT,
                 }),
             #[cfg(feature = "liveliness")]
             OrderKind::LivelinessSubscriber { history, sink } => {
@@ -425,7 +424,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     fn filter_facts(
         &self,
         id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         SharedSession::filter_facts(self, id)
     }
@@ -472,12 +471,13 @@ impl wz_capi_port::SessionApi for SharedSession {
     fn keep_write_filter_plain(
         &self,
         filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
+        plain: Option<(wz_session_core::publish_options::QosLevels, KeyexprRef)>,
     ) {
+        // This engine keeps the facts a plain put is sent from, read off the levels once here.
         SharedSession::keep_write_filter_plain(
             self,
             filter,
-            plain.map(|(params, key)| (params, key.id)),
+            plain.and_then(|(levels, key)| Some((levels.plain_params()?, key.id))),
         )
     }
 
@@ -487,13 +487,6 @@ impl wz_capi_port::SessionApi for SharedSession {
 
     fn next_entity_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
         SharedSession::next_entity_id(self)
-    }
-
-    // Read off the entry the id names, whose text stays where it is while the entry does.
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
-            SharedSession::entity_key(self, id)
-        })
     }
 
     // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
@@ -621,18 +614,30 @@ impl wz_capi_port::SessionApi for SharedSession {
         write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // A bare write rides as the plain way the session's filter entry keeps, which its send
-        // reads where it decides how it waits.
+        // reads where it decides how it waits; where it is not plain here, the general way by the
+        // facts its entity was declared with.
         match write {
-            // A link that names keys its own way is sent a bare write the general way.
-            #[cfg(feature = "shared-key-ids")]
-            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
-                if SharedSession::write_filter_holds_back(self, filter) {
-                    FilteredPut::Suppressed
+            FilteredWrite::Bare(facts) => {
+                // A link that names keys its own way is sent a bare write the general way.
+                #[cfg(feature = "shared-key-ids")]
+                let plain = !SharedSession::names_keys_by_link(self);
+                #[cfg(not(feature = "shared-key-ids"))]
+                let plain = true;
+                let put = if plain {
+                    SharedSession::put_kept_plain(self, filter, payload)
                 } else {
                     FilteredPut::NotPlain
+                };
+                if put != FilteredPut::NotPlain {
+                    return put;
                 }
+                let opts = facts.options(wz_session_core::sample::SampleKind::Put, || {
+                    // SAFETY: the entry keeps the schema while the filter stands, which it does
+                    // while its entity writes through it, as this write does.
+                    SharedSession::filter_schema(self, filter).map(|view| unsafe { view.bytes() })
+                });
+                SharedSession::publish_through_filter(self, filter, payload, &opts)
             }
-            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
             // On the key the filter's entry keeps, named as it names it, to the links the session's
             // `write-filter-scope` sends it to.
             FilteredWrite::Options(opts) => {
@@ -733,7 +738,7 @@ impl wz_capi_port::SessionApi for SharedSession {
         let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
         // `get`'s is.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
         let fan = own.as_deref().or(fan);
         // Each leg keeps the query past the call, as options: the slots the caller lent are copied.
         let opts = &query.to_owned_options();
@@ -1084,10 +1089,10 @@ impl SharedSession {
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
         let fan = own.as_deref().or(fan);
         // Counted until it is let go of, so the close joins a call or an end of it on any thread.
-        let callback = self.live_gets.counted(callback);
+        let callback = self.live_gets.counted(query.owner, callback);
         // Each leg keeps the query past the call, as options: the slots the caller lent are copied.
         let opts = &query.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
@@ -1172,7 +1177,8 @@ impl SharedSession {
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         let callback = Arc::new(crate::pending_gets::PlacedGet {
-            callback: self.live_gets.counted(callback),
+            // A snapshot is asked for no owner.
+            callback: self.live_gets.counted(None, callback),
             _fan: token_fan.clone(),
             _place: place,
         });

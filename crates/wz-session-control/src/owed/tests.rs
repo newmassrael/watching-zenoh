@@ -176,7 +176,9 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     let mut told = Link::with_room(8);
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
-    let Some(Undone::Gone(gone)) = tables.undeclare(row, true) else {
+    let Some(Undone::Gone(gone)) =
+        tables.undeclare(row, wz_session_core::session_tables::Going::Told)
+    else {
         panic!("declared");
     };
     tables.settle(row, gone);

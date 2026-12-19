@@ -174,6 +174,10 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
 #[cfg(feature = "query")]
 pub(super) type LinkLegs =
     wz_session_core::get_legs::OwedLegs<{ LEG_FACES.div_ceil(u64::BITS as usize) }, 0>;
+/// What one issue of a get noted of each face it sent the request to, as wide as [`LinkLegs`].
+#[cfg(feature = "query")]
+pub(super) type LinkNotes =
+    wz_session_core::get_legs::LegNotes<{ LEG_FACES.div_ceil(u64::BITS as usize) }>;
 /// See the form of a build that asks gets: a build that asks none keeps no column.
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
@@ -510,7 +514,7 @@ fn arrived_stack_in<Abi: EngineCallbacks>(
     // A reply that carries no stack names no row to look at.
     reply.ts_stack?;
     let (_, row) = tables.pending_get(reply.rid)?;
-    row.callback().shown.arrival()?.arrived(reply)
+    row.arrival()?.arrived(reply)
 }
 
 /// The face a peer's Response came by, looked up once for the reply's whole hand
@@ -4416,7 +4420,7 @@ mod tests {
     #[test]
     fn a_face_that_went_keeps_its_place_and_set_until_its_tokens_are_retracted() {
         use std::sync::{Arc, Mutex};
-        use wz_capi_port::{LivelinessSink, WireKey};
+        use wz_capi_port::LivelinessSink;
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
         use wz_session_core::session_tables::KeyForm;
         use wz_session_core_test_support as fx;
@@ -4433,7 +4437,6 @@ mod tests {
                 false,
                 KeyForm::default(),
                 crate::engine::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
-                    WireKey::literal().into_anchor(),
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind == LivelinessSampleKind::Delete {
                             into.lock()

@@ -409,7 +409,10 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
             return Z_ENULL;
         };
         let sink = matching_sink(Arc::new(cclosure));
-        let Ok(hold) = MatchingHold::listen(held.match_subject(), sink) else {
+        let Some(Ok(hold)) = held
+            .match_subject()
+            .map(|subject| MatchingHold::listen(subject, sink))
+        else {
             return Z_EGENERIC;
         };
         held.attach_matching(hold);
@@ -539,7 +542,10 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
         let Some(held) = (unsafe { crate::publisher::publisher_handle(publisher) }) else {
             return Z_ENULL;
         };
-        let Ok(target) = held.match_subject().listen(matching_sink(closure)) else {
+        let Some(Ok(target)) = held
+            .match_subject()
+            .map(|subject| subject.listen(matching_sink(closure)))
+        else {
             return Z_EGENERIC;
         };
         // SAFETY: the slot was gravestoned above.
@@ -717,8 +723,9 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
         };
         // Counted where the publisher sends, as zenoh's publisher asks its session
         // (`zenoh/src/api/publisher.rs` @ `fn matching_status`): a publisher to the peers alone
-        // is not matched by a subscriber of its own session.
-        let matching = held.match_subject().status();
+        // is not matched by a subscriber of its own session. A publisher of a closed session is
+        // matched by nothing.
+        let matching = held.match_subject().is_some_and(|subject| subject.status());
         // SAFETY: as above.
         unsafe { (*matching_status).matching = matching };
         Z_OK

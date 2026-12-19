@@ -36,9 +36,9 @@
 //! `z_owned_querier_t` is 184 B in pico's header — measured, not guessed — and a
 //! C program stack-allocates that. wz writes the querier's handle whole into it
 //! (`QuerierHandle`): a weak hold of the session's engine, the querier's write filter,
-//! whose row in the engine keeps the key and its declaration, the loan of the key
-//! in that row's words, and the shape, the encoding and the links every get
-//! through it inherits. No place of the session's is taken beside the filter's
+//! whose row in the engine keeps the key and its declaration, the shape, the encoding and the
+//! links every get through it inherits, and the loan of the key in that row's words. No place
+//! of the session's is taken beside the filter's
 //! row; the size is what has to match, not the contents, because every field is
 //! reached through an exported accessor.
 
@@ -48,11 +48,13 @@ use core::ptr::NonNull;
 use wz_capi_port::{FilterId, FilterPlane, GetsOwner, WireKey};
 // The cooperative engine is its own type, so its operations are the trait's methods in scope.
 use wz_capi_port::SessionApi as _;
-use wz_session_core::session_tables::KEY_LOAN_WORDS;
+use wz_session_core::query_parts::QueryAsk;
+use wz_session_core::sample::EncodingRef;
+use wz_session_core::session_tables::{FilterFacts, KEY_LOAN_WORDS};
 
 use crate::abi::{impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
-use crate::get::{z_moved_closure_reply_t, GetFrom, MovedAt, QueryStated};
+use crate::get::{z_moved_closure_reply_t, GetFrom, MovedAt};
 use crate::get::{z_query_consolidation_t, z_query_target_t};
 use crate::matching::{
     declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
@@ -60,7 +62,7 @@ use crate::matching::{
 };
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::reply_keyexpr::z_reply_keyexpr_t;
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
 use crate::write_filter::{FilterOn, WriteFilter};
 
@@ -187,24 +189,12 @@ pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_g
 
 // --- handle ----------------------------------------------------------------
 
-/// A copy of `T` kept at the alignment of a byte and read back whole: what lets the querier's
-/// handle hold a value aligned past a word (a timeout, a set of links) in a block a C program
-/// aligns to its word on a 32-bit target.
-#[repr(C, packed)]
-struct Unaligned<T: Copy>(T);
-
-impl<T: Copy> Unaligned<T> {
-    /// The value, copied out of wherever it lies.
-    fn get(&self) -> T {
-        self.0
-    }
-}
-
 /// What a querier's owned C block holds: a weak hold of its session's engine, first, so the
 /// block's first word is never null while the querier stands and a block of zero bits is null; its
 /// write filter, whose row in the engine keeps the querier's key and the whole-key declaration pico
-/// makes for it, its id and its set of links; the loan of the key, in the words of that row; and
-/// what every get through it inherits. No place of the session's arena is taken for the querier
+/// makes for it, its id, its set of links, and the shape and the encoding every get through it
+/// asks with; and the loan of the key, in the words of that row, beside which the row keeps the
+/// shape. No place of the session's arena is taken for the querier
 /// beside its filter's row, as none is for a publisher. The block keeps the engine standing no
 /// longer than the session's own holders do, as zenoh-pico's querier holds its session
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -220,26 +210,6 @@ pub(crate) struct QuerierHandle {
     /// declaration: a row stays where it was put while it stands under every storage policy, so
     /// the address holds while the filter does, which is while the querier does.
     loan: NonNull<[usize; KEY_LOAN_WORDS]>,
-    /// What every get through it states of its query, its request QoS included, in the form the
-    /// query holds it: pico's `z_querier_get_options_t` carries no QoS fields, so the per-get call
-    /// has nothing to override them with, and this is where they live.
-    stated: Unaligned<QueryStated>,
-    /// The encoding the querier was declared with: the DEFAULT encoding of a
-    /// get's value, which the get's own encoding overrides. pico keeps it in the
-    /// querier (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `querier->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`)
-    /// and a get without one of its own sends with it (`vendor/zenoh-pico/src/api/api.c` @
-    /// `&querier->_encoding);  // it is safe to use alias`). Kept as it was moved in, and lent
-    /// to each get that names none.
-    encoding: Option<crate::encoding::OwnedEncoding>,
-    /// The links every get through it is limited to (`zext_declare_querier`'s `links`), which its
-    /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
-    #[cfg(feature = "switch-doors")]
-    links: Unaligned<wz_session_core::link_restriction::LinkRestriction>,
-    /// The rule `links` is read by (`zext_querier_options_t`'s `link_rule`): a byte of its own
-    /// beside the set, so a build that states rules grows the handle by it alone.
-    #[cfg(feature = "entity-link-rules")]
-    rule: wz_session_core::link_restriction::LinkRule,
 }
 
 const _: () = assert!(
@@ -277,23 +247,11 @@ impl QuerierHandle {
         GetsOwner::of_filter(self.filter.id())
     }
 
-    /// The set every get through it is limited to, read by the rule its door stated: every link,
-    /// read with no rule, in a build whose doors state none.
-    pub(crate) fn links(&self) -> wz_session_core::link_restriction::EntityLinks {
-        #[cfg(not(feature = "switch-doors"))]
-        let links = wz_session_core::link_restriction::EntityLinks::ANY;
-        #[cfg(feature = "switch-doors")]
-        let links = wz_session_core::link_restriction::EntityLinks::of(self.links.get());
-        #[cfg(feature = "entity-link-rules")]
-        let links = wz_session_core::link_restriction::EntityLinks::ruled(links.set(), self.rule);
-        links
-    }
-
     /// The querier's key, as the loan in the filter's row names it: valid while the querier
     /// stands.
     pub(crate) fn keyexpr(&self) -> &str {
         // SAFETY: the loan's first words are the key's text where the filter's row keeps it, a
-        // `str` there, written whole at the declaration (`crate::keyexpr::write_row_loan`) and
+        // `str` there, lent at the declaration (`crate::keyexpr::write_row_owner`) and
         // standing at one address until the filter is undeclared, which is when the querier goes.
         unsafe {
             let loan = &*self.loan.as_ptr().cast::<z_loaned_keyexpr_t>();
@@ -335,14 +293,45 @@ impl QuerierHandle {
         self.filter.id()
     }
 
-    /// What every get through the querier states of its query.
-    pub(crate) fn stated(&self) -> QueryStated {
-        self.stated.get()
+    /// The facts the filter's row keeps of the querier beside the loan of its key, read where they
+    /// lie with no lock of the session taken; `None` once its session on `engine` is closed, which
+    /// undeclares the row.
+    fn facts<'a>(&'a self, engine: &EngineHold) -> Option<&'a FilterFacts> {
+        if engine.is_closed() {
+            return None;
+        }
+        // SAFETY: the loan is the row's, which stands while the querier does on an open session:
+        // the querier's release alone retracts the filter.
+        Some(unsafe { FilterFacts::beside_loan(self.loan) })
     }
 
-    /// The encoding the querier was declared with, lent to each get that names none of its own.
-    pub(crate) fn encoding(&self) -> Option<&crate::encoding::OwnedEncoding> {
-        self.encoding.as_ref()
+    /// Write into `query` what every get through the querier states of it, as the filter's row on
+    /// `engine` keeps it: its request QoS included, as pico's `z_querier_get_options_t` carries no
+    /// QoS fields for a get to override them with. Nothing once the session is closed, where no
+    /// get is asked.
+    pub(crate) fn ask_into(&self, engine: &EngineHold, query: &mut QueryAsk<'_>) {
+        if let Some(facts) = self.facts(engine) {
+            facts.query_into(query);
+        }
+    }
+
+    /// The encoding the querier was declared with, its schema where the filter's row on `engine`
+    /// keeps it: the DEFAULT encoding of a get's value, which the get's own overrides. pico keeps
+    /// it in the querier (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `querier->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`)
+    /// and a get without one of its own sends with it (`vendor/zenoh-pico/src/api/api.c` @
+    /// `&querier->_encoding);  // it is safe to use alias`). `None` for a querier declared with
+    /// none, and once its session is closed.
+    pub(crate) fn encoding<'a>(&'a self, engine: &EngineHold) -> Option<EncodingRef<'a>> {
+        let packed_id = self.facts(engine)?.encoding()?;
+        // The packed id's low bit says the encoding has a schema (`EncodingHint::packed_id`).
+        // SAFETY: the filter's row keeps the schema while the filter stands, which it does while
+        // the querier does, past every get lent it.
+        let schema = (packed_id & 1 == 1)
+            .then(|| self.filter.schema(engine))
+            .flatten()
+            .map(|view| unsafe { view.bytes::<'a>() });
+        Some(EncodingRef { packed_id, schema })
     }
 
     /// The loan `z_querier_keyexpr` hands back, in the words of the filter's row; null once the
@@ -363,8 +352,7 @@ impl QuerierHandle {
             // SAFETY: the words lie in the filter's row, which stands while the querier does, and
             // were written whole at its declaration, before anything could read them.
             let [eid] = unsafe { words.as_ptr().read() };
-            // Written from an `EntityId`: the cast gives it back whole.
-            eid as wz_session_core::wire_id::EntityId
+            eid
         });
         Some((engine.zid(), eid))
     }
@@ -494,9 +482,11 @@ unsafe fn querier_encoding(
 /// refusal lets it go; the set of links its door admitted, or the refusal's code; then its key,
 /// its id and its write filter declared on the set (or, for a door that states none, the one its
 /// session's config gives the key, if any), the key and the filter's Interest told on its links,
-/// the key's loan and the querier's id written in the words of the filter's row, and the handle
-/// written whole into `out`, so its first get reads the set. Refused, nothing is declared or
-/// written: a closed session is met by the declaration; a filter the engine refuses (one past the
+/// the key's loan, the querier's id and the shape and encoding its gets ask with written in the
+/// words of the filter's row, the encoding's schema kept by the row, and the handle written whole
+/// into `out`, so its first get reads the set. Refused, nothing is declared or written: an
+/// encoding whose packed id the row's word cannot hold with `Z_EINVAL`, before anything else; a
+/// closed session is met by the declaration; a filter the engine refuses (one past the
 /// session's `MAX_QUERIERS`) is answered by its cause; an engine whose filter's row lends no words
 /// with `Z_ERR_GENERIC`, its filter undeclared.
 ///
@@ -521,9 +511,14 @@ unsafe fn declare_querier_into(
     // exactly what `z_get_lat.c` passes.
     // SAFETY: the caller's: `options` is null or valid querier options.
     let options = unsafe { options.as_ref() };
-    let stated = options.map_or(QueryStated::DEFAULT, |options| {
-        crate::get::query_stated!(options)
-    });
+    let mut asked = QueryAsk::PLAIN;
+    match options {
+        Some(options) => crate::get::state_query!(&mut asked, options),
+        None => crate::get::state_defaults(&mut asked),
+    }
+    let encoding = encoding.as_ref().map(crate::encoding::OwnedEncoding::view);
+    let word = FilterFacts::query_word(&asked, encoding.map(|encoding| encoding.packed_id))
+        .ok_or(Z_EINVAL)?;
     // pico declares the querier's whole key
     // (`vendor/zenoh-pico/src/net/primitives.c` @
     // `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &querier->_key, keyexpr), _z_undeclare_querier(querier));`)
@@ -553,21 +548,22 @@ unsafe fn declare_querier_into(
     let crate::write_filter::Filtered { filter, declared } = crate::write_filter::declare_filtered(
         entity.session,
         FilterPlane::Queryables {
-            complete_required: stated.target
+            complete_required: asked.parts.target
                 == Some(wz_session_core::query_mode::QueryTarget::AllComplete),
         },
         entity.key,
         entity.existing.filter(|_| canon.is_none()),
-        stated.destination,
-        None,
+        asked.allowed_destination,
+        encoding.and_then(|encoding| encoding.schema),
         entity.links,
         None,
         None,
         canon,
     )?;
     let engine = entity.session.engine;
-    #[cfg(feature = "switch-doors")]
-    let links = entity.links;
+    // SAFETY: the loan is the new filter's row's, which stands until the querier's release; no
+    // one reads its facts before the handle is answered.
+    unsafe { FilterFacts::beside_loan(declared.loan) }.keep_query(word, asked.parts.timeout_ms);
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {
@@ -575,12 +571,6 @@ unsafe fn declare_querier_into(
             engine: EngineHold::weak(engine),
             filter,
             loan: declared.loan,
-            stated: Unaligned(stated),
-            encoding,
-            #[cfg(feature = "switch-doors")]
-            links: Unaligned(links.set()),
-            #[cfg(feature = "entity-link-rules")]
-            rule: links.rule(),
         });
     }
     Ok(())
@@ -860,17 +850,32 @@ mod tests {
         let mut options: z_querier_options_t = unsafe { core::mem::zeroed() };
         // SAFETY: `options` is a live, writable struct.
         unsafe { z_querier_options_default(&mut options) };
-        assert_eq!(crate::get::query_stated!(&options), QueryStated::DEFAULT);
+        let shape = |query: &QueryAsk<'_>| {
+            (
+                query.parts.target,
+                query.parts.consolidation,
+                query.parts.timeout_ms,
+                query.parts.anyke,
+                query.parts.qos,
+                query.allowed_destination,
+            )
+        };
+        let mut defaults = QueryAsk::PLAIN;
+        crate::get::state_defaults(&mut defaults);
+        let mut read = QueryAsk::PLAIN;
+        crate::get::state_query!(&mut read, &options);
+        assert_eq!(shape(&read), shape(&defaults));
         options.timeout_ms = 77;
         options.target = crate::get::Z_QUERY_TARGET_ALL_COMPLETE;
         options.is_express = true;
-        let set = crate::get::query_stated!(&options);
-        assert_eq!(set.timeout_ms, 77);
+        let mut set = QueryAsk::PLAIN;
+        crate::get::state_query!(&mut set, &options);
+        assert_eq!(set.parts.timeout_ms, 77);
         assert_eq!(
-            set.target,
+            set.parts.target,
             Some(wz_session_core::query_mode::QueryTarget::AllComplete)
         );
-        assert!(set.qos.is_express());
+        assert!(set.parts.qos.is_express());
     }
 }
 
@@ -1066,6 +1071,105 @@ mod handle_tests {
         );
         // SAFETY: the block is live.
         assert!(!unsafe { z_internal_querier_check(&owned) }, "a null block");
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A querier's gets ask with what its declaration stated, read off its filter's row: its
+    /// target, the consolidation it names, its timeout, whether it accepts replies on any key, its
+    /// QoS and its destination, and the encoding it was declared with, whose schema the row keeps.
+    /// Turned red by a declaration that keeps the shape anywhere but the row (`keep_query` left
+    /// unwritten in `declare_querier_into`), or a schema the row is not handed (`declare_filtered`
+    /// given none).
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_queriers_gets_ask_with_what_its_row_keeps() {
+        use crate::encoding::{
+            z_encoding_from_str, z_encoding_loan_mut, z_encoding_move,
+            z_encoding_set_schema_from_str, z_owned_encoding_t,
+        };
+        let made = || {
+            // SAFETY: a block of this frame, written by the doors below, and NUL-terminated texts.
+            unsafe {
+                let mut encoding: z_owned_encoding_t = core::mem::zeroed();
+                assert_eq!(
+                    z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_encoding_set_schema_from_str(
+                        z_encoding_loan_mut(&mut encoding),
+                        c"utf8".as_ptr()
+                    ),
+                    Z_OK
+                );
+                encoding
+            }
+        };
+        let mut twin = made();
+        // SAFETY: the block holds an encoding of its own, taken once here.
+        let twin =
+            unsafe { crate::encoding::take_moved_encoding(z_encoding_move(&mut twin).cast()) }
+                .expect("an encoding");
+        let shape = |query: &QueryAsk<'_>| {
+            (
+                query.parts.target,
+                query.parts.consolidation,
+                query.parts.timeout_ms,
+                query.parts.anyke,
+                query.parts.qos,
+                query.allowed_destination,
+            )
+        };
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle =
+            unsafe { session_handle(loaned_session) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let key = "demo/shape/querier";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        let mut encoding = made();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: z_querier_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { z_querier_options_default(&mut options) };
+        // SAFETY: a live owned encoding of this frame, moved into the declaration below.
+        options.encoding = unsafe { z_encoding_move(&mut encoding) }.cast();
+        options.target = crate::get::Z_QUERY_TARGET_ALL;
+        options.consolidation = z_query_consolidation_t {
+            mode: crate::get::Z_CONSOLIDATION_MODE_MONOTONIC,
+        };
+        options.timeout_ms = 4_321;
+        options.accept_replies = crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY;
+        options.priority = 2;
+        options.is_express = true;
+        let mut stated = QueryAsk::PLAIN;
+        crate::get::state_query!(&mut stated, &options);
+        // SAFETY: a zeroed block is a null querier.
+        let mut owned: z_owned_querier_t = unsafe { core::mem::zeroed() };
+        // SAFETY: every pointer is live; the options' encoding is moved into the declaration.
+        let code = unsafe { z_declare_querier(loaned_session, &mut owned, &caller, &mut options) };
+        assert_eq!(code, Z_OK);
+        let loaned = core::ptr::from_ref(&owned).cast::<z_loaned_querier_t>();
+        {
+            // SAFETY: declared above, standing until its undeclaration below.
+            let held = unsafe { querier_at(loaned.cast()) }.expect("declared");
+            let mut asked = QueryAsk::PLAIN;
+            held.ask_into(&engine, &mut asked);
+            assert_eq!(shape(&asked), shape(&stated));
+            assert_eq!(asked.parts.timeout_ms, 4_321, "CONTROL: the stated timeout");
+            let kept = held.encoding(&engine).expect("declared with one");
+            assert_eq!(kept.packed_id, twin.view().packed_id);
+            assert_eq!(kept.schema, Some(b"utf8".as_slice()));
+        }
+        // SAFETY: the querier declared above, a moved querier being its owned one.
+        assert_eq!(
+            unsafe { z_undeclare_querier(z_querier_move(&mut owned)) },
+            Z_OK
+        );
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };

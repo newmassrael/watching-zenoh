@@ -1311,8 +1311,8 @@ mod stalled_link {
     use std::rc::Rc;
 
     use wz_capi_port::{
-        BareWrite, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold,
-        SessionApi, SessionDrive, WireKey,
+        FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold, SessionApi,
+        SessionDrive, WireKey,
     };
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare_form::InterestAsk;
@@ -3796,7 +3796,7 @@ mod stalled_link {
         let hold = publisher
             .acquire_keyexpr(key)
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = publisher
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -3820,7 +3820,13 @@ mod stalled_link {
             .with_locality(destination)
             .plain_put_params()
             .expect("a put with no options of its own is plain");
-        publisher.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        publisher.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         (hold, filter)
     }
 
@@ -3845,27 +3851,27 @@ mod stalled_link {
     }
 
     /// A declared publisher's put on `filter` with no options of its own, made as pico's publisher
-    /// makes it (`PlainPublisher::publish`): bare, riding as the publisher was declared (reliable,
-    /// `congestion`), and sent again with those options when the engine answers that it is not
-    /// plain here. What it came to, and whether it was sent again.
+    /// makes it (`PlainPublisher::publish`): bare, the facts it rides by those the publisher was
+    /// declared with (reliable, `congestion`), which the engine sends it the general way by where
+    /// it is not plain here. What it came to, and whether it was sent the general way.
     fn declared_put(
         publisher: &EngineHold<IpEngine>,
         filter: FilterId,
         payload: &[u8],
         congestion: CongestionControl,
     ) -> (FilteredPut, bool) {
-        let bare = FilteredWrite::Bare(BareWrite {
-            reliable: true,
-            congestion,
-        });
-        match publisher.publish_filtered(filter, payload, bare) {
-            FilteredPut::NotPlain => {
-                let options = publish(congestion);
-                let again = FilteredWrite::Options(&options);
-                (publisher.publish_filtered(filter, payload, again), true)
-            }
-            put => (put, false),
-        }
+        let kept = || {
+            publisher
+                .takes
+                .kept
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = kept();
+        let facts = crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_options(&publish(congestion)),
+        );
+        let put = publisher.publish_filtered(filter, payload, FilteredWrite::Bare(facts));
+        (put, kept() != before)
     }
 
     /// The publisher a test's puts are made through, beside the blocking one: declared on `key`
@@ -4219,20 +4225,13 @@ mod stalled_link {
                         payload,
                         &options,
                     );
-                    let bare = FilteredWrite::Bare(BareWrite {
-                        reliable: true,
-                        congestion: CongestionControl::Drop,
-                    });
-                    // A bare put answered not plain is sent again by options, as the C ABI's
-                    // publisher put does: the caller sees the second answer alone.
-                    let declared = match publisher.publish_filtered(filter, payload, bare) {
-                        FilteredPut::NotPlain => publisher.publish_filtered(
-                            filter,
-                            payload,
-                            FilteredWrite::Options(&options),
-                        ),
-                        put => put,
-                    };
+                    // A bare put not plain here is sent the general way by the facts it was
+                    // declared with: the caller sees that answer alone.
+                    let facts = crate::tests::facts_of(
+                        wz_session_core::publish_options::QosLevels::of_options(&options),
+                    );
+                    let declared =
+                        publisher.publish_filtered(filter, payload, FilteredWrite::Bare(facts));
                     (by_options, declared, heard_now(&counted))
                 },
             );

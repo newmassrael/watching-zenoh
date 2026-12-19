@@ -125,7 +125,7 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, client, holds) = opened_naming(&sim);
-        let id = holds[1].mapping_id();
+        let id = crate::tests::held_mapping(&holds[1]);
         writes_named(&client, id, NAMED[1]);
         sim.rest(&client);
         assert_eq!(
@@ -193,7 +193,7 @@ fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, client, holds) = opened_naming(&sim);
-        let [first, second] = [0, 1].map(|at: usize| holds[at].mapping_id());
+        let [first, second] = [0, 1].map(|at: usize| crate::tests::held_mapping(&holds[at]));
         drop(peer);
         sim.reads_until(&client, "the link to be lost", || client.faces_up() == 0);
         client
@@ -261,7 +261,7 @@ fn a_get_amid_a_paced_replay_names_a_key_not_told_yet_whole_at_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, client, holds) = opened_naming(&sim);
-        let [first, second] = [0, 1].map(|at: usize| holds[at].mapping_id());
+        let [first, second] = [0, 1].map(|at: usize| crate::tests::held_mapping(&holds[at]));
         drop(peer);
         sim.reads_until(&client, "the link to be lost", || client.faces_up() == 0);
         client

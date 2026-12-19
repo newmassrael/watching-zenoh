@@ -160,7 +160,7 @@ pub(crate) fn declare_filtered(
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::EntityLinks,
     node: Option<wz_session_core::session_zid::SessionZid>,
-    plain: Option<wz_session_core::publish_options::PlainPutParams>,
+    plain: Option<wz_session_core::publish_options::QosLevels>,
     canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
 ) -> Result<Filtered, ZResult> {
     let engine = session.engine;
@@ -189,7 +189,7 @@ pub(crate) fn declare_filtered(
     // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
     // it, and no one reads them before the entity's handle is handed out; that handle holds a
     // count of the engine the loan names while the loan is lent.
-    unsafe { crate::keyexpr::write_row_loan(declared.loan, declared.key, engine) };
+    unsafe { crate::keyexpr::write_row_owner(declared.loan, engine) };
     Ok(Filtered {
         filter: WriteFilter {
             id: declared.filter,
@@ -349,7 +349,7 @@ impl WriteFilter {
         &self,
         engine: &EngineHold,
         plain: Option<(
-            wz_session_core::publish_options::PlainPutParams,
+            wz_session_core::publish_options::QosLevels,
             wz_session_core::session_tables::KeyexprRef,
         )>,
     ) {
@@ -393,9 +393,9 @@ impl WriteFilter {
 
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
-    /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, how the entity
-    /// rides) goes the plain way the row keeps from the declaration, or comes back `NotPlain`,
-    /// for the caller to send it again with the options it is sent with.
+    /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, the row's
+    /// facts) goes the plain way the row keeps from the declaration, or the general way by those
+    /// facts where it is not plain on the node.
     pub(crate) fn publish(
         &self,
         engine: &EngineHold,
@@ -419,15 +419,16 @@ impl WriteFilter {
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
     /// keeps them; `None` once the filter is gone or its session closed.
+    // Read by the querier's id door, and by the tests of a peer's lent keys, which reach a router
+    // over TCP.
     #[cfg(any(
-        feature = "advanced",
         feature = "unstable-api",
         all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn facts(
         &self,
         engine: &EngineHold,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         row_read();
         engine.filter_facts(self.id)
@@ -585,7 +586,7 @@ mod tests {
     /// the session's counter, the loan of its key and its id lie in its filter's row's own words,
     /// and the filter it gets holds back what it sends while nothing on a session with no peer
     /// matches. Turned red by a `declare_filtered` that answers the caller's key rather than the
-    /// record's, a loan or an id not written in the row (`write_row_loan` and the facts' write
+    /// record's, a loan or an id not written in the row (the session's loan and the facts' write
     /// there), or a filter declared matched.
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -609,13 +610,9 @@ mod tests {
         )
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
         let loan = declared.loan;
-        // SAFETY: the record keeps the text, a `str` there, until the filter is retracted below.
-        let keyexpr = unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                declared.key.start,
-                declared.key.len,
-            ))
-        };
+        // SAFETY: the engine lent the key in the record's words, which stand until the filter is
+        // retracted below.
+        let keyexpr = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
         assert_eq!(keyexpr, "demo/filtered");
         assert_ne!(
             declared.own.id, 0,
@@ -630,17 +627,14 @@ mod tests {
         // SAFETY: the words hold the loan written at the declaration, standing until the retract.
         unsafe {
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some("demo/filtered"));
-            assert_eq!((*lent)._start, declared.key.start, "the record's text");
+            assert_eq!((*lent)._start, keyexpr.as_ptr(), "the record's text");
         }
         let facts = filter
             .facts(pico.engine)
             .expect("the filter's row keeps facts");
         // SAFETY: as the loan's: written at the declaration.
         let [eid] = unsafe { facts.as_ptr().read() };
-        assert_eq!(
-            eid, declared.entity as usize,
-            "the row keeps the entity's id"
-        );
+        assert_eq!(eid, declared.entity, "the row keeps the entity's id");
         assert!(
             filter.active(pico.engine),
             "nothing matches on a session with no peer"

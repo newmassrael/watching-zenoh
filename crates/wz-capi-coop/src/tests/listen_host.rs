@@ -2786,8 +2786,8 @@ fn a_new_links_pushes_are_read_by_its_own_declarations() {
         until_known_on(&peer, key);
         let hold = wz_capi_port::SessionApi::acquire_keyexpr(&*peer, key)
             .expect("a session with ids left declares");
-        ids.push(hold.mapping_id());
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        ids.push(crate::tests::held_mapping(&hold));
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         for _ in 0..4 {
             peer.publish_on_wire_all(key, &wire, b"q", &remote())
                 .expect("a put the link carries");

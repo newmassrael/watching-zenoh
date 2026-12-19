@@ -364,8 +364,7 @@ mod prepared {
     use std::time::{Duration, Instant};
 
     use wz_capi_port::{
-        BareWrite, FilterId, FilteredPut, FilteredWrite, KeyHold, SessionDrive, SubscriberSink,
-        WireKey,
+        FilterId, FilteredPut, FilteredWrite, KeyHold, SessionDrive, SubscriberSink, WireKey,
     };
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
@@ -395,7 +394,9 @@ mod prepared {
 
     /// A bare write that rides as `params` say.
     fn bare(params: &PlainPutParams) -> FilteredWrite<'static> {
-        FilteredWrite::Bare(BareWrite::of_plain(params))
+        FilteredWrite::Bare(crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_plain(params),
+        ))
     }
 
     /// A publisher's way on the declared key `key` under `demo/`, its filter opened by what the

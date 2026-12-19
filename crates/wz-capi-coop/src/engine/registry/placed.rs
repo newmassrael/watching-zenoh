@@ -477,7 +477,7 @@ mod tests {
     /// its own description lays out.
     #[test]
     fn a_larger_callback_set_is_laid_its_own_rows() {
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
         use wz_session_core::session_tables::KeyForm;
 
@@ -513,7 +513,6 @@ mod tests {
             Locality::Any,
             KeyForm::default(),
             crate::engine::SubscriberRow::<BigCallbacks>::new(
-                WireKey::literal().into_anchor(),
                 BigSample {
                     sink,
                     _wide: [0; 8],

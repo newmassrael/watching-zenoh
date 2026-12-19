@@ -456,7 +456,8 @@ fn a_reply_with_the_querys_own_key_is_judged_once() {
         // SAFETY: the query the callback was handed is the marshal its dispatch lent, read for
         // the call; the keys are this frame's.
         unsafe {
-            let marshal = &*query.cast::<QueryMarshal>();
+            let marshal =
+                crate::abi::handle_ref::<z_loaned_query_t, QueryMarshal>(query).expect("a query");
             let own = z_query_keyexpr(query);
             let before = marshal.own_verdict.get();
             let first = put_reply(query, own);
@@ -758,7 +759,7 @@ fn a_cloned_querys_keep_is_released_once_after_its_last_clone() {
             "a clone of a clone is a clone"
         );
         assert!(
-            core::ptr::eq(z_query_loan(&first), z_query_loan(&third)),
+            first.handle == third.handle,
             "every clone is the one kept query"
         );
         z_query_drop(z_query_move(&mut first));
@@ -812,7 +813,7 @@ fn a_clone_past_the_most_a_count_holds_is_refused() {
     assert_eq!(code, Z_OK);
     // SAFETY: the kept query is live and owned here; its count is restored before its drop.
     unsafe {
-        let marshal = &*z_query_loan(&first).cast::<QueryMarshal>();
+        let marshal = &*first.handle.cast::<QueryMarshal>();
         let copies = &marshal.deferred.as_ref().expect("a kept query").copies;
         copies.store(u32::MAX - 1, Ordering::SeqCst);
         let mut taken: z_owned_query_t = core::mem::zeroed();
@@ -870,6 +871,107 @@ fn a_kept_copy_asks_its_session_whether_it_closed() {
         z_query_drop(z_query_move(&mut owned));
     }
     answering.end();
+}
+
+/// A take of an owned query moves its cell whole, as zenoh-pico's `f_move` does: the destination
+/// names the one kept query, its count of owners unchanged, and the owned query taken from is left
+/// null, so a program that never drops it holds the keep no longer and one that drops it lets go of
+/// nothing; the keep is released once, at the destination's drop. Turned red by a take of an owned
+/// query's cell that counts one owner more (`query_holding`), or one that leaves the source
+/// naming the query.
+#[test]
+fn a_take_of_an_owned_query_moves_it_and_leaves_it_null() {
+    let answering = Answering::open(c"demo/kept/moved");
+    // SAFETY: an owned element's null value is all zero bits.
+    let mut first: z_owned_query_t = unsafe { core::mem::zeroed() };
+    let mut code = crate::result::Z_ERR_GENERIC;
+    // SAFETY: the query the callback was handed, and a null owned query of this frame.
+    answering.ask_open(c"", &mut |query| code = unsafe { keep(query, &mut first) });
+    assert_eq!(code, Z_OK, "CONTROL: the query is kept");
+    let released = || super::tests::KEEPS_RELEASED.with(Cell::get);
+    let before = released();
+    // SAFETY: owned queries of this frame, each dropped once.
+    unsafe {
+        let kept = first.handle;
+        let copies = &(*kept.cast::<QueryMarshal>())
+            .deferred
+            .as_ref()
+            .expect("a kept query")
+            .copies;
+        let owners = copies.load(Ordering::SeqCst);
+        let mut second: z_owned_query_t = core::mem::zeroed();
+        assert_eq!(
+            z_query_take_from_loaned(&mut second, z_query_loan_mut(&mut first)),
+            Z_OK
+        );
+        assert_eq!(second.handle, kept, "the one kept query, moved");
+        assert!(!z_internal_query_check(&first), "the source is left null");
+        assert_eq!(copies.load(Ordering::SeqCst), owners, "no owner more");
+        z_query_drop(z_query_move(&mut first));
+        assert_eq!(released(), before, "the emptied source let go of nothing");
+        assert_eq!(
+            keyexpr_str(z_query_keyexpr(z_query_loan(&second))),
+            Some("demo/kept/moved")
+        );
+        z_query_drop(z_query_move(&mut second));
+    }
+    assert_eq!(released(), before + 1, "the keep is released once");
+    answering.end();
+}
+
+/// A query a callback takes is kept, and the cell it was lent is left empty, as zenoh-pico's take
+/// moves the value out of the loan: for the rest of the call the cell names no query, and the kept
+/// query reads its key after the call. Turned red by a take that leaves the lent cell naming the
+/// dispatch's marshal (`Holding::Lends` in `crate::abi::element_take_into`).
+#[test]
+fn a_query_taken_inside_its_callback_outlives_the_call() {
+    let answering = Answering::open(c"demo/kept/taken");
+    // SAFETY: an owned element's null value is all zero bits.
+    let mut owned: z_owned_query_t = unsafe { core::mem::zeroed() };
+    let mut code = crate::result::Z_ERR_GENERIC;
+    let mut left_named = true;
+    answering.ask_open(c"", &mut |query| {
+        // SAFETY: the query's cell as the callback is handed it, made from a mutable place, and a
+        // null owned query of this frame.
+        unsafe {
+            code = z_query_take_from_loaned(&mut owned, query.cast_mut());
+            left_named = !z_query_keyexpr(query).is_null();
+        }
+    });
+    assert_eq!(code, Z_OK);
+    assert!(!left_named, "the lent cell is left empty");
+    // SAFETY: the owned query the take wrote, dropped once.
+    unsafe {
+        assert_eq!(
+            keyexpr_str(z_query_keyexpr(z_query_loan(&owned))),
+            Some("demo/kept/taken")
+        );
+        z_query_drop(z_query_move(&mut owned));
+    }
+    answering.end();
+}
+
+/// A null owned query lends an empty cell, which names no query, and a copy or a take of it is
+/// `Z_OK` with the destination left null, as zenoh-pico copies an empty value. Turned red by a
+/// reader that reads the empty cell's null handle as a marshal, or a copy that refuses it.
+#[test]
+fn a_null_query_lends_an_empty_one() {
+    // SAFETY: owned queries of this frame, nulled before a door reads them.
+    unsafe {
+        let mut empty: z_owned_query_t = core::mem::zeroed();
+        z_internal_query_null(&mut empty);
+        let loaned = z_query_loan(&empty);
+        assert!(!loaned.is_null(), "a null query lends its cell");
+        assert!(z_query_keyexpr(loaned).is_null());
+        let mut copy: z_owned_query_t = core::mem::zeroed();
+        assert_eq!(z_query_clone(&mut copy, loaned), Z_OK);
+        assert!(!z_internal_query_check(&copy));
+        assert_eq!(
+            z_query_take_from_loaned(&mut copy, z_query_loan_mut(&mut empty)),
+            Z_OK
+        );
+        assert!(!z_internal_query_check(&copy));
+    }
 }
 
 /// What each reply costs the answering session, counted as its sends on the link, for n = 1, 8 and
@@ -953,7 +1055,8 @@ fn refused_escapes_leave_the_next_one_its_place() {
         // SAFETY: the query the callback was handed is the marshal its dispatch lent, read for the
         // call; the copy routed to no session is this frame's, bound where it lies.
         unsafe {
-            let asked = &*query.cast::<QueryMarshal>();
+            let asked =
+                crate::abi::handle_ref::<z_loaned_query_t, QueryMarshal>(query).expect("a query");
             let record = QueryRef {
                 payload: Some(b"p"),
                 attachment: Some(b"a"),
@@ -974,7 +1077,10 @@ fn refused_escapes_leave_the_next_one_its_place() {
             gone.bind();
             for _ in 0..256 {
                 let mut owned: z_owned_query_t = core::mem::zeroed();
-                refused.push(z_query_clone(&mut owned, core::ptr::from_ref(&gone).cast()));
+                refused.push(z_query_clone(
+                    &mut owned,
+                    crate::abi::Cell::lending(&gone).as_loaned(),
+                ));
             }
             let mut owned: z_owned_query_t = core::mem::zeroed();
             granted = keep(query, &mut owned);

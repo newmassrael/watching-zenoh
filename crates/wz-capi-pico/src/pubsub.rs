@@ -45,6 +45,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind};
+use wz_session_core::session_tables::FilterFacts;
 use wz_session_core::sink::SampleRef;
 
 use crate::abi::{
@@ -229,14 +230,13 @@ mod publish_code_tests {
 
 // --- opaque loaned sample --------------------------------------------------
 
-/// Opaque loaned sample (pico `z_loaned_sample_t`). Most C callbacks only ever
-/// hold a pointer to it and pass it back to `z_sample_keyexpr` /
-/// `z_sample_payload`, so this stays opaque rather than reproducing all ~224 B
-/// of pico's concrete `_z_sample_t`.
+/// Loaned sample (pico `z_loaned_sample_t`): a [`SampleCell`], the cell of an owned sample or the
+/// one a callback is lent. Most C callbacks only ever hold a pointer to it and pass it back to
+/// `z_sample_keyexpr` / `z_sample_payload`, so the cell does not reproduce all ~224 B of pico's
+/// concrete `_z_sample_t`.
 ///
-/// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a
-/// struct field. `SampleMarshal` therefore reproduces the layout PREFIX up to
-/// and including that member; see its docs.
+/// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a struct field, so
+/// the cell holds pico's layout up to and including that member; see [`SampleShape`].
 #[repr(C)]
 pub struct z_loaned_sample_t {
     _opaque: [u8; 0],
@@ -257,18 +257,89 @@ pub struct z_loaned_sample_t {
 /// that fails if the two layouts disagree.
 const PICO_SAMPLE_PAYLOAD_OFFSET: usize = 6 * core::mem::size_of::<*const c_void>();
 
-/// The marshal's pico-layout prefix must land `pico_payload` exactly where
-/// upstream's header puts `_z_sample_t.payload`, or `z_pong.c` reads the wrong
-/// 32 bytes. A field reorder, a padding surprise, or a lost `#[repr(C)]` fails
-/// the BUILD here rather than producing a leg that mysteriously publishes
-/// garbage.
+/// What a sample's cell holds after its handle: zenoh-pico's `_z_sample_t` as a program reads it,
+/// up to and including its `payload`, and nothing past it. `#[repr(C)]` and the leading words are
+/// not decoration: they put `payload` where pico's header puts `_z_sample_t.payload`, so a C program
+/// that reads `sample->payload` as a STRUCT FIELD gets the sample's payload. Exactly one upstream
+/// program does that, `z_pong.c`'s callback, `z_owned_bytes_t payload = {._val = sample->payload}`
+/// followed by a `z_publisher_put` of the copy.
+///
+/// The payload is BORROWED, and that is what makes the copy sound. See
+/// [`crate::abi::HandleOwnership`]: the sample still owns its payload, the C side takes a bitwise
+/// copy of the field, and its last word carries the tag that stops `z_publisher_put` /
+/// `z_bytes_drop` from freeing memory the sample will free itself. pico solves the identical
+/// problem with the `_aliased` flag inside its arc-slice vector header; this is that flag, in the
+/// handle model. It is also the loaned payload `z_sample_payload` hands out, as pico's is
+/// `&sample->payload`.
+#[repr(C)]
+pub(crate) struct SampleShape {
+    /// The words of pico's `_z_sample_t.keyexpr` after the first, which the handle takes. INERT:
+    /// wz never reads them, and a program that does reads zeroes; the key a program is to use comes
+    /// from `z_sample_keyexpr`.
+    _pico_keyexpr:
+        [*const c_void; PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
+    /// pico `_z_sample_t.payload`: a borrowed view of the sample's payload, empty in an empty cell.
+    pub(crate) payload: z_owned_bytes_t,
+}
+
+/// The cell a loaned sample is: the handle of its marshal, then [`SampleShape`].
+pub(crate) type SampleCell = crate::abi::Cell<SampleShape>;
+
+/// The cell must land `payload` exactly where upstream's header puts `_z_sample_t.payload`, or
+/// `z_pong.c` reads the wrong 32 bytes. A field reorder, a padding surprise, or a lost `#[repr(C)]`
+/// fails the BUILD here rather than producing a leg that mysteriously publishes garbage.
 const _: () = assert!(
-    core::mem::offset_of!(SampleMarshal, pico_payload) == PICO_SAMPLE_PAYLOAD_OFFSET,
-    "SampleMarshal.pico_payload must sit at offsetof(_z_sample_t, payload)"
+    core::mem::offset_of!(SampleCell, shape) + core::mem::offset_of!(SampleShape, payload)
+        == PICO_SAMPLE_PAYLOAD_OFFSET,
+    "a sample's cell puts its payload at offsetof(_z_sample_t, payload)"
 );
 
-/// The marshal behind a borrowed `z_loaned_sample_t`: a VIEW of a sample. It holds pico's payload
-/// prefix, the key's loaned view and where the sample lies; every other part is read off the sample
+impl SampleCell {
+    /// This cell as the loaned sample the accessors read.
+    #[cfg(test)]
+    pub(crate) fn loan(&self) -> *const z_loaned_sample_t {
+        self.as_loaned()
+    }
+
+    /// Write an empty cell at `dst`, out of line and cold: a copy meets one only where a take
+    /// emptied the part it copies.
+    ///
+    /// # Safety
+    /// `dst` is valid for writes of a cell.
+    #[cfg(feature = "query")]
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn write_empty(dst: *mut Self) {
+        dst.write(Self::empty());
+    }
+
+    /// An empty cell: no handle and an empty payload, what a take leaves.
+    #[cfg(feature = "query")]
+    pub(crate) fn empty() -> Self {
+        Self {
+            handle: core::ptr::null_mut(),
+            shape: SampleShape {
+                _pico_keyexpr: [core::ptr::null();
+                    PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
+                payload: z_owned_bytes_t::null_value(),
+            },
+        }
+    }
+}
+
+impl SampleShape {
+    /// The shape over `payload`, borrowed.
+    fn viewing(payload: &ByteBuf) -> Self {
+        Self {
+            _pico_keyexpr: [core::ptr::null();
+                PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
+            payload: z_owned_bytes_t::borrowed(payload),
+        }
+    }
+}
+
+/// The marshal a sample's cell names: a VIEW of a sample. It holds the key's loaned view and where
+/// the sample lies; every other part is read off the sample
 /// when its accessor is called, and the view that accessor hands out is written into the marshal
 /// then, once ([`SampleMarshal::view`]), so a callback that reads only its key and payload converts
 /// nothing else. The sample is the session's, for a subscriber's callback ([`Self::lent`]), or the
@@ -280,28 +351,8 @@ const _: () = assert!(
 /// what keeps `z_sample_keyexpr` / `z_sample_payload` / `z_sample_kind` a single
 /// definition instead of two that can drift.
 ///
-/// ## The pico-layout prefix
-///
-/// `#[repr(C)]` plus the two leading fields are not decoration: they make the
-/// first 80 bytes of this marshal agree with pico's concrete `_z_sample_t`
-/// through its `payload` member, so a C program that reads `sample->payload` as
-/// a STRUCT FIELD gets something meaningful instead of whatever happened to sit
-/// there. Exactly one upstream program does that — `z_pong.c`'s callback is
-/// `z_owned_bytes_t payload = {._val = sample->payload}` followed by a
-/// `z_publisher_put` of the copy — and without the prefix it was the one program
-/// of the 32 that linked, had a body, and still could not be driven.
-///
-/// The offsets are MEASURED from upstream's headers, not guessed:
-/// `offsetof(_z_sample_t, payload) == 48` and `sizeof(_z_bytes_t) == 32` on
-/// LP64, and the `const _` assertion below fails the build if this struct ever
-/// stops matching.
-///
-/// The copied value is BORROWED, and that is what makes the copy sound. See
-/// [`crate::abi::HandleOwnership`]: the sample still owns `payload`, the C side
-/// takes a bitwise copy of the slot, and its last word carries the tag that stops
-/// `z_publisher_put` / `z_bytes_drop` from freeing memory this marshal will free
-/// itself. pico solves the identical problem with the `_aliased` flag inside its
-/// arc-slice vector header; this is that flag, in the handle model.
+/// The payload is not the marshal's: it is the cell's ([`SampleShape`]), where a program reads it as
+/// a field, written by whoever writes the cell.
 ///
 /// ## The views written on call
 ///
@@ -311,16 +362,6 @@ const _: () = assert!(
 /// accessors of an owned sample, which a program may call from several threads, only read.
 #[repr(C)]
 pub(crate) struct SampleMarshal {
-    /// pico `_z_sample_t.keyexpr` (`_z_declared_keyexpr_t`, six words). INERT — wz
-    /// never reads or writes it, and a C program that dereferences it gets
-    /// zeroes. It exists so `pico_payload` lands at upstream's offset; the
-    /// keyexpr a C program is supposed to use comes from `z_sample_keyexpr`.
-    _pico_keyexpr: [u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-    /// pico `_z_sample_t.payload` — a BORROWED view of the sample's payload, written with the
-    /// marshal because a program may read it as a field. It is also the loaned payload
-    /// `z_sample_payload` hands out, as pico's is `&sample->payload`: one view, which a program that
-    /// copies it, as a field or through the accessor, holds as a borrow.
-    pico_payload: z_owned_bytes_t,
     /// The sample the accessors read. Lifetime-erased: it outlives the marshal, the session's for
     /// the one call the marshal is handed to, or the parts of the marshal's holder.
     sample: *const SampleRef<'static>,
@@ -328,6 +369,9 @@ pub(crate) struct SampleMarshal {
     /// Whether the timestamp is shown: a subscriber that does not see timestamps is handed none,
     /// from the sample every subscriber is lent.
     shows_timestamp: bool,
+    /// Who holds the marshal, which decides what a take of a cell naming it does
+    /// ([`sample_holding`]).
+    pub(crate) held: Held,
     /// Which of [`Self::views`] are being written and which are written, two bits each
     /// ([`View`]): read and claimed atomically, as two threads may ask a lent sample for a view at
     /// once.
@@ -346,6 +390,18 @@ struct Views {
     loaned_encoding: crate::encoding::z_loaned_encoding_t,
     timestamp: z_timestamp_t,
     source_info: z_source_info_t,
+}
+
+/// Who holds a sample's marshal ([`SampleMarshal::held`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// What the engine lends a callback for the call: a cell naming it lends it.
+    Lent,
+    /// An owned sample's ([`KeptSample`]), which the one cell naming it owns.
+    Kept,
+    /// A reply's sample, which the reply's owners hold with the reply (`crate::get`).
+    #[cfg(feature = "query")]
+    OfReply,
 }
 
 /// The bit of [`SampleMarshal::bound`] each of [`Views`] is written under once it is written.
@@ -397,61 +453,84 @@ impl SampleMarshal {
     unsafe fn viewing(sample: *const SampleRef<'static>, shows_timestamp: bool) -> Self {
         let parts = &*sample;
         Self {
-            _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent_in(
-                parts.payload,
-                parts.payload_cell,
-            )),
             sample,
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
                 parts.keyexpr.as_ptr(),
                 parts.keyexpr.len(),
             ),
             shows_timestamp,
+            held: Held::Lent,
             bound: AtomicU8::new(0),
             views: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
 
-    /// Write the payload's view again from the sample the marshal views, whose payload and the
-    /// buffer it lies in changed since; every other view stands, as the rest of the sample does.
+    /// Write at `dst` the cell naming this marshal with `payload` as the sample's payload: a
+    /// reply's lent as a chain of the pieces it lies in ([`crate::get`]), which a kept copy lays
+    /// whole ([`SampleParts::write_kept`]), or the sample's own slice ([`Self::write_cell`]).
+    ///
+    /// Out of line and written in place, as every delivery, keep and reply writes a cell through
+    /// it: a cell returned by value is a copy of it more in each caller that stores it.
     ///
     /// # Safety
-    /// The sample stands, as [`Self::viewing`] asks, and no accessor of the marshal runs.
-    unsafe fn view_payload_again(&mut self) {
+    /// `dst` is valid for writes of a cell; `payload` and what it lends outlive the cell, which
+    /// the marshal outlives.
+    #[inline(never)]
+    pub(crate) unsafe fn write_cell_over(&self, dst: *mut SampleCell, payload: &ByteBuf) {
         // SAFETY: the caller's.
-        let parts = unsafe { &*self.sample };
-        self.pico_payload =
-            z_owned_bytes_t::borrowed(&ByteBuf::lent_in(parts.payload, parts.payload_cell));
+        unsafe {
+            dst.write(SampleCell {
+                handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
+                shape: SampleShape::viewing(payload),
+            });
+        }
     }
 
-    /// View `payload` as the sample's payload in place of the sample's own slice: a reply's payload
-    /// lent as a chain of the pieces it lies in ([`crate::get`]), which a kept copy lays whole
-    /// ([`SampleParts::write_kept`]).
+    /// Write at `dst` the cell naming this marshal with the sample's own payload, where it lies:
+    /// a callback's, and a kept sample's, whose parts hold their payload in one slice. Out of line,
+    /// as [`Self::write_cell_over`] is.
     ///
     /// # Safety
-    /// `payload` and what it lends outlive the marshal, and no accessor of the marshal runs.
-    #[cfg(any(feature = "query", feature = "advanced"))]
-    pub(crate) unsafe fn view_payload(&mut self, payload: &ByteBuf) {
-        self.pico_payload = z_owned_bytes_t::borrowed(payload);
+    /// `dst` is valid for writes of a cell.
+    #[inline(never)]
+    pub(crate) unsafe fn write_cell(&self, dst: *mut SampleCell) {
+        let parts = self.parts();
+        // SAFETY: the caller's; the sample outlives the marshal, and the cell the marshal.
+        unsafe { self.write_cell_over(dst, &ByteBuf::lent_in(parts.payload, parts.payload_cell)) }
     }
 
-    /// The payload the marshal lends, as `z_sample_payload` hands it.
-    fn payload(&self) -> &ByteBuf {
-        // SAFETY: a marshal is read only once it views a sample, and its payload's view, written
-        // with it, holds a payload in its first words (`z_owned_bytes_t::borrowed`).
-        unsafe { &*core::ptr::from_ref(&self.pico_payload).cast::<ByteBuf>() }
+    /// [`Self::write_cell_over`] into a cell of the caller's frame.
+    ///
+    /// # Safety
+    /// As [`Self::write_cell_over`]'s.
+    #[cfg(feature = "advanced")]
+    pub(crate) unsafe fn cell_over(&self, payload: &ByteBuf) -> SampleCell {
+        let mut cell = MaybeUninit::<SampleCell>::uninit();
+        // SAFETY: the caller's; the cell is written whole before it is read.
+        unsafe {
+            self.write_cell_over(cell.as_mut_ptr(), payload);
+            cell.assume_init()
+        }
+    }
+
+    /// [`Self::write_cell`] into a cell of the caller's frame.
+    pub(crate) fn cell(&self) -> SampleCell {
+        let mut cell = MaybeUninit::<SampleCell>::uninit();
+        // SAFETY: the cell is written whole before it is read.
+        unsafe {
+            self.write_cell(cell.as_mut_ptr());
+            cell.assume_init()
+        }
     }
 
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
     #[cfg(test)]
     pub(crate) fn unbound() -> Self {
         Self {
-            _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::null_value(),
             sample: core::ptr::null(),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             shows_timestamp: true,
+            held: Held::Lent,
             bound: AtomicU8::new(0),
             views: UnsafeCell::new(MaybeUninit::uninit()),
         }
@@ -632,11 +711,6 @@ impl SampleMarshal {
             core::ptr::addr_of!((*views).source_info)
         }
     }
-
-    /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
-    pub(crate) fn as_loaned(&self) -> *const z_loaned_sample_t {
-        self as *const SampleMarshal as *const z_loaned_sample_t
-    }
 }
 
 /// The parts of a sample kept past its callback, copied ([`Self::write_kept`]): a kept sample's
@@ -660,15 +734,17 @@ impl SampleParts {
     #[cfg(test)]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
         let mut parts = MaybeUninit::<Self>::uninit();
+        let cell = marshal.cell();
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
         // `Ok` and leaves holding nothing when it does not.
         unsafe {
-            Self::write_kept(parts.as_mut_ptr(), marshal)?;
+            Self::write_kept(parts.as_mut_ptr(), marshal, cell_payload(&cell))?;
             Ok(parts.assume_init())
         }
     }
 
-    /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, its
+    /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, with
+    /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema and its timestamp's
     /// id. A payload that lies in a counted receive buffer is not copied: the parts hold a share
@@ -686,12 +762,12 @@ impl SampleParts {
     pub(crate) unsafe fn write_kept(
         parts_at: *mut Self,
         marshal: &SampleMarshal,
+        payload: &ByteBuf,
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
         let shared = sample.payload_cell.and_then(Block::share_of_cell);
-        // The payload as the marshal lends it, a lent chain among them, which is laid whole.
-        let payload = marshal.payload();
+        // The payload as the cell lends it, a lent chain among them, which is laid whole.
         let unlaid = ByteBuf::new();
         let schema = sample
             .encoding
@@ -760,8 +836,8 @@ impl SampleParts {
 
 // --- the OWNED sample family ------------------------------------------------
 
-/// A sample kept past its callback, behind a `z_owned_sample_t`: its marshal first, at the address
-/// its loan hands out, viewing the parts it holds.
+/// A sample kept past its callback, named by the cell of a `z_owned_sample_t`: its marshal, viewing
+/// the parts it holds.
 #[repr(C)]
 pub(crate) struct KeptSample {
     marshal: SampleMarshal,
@@ -769,19 +845,28 @@ pub(crate) struct KeptSample {
 }
 
 impl KeptSample {
-    /// Write at `at` the sample `src` views, kept: its parts copied where they lie
-    /// ([`SampleParts::write_kept`]) and its marshal written once, over them
-    /// ([`SampleMarshal::write_over`]). Refused room, nothing is written or held.
+    /// Write at `at` the sample `src` views with `payload` as its payload, kept: its parts copied
+    /// where they lie ([`SampleParts::write_kept`]) and its marshal written once, over them
+    /// ([`SampleMarshal::write_over`]), held by the one cell that will name it. Refused room,
+    /// nothing is written or held.
     ///
     /// # Safety
     /// `at` is the place of a kept sample, valid for writes of one and aligned for it, which holds
     /// nothing to drop.
-    unsafe fn write_at(at: *mut Self, src: &SampleMarshal) -> Result<(), NoRoom> {
+    unsafe fn write_at(
+        at: *mut Self,
+        src: &SampleMarshal,
+        payload: &ByteBuf,
+    ) -> Result<(), NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
         // SAFETY: the caller's: the parts' place in a kept sample's, holding nothing.
-        unsafe { SampleParts::write_kept(parts, src)? };
+        unsafe { SampleParts::write_kept(parts, src, payload)? };
+        let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the marshal's place beside the parts written above, which are let go with it.
-        unsafe { SampleMarshal::write_over(core::ptr::addr_of_mut!((*at).marshal), &mut *parts) };
+        unsafe {
+            SampleMarshal::write_over(marshal, &mut *parts);
+            (*marshal).held = Held::Kept;
+        }
         Ok(())
     }
 }
@@ -794,33 +879,77 @@ unsafe fn free_sample_marshal(handle: *mut c_void) {
     crate::object_slot::release(handle.cast::<KeptSample>());
 }
 
-/// Keep the sample behind a borrowed one in a place of its own, bound at its final address.
-/// `Z_ERR_GENERIC` for a null `src`, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when there is no room for its
-/// bytes or the pool of samples is full.
+/// The payload the sample cell at `cell` lends, as `z_sample_payload` hands it.
 ///
 /// # Safety
-/// `src` must be null or a pointer this crate handed out as a loaned sample.
-unsafe fn clone_sample_marshal(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
-    if src.is_null() {
-        return Err(crate::result::Z_ERR_GENERIC);
-    }
-    let src = &*(src as *const SampleMarshal);
+/// `cell` is a sample's cell, whose payload's view holds a payload in its first words
+/// (`z_owned_bytes_t::borrowed`), or the zeroes of an empty one.
+pub(crate) unsafe fn cell_payload<'a>(cell: *const SampleCell) -> &'a ByteBuf {
+    &*core::ptr::addr_of!((*cell).shape.payload).cast::<ByteBuf>()
+}
+
+/// Keep the sample the cell `src` names in a place of its own, bound at its final address, and
+/// write at `dst` the owned cell that names it. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when there is no room
+/// for its bytes or the pool of samples is full.
+///
+/// # Safety
+/// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null, which every
+/// caller has checked, so it is read without a check of its own.
+unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
+    let cell = src.cast::<SampleCell>();
+    let marshal = &*(*cell).handle.cast::<SampleMarshal>();
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     // Refused room for the bytes, the place goes back with nothing in it.
-    slot.try_fill_in_place(|at| KeptSample::write_at(at, src))
-        .map(|owned| owned.cast::<c_void>())
-        .map_err(NoRoom::code)
+    match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell))) {
+        Ok(kept) => {
+            lay_kept_sample(dst, kept.cast());
+            crate::result::Z_OK
+        }
+        Err(no_room) => no_room.code(),
+    }
+}
+
+/// Write at `dst` the owned cell of the kept sample `handle` names: its handle and the view of its
+/// payload, read off the kept sample, so a holder that keeps the handle alone (a placed channel's
+/// place) lays the owned sample out again where it hands it over.
+///
+/// # Safety
+/// `dst` is a nulled owned sample; `handle` a live kept sample's.
+pub(crate) unsafe fn lay_kept_sample(dst: *mut u8, handle: *mut c_void) {
+    (*handle.cast::<KeptSample>())
+        .marshal
+        .write_cell(dst.cast::<SampleCell>());
+}
+
+/// How the sample cell `cell` holds the marshal it names: an owned sample's owns its kept sample,
+/// a callback's lends what the engine lends, and a reply's is held as the reply's owners hold it.
+///
+/// # Safety
+/// `cell` is a sample's cell whose handle is not null.
+unsafe fn sample_holding(cell: *const c_void) -> crate::abi::Holding {
+    let Some(marshal) = sample_marshal(cell.cast()) else {
+        return crate::abi::Holding::Lends;
+    };
+    match marshal.held {
+        Held::Kept => crate::abi::Holding::Owns,
+        // A reply's sample marshal is the reply's first field (`crate::get::ReplyMarshal`).
+        #[cfg(feature = "query")]
+        Held::OfReply => crate::get::reply_part_holding(core::ptr::from_ref(marshal).cast()),
+        Held::Lent => crate::abi::Holding::Lends,
+    }
 }
 
 crate::abi::impl_boxed_element!(
     z_owned_sample_t,
     z_moved_sample_t,
     z_loaned_sample_t,
+    SampleShape,
     224,
     free_sample_marshal,
-    clone_sample_marshal,
+    keep_sample,
+    sample_holding,
     z_internal_sample_null,
     z_internal_sample_check,
     z_sample_loan,
@@ -963,8 +1092,9 @@ pub(crate) unsafe fn marshal_liveliness(
     );
     // SAFETY: the marshal is let go at the end of this call, before `sample` and the event's key.
     let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+    let mut cell = marshal.cell();
     // SAFETY: as `marshal_sample`'s.
-    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
+    unsafe { crate::ffi::InCallback::call(call, lent_cell(&mut cell), ctx) };
 }
 
 /// A C liveliness subscriber's closure as the engine's row holds it, as a subscriber's is
@@ -1036,20 +1166,28 @@ pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, paylo
     };
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` and
     // `payload` hold.
-    let mut marshal = unsafe { SampleMarshal::lent(sample, true) };
-    if payload.flat().is_none() {
-        // SAFETY: `payload` outlives the marshal, and no accessor of it has run.
-        unsafe { marshal.view_payload(payload) };
-    }
+    let marshal = unsafe { SampleMarshal::lent(sample, true) };
+    let mut cell = if payload.flat().is_none() {
+        // SAFETY: `payload` outlives the cell.
+        unsafe { marshal.cell_over(payload) }
+    } else {
+        marshal.cell()
+    };
     // SAFETY: the closure's own C function, with its own context; the marshal outlives the call,
     // and the borrowed sample is valid only for its length (pico's contract).
     unsafe {
         crate::ffi::InCallback::call(
             erase_sample_call(call),
-            marshal.as_loaned().cast::<c_void>(),
+            lent_cell(&mut cell),
             closure.context.0,
         )
     };
+}
+
+/// The cell a callback is lent, as the argument the port passes: made from a mutable place, as a
+/// take of it empties it.
+fn lent_cell(cell: &mut SampleCell) -> *const c_void {
+    core::ptr::from_mut(cell).cast_const().cast::<c_void>()
 }
 
 /// A C sample callback as the port holds it ([`wz_capi_port::CCall`]).
@@ -1079,14 +1217,15 @@ pub(crate) unsafe fn marshal_sample(
 ) {
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` holds.
     let marshal = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
+    let mut cell = marshal.cell();
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
     // for its length (pico's contract).
-    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
+    unsafe { crate::ffi::InCallback::call(call, lent_cell(&mut cell), ctx) };
 }
 
 /// [`marshal_sample`] of a stretch of samples that differ in their payload and the buffer it lies
-/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, its payload's view written
-/// again for each sample `next` writes over it, and the thread marked inside a callback once for
+/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, a cell of its own lent for
+/// each sample `next` writes over it, and the thread marked inside a callback once for
 /// the stretch. A view an accessor wrote of the first sample is every sample's, as nothing it
 /// reads differs.
 ///
@@ -1103,19 +1242,18 @@ pub(crate) unsafe fn marshal_samples<'s>(
     // other's.
     let at: *mut SampleRef<'s> = sample;
     // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
-    let mut marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
+    let marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
     crate::ffi::InCallback::run(|| loop {
+        // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
+        // cell of the one before.
+        let mut cell = marshal.cell();
         // SAFETY: the caller's; the marshal outlives the call.
-        unsafe {
-            crate::ffi::InCallback::call_marked(call, marshal.as_loaned().cast::<c_void>(), ctx)
-        };
+        unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
         // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
         // through the marshal returned.
         if !next(unsafe { &mut *at }) {
             break;
         }
-        // SAFETY: the sample stands, its payload written anew, and no accessor runs.
-        unsafe { marshal.view_payload_again() };
     });
 }
 
@@ -1185,7 +1323,8 @@ pub unsafe extern "C" fn z_sample_attachment(
     if sample.is_null() {
         return core::ptr::null();
     }
-    (*(sample as *const SampleMarshal)).attachment_view()
+    // An empty sample's attachment is empty bytes, as zenoh-pico's empty sample holds them.
+    sample_marshal(sample).map_or(crate::abi::empty_bytes(), SampleMarshal::attachment_view)
 }
 
 /// The sample's ENCODING (pico `z_sample_encoding`).
@@ -1201,7 +1340,11 @@ pub unsafe extern "C" fn z_sample_encoding(
     if sample.is_null() {
         return core::ptr::null();
     }
-    (*(sample as *const SampleMarshal)).encoding_view()
+    // An empty sample's encoding is the default, as zenoh-pico's empty sample holds it.
+    sample_marshal(sample).map_or(
+        crate::encoding::z_encoding_loan_default(),
+        SampleMarshal::encoding_view,
+    )
 }
 
 /// The sample's TIMESTAMP, or NULL when it carried none (pico
@@ -1213,10 +1356,7 @@ pub unsafe extern "C" fn z_sample_encoding(
 pub unsafe extern "C" fn z_sample_timestamp(
     sample: *const z_loaned_sample_t,
 ) -> *const z_timestamp_t {
-    if sample.is_null() {
-        return core::ptr::null();
-    }
-    (*(sample as *const SampleMarshal)).timestamp_view()
+    sample_marshal(sample).map_or(core::ptr::null(), SampleMarshal::timestamp_view)
 }
 
 /// The NTP64 time word of a timestamp (pico `z_timestamp_ntp64_time`).
@@ -1790,11 +1930,10 @@ pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publish
 #[repr(C)]
 pub(crate) struct PlainPublisher {
     filter: WriteFilter,
-    /// What it sends every write with ([`PublisherBits`]): beside the filter's id, the two the
-    /// 32 bits each of a handle's typed split. One word, so a write reads it whole with no lock and
-    /// a change of the publisher's settings stores it whole.
-    bits: AtomicU32,
-    /// The loan of its key, in the words of the filter's row, written at its declaration. A row
+    /// The loan of its key, in the words of the filter's row, written at its declaration, with
+    /// the row's facts of the publisher beside it: its id and the word of what it sends every
+    /// write with ([`PublisherBits`]), which a write reads whole with no lock and a change of its
+    /// settings stores whole ([`FilterFacts::beside_loan`]). A row
     /// stays where it was put while it stands under every storage policy (`Storage::Rows`: a
     /// fixed or lent buffer, an on-use column taken whole at its first row, a growable one's
     /// chunks only ever added), and an engine that keeps its filters apart boxes their words, so
@@ -1802,11 +1941,11 @@ pub(crate) struct PlainPublisher {
     loan: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 }
 
-/// What a pico publisher is declared with, and sends with on every put and
-/// delete it makes: its default encoding, congestion control, priority, express
-/// flag and reliability.
+/// The QoS and the destination a publisher's declaration, a session's put and a session's delete
+/// state: the fields their three options structs share, the core's [`QosLevels`], read by one body
+/// ([`PicoLevels::stated`]) and laid over a publish's options by one body ([`QosLevels::apply`]).
 ///
-/// pico stores them in the publisher at declare
+/// pico stores a publisher's in the publisher at declare
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `publisher->_congestion_control = congestion_control;`) and `z_publisher_put`
 /// and `z_publisher_delete` send with THOSE (`vendor/zenoh-pico/src/api/api.c` @
@@ -1815,39 +1954,43 @@ pub(crate) struct PlainPublisher {
 /// info, and no priority, no congestion control, no express flag and no
 /// reliability, so there is nothing else for a publisher's QoS to come from. The
 /// encoding is the one exception, a put's own encoding winning when it has one.
-///
-/// The publisher owns the values rather than each caller composing them into the
-/// options it passes, so an advanced publisher, which pico builds out of a plain
-/// one, cannot send a publisher's samples with different QoS than the publisher
-/// it wraps.
-#[derive(Debug)]
-pub(crate) struct PublisherQos {
-    /// The encoding the publisher was declared with, its constant or kept in its own slot of the pool
-    /// of encodings for as long as the publisher stands, and lent to each put that names none.
-    encoding: Option<OwnedEncoding>,
-    /// Its congestion control, priority, express flag, reliability and destination, read as a
-    /// session's put and delete read theirs ([`QosLevels::stated`]).
-    levels: QosLevels,
-}
+/// A publisher's are kept in its filter's row, in the word it sends every write with
+/// ([`PublisherBits`]), so an advanced publisher, which pico builds out of a plain one, cannot
+/// send a publisher's samples with different QoS than the publisher it wraps.
+pub(crate) use wz_session_core::publish_options::QosLevels;
 
-/// The QoS and the destination a publisher's declaration, a session's put and a session's delete
-/// state: the fields their three options structs share, read by one body ([`Self::stated`]) and
-/// laid over a publish's options by one body ([`Self::apply`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QosLevels {
-    pub(crate) congestion_control: wz_session_core::qos::CongestionControl,
-    pub(crate) priority: wz_session_core::qos::Priority,
-    pub(crate) is_express: bool,
-    pub(crate) reliability: Reliability,
-    /// Where the samples may go: `allowed_destination` with `locality-options-sub`
-    /// (`publisher->_allowed_destination` upstream), remote only without it.
-    pub(crate) destination: Locality,
-}
-
-impl QosLevels {
+/// What the door reads of [`QosLevels`] from C, and how a write of them rides.
+pub(crate) trait PicoLevels: Sized {
     /// What an options struct states in the fields every one of them has: one body every
     /// declare, put and delete reads its options' QoS through, out of line so that none holds a
     /// copy of the four conversions.
+    fn stated(
+        priority: crate::qos::z_priority_t,
+        congestion_control: crate::qos::z_congestion_control_t,
+        is_express: bool,
+        reliability: z_reliability_t,
+        destination: Locality,
+    ) -> Self;
+
+    /// pico's `z_publisher_options_default`, which is what a NULL options
+    /// pointer means (`vendor/zenoh-pico/src/api/api.c` @
+    /// `z_publisher_options_default(&opt);`) and what the heartbeat publisher of
+    /// an advanced publisher is declared with.
+    fn pico_default() -> Self;
+
+    /// What one C `z_publisher_options_t` declares, consuming its moved
+    /// encoding: pico steals it at declare (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`),
+    /// so the caller's slot is empty afterwards whatever else the declare does. A
+    /// NULL pointer is the default. The encoding is held until the publisher's filter's row keeps
+    /// what it sends of it ([`PlainPublisher::declare`]).
+    ///
+    /// # Safety
+    /// `options` must be null or a valid publisher-options struct.
+    unsafe fn declared_by(options: *const z_publisher_options_t) -> (Self, Option<OwnedEncoding>);
+}
+
+impl PicoLevels for QosLevels {
     #[inline(never)]
     fn stated(
         priority: crate::qos::z_priority_t,
@@ -1865,182 +2008,39 @@ impl QosLevels {
         }
     }
 
-    /// Their congestion control.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn congestion_control(self) -> wz_session_core::qos::CongestionControl {
-        self.congestion_control
-    }
-
-    /// These with `congestion_control` in place of theirs.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn with_congestion_control(
-        self,
-        congestion_control: wz_session_core::qos::CongestionControl,
-    ) -> Self {
-        Self {
-            congestion_control,
-            ..self
-        }
-    }
-
-    /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
-    /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
-    /// (6) and the destination (7, 8). Within 16 bits, so a word of any target holds them.
-    fn to_bits(self) -> u32 {
-        u32::from(self.priority.wire_byte() & 0b111)
-            | u32::from(self.congestion_control.nodrop_flag()) << 3
-            | u32::from(self.congestion_control.block_first_flag()) << 4
-            | u32::from(self.is_express) << 5
-            | u32::from(self.reliability == Reliability::Reliable) << 6
-            | u32::from(self.destination as u8 & 0b11) << 7
-    }
-
-    /// The levels [`Self::to_bits`] wrote as `bits`.
-    fn of_bits(bits: u32) -> Self {
-        let bit = |at: u32| bits >> at & 1 == 1;
-        Self {
-            congestion_control: wz_session_core::qos::CongestionControl::from_flags(bit(3), bit(4)),
-            // Three bits, the mask's: the cast keeps them all.
-            priority: wz_session_core::qos::Priority::from_wire((bits & 0b111) as u8),
-            is_express: bit(5),
-            reliability: Reliability::from_reliable_bool(bit(6)),
-            destination: match bits >> 7 & 0b11 {
-                1 => Locality::SessionLocal,
-                2 => Locality::Remote,
-                _ => Locality::Any,
-            },
-        }
-    }
-
-    /// How a write of these levels that brings nothing of its own rides on a full link: its
-    /// reliability and congestion control, which the engine judges whether it may be dropped by.
-    fn rides(self) -> wz_capi_port::BareWrite {
-        wz_capi_port::BareWrite {
-            reliable: self.reliability == Reliability::Reliable,
-            congestion: self.congestion_control,
-        }
-    }
-
-    /// Lay these over `opts`, where they lie. One body for the publisher's sends and both session
-    /// doors, out of line so that none holds a copy of the five setters.
-    #[inline(never)]
-    fn apply(self, opts: &mut PublishOptions<'_>) {
-        opts.set_priority(self.priority);
-        opts.set_congestion_control(self.congestion_control);
-        opts.set_express(self.is_express);
-        opts.reliability = self.reliability;
-        opts.allowed_destination = self.destination;
-    }
-}
-
-impl PublisherQos {
-    /// pico's `z_publisher_options_default`, which is what a NULL options
-    /// pointer means (`vendor/zenoh-pico/src/api/api.c` @
-    /// `z_publisher_options_default(&opt);`) and what the heartbeat publisher of
-    /// an advanced publisher is declared with.
-    ///
-    /// Read from the options `z_publisher_options_default` writes, so the defaults are stated
-    /// once, where C reads them.
-    pub(crate) fn pico_default() -> Self {
+    // Read from the options `z_publisher_options_default` writes, so the defaults are stated
+    // once, where C reads them.
+    fn pico_default() -> Self {
         let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
         // SAFETY: the default writes every field of the options, which hold no moved encoding, so
         // reading them consumes nothing.
         unsafe {
             z_publisher_options_default(options.as_mut_ptr());
-            Self::declared_by(options.as_ptr())
+            Self::declared_by(options.as_ptr()).0
         }
     }
 
-    /// The levels it was declared with.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn levels(&self) -> QosLevels {
-        self.levels
-    }
-
-    /// Where the publisher sends, which says whose subscribers its write filter and matching
-    /// status count: pico's `ctx->allow_local` and `ctx->allow_remote`, both read off the
-    /// destination its declaration stated.
-    pub(crate) fn destination(&self) -> Locality {
-        self.levels.destination
-    }
-
-    /// The plain way a put of the publisher that brings nothing of its own is sent, which its
-    /// write filter's row keeps from the declaration: read off the declared levels as a put they
-    /// are laid over ([`QosLevels::apply`]) states it, with no put made to read it from. None for
-    /// a publisher `addressed` to one node, as the plain way writes to every face, and for one
-    /// declared with an encoding, which a plain Put does not carry: its puts go the general way.
-    #[inline(always)]
-    fn plain_way(
-        &self,
-        addressed: bool,
-    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
-        if addressed || self.encoding.is_some() {
-            return None;
-        }
-        let levels = self.levels;
-        wz_session_core::publish_options::PlainPutParams::of_qos(
-            levels.destination,
-            levels.reliability == Reliability::Reliable,
-            Some(wz_session_core::sample::QosLevel::from_parts(
-                levels.priority,
-                levels.congestion_control,
-                levels.is_express,
-            )),
-        )
-    }
-
-    /// These, of a publisher addressed to one node: its writes reach none of the session's own
-    /// subscribers, so its destination is `Remote`, which its settings read back and its write
-    /// filter counts by. `Z_EINVAL` for a publisher declared for the session's own subscribers
-    /// alone, which no node is.
-    pub(crate) fn addressed(self) -> Result<Self, ZResult> {
-        if self.levels.destination == Locality::SessionLocal {
-            return Err(Z_EINVAL);
-        }
-        Ok(Self {
-            levels: QosLevels {
-                destination: Locality::Remote,
-                ..self.levels
-            },
-            ..self
-        })
-    }
-
-    /// What one C `z_publisher_options_t` declares, consuming its moved
-    /// encoding: pico steals it at declare (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`),
-    /// so the caller's slot is empty afterwards whatever else the declare does. A
-    /// NULL pointer is the default.
-    ///
-    /// # Safety
-    /// `options` must be null or a valid publisher-options struct.
-    pub(crate) unsafe fn declared_by(options: *const z_publisher_options_t) -> Self {
+    unsafe fn declared_by(options: *const z_publisher_options_t) -> (Self, Option<OwnedEncoding>) {
         if options.is_null() {
-            return Self::pico_default();
+            return (Self::pico_default(), None);
         }
-        let options = &*options;
-        Self {
-            encoding: crate::encoding::take_moved_encoding(options.encoding),
-            levels: QosLevels::stated(
+        // SAFETY: the caller's: a valid options struct.
+        let options = unsafe { &*options };
+        (
+            Self::stated(
                 options.priority,
                 options.congestion_control,
                 options.is_express,
                 options.reliability(),
                 options.allowed_destination(),
             ),
-        }
-    }
-
-    /// The schema of the encoding the publisher is declared with, which its filter's row keeps;
-    /// `None` for none or one with no schema.
-    pub(crate) fn schema(&self) -> Option<&[u8]> {
-        self.encoding
-            .as_ref()
-            .and_then(|encoding| encoding.view().schema)
+            // SAFETY: the caller's: the options' moved encoding is theirs to give.
+            unsafe { crate::encoding::take_moved_encoding(options.encoding) },
+        )
     }
 }
 
-/// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
+/// What a publisher sends every write with, as its write filter's row keeps it in its facts:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
 /// with an encoding (bit 9), that encoding's packed id (bits 10 to 26), whether it takes no matching
 /// listener (bit 27), whether its session lets a write be addressed to a set of nodes (bit 28), whether a record of the publisher's says more of
@@ -2053,10 +2053,10 @@ impl PublisherQos {
 #[repr(transparent)]
 pub(crate) struct PublisherBits(u32);
 
-/// The bit that says the publisher was declared with an encoding.
-const HAS_ENCODING: u32 = 1 << 9;
-/// Where the encoding's packed id starts.
-const ENCODING_AT: u32 = 10;
+/// The bit that says the publisher was declared with an encoding, the core's.
+const HAS_ENCODING: u32 = FilterFacts::HAS_ENCODING;
+/// Where the encoding's packed id starts, the core's.
+const ENCODING_AT: u32 = FilterFacts::ENCODING_AT;
 /// The bit that says the publisher's session lets a publish state a retry for links with no room
 /// (policy `publisher-admission-retry`), read off the session's policy as the publisher is
 /// declared: the policy stands for the session's life, and a door on a publisher reaches the
@@ -2075,9 +2075,12 @@ const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// The bit that says the publisher takes no matching listener, as a change of its settings last
 /// left it (`crate::publisher_settings`); a publisher is declared without it.
 const NO_MATCHING: u32 = 1 << (u32::BITS - 5);
-/// How many bits the encoding's packed id is kept in: those between `ENCODING_AT` and
-/// `NO_MATCHING`.
-const ENCODING_BITS: u32 = u32::BITS - 5 - ENCODING_AT;
+/// How many bits the encoding's packed id is kept in, the core's, which its tests reach the widest
+/// id by.
+#[cfg(test)]
+const ENCODING_BITS: u32 = FilterFacts::ENCODING_BITS;
+// The publisher's own bits lie where the core leaves the word to the entity's kind.
+const _: () = assert!(NO_MATCHING >> FilterFacts::KIND_AT == 1);
 
 /// What a live publisher's settings change (`crate::publisher_settings`).
 #[cfg(feature = "publisher-settings")]
@@ -2141,29 +2144,37 @@ impl Sends {
 }
 
 impl PublisherBits {
-    /// The bits a publisher declared with `declared` sends with: `Z_EINVAL` for an encoding whose
-    /// packed id the bits cannot hold, refused before anything is declared.
-    fn declared(declared: &PublisherQos) -> Result<Self, ZResult> {
-        let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
-        Self::of(declared.levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)
-    }
-
     /// The bits of `levels` and `encoding`, the packed id of the encoding a publisher is declared
     /// with, its session letting no publish state a retry; `None` for a packed id past the
     /// `ENCODING_BITS` it is kept in (an encoding id is 16 bits and its schema's mark one more,
     /// so none a C program can make is).
     fn of(levels: QosLevels, encoding: Option<u32>) -> Option<Self> {
-        let encoding = match encoding {
-            Some(packed_id) if packed_id >> ENCODING_BITS != 0 => return None,
-            Some(packed_id) => packed_id << ENCODING_AT | HAS_ENCODING,
-            None => 0,
-        };
-        Some(Self(levels.to_bits() | encoding))
+        FilterFacts::word_of(levels, encoding).map(Self)
     }
 
     /// The QoS the publisher sends with.
     fn levels(self) -> QosLevels {
         QosLevels::of_bits(self.0)
+    }
+
+    /// The levels a put of the publisher that brings nothing of its own is sent the plain way
+    /// with, which its write filter's row keeps from the declaration and reads its plain way off
+    /// ([`QosLevels::plain_params`]). None for a publisher `addressed` to one node, as the plain
+    /// way writes to every face, and for one declared with an encoding, which a plain Put does not
+    /// carry: its puts go the general way.
+    #[inline(always)]
+    fn plain_levels(self, addressed: bool) -> Option<QosLevels> {
+        (!addressed && self.encoding().is_none()).then(|| self.levels())
+    }
+
+    /// The facts the plain way of [`Self::plain_levels`] is sent from.
+    #[cfg(test)]
+    fn plain_way(
+        self,
+        addressed: bool,
+    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
+        self.plain_levels(addressed)
+            .and_then(QosLevels::plain_params)
     }
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
@@ -2222,6 +2233,21 @@ impl PublisherBits {
         self.0 & RECORDS != 0
     }
 
+    /// Whether a write of the publisher that brings nothing of its own carries more than its
+    /// filter's row's facts give it (`FilterFacts::options`): what its record says, or the
+    /// session's time.
+    fn says_more(self) -> bool {
+        #[cfg(wz_publisher_record)]
+        if self.records() {
+            return true;
+        }
+        #[cfg(feature = "publisher-settings")]
+        if self.timestamps() {
+            return true;
+        }
+        false
+    }
+
     /// The same bits, the publisher's session letting a publish state a retry where `admits`.
     #[cfg(feature = "publish-retry")]
     fn admitting_retry(self, admits: bool) -> Self {
@@ -2258,12 +2284,13 @@ impl PublisherBits {
 
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` (`existing` when the caller's key is that declaration
-    /// already) that sends with `declared`, on the links of `links`, addressed to `node` alone
-    /// (`None` for every node): its write filter, which counts subscribers, keeps the schema of the
-    /// encoding it is declared with, the loan of its key and its id, and the plain way a put that
-    /// brings nothing of its own is sent ([`PublisherQos::plain_way`]), all kept by the one request
-    /// that declares it — pico's order in `z_declare_publisher`, the key's declaration then the
-    /// filter; the QoS and the encoding's packed id are the publisher's own ([`PublisherBits`]).
+    /// already) that sends with `declared`'s levels and encoding, on the links of `links`, addressed to
+    /// `node` alone (`None` for every node): its write filter, which counts subscribers, keeps the
+    /// schema of the encoding, the loan of its key, its id, the word of what it sends every write
+    /// with ([`PublisherBits`]) and the plain way a put that brings nothing of its own is sent
+    /// ([`PublisherBits::plain_way`]), all kept by the one request that declares it — pico's order
+    /// in `z_declare_publisher`, the key's declaration then the filter. `Z_EINVAL` for an encoding
+    /// whose packed id the word cannot hold, refused before anything is declared.
     // Out of line: the publisher's door, and an advanced publisher for its own publisher and for
     // its heartbeat's, declare through this one body.
     #[inline(never)]
@@ -2271,12 +2298,14 @@ impl PlainPublisher {
         session: PicoSession<'_>,
         keyexpr: &str,
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-        declared: &PublisherQos,
+        (levels, encoding): (QosLevels, Option<&OwnedEncoding>),
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
         canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
-        let bits = PublisherBits::declared(declared)?;
+        let encoding = encoding.map(OwnedEncoding::view);
+        let bits = PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id))
+            .ok_or(Z_EINVAL)?;
         let crate::write_filter::Filtered {
             filter,
             declared: entity,
@@ -2285,18 +2314,22 @@ impl PlainPublisher {
             FilterPlane::Subscribers,
             keyexpr,
             existing,
-            declared.destination(),
-            declared.schema(),
+            levels.destination,
+            encoding.and_then(|encoding| encoding.schema),
             links,
             node,
-            declared.plain_way(node.is_some()),
+            bits.plain_levels(node.is_some()),
             canon,
         )?;
-        Ok(Self {
+        let publisher = Self {
             filter,
-            bits: AtomicU32::new(bits.0),
             loan: entity.loan,
-        })
+        };
+        // Stored before the publisher is answered, so nothing reads the row's word before it.
+        if let Some(word) = publisher.word(session.engine) {
+            word.store(bits.0, Ordering::Relaxed);
+        }
+        Ok(publisher)
     }
 
     /// The engine's name of the publisher's write filter, which an advanced publisher's gate on its
@@ -2306,34 +2339,38 @@ impl PlainPublisher {
         self.filter.id()
     }
 
-    /// The publisher, keeping whether its session lets a publish state a retry (`admits`, the
-    /// session's `publisher-admission-retry`), which its own doors admit a retry by.
+    /// Keep in the publisher's word whether its session lets a publish state a retry (`admits`,
+    /// the session's `publisher-admission-retry`), which its own doors admit a retry by. Made as
+    /// it is declared, before anything else reads the word.
     #[cfg(feature = "publish-retry")]
-    pub(crate) fn admitting_retry(mut self, admits: bool) -> Self {
-        let bits = self.bits().admitting_retry(admits);
-        *self.bits.get_mut() = bits.0;
-        self
+    pub(crate) fn admit_retry(&self, engine: &crate::session::EngineHold, admits: bool) {
+        if let Some(word) = self.word(engine) {
+            let bits = PublisherBits(word.load(Ordering::Relaxed)).admitting_retry(admits);
+            word.store(bits.0, Ordering::Relaxed);
+        }
     }
 
     /// Whether the publisher's session lets a publish state a retry.
     #[cfg(feature = "publish-retry")]
-    pub(crate) fn admits_retry(&self) -> bool {
-        self.bits().admits_retry()
+    pub(crate) fn admits_retry(&self, engine: &crate::session::EngineHold) -> bool {
+        self.bits(engine).admits_retry()
     }
 
-    /// The publisher, keeping whether its session lets a write be addressed to a set of nodes
-    /// (`admits`, the session's `targeted-publication`), which its own doors admit a set by.
+    /// Keep in the publisher's word whether its session lets a write be addressed to a set of
+    /// nodes (`admits`, the session's `targeted-publication`), which its own doors admit a set by.
+    /// Made as it is declared, before anything else reads the word.
     #[cfg(feature = "publication-targets")]
-    pub(crate) fn admitting_targets(mut self, admits: bool) -> Self {
-        let bits = self.bits().admitting_targets(admits);
-        *self.bits.get_mut() = bits.0;
-        self
+    pub(crate) fn admit_targets(&self, engine: &crate::session::EngineHold, admits: bool) {
+        if let Some(word) = self.word(engine) {
+            let bits = PublisherBits(word.load(Ordering::Relaxed)).admitting_targets(admits);
+            word.store(bits.0, Ordering::Relaxed);
+        }
     }
 
     /// Whether the publisher's session lets a write be addressed to a set of nodes.
     #[cfg(feature = "publication-targets")]
-    pub(crate) fn admits_targets(&self) -> bool {
-        self.bits().admits_targets()
+    pub(crate) fn admits_targets(&self, engine: &crate::session::EngineHold) -> bool {
+        self.bits(engine).admits_targets()
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
@@ -2364,7 +2401,7 @@ impl PlainPublisher {
         #[cfg(feature = "publisher-settings")]
         let bits = sends.bits;
         #[cfg(not(feature = "publisher-settings"))]
-        let bits = self.bits();
+        let bits = self.bits(engine);
         bits.levels().apply(opts);
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
@@ -2487,11 +2524,28 @@ impl PlainPublisher {
             }
             None => None,
         };
-        // A bare write rides as the publisher was declared, which the engine reads before it takes
-        // anything: a write that may be dropped is not held behind a send that waits for room.
+        // A bare write is the row's facts, which the engine reads how it rides by before it takes
+        // anything, and sends the general way by where it is not plain on the node. One whose
+        // publisher carries more than those facts (its record, the session's time) is sent with
+        // all of it.
+        let general;
+        let _general_lending;
         let write = match opts.as_deref() {
             Some(opts) => FilteredWrite::Options(opts),
-            None => FilteredWrite::Bare(self.bits().levels().rides()),
+            None => match self.facts(engine) {
+                Some(facts) if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() => {
+                    FilteredWrite::Bare(facts)
+                }
+                _ => {
+                    let mut bare = put_options();
+                    _general_lending = match self.apply(engine, &mut bare) {
+                        Ok(lending) => lending,
+                        Err(code) => return code,
+                    };
+                    general = bare;
+                    FilteredWrite::Options(&general)
+                }
+            },
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -2506,23 +2560,9 @@ impl PlainPublisher {
             Z_OK
         };
         match filter.publish(engine, payload, write) {
-            FilteredPut::Suppressed => held_back(),
             FilteredPut::Sent(result) => sent(result),
-            // The filter let a bare put through and it is not plain on this node (no plain form
-            // kept, a subscriber of the session, a group or a link that rewrites keys): sent again
-            // the general way, with the options it was declared with.
-            FilteredPut::NotPlain => {
-                let mut bare = put_options();
-                let _lending = match self.apply(engine, &mut bare) {
-                    Ok(lending) => lending,
-                    Err(code) => return code,
-                };
-                match filter.publish(engine, payload, FilteredWrite::Options(&bare)) {
-                    FilteredPut::Sent(result) => sent(result),
-                    FilteredPut::Suppressed => held_back(),
-                    FilteredPut::NotPlain => Z_OK,
-                }
-            }
+            // A write of a filter's entity is never answered `NotPlain`.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => held_back(),
         }
     }
 
@@ -2535,14 +2575,7 @@ impl PlainPublisher {
         &self,
         engine: &crate::session::EngineHold,
     ) -> wz_session_core::wire_id::EntityId {
-        let Some(words) = self.filter.facts(engine) else {
-            return 0;
-        };
-        // SAFETY: the words lie in the filter's row, which stands while the publisher does, and
-        // were written whole at its declaration, before anything could read them.
-        let [eid] = unsafe { words.as_ptr().read() };
-        // Written from an `EntityId`: the cast gives it back whole.
-        eid as wz_session_core::wire_id::EntityId
+        self.facts(engine).map_or(0, FilterFacts::entity)
     }
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
@@ -2556,29 +2589,13 @@ impl PlainPublisher {
     /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
     /// keeps is ([`crate::keyexpr::declared_of`]); `None` once its session closed.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    fn key<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a DeclaredKeyexpr> {
-        // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
-        // the declaration (`crate::keyexpr::write_row_loan`); null once the session closed.
-        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
-    }
-
-    /// A key of its own made of the publisher's, holding the declaration the filter's row holds on
-    /// `engine`, the publisher's session, as a copy of the publisher's loan is
-    /// ([`DeclaredKeyexpr::share`]), or with `text_alone` the text and no declaration
-    /// ([`DeclaredKeyexpr::text_share`]); an empty key of its own once the session closed.
-    // Out of line: an advanced publisher's cache asks for both.
-    #[cfg(feature = "advanced")]
-    #[inline(never)]
-    pub(crate) fn key_copy(
-        &self,
+    pub(crate) fn key<'a>(
+        &'a self,
         engine: &crate::session::EngineHold,
-        text_alone: bool,
-    ) -> Result<DeclaredKeyexpr, ZResult> {
-        match self.key(engine) {
-            Some(key) if text_alone => key.text_share(),
-            Some(key) => key.share(),
-            None => DeclaredKeyexpr::made_of(None, ""),
-        }
+    ) -> Option<&'a DeclaredKeyexpr> {
+        // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
+        // the declaration (`crate::keyexpr::write_row_owner`); null once the session closed.
+        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
     }
 
     /// The loan of the publisher's key, in the words of the filter's row, written as it was
@@ -2609,16 +2626,38 @@ impl PlainPublisher {
         self.filter.retract(engine);
     }
 
-    /// What it sends every write with, read whole.
-    fn bits(&self) -> PublisherBits {
-        PublisherBits(self.bits.load(Ordering::Relaxed))
+    /// The facts its filter's row keeps of it beside the loan of its key, read where they lie
+    /// with no lock of the session taken; `None` once its session on `engine` is closed, which
+    /// undeclares the row.
+    fn facts<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a FilterFacts> {
+        if engine.is_closed() {
+            return None;
+        }
+        // SAFETY: the loan is the row's, which stands while the publisher does on an open
+        // session: its owner retracts the filter only as it lets the publisher go.
+        Some(unsafe { FilterFacts::beside_loan(self.loan) })
+    }
+
+    /// The word of what it sends every write with ([`PublisherBits`]), in its filter's row;
+    /// `None` once its session on `engine` is closed.
+    fn word<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a AtomicU32> {
+        self.facts(engine).map(FilterFacts::word)
+    }
+
+    /// What it sends every write with, read whole; nothing set once its session on `engine` is
+    /// closed, where no write of it is sent.
+    fn bits(&self, engine: &crate::session::EngineHold) -> PublisherBits {
+        PublisherBits(
+            self.word(engine)
+                .map_or(0, |word| word.load(Ordering::Relaxed)),
+        )
     }
 
     /// What it sends every write with, its record read with its word where the word says the
     /// record says something.
     #[cfg(feature = "publisher-settings")]
     fn sends(&self, engine: &crate::session::EngineHold) -> Sends {
-        let bits = self.bits();
+        let bits = self.bits(engine);
         #[cfg(wz_publisher_record)]
         if bits.records() {
             return self.recorded(engine, false).0;
@@ -2632,7 +2671,7 @@ impl PlainPublisher {
     /// for none.
     #[cfg(feature = "publisher-settings")]
     fn sending<'h>(&'h self, engine: &'h crate::session::EngineHold) -> (Sends, LentMetadata<'h>) {
-        let bits = self.bits();
+        let bits = self.bits(engine);
         #[cfg(wz_publisher_record)]
         if bits.records() {
             return self.recorded(engine, true);
@@ -2653,11 +2692,11 @@ impl PlainPublisher {
         lends: bool,
     ) -> (Sends, LentMetadata<'h>) {
         let Some(record) = crate::publisher_record::Record::of(&self.filter, engine) else {
-            return (Sends::of(self.bits()), LentMetadata::default());
+            return (Sends::of(self.bits(engine)), LentMetadata::default());
         };
         record.with(|fields| {
             let sends = Sends {
-                bits: self.bits(),
+                bits: self.bits(engine),
                 retry: fields.retry(),
             };
             #[cfg(feature = "publisher-metadata")]
@@ -2671,17 +2710,17 @@ impl PlainPublisher {
         })
     }
 
-    /// Store `next` over `seen`, the retry in `record` where either states one; whether what the
-    /// publisher sends was still `seen`.
+    /// Store `next` over `seen` in `word`, the publisher's, the retry in `record` where either
+    /// states one; whether what the publisher sends was still `seen`.
     #[cfg(wz_publisher_record)]
     fn store(
-        &self,
+        word: &AtomicU32,
         record: Option<crate::publisher_record::Record<'_>>,
         seen: Sends,
         next: Sends,
     ) -> bool {
         let Some(record) = record else {
-            return self.swap(seen.bits, next.bits);
+            return Self::swap(word, seen.bits, next.bits);
         };
         record.with(|fields| {
             let before = fields.retry();
@@ -2689,7 +2728,7 @@ impl PlainPublisher {
                 return false;
             }
             fields.keep_retry(next.retry);
-            let stored = self.swap(seen.bits, next.bits.recording(fields.says()));
+            let stored = Self::swap(word, seen.bits, next.bits.recording(fields.says()));
             if !stored {
                 fields.keep_retry(before);
             }
@@ -2697,12 +2736,19 @@ impl PlainPublisher {
         })
     }
 
-    /// Store `next` over `seen`; whether the word was still `seen`.
+    /// Store `next` over `seen` in `word`, the publisher's; whether the word was still `seen`.
     #[cfg(feature = "publisher-settings")]
-    fn swap(&self, seen: PublisherBits, next: PublisherBits) -> bool {
-        self.bits
-            .compare_exchange(seen.0, next.0, Ordering::Relaxed, Ordering::Relaxed)
+    fn swap(word: &AtomicU32, seen: PublisherBits, next: PublisherBits) -> bool {
+        word.compare_exchange(seen.0, next.0, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
+    }
+
+    /// The word of what it sends every write with ([`Self::word`]) under `_held`, a hold of its
+    /// session that its filter's row stands under.
+    #[cfg(feature = "publisher-settings")]
+    fn word_held<'a>(&'a self, _held: &crate::session::HeldFilter<'_>) -> &'a AtomicU32 {
+        // SAFETY: the hold is of the row, which stands for it, and the loan is the row's.
+        unsafe { FilterFacts::beside_loan(self.loan) }.word()
     }
 
     /// What its settings have it send its writes with.
@@ -2752,6 +2798,7 @@ impl PlainPublisher {
         change: &impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<Option<wz_session_core::locality::Locality>, ZResult> {
         let addressed = held.addressed();
+        let word = self.word_held(held);
         let mut seen = self.sends_held(held);
         loop {
             let next = change(seen.live(), addressed)?;
@@ -2787,11 +2834,11 @@ impl PlainPublisher {
             held.withdraw_plain();
             // A build that keeps no record has no retry to keep: the change states none.
             #[cfg(wz_publisher_record)]
-            let stored = self.store(record, seen, Sends { bits, retry });
+            let stored = Self::store(word, record, seen, Sends { bits, retry });
             #[cfg(not(wz_publisher_record))]
             let stored = {
                 let _ = retry;
-                self.swap(seen.bits, bits)
+                Self::swap(word, seen.bits, bits)
             };
             if stored {
                 let destination = levels.destination;
@@ -2804,20 +2851,19 @@ impl PlainPublisher {
     /// [`Self::sends`] under the hold `held` is lent under.
     #[cfg(feature = "publisher-settings")]
     fn sends_held(&self, held: &crate::session::HeldFilter<'_>) -> Sends {
-        let bits = self.bits();
+        let word = self.word_held(held);
+        let bits = PublisherBits(word.load(Ordering::Relaxed));
         #[cfg(wz_publisher_record)]
         if bits.records() {
             // The word read again under the record's lock, which a change stores it under.
             return match crate::publisher_record::Record::of_held(held) {
                 Some(record) => record.with(|fields| Sends {
-                    bits: self.bits(),
+                    bits: PublisherBits(word.load(Ordering::Relaxed)),
                     retry: fields.retry(),
                 }),
-                None => Sends::of(self.bits()),
+                None => Sends::of(PublisherBits(word.load(Ordering::Relaxed))),
             };
         }
-        #[cfg(not(wz_publisher_record))]
-        let _ = held;
         Sends::of(bits)
     }
 
@@ -2831,7 +2877,7 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
     ) -> Option<EncodingRef<'a>> {
-        let bits = self.bits();
+        let bits = self.bits(engine);
         #[cfg(feature = "publisher-metadata")]
         if let Some(changed) = bits
             .records()
@@ -2879,6 +2925,7 @@ impl PlainPublisher {
     ) -> Result<(), ZResult> {
         change.fits(self.metadata_room(engine))?;
         let record = crate::publisher_record::Record::kept(&self.filter, engine)?;
+        let word = self.word(engine).ok_or(Z_ERR_GENERIC)?;
         let changing = record.change()?;
         // SAFETY: it fits the room, which stands for the publisher's life, and its bytes are the
         // caller's or the record's own.
@@ -2886,9 +2933,9 @@ impl PlainPublisher {
         self.filter.keep_plain(engine, None);
         changing.end(|fields| {
             if fields.says() {
-                self.bits.fetch_or(RECORDS, Ordering::Relaxed);
+                word.fetch_or(RECORDS, Ordering::Relaxed);
             } else {
-                self.bits.fetch_and(!RECORDS, Ordering::Relaxed);
+                word.fetch_and(!RECORDS, Ordering::Relaxed);
             }
         });
         Ok(())
@@ -2920,7 +2967,7 @@ const _: () = assert!(
     "a publisher's block holds its handle"
 );
 // pico's block is four pointers: sixteen bytes on a 32-bit target, which the engine, the filter's
-// id and the publisher's bits fill.
+// id and the loan of its key fill.
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(
     core::mem::size_of::<z_owned_publisher_t>() == 16
@@ -2951,10 +2998,15 @@ impl PublisherHandle {
         })
     }
 
-    /// Whether a matching listener may be declared on the publisher, as its settings last left it.
+    /// Whether a matching listener may be declared on the publisher, as its settings last left
+    /// it; yes for one whose session is gone or closed, whose declaration answers that.
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn takes_matching(&self) -> bool {
-        self.publisher.bits().matching()
+        self.reach().is_none_or(|on| {
+            on.publisher
+                .word(&on.engine)
+                .is_none_or(|word| PublisherBits(word.load(Ordering::Relaxed)).matching())
+        })
     }
 }
 
@@ -2963,7 +3015,7 @@ impl PublisherOn<'_> {
     /// ([`PlainPublisher::admits_retry`]).
     #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
     pub(crate) fn admits_retry(&self) -> bool {
-        self.publisher.admits_retry()
+        self.publisher.admits_retry(&self.engine)
     }
 
     /// What the publisher's settings have it send its writes with ([`PlainPublisher::settings`]).
@@ -3425,36 +3477,31 @@ impl LevelFacts {
     }
 }
 
-/// What a write or reply door's options moved in and state, taken once ([`Self::of`]) and held for
-/// as long as the door sends from it: the moved attachment and encoding, each read where it lies
-/// and let go when this is dropped, and the stamps and levels read out of the struct.
+/// What a write or reply door's options moved in, taken once ([`Self::of`]) and held for as long
+/// as the door sends from it: the moved attachment and encoding, each read where it lies and let go
+/// when this is dropped. What the options state beside them, the stamps and the levels, is read
+/// where the struct holds it, once, by the door that sends it.
 pub(crate) struct SendParts {
     /// The moved attachment, joined in one piece as it is sent ([`MovedBytes::joined_for_send`]),
     /// or the refusal of its join.
     attachment: core::mem::ManuallyDrop<Result<Option<SentBytes>, NoRoom>>,
     encoding: core::mem::ManuallyDrop<Option<OwnedEncoding>>,
-    pub(crate) timestamp: Option<wz_session_core::sample::TimestampHint>,
-    pub(crate) source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The express flag: `false` where the struct has none, or for NULL options.
-    pub(crate) is_express: bool,
-    /// The levels stated, where the row reads them.
-    pub(crate) levels: Option<QosLevels>,
-    /// The congestion control among them as the struct holds it, which the session's
-    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
-    #[cfg(feature = "congestion-control-check")]
-    congestion: Option<crate::qos::z_congestion_control_t>,
+    /// The options struct the door was handed, null for none, which outlives these parts.
+    options: *const c_void,
+    /// Where that struct holds each field.
+    facts: &'static SendFacts,
 }
 
 impl SendParts {
-    /// What the options at `options` move in and state, read where `facts` says each lies: the
-    /// moved attachment, joined in one piece, and encoding taken first, so every refusal after has spent them, as pico's
-    /// doors drop them whatever the call answers. Nothing for NULL options. One body for every
-    /// write and reply door, out of line so that no door holds a copy of it.
+    /// What the options at `options` move in, read where `facts` says each lies: the moved
+    /// attachment, joined in one piece, and encoding taken first, so every refusal after has spent
+    /// them, as pico's doors drop them whatever the call answers. Nothing for NULL options. One
+    /// body for every write and reply door, out of line so that no door holds a copy of it.
     ///
     /// # Safety
-    /// `options` is null or points at a live struct of the type `facts` was written for, its moved
-    /// fields null or moved values this crate produced, its timestamp and source info null or
-    /// valid.
+    /// `options` is null or points at a live struct of the type `facts` was written for, which
+    /// outlives these parts and is not written while they stand, its moved fields null or moved
+    /// values this crate produced, its timestamp and source info null or valid.
     #[inline(never)]
     pub(crate) unsafe fn of(options: *const c_void, facts: &'static SendFacts) -> Self {
         #[cfg(test)]
@@ -3462,62 +3509,93 @@ impl SendParts {
         let mut parts = Self {
             attachment: core::mem::ManuallyDrop::new(Ok(None)),
             encoding: core::mem::ManuallyDrop::new(None),
-            timestamp: None,
-            source_info: None,
-            is_express: false,
-            levels: None,
-            #[cfg(feature = "congestion-control-check")]
-            congestion: None,
+            options,
+            facts,
         };
-        if options.is_null() {
-            return parts;
-        }
-        let pointer = |offset: Option<usize>| -> *mut c_void {
-            offset.map_or(core::ptr::null_mut(), |offset| {
-                // SAFETY: the caller's: each offset is a pointer field of the struct at `options`.
-                unsafe { field(options, offset) }
-            })
-        };
-        // SAFETY: the caller's: each pointer is null or a value of its kind, and each offset a
-        // field of the type `field_at!` held it to.
+        // SAFETY: the caller's: each pointer is null or a moved value of its kind.
         unsafe {
-            *parts.attachment = read_moved_bytes(pointer(facts.attachment).cast())
+            *parts.attachment = read_moved_bytes(parts.pointer(facts.attachment).cast())
                 .map(MovedBytes::joined_for_send)
                 .transpose();
-            *parts.encoding = crate::encoding::take_moved_encoding(pointer(facts.encoding));
-            parts.timestamp = timestamp_hint_of(pointer(facts.timestamp).cast_const().cast());
-            parts.source_info = source_info_hint_of(pointer(facts.source_info).cast_const().cast());
-            parts.is_express = facts
-                .is_express
-                .is_some_and(|offset| field::<bool>(options, offset));
-            #[cfg(feature = "congestion-control-check")]
-            {
-                parts.congestion = facts
-                    .levels
-                    .as_ref()
-                    .map(|levels| field(options, levels.congestion_control));
-            }
-            parts.levels = facts.levels.as_ref().map(|levels| {
-                #[cfg(feature = "unstable-api")]
-                let reliability = field(options, levels.reliability);
-                #[cfg(not(feature = "unstable-api"))]
-                let reliability = Z_RELIABILITY_RELIABLE;
-                #[cfg(feature = "locality-options-sub")]
-                let destination =
-                    crate::locality::locality_from_pico(field(options, levels.destination));
-                // Without the field a write takes the locality of every entity of the build.
-                #[cfg(not(feature = "locality-options-sub"))]
-                let destination = crate::locality::default_locality!("local-subscriber");
-                QosLevels::stated(
-                    field(options, levels.priority),
-                    field(options, levels.congestion_control),
-                    parts.is_express,
-                    reliability,
-                    destination,
-                )
-            });
+            *parts.encoding = crate::encoding::take_moved_encoding(parts.pointer(facts.encoding));
         }
         parts
+    }
+
+    /// The pointer field of the options at `offset`; null where the row names none, or for NULL
+    /// options.
+    fn pointer(&self, offset: Option<usize>) -> *mut c_void {
+        match offset {
+            Some(offset) if !self.options.is_null() => {
+                // SAFETY: `Self::of`'s caller's: each offset is a pointer field of the live struct.
+                unsafe { field(self.options, offset) }
+            }
+            _ => core::ptr::null_mut(),
+        }
+    }
+
+    /// The timestamp the options state, read where it lies and not taken.
+    pub(crate) fn timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp.
+        unsafe { timestamp_hint_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
+    }
+
+    /// The source info the options state, read where it lies; none without the field.
+    pub(crate) fn source_info(&self) -> Option<wz_session_core::sample::SourceInfo> {
+        // SAFETY: `Self::of`'s caller's: the field is null or a valid source info.
+        unsafe { source_info_hint_of(self.pointer(self.facts.source_info).cast_const().cast()) }
+    }
+
+    /// The express flag: `false` where the struct has none, or for NULL options.
+    pub(crate) fn is_express(&self) -> bool {
+        match self.facts.is_express {
+            // SAFETY: `Self::of`'s caller's: the offset is the struct's `bool`.
+            Some(offset) if !self.options.is_null() => unsafe { field(self.options, offset) },
+            _ => false,
+        }
+    }
+
+    /// The levels the options state, where the row reads them; none for NULL options.
+    pub(crate) fn levels(&self) -> Option<QosLevels> {
+        let levels = self
+            .facts
+            .levels
+            .as_ref()
+            .filter(|_| !self.options.is_null())?;
+        let options = self.options;
+        // SAFETY: `Self::of`'s caller's: each offset is a field of the type `field_at!` held it to.
+        unsafe {
+            #[cfg(feature = "unstable-api")]
+            let reliability = field(options, levels.reliability);
+            #[cfg(not(feature = "unstable-api"))]
+            let reliability = Z_RELIABILITY_RELIABLE;
+            #[cfg(feature = "locality-options-sub")]
+            let destination =
+                crate::locality::locality_from_pico(field(options, levels.destination));
+            // Without the field a write takes the locality of every entity of the build.
+            #[cfg(not(feature = "locality-options-sub"))]
+            let destination = crate::locality::default_locality!("local-subscriber");
+            Some(QosLevels::stated(
+                field(options, levels.priority),
+                field(options, levels.congestion_control),
+                self.is_express(),
+                reliability,
+                destination,
+            ))
+        }
+    }
+
+    /// The congestion control the options state as the struct holds it, which the session's
+    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
+    #[cfg(feature = "congestion-control-check")]
+    fn congestion(&self) -> Option<crate::qos::z_congestion_control_t> {
+        let levels = self
+            .facts
+            .levels
+            .as_ref()
+            .filter(|_| !self.options.is_null())?;
+        // SAFETY: `Self::of`'s caller's: the offset is the struct's congestion control.
+        Some(unsafe { field(self.options, levels.congestion_control) })
     }
 
     /// The moved encoding, read where it lies for as long as these parts are; none where the options
@@ -3535,34 +3613,37 @@ impl SendParts {
         }
     }
 
-    /// Lay what the options carried over `opts`, where it lies, and answer whether they carried
-    /// anything beside their levels: the moved attachment and encoding, sent from where they lie
-    /// for as long as these parts are, the stamps, and the levels where the row reads them. One
-    /// body for the four write doors, out of line so that no door holds a copy of the setters.
+    /// Lay what the options carried over `opts`, each read once where it lies, and answer whether
+    /// they carried anything beside their levels: the moved attachment and encoding, sent from
+    /// where they lie for as long as these parts are, the stamps, and the levels where the row
+    /// reads them. One body for the four write doors, out of line so that no door holds a copy of
+    /// the setters.
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.sent_attachment().ok().flatten();
         let encoding = self.encoding();
+        let timestamp = self.timestamp();
+        let source_info = self.source_info();
         let carried = attachment.is_some()
             || encoding.is_some()
-            || self.timestamp.is_some()
-            || self.source_info.is_some();
+            || timestamp.is_some()
+            || source_info.is_some();
         if let Some(attachment) = attachment {
             opts.set_attachment(attachment);
         }
         if let Some(encoding) = encoding {
             opts.set_encoding_ref(encoding);
         }
-        if let Some(ts) = &self.timestamp {
-            opts.set_timestamp(ts.clone());
+        if let Some(ts) = timestamp {
+            opts.set_timestamp(ts);
         }
         // A source info is read only where the option field exists, and the setter it reaches is
         // linked only there: without the unstable API the row names no such field.
         #[cfg(feature = "unstable-api")]
-        if let Some(si) = &self.source_info {
-            opts.set_source_info(si.clone());
+        if let Some(si) = source_info {
+            opts.set_source_info(si);
         }
-        if let Some(levels) = self.levels {
+        if let Some(levels) = self.levels() {
             levels.apply(opts);
         }
         carried
@@ -3708,14 +3789,14 @@ mod put_options_tests {
         assert_eq!(attachment_of(&parts).as_deref(), Some(&b"att"[..]));
         assert!(attachment._this.handle.is_null(), "the attachment is spent");
         assert!(
-            parts.timestamp.is_none() && parts.source_info.is_none(),
+            parts.timestamp().is_none() && parts.source_info().is_none(),
             "the stamps are the publisher's to write"
         );
         drop(parts);
         // SAFETY: as above; the delete's row reads no field.
         let parts = unsafe { parts_of(&options, &ADVANCED_DELETE_SEND) };
         assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-        assert!(parts.timestamp.is_none() && parts.source_info.is_none());
+        assert!(parts.timestamp().is_none() && parts.source_info().is_none());
         drop(parts);
 
         let (mut payload, mut attachment) = (moved(b"v"), moved(b"a"));
@@ -3752,7 +3833,7 @@ mod put_options_tests {
     /// `PUBLISHER_DELETE_SEND`), or a body that reads a field from another row's offsets.
     #[test]
     fn every_write_row_reads_its_own_struct() {
-        use super::QosLevels;
+        use super::{PicoLevels, QosLevels};
         use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
         let encoding = || {
@@ -3784,11 +3865,19 @@ mod put_options_tests {
         #[cfg(not(feature = "locality-options-sub"))]
         let destination = crate::locality::default_locality!("local-subscriber");
         #[cfg(feature = "unstable-api")]
-        let eid = |parts: &SendParts| parts.source_info.as_ref().map(|info| info.eid);
+        let eid = |parts: &SendParts| parts.source_info().as_ref().map(|info| info.eid);
         // SAFETY: each options struct is a live local; the values moved into it live in this frame.
         unsafe {
             let none = SendParts::of(core::ptr::null(), &PUT_SEND);
-            assert!(attachment_of(&none).is_none() && none.levels.is_none() && !none.is_express);
+            assert!(
+                attachment_of(&none).is_none() && none.levels().is_none() && !none.is_express()
+            );
+            assert!(
+                none.timestamp().is_none() && none.source_info().is_none(),
+                "NULL options state no stamp"
+            );
+            #[cfg(feature = "congestion-control-check")]
+            assert_eq!(none.congestion(), None, "nor a congestion control");
 
             let (mut attachment, mut coding, mut ts) = (moved(b"put"), encoding(), stamp(11));
             let mut put = core::mem::zeroed::<z_put_options_t>();
@@ -3813,10 +3902,10 @@ mod put_options_tests {
             let parts = parts_of(&put, &PUT_SEND);
             assert_eq!(attachment_of(&parts), Some(b"put".to_vec()));
             assert!(parts.encoding.is_some(), "the put's encoding");
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(11));
-            assert!(parts.is_express);
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(11));
+            assert!(parts.is_express());
             assert_eq!(
-                parts.levels,
+                parts.levels(),
                 Some(QosLevels::stated(
                     3,
                     Z_CONGESTION_CONTROL_BLOCK,
@@ -3853,9 +3942,9 @@ mod put_options_tests {
             }
             let parts = parts_of(&del, &DELETE_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(22));
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(22));
             assert_eq!(
-                parts.levels,
+                parts.levels(),
                 Some(QosLevels::stated(
                     4,
                     Z_CONGESTION_CONTROL_DROP,
@@ -3882,9 +3971,9 @@ mod put_options_tests {
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert_eq!(attachment_of(&parts), Some(b"publisher".to_vec()));
             assert!(parts.encoding.is_some(), "the publisher put's encoding");
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(33));
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(33));
             assert!(
-                parts.levels.is_none() && !parts.is_express,
+                parts.levels().is_none() && !parts.is_express(),
                 "a publisher's own levels"
             );
             #[cfg(feature = "unstable-api")]
@@ -3902,8 +3991,8 @@ mod put_options_tests {
             }
             let parts = parts_of(&options, &PUBLISHER_DELETE_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(44));
-            assert!(parts.levels.is_none());
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(44));
+            assert!(parts.levels().is_none());
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x44));
         }
@@ -4030,7 +4119,7 @@ mod put_options_tests {
     /// starts from. Turned red by a default and a read that disagree on a field's place or value.
     #[test]
     fn a_write_default_reads_back_as_pico_states_it() {
-        use super::QosLevels;
+        use super::{PicoLevels, QosLevels};
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
         let levels = Some(QosLevels::stated(
             Z_PRIORITY_DEFAULT,
@@ -4046,20 +4135,24 @@ mod put_options_tests {
             let parts = parts_of(&put, &PUT_SEND);
             assert_eq!(super::send_rows::last(), core::ptr::from_ref(&PUT_SEND));
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none() && !parts.is_express);
-            assert_eq!(parts.levels, levels, "a put's default levels");
+            assert!(
+                parts.timestamp().is_none() && parts.source_info().is_none() && !parts.is_express()
+            );
+            assert_eq!(parts.levels(), levels, "a put's default levels");
 
             let mut del = core::mem::zeroed::<z_delete_options_t>();
             z_delete_options_default(&mut del);
             let parts = parts_of(&del, &DELETE_SEND);
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none() && !parts.is_express);
-            assert_eq!(parts.levels, levels, "a delete's default levels");
+            assert!(
+                parts.timestamp().is_none() && parts.source_info().is_none() && !parts.is_express()
+            );
+            assert_eq!(parts.levels(), levels, "a delete's default levels");
 
             let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
             z_publisher_put_options_default(&mut options);
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none());
+            assert!(parts.timestamp().is_none() && parts.source_info().is_none());
         }
     }
 
@@ -4203,46 +4296,44 @@ mod put_options_tests {
 
     /// A publisher states the plain way of its declared QoS, which its write filter's row keeps,
     /// unless it is addressed to one node, where it states none. CONTROL: a build that sends no put
-    /// plain states none either. Turned red by `PublisherQos::plain_way` answering a way for an
+    /// plain states none either. Turned red by `PublisherBits::plain_way` answering a way for an
     /// addressed publisher, or laying the default QoS over the put rather than the declared one.
     #[test]
     fn a_publisher_states_its_plain_way_unless_addressed_to_a_node() {
-        use super::{put_options, PublisherQos, QosLevels};
+        use super::{put_options, PicoLevels, PublisherBits, QosLevels};
         use wz_session_core::reliability::Reliability;
-        let reliable = PublisherQos::pico_default();
-        let best_effort = PublisherQos {
-            encoding: None,
-            levels: QosLevels {
+        let reliable = PublisherBits::of(QosLevels::pico_default(), None).unwrap();
+        let best_effort = PublisherBits::of(
+            QosLevels {
                 reliability: Reliability::BestEffort,
-                ..PublisherQos::pico_default().levels
+                ..QosLevels::pico_default()
             },
-        };
+            None,
+        )
+        .unwrap();
         assert_eq!(reliable.plain_way(true), None, "addressed: no plain way");
         assert_eq!(best_effort.plain_way(true), None, "addressed: no plain way");
         if put_options().plain_put_params().is_none() {
             assert_eq!(reliable.plain_way(false), None, "CONTROL: no put is plain");
             return;
         }
-        let way = |qos: &PublisherQos| qos.plain_way(false).map(|way| way.reliable);
-        assert_eq!(way(&reliable), Some(true), "the declared reliability");
-        assert_eq!(way(&best_effort), Some(false), "the declared reliability");
+        let way = |bits: PublisherBits| bits.plain_way(false).map(|way| way.reliable);
+        assert_eq!(way(reliable), Some(true), "the declared reliability");
+        assert_eq!(way(best_effort), Some(false), "the declared reliability");
     }
 
     /// The plain way a publisher keeps from its declaration is the one a put its levels are laid
     /// over states, for every level the levels' bits can say, addressed to no node. Turned red by
-    /// `PublisherQos::plain_way` reading a level apart from `QosLevels::apply`, such as its
+    /// `PublisherBits::plain_way` reading a level apart from `QosLevels::apply`, such as its
     /// congestion control left out of the QoS byte or its reliability inverted.
     #[test]
     fn a_publishers_plain_way_is_the_one_a_put_of_its_levels_states() {
-        use super::{put_options, PublisherQos, QosLevels};
+        use super::{put_options, PublisherBits, QosLevels};
         for bits in 0..1u32 << 9 {
             let levels = QosLevels::of_bits(bits);
             let mut stated = put_options();
             levels.apply(&mut stated);
-            let declared = PublisherQos {
-                encoding: None,
-                levels,
-            };
+            let declared = PublisherBits::of(levels, None).unwrap();
             assert_eq!(
                 declared.plain_way(false),
                 stated.plain_put_params(),
@@ -4254,11 +4345,11 @@ mod put_options_tests {
     /// A publisher declared with an encoding keeps no plain way, its encoding with a schema or
     /// without one, as a put its levels and its encoding are laid over states none: a plain Put
     /// carries no encoding, so a put of the publisher that brings nothing of its own is sent the
-    /// general way, with the declared encoding. Turned red by `PublisherQos::plain_way` answering
+    /// general way, with the declared encoding. Turned red by `PublisherBits::plain_way` answering
     /// a way for a publisher declared with an encoding, whose bare puts then leave without it.
     #[test]
     fn a_publisher_declared_with_an_encoding_keeps_no_plain_way() {
-        use super::PublisherQos;
+        use super::{PicoLevels, PublisherBits, QosLevels};
         use crate::encoding::{
             z_encoding_from_str, z_encoding_loan_mut, z_encoding_move,
             z_encoding_set_schema_from_substr, z_owned_encoding_t,
@@ -4286,20 +4377,21 @@ mod put_options_tests {
                 z_publisher_options_default(options.as_mut_ptr());
                 let mut options = options.assume_init();
                 options.encoding = z_encoding_move(&mut encoding).cast();
-                PublisherQos::declared_by(&options)
+                QosLevels::declared_by(&options)
             };
-            let Some(encoding) = declared.encoding.as_ref() else {
+            let (levels, Some(encoding)) = &declared else {
                 panic!("CONTROL: the declaration keeps its encoding");
             };
             let mut stated = put_options();
-            declared.levels.apply(&mut stated);
+            levels.apply(&mut stated);
             stated.set_encoding_ref(encoding.view());
             assert_eq!(
                 stated.plain_put_params(),
                 None,
                 "CONTROL: a put that carries an encoding is not plain"
             );
-            assert_eq!(declared.plain_way(false), None, "with a schema: {schema}");
+            let bits = PublisherBits::of(*levels, Some(encoding.view().packed_id)).unwrap();
+            assert_eq!(bits.plain_way(false), None, "with a schema: {schema}");
         }
     }
 
@@ -4309,31 +4401,24 @@ mod put_options_tests {
     /// keeps a destination admitting the session's own, or one that drops another level.
     #[test]
     fn a_publisher_for_one_node_is_remote_only() {
-        use super::{PublisherQos, QosLevels};
+        use super::{PicoLevels, QosLevels};
         use wz_session_core::locality::Locality;
-        let of = |destination: Locality| PublisherQos {
-            encoding: None,
-            levels: QosLevels {
-                is_express: true,
-                destination,
-                ..PublisherQos::pico_default().levels
-            },
+        let of = |destination: Locality| QosLevels {
+            is_express: true,
+            destination,
+            ..QosLevels::pico_default()
         };
         for destination in [Locality::Any, Locality::Remote] {
             let addressed = of(destination).addressed().expect("a remote destination");
             assert_eq!(
-                addressed.levels,
+                addressed,
                 QosLevels {
                     destination: Locality::Remote,
-                    ..of(destination).levels
+                    ..of(destination)
                 }
             );
-            assert_eq!(addressed.destination(), Locality::Remote);
         }
-        assert_eq!(
-            of(Locality::SessionLocal).addressed().map(|qos| qos.levels),
-            Err(crate::result::Z_EINVAL)
-        );
+        assert_eq!(of(Locality::SessionLocal).addressed(), None);
     }
 
     /// A publisher declared with no options, or with null ones, takes what
@@ -4342,14 +4427,13 @@ mod put_options_tests {
     /// states another value.
     #[test]
     fn a_publisher_with_no_options_takes_the_c_defaults() {
-        use super::{reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE};
+        use super::{reliability_from_pico, PicoLevels, QosLevels, Z_RELIABILITY_RELIABLE};
         use crate::qos::congestion_from_pico;
         // SAFETY: a null options pointer is the default.
-        for declared in [PublisherQos::pico_default(), unsafe {
-            PublisherQos::declared_by(core::ptr::null())
+        for (levels, encoding) in [(QosLevels::pico_default(), None), unsafe {
+            QosLevels::declared_by(core::ptr::null())
         }] {
-            assert!(declared.encoding.is_none());
-            let levels = declared.levels;
+            assert!(encoding.is_none());
             assert_eq!(
                 levels.congestion_control,
                 congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
@@ -4678,7 +4762,9 @@ mod put_options_tests {
     /// options sent. Turned red by a field dropped between the reader and the options.
     #[test]
     fn the_stated_qos_reach_the_options_sent() {
-        use super::{put_options, QosLevels, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
+        use super::{
+            put_options, PicoLevels, QosLevels, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE,
+        };
         use wz_session_core::reliability::Reliability;
         let destination = crate::locality::default_locality!("local-subscriber");
         let mut sent = put_options();
@@ -5386,7 +5472,7 @@ pub(crate) unsafe fn write_family(
                 retry,
                 stated,
                 #[cfg(feature = "congestion-control-check")]
-                parts.congestion,
+                parts.congestion(),
             ),
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
@@ -5565,7 +5651,7 @@ unsafe fn send_on_publisher<'a>(
     };
     #[cfg(feature = "publish-retry")]
     if let Some(retry) = retry {
-        if !handle.publisher.admits_retry() {
+        if !handle.publisher.admits_retry(&handle.engine) {
             return crate::result::ZEXT_ERR_POLICY_OFF;
         }
         opts.admission_retry = Some(retry);
@@ -5578,9 +5664,10 @@ unsafe fn send_on_publisher<'a>(
     // A set of nodes is admitted by what the publisher kept of its session's policy as it was
     // declared, and refused on a publisher declared for one node, whose writes go to it alone.
     #[cfg(feature = "publication-targets")]
-    if let Err(code) =
-        stated.targets_admitted(|| handle.publisher.admits_targets(), || handle.addressed())
-    {
+    if let Err(code) = stated.targets_admitted(
+        || handle.publisher.admits_targets(&handle.engine),
+        || handle.addressed(),
+    ) {
         return code;
     }
     // As a session's put, on the key the publisher was declared on.
@@ -5682,7 +5769,7 @@ pub unsafe extern "C" fn z_publisher_delete(
 /// in this module's tests.
 ///
 /// `z_declare_publisher` READS these fields and the publisher then sends every
-/// put and delete with them (`PublisherQos`), as pico's does. The struct is
+/// put and delete with them (`PublisherBits`), as pico's does. The struct is
 /// also what an advanced publisher's options embed
 /// (`crate::advanced::ze_advanced_publisher_options_t`), so the two are one
 /// layout.
@@ -5783,12 +5870,12 @@ unsafe fn declare_publisher_into(
 ) -> Result<(), ZResult> {
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
-    let declared = unsafe { PublisherQos::declared_by(options.cast()) };
+    let (levels, encoding) = unsafe { QosLevels::declared_by(options.cast()) };
     let links = stated.links.admitted_links()?;
     let node = stated.node.admitted()?;
-    let declared = match node {
-        Some(_) => declared.addressed()?,
-        None => declared,
+    let levels = match node {
+        Some(_) => levels.addressed().ok_or(Z_EINVAL)?,
+        None => levels,
     };
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
@@ -5817,16 +5904,22 @@ unsafe fn declare_publisher_into(
         session,
         entity.key,
         entity.existing.filter(|_| canon.is_none()),
-        &declared,
+        (levels, encoding.as_ref()),
         entity.links,
         node,
         canon,
     )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
-    let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());
+    publisher.admit_retry(
+        session.engine,
+        entity.handle.ext.policy.publisher_admission_retry(),
+    );
     #[cfg(feature = "publication-targets")]
-    let publisher = publisher.admitting_targets(entity.handle.ext.policy.targeted_publication());
+    publisher.admit_targets(
+        session.engine,
+        entity.handle.ext.policy.targeted_publication(),
+    );
     // The room its door stated for its metadata, and the matching listeners, which are its own for
     // its life; either refused, the publisher goes as it came.
     #[cfg(feature = "publisher-metadata")]
@@ -6092,11 +6185,9 @@ crate::abi::retire_doors! {
 pub unsafe extern "C" fn z_sample_keyexpr(
     sample: *const z_loaned_sample_t,
 ) -> *const z_loaned_keyexpr_t {
-    if sample.is_null() {
-        return core::ptr::null();
-    }
-    let marshal = &*(sample as *const SampleMarshal);
-    &marshal.loaned_keyexpr as *const z_loaned_keyexpr_t
+    sample_marshal(sample).map_or(core::ptr::null(), |marshal| {
+        &marshal.loaned_keyexpr as *const z_loaned_keyexpr_t
+    })
 }
 
 /// Borrow a delivered sample's payload (pico `z_sample_payload`).
@@ -6107,9 +6198,9 @@ pub unsafe extern "C" fn z_sample_payload(
     if sample.is_null() {
         return core::ptr::null();
     }
-    let marshal = &*(sample as *const SampleMarshal);
-    // The loaned bytes are the owned bytes' layout: the payload in their words (`bytes_ref`).
-    core::ptr::from_ref(&marshal.pico_payload).cast::<z_loaned_bytes_t>()
+    // The cell's own field, as pico's is `&sample->payload`: empty bytes in an empty cell. The
+    // loaned bytes are the owned bytes' layout: the payload in their words (`bytes_ref`).
+    core::ptr::addr_of!((*sample.cast::<SampleCell>()).shape.payload).cast::<z_loaned_bytes_t>()
 }
 
 /// How the sample was issued — Put or Delete (pico `z_sample_kind`).
@@ -6128,10 +6219,9 @@ pub unsafe extern "C" fn z_sample_payload(
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_kind(sample: *const z_loaned_sample_t) -> z_sample_kind_t {
     crate::ffi::guard_val(|| {
-        if sample.is_null() {
-            return Z_SAMPLE_KIND_PUT;
-        }
-        sample_kind_of((*(sample as *const SampleMarshal)).parts().kind)
+        sample_marshal(sample).map_or(Z_SAMPLE_KIND_PUT, |marshal| {
+            sample_kind_of(marshal.parts().kind)
+        })
     })
 }
 
@@ -6365,19 +6455,15 @@ pub unsafe extern "C" fn z_sample_priority(sample: *const z_loaned_sample_t) -> 
     })
 }
 
-/// The marshal behind a loaned sample, or `None` on a null / spent one.
+/// The marshal the loaned sample's cell names, or `None` on a null pointer or an empty cell: the
+/// one reader of every accessor, so the null checks are not each accessor's discipline.
 ///
-/// One reader for the accessors this round added, rather than the
-/// `&*(sample as *const SampleMarshal)` each older accessor spells out: the
-/// null check is the part that must not be forgotten, and a shared reader is
-/// how it stops being per-accessor discipline.
+/// # Safety
+/// `sample` is null or a sample's cell this crate wrote, whose handle is null or a live marshal.
 pub(crate) unsafe fn sample_marshal<'a>(
     sample: *const z_loaned_sample_t,
 ) -> Option<&'a SampleMarshal> {
-    if sample.is_null() {
-        return None;
-    }
-    Some(&*(sample as *const SampleMarshal))
+    crate::abi::handle_ref::<z_loaned_sample_t, SampleMarshal>(sample)
 }
 
 /// The QoS byte behind a loaned sample, or `None` when it carried no QoS ext.
@@ -6389,9 +6475,9 @@ unsafe fn sample_qos(
 
 /// Deep-copy a sample into an owned one (pico `z_sample_clone`).
 ///
-/// The same deep copy `z_sample_take_from_loaned` performs — routed through the
-/// identical `clone_sample_marshal` so the two cannot diverge — with the
-/// source left INTACT, which is the only difference between the two exports.
+/// The same keep `z_sample_take_from_loaned` makes of a callback's sample — routed through the
+/// identical `keep_sample` so the two cannot diverge — with the source left INTACT, which is
+/// the only difference between the two exports.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
@@ -6405,13 +6491,28 @@ pub unsafe extern "C" fn z_sample_clone(
         dst.cast(),
         this_.cast(),
         <z_owned_sample_t>::facts(),
-        <z_owned_sample_t>::keep_copy,
+        <z_owned_sample_t>::KEEP_COPY,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kept sample `keep_sample` makes of the sample the cell `src` lends, by the handle an
+    /// owned sample names it with, or the code of its refusal.
+    ///
+    /// # Safety
+    /// `src` is a sample's cell whose handle is not null.
+    unsafe fn kept_copy_of(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
+        let mut owned = MaybeUninit::<z_owned_sample_t>::zeroed();
+        let code = keep_sample(owned.as_mut_ptr().cast(), src.cast());
+        if code == crate::result::Z_OK {
+            Ok((*owned.as_ptr()).handle)
+        } else {
+            Err(code)
+        }
+    }
 
     /// A global id is built of the zid and the eid it is given, and a null zid or gid is refused
     /// with nothing written. The CONTROL is the id built of a zid. Turned red by a null zid read
@@ -6455,8 +6556,9 @@ mod tests {
     }
 
     /// A program reads `sample->payload` right after the declared key, which is that key's size
-    /// on the program's own target: 48 B on a 64-bit host and 24 B on a 32-bit one. The marshal
-    /// has to put its payload view there, or a 32-bit program reads the zeroes of the inert key.
+    /// on the program's own target: 48 B on a 64-bit host and 24 B on a 32-bit one. A sample's
+    /// cell has to put its payload view there, an owned sample's and a callback's alike, or a
+    /// 32-bit program reads the zeroes of the inert key.
     #[test]
     fn the_payload_view_sits_where_a_program_of_this_target_reads_it() {
         assert_eq!(
@@ -6464,7 +6566,12 @@ mod tests {
             core::mem::size_of::<PicoDeclaredKeyexpr>()
         );
         assert_eq!(
-            core::mem::offset_of!(SampleMarshal, pico_payload),
+            core::mem::offset_of!(SampleCell, shape) + core::mem::offset_of!(SampleShape, payload),
+            core::mem::size_of::<PicoDeclaredKeyexpr>()
+        );
+        assert_eq!(
+            core::mem::offset_of!(z_owned_sample_t, shape)
+                + core::mem::offset_of!(SampleShape, payload),
             core::mem::size_of::<PicoDeclaredKeyexpr>()
         );
     }
@@ -7139,22 +7246,31 @@ mod tests {
             .expect("the block holds its handle")
             .row();
         let shared = crate::session::EngineHold::as_ref(&engine);
-        let record = wz_capi_port::SessionApi::entity_key(shared, row);
-        let own = record.own.expect("the record holds the own declaration");
+        // SAFETY: the loan is live until the subscriber is let go of below.
+        let lent = unsafe { crate::session::z_subscriber_keyexpr(loaned) };
+        // SAFETY: as above; the door wrote the loan's owner, so it reads as a key of the session.
+        let record = unsafe { crate::keyexpr::declared_of(lent) }
+            .expect("the record's key names its session");
+        let held = record
+            .held_on(shared, wz_session_core::link_restriction::RowLinks::ANY)
+            .expect("the record holds the own declaration");
+        let (own_row, mapping) = (
+            held.declaration.row.expect("the declaration's row"),
+            held.declaration.id,
+        );
         assert_eq!(
-            wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
-            Some((own.mapping, own.prefix_len)),
+            wz_capi_port::KeyHolds::declared_prefix(shared, own_row, key),
+            Some((mapping, held.prefix_len)),
             "CONTROL: the record's hold keeps the declaration standing"
         );
         assert_eq!(
-            own.prefix_len,
+            held.prefix_len,
             "demo/lent/sub".len(),
             "the key's non-wild start"
         );
         // SAFETY: the loan is live until the subscriber is let go of below, and the row its slot 2
         // names stands while the record holds the declaration.
         unsafe {
-            let lent = crate::session::z_subscriber_keyexpr(loaned);
             assert_eq!(
                 lent.cast::<usize>(),
                 wz_capi_port::SessionApi::entity_key_loan(shared, row)
@@ -7164,20 +7280,20 @@ mod tests {
                     .cast_const(),
                 "the loan lies in the row's own words"
             );
-            assert_eq!((*lent)._start, record.start, "the bytes the record keeps");
+            assert_ne!((*lent)._start, key.as_ptr(), "not the caller's bytes");
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
             assert_eq!(
                 (*lent)._handle,
-                own.row_address(),
+                record.row_address(),
                 "slot 2 names the declaration's count, with no mark of a view's"
             );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
-                wire.mapping_id, own.mapping,
+                wire.mapping_id, mapping,
                 "named on the wire by the declaration"
             );
 
-            let count = &*(own.row_address() as *const KeyexprCount);
+            let count = &*(record.row_address() as *const KeyexprCount);
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
@@ -7188,7 +7304,7 @@ mod tests {
             );
             assert_eq!(
                 (*z_keyexpr_loan(&copy))._handle,
-                own.row_address(),
+                record.row_address(),
                 "at its row"
             );
             assert_eq!(
@@ -7198,7 +7314,7 @@ mod tests {
             z_keyexpr_drop(z_keyexpr_move(&mut copy));
             assert_eq!(count.holds(), holds, "the copy gave its hold back");
 
-            let taken = core::iter::from_fn(|| count.retain(own.row).ok()).count();
+            let taken = core::iter::from_fn(|| count.retain(own_row).ok()).count();
             let mut refused = z_owned_keyexpr_t::null_value();
             assert_eq!(
                 z_keyexpr_clone(&mut refused, lent),
@@ -7207,14 +7323,14 @@ mod tests {
             );
             assert!(!z_internal_keyexpr_check(&refused), "nothing is made");
             for _ in 0..taken {
-                count.release_shared(own.row);
+                count.release_shared(own_row);
             }
             assert_eq!(count.holds(), holds, "CONTROL: the test's holds went back");
         }
         // SAFETY: the subscriber made above, let go of once here.
         unsafe { z_subscriber_drop(z_subscriber_move(&mut owned)) };
         assert_eq!(
-            wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
+            wz_capi_port::KeyHolds::declared_prefix(shared, own_row, key),
             None,
             "retracted, the record and its hold of the key are gone: the declaration went with them"
         );
@@ -7782,9 +7898,10 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         let kept = SampleParts::kept(&marshal).expect("room for the copy");
         // SAFETY: the marshal's loaned payload, live with it.
-        let clone = unsafe { crate::bytes::bytes_ref(z_sample_payload(marshal.as_loaned())) }
+        let clone = unsafe { crate::bytes::bytes_ref(z_sample_payload(marshal_cell.loan())) }
             .expect("a payload")
             .try_clone()
             .expect("room for the copy");
@@ -7974,7 +8091,8 @@ mod tests {
         sample.timestamp = Some((5, &zid[..]));
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the views of the live marshal, read while it lives.
         unsafe {
             assert_eq!((*z_sample_keyexpr(loaned))._start, sample.keyexpr.as_ptr());
@@ -8002,18 +8120,19 @@ mod tests {
         sample.timestamp = Some((9, &zid[..]));
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let hidden = unsafe { SampleMarshal::lent(&sample, false) };
+        let hidden_cell = hidden.cell();
         // SAFETY: the views of the live marshal.
         unsafe {
             assert!(
-                z_sample_timestamp(hidden.as_loaned()).is_null(),
+                z_sample_timestamp(hidden_cell.loan()).is_null(),
                 "no timestamp handed"
             );
             assert_eq!(
-                keyexpr_str(z_sample_keyexpr(hidden.as_loaned())),
+                keyexpr_str(z_sample_keyexpr(hidden_cell.loan())),
                 Some("demo/hidden")
             );
             assert!(
-                !z_sample_attachment(hidden.as_loaned()).is_null(),
+                !z_sample_attachment(hidden_cell.loan()).is_null(),
                 "the attachment as it lies"
             );
         }
@@ -8023,8 +8142,9 @@ mod tests {
 
         // SAFETY: as above.
         let shown = unsafe { SampleMarshal::lent(&sample, true) };
+        let shown_cell = shown.cell();
         // SAFETY: the timestamp of the live marshal.
-        let stamp = unsafe { z_sample_timestamp(shown.as_loaned()) };
+        let stamp = unsafe { z_sample_timestamp(shown_cell.loan()) };
         assert!(!stamp.is_null(), "the timestamp it is told to show");
         // SAFETY: as above.
         assert_eq!(unsafe { z_timestamp_ntp64_time(stamp) }, 9);
@@ -8045,7 +8165,8 @@ mod tests {
         sample.source_info = Some(&info);
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         assert_eq!(marshal.written(), 0, "a delivery converts nothing");
         // SAFETY: the views of the live marshal.
         unsafe {
@@ -8162,7 +8283,8 @@ mod tests {
         );
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the marshal's payload view.
         let payload = unsafe { z_sample_payload(loaned) };
         assert_eq!(
@@ -8196,7 +8318,8 @@ mod tests {
         let sample = SampleRef::new("demo/bare", b"p", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the views of the live marshal, read while it lives.
         unsafe {
             let attachment = z_sample_attachment(loaned);
@@ -8224,6 +8347,147 @@ mod tests {
         }
     }
 
+    /// A sample a callback takes is kept, one owner of it, and the cell it was lent is left empty,
+    /// as zenoh-pico's take moves the value out of the loan
+    /// (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @ `return f_move((&obj->_val), src);`):
+    /// for the rest of the call the cell reads as an empty sample, and the kept sample reads what
+    /// was delivered once the call returned and the bytes the session lent are written over. Turned
+    /// red by a take that leaves the lent cell naming the call's marshal (`Holding::Lends` in
+    /// `crate::abi::element_take_into`), or one that keeps no copy of its own.
+    #[test]
+    fn a_sample_taken_inside_its_callback_outlives_the_call() {
+        struct Taken {
+            owned: z_owned_sample_t,
+            code: crate::result::ZResult,
+            left_named: bool,
+            left_payload: usize,
+        }
+        unsafe extern "C" fn take(sample: *const z_loaned_sample_t, context: *mut c_void) {
+            let taken = &mut *context.cast::<Taken>();
+            taken.code = z_sample_take_from_loaned(&mut taken.owned, sample.cast_mut());
+            taken.left_named = !(*sample.cast::<SampleCell>()).handle.is_null();
+            taken.left_payload = crate::bytes::z_bytes_len(z_sample_payload(sample));
+        }
+
+        let mut payload = *b"payload";
+        let mut taken = Taken {
+            // SAFETY: an owned element's null value is all zero bits.
+            owned: unsafe { core::mem::zeroed() },
+            code: crate::result::Z_ERR_GENERIC,
+            left_named: true,
+            left_payload: usize::MAX,
+        };
+        {
+            let sample = SampleRef::new(
+                "demo/taken",
+                &payload,
+                SampleKind::Put,
+                Reliability::Reliable,
+            );
+            // SAFETY: the callback is a sample callback and its context the `Taken` of this frame.
+            unsafe {
+                marshal_sample(
+                    erase_sample_call(take),
+                    core::ptr::from_mut(&mut taken).cast(),
+                    &sample,
+                    true,
+                );
+            }
+        }
+        payload.fill(0);
+        assert_eq!(taken.code, crate::result::Z_OK);
+        assert!(!taken.left_named, "the lent cell is left empty");
+        assert_eq!(taken.left_payload, 0, "and reads as an empty sample");
+        // SAFETY: the owned sample the take wrote, dropped once.
+        unsafe {
+            assert!(z_internal_sample_check(&taken.owned));
+            let kept = taken.owned.handle.cast::<KeptSample>();
+            assert_eq!((*kept).parts._block.holders(), 1, "one owner of the copy");
+            let loaned = z_sample_loan(&taken.owned);
+            assert_eq!(keyexpr_str(z_sample_keyexpr(loaned)), Some("demo/taken"));
+            assert_eq!(bytes_at(z_sample_payload(loaned)), Some(&b"payload"[..]));
+            z_sample_drop(z_sample_move(&mut taken.owned));
+        }
+    }
+
+    /// A take of an owned sample moves its cell whole, as zenoh-pico's `f_move` does: the
+    /// destination names the one kept sample, no owner more of it, and the owned sample taken from
+    /// is left null, so a program that never drops it leaves nothing held and one that drops it
+    /// lets go of nothing. Turned red by a take of an owned cell that keeps a copy
+    /// (`Holding::Owns` in `crate::abi::element_take_into`), or one that leaves the source naming
+    /// the sample, whose drop would let it go under the destination.
+    #[test]
+    fn a_take_of_an_owned_sample_moves_it_and_leaves_it_null() {
+        let sample = SampleRef::new(
+            "demo/moved",
+            b"payload",
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        // SAFETY: the marshal is let go before `sample`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let cell = marshal.cell();
+        // SAFETY: owned samples of this frame, each dropped once; the cell lives while it is read.
+        unsafe {
+            let mut first = core::mem::zeroed::<z_owned_sample_t>();
+            assert_eq!(z_sample_clone(&mut first, cell.loan()), crate::result::Z_OK);
+            let kept = first.handle;
+            let mut second = core::mem::zeroed::<z_owned_sample_t>();
+            assert_eq!(
+                z_sample_take_from_loaned(&mut second, z_sample_loan_mut(&mut first)),
+                crate::result::Z_OK
+            );
+            assert_eq!(second.handle, kept, "the one kept sample, moved");
+            assert!(!z_internal_sample_check(&first), "the source is left null");
+            assert_eq!(
+                (*kept.cast::<KeptSample>()).parts._block.holders(),
+                1,
+                "no owner more"
+            );
+            z_sample_drop(z_sample_move(&mut first));
+            assert_eq!(
+                bytes_at(z_sample_payload(z_sample_loan(&second))),
+                Some(&b"payload"[..]),
+                "the drop of the emptied source let go of nothing"
+            );
+            z_sample_drop(z_sample_move(&mut second));
+        }
+    }
+
+    /// A null owned sample lends an empty cell, as zenoh-pico lends its null value: its payload and
+    /// attachment are empty bytes, its encoding the default, its key and timestamp none, and a copy
+    /// or a take of it is `Z_OK` with the destination left null. Turned red by a reader that reads
+    /// the empty cell's null handle as a marshal, or a copy that refuses an empty sample.
+    #[test]
+    fn a_null_sample_lends_an_empty_one() {
+        // SAFETY: owned samples of this frame, nulled before a door reads them.
+        unsafe {
+            let mut empty = core::mem::zeroed::<z_owned_sample_t>();
+            z_internal_sample_null(&mut empty);
+            let loaned = z_sample_loan(&empty);
+            assert!(!loaned.is_null(), "a null sample lends its cell");
+            assert_eq!(crate::bytes::z_bytes_len(z_sample_payload(loaned)), 0);
+            let attachment = z_sample_attachment(loaned);
+            assert!(!attachment.is_null());
+            assert_eq!(crate::bytes::z_bytes_len(attachment), 0);
+            assert!(core::ptr::eq(
+                z_sample_encoding(loaned),
+                crate::encoding::z_encoding_loan_default()
+            ));
+            assert!(z_sample_keyexpr(loaned).is_null());
+            assert!(z_sample_timestamp(loaned).is_null());
+            let mut copy = core::mem::zeroed::<z_owned_sample_t>();
+            assert_eq!(z_sample_clone(&mut copy, loaned), crate::result::Z_OK);
+            assert!(!z_internal_sample_check(&copy));
+            assert_eq!(
+                z_sample_take_from_loaned(&mut copy, z_sample_loan_mut(&mut empty)),
+                crate::result::Z_OK
+            );
+            assert!(!z_internal_sample_check(&copy));
+            z_sample_drop(z_sample_move(&mut empty));
+        }
+    }
+
     /// A clone of a kept sample, whose original owns what it holds, is a copy of its own: its key
     /// is its own bytes, every view it hands out reads it and not the original, one it carries no
     /// attachment for reads empty bytes, and it reads the same once the original is let go. Turned red by
@@ -8234,23 +8498,27 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let first = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let first = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a first copy")
             .cast::<KeptSample>();
         // SAFETY: the place the first clone filled, live until it is let go of below.
-        let second = unsafe { clone_sample_marshal((*first).marshal.as_loaned()) }
+        let first_cell = unsafe { (*first).marshal.cell() };
+        // SAFETY: as above.
+        let second = unsafe { kept_copy_of(first_cell.loan()) }
             .expect("a second copy")
             .cast::<KeptSample>();
         // SAFETY: both places are live until they are let go of below.
         unsafe {
             let copy = &(*second).marshal;
+            let copy_cell = copy.cell();
             let key = (*second).parts.sample.keyexpr;
             assert_eq!(key, "demo/encoded");
             assert_ne!(key.as_ptr(), (*first).parts.sample.keyexpr.as_ptr());
             assert_eq!(copy.loaned_keyexpr._start, key.as_ptr());
             assert_eq!(
-                copy.pico_payload.handle as usize,
+                copy_cell.shape.payload.handle as usize,
                 (*second).parts.sample.payload.as_ptr() as usize
             );
             assert_eq!(
@@ -8258,18 +8526,18 @@ mod tests {
                 View::Attachment as u8 | View::Encoding as u8,
                 "bound, once each"
             );
-            let attachment = z_sample_attachment(copy.as_loaned());
+            let attachment = z_sample_attachment(copy_cell.loan());
             assert!(inside(copy, attachment as usize), "its own view");
             assert_eq!(bytes_at(attachment), Some(&b""[..]), "none carried, empty");
-            let encoding = z_sample_encoding(copy.as_loaned());
+            let encoding = z_sample_encoding(copy_cell.loan());
             assert!(inside(copy, (*encoding).handle as usize));
             assert_eq!(
-                z_sample_kind(copy.as_loaned()),
-                z_sample_kind((*first).marshal.as_loaned())
+                z_sample_kind(copy_cell.loan()),
+                z_sample_kind(first_cell.loan())
             );
             free_sample_marshal(first.cast::<c_void>());
             assert_eq!(
-                bytes_at(z_sample_payload(copy.as_loaned())),
+                bytes_at(z_sample_payload(copy_cell.loan())),
                 Some(&b"x"[..])
             );
             let hint = crate::encoding::encoding_view(encoding).expect("bound");
@@ -8297,8 +8565,9 @@ mod tests {
             sample.timestamp = Some((11, &zid[..]));
             // SAFETY: the marshal is let go at the end of this block, before `sample`.
             let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+            let marshal_cell = marshal.cell();
             // SAFETY: a marshal this crate made.
-            unsafe { clone_sample_marshal(marshal.as_loaned()) }.expect("a place and room")
+            unsafe { kept_copy_of(marshal_cell.loan()) }.expect("a place and room")
         };
         key.fill(b'x');
         payload.fill(0);
@@ -8308,7 +8577,8 @@ mod tests {
         let kept = owned.cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            let loaned = (*kept).marshal.as_loaned();
+            let kept_cell = (*kept).marshal.cell();
+            let loaned = kept_cell.loan();
             assert_eq!(keyexpr_str(z_sample_keyexpr(loaned)), Some("demo/over"));
             assert_eq!(bytes_at(z_sample_payload(loaned)), Some(&b"payload"[..]));
             assert_eq!(
@@ -8336,8 +8606,9 @@ mod tests {
         sample.source_info = Some(&info);
         // SAFETY: the marshal is let go before `sample` and `info`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let kept = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a place and room")
             .cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
@@ -8388,24 +8659,23 @@ mod tests {
         };
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        assert_eq!(read(marshal.as_loaned()), named);
+        let marshal_cell = marshal.cell();
+        assert_eq!(read(marshal_cell.loan()), named);
         // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let kept = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a place and room")
             .cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            assert_eq!(
-                read((*kept).marshal.as_loaned()),
-                named,
-                "the clone keeps it"
-            );
+            let kept_cell = (*kept).marshal.cell();
+            assert_eq!(read(kept_cell.loan()), named, "the clone keeps it");
             free_sample_marshal(kept.cast::<c_void>());
         }
         let unnamed = SampleRef::new("demo/own", b"p", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `unnamed`.
         let marshal = unsafe { SampleMarshal::lent(&unnamed, true) };
-        assert_eq!(read(marshal.as_loaned()).0, none, "a sample of no link");
+        let marshal_cell = marshal.cell();
+        assert_eq!(read(marshal_cell.loan()).0, none, "a sample of no link");
     }
 
     /// A clone refused room for its bytes gives back the place it took: refused more times than
@@ -8419,9 +8689,10 @@ mod tests {
         let large = SampleRef::new(&key, &past, SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `large`.
         let marshal = unsafe { SampleMarshal::lent(&large, true) };
+        let marshal_cell = marshal.cell();
         for _ in 0..64 {
             // SAFETY: a marshal this crate made.
-            let refused = unsafe { clone_sample_marshal(marshal.as_loaned()) };
+            let refused = unsafe { kept_copy_of(marshal_cell.loan()) };
             assert_eq!(
                 refused.err(),
                 Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
@@ -8430,9 +8701,10 @@ mod tests {
         let small = SampleRef::new("demo/small", b"p", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `small`.
         let lent = unsafe { SampleMarshal::lent(&small, true) };
+        let lent_cell = lent.cell();
         // SAFETY: a marshal this crate made; the clone is let go of once.
         unsafe {
-            let kept = clone_sample_marshal(lent.as_loaned()).expect("a place is left");
+            let kept = kept_copy_of(lent_cell.loan()).expect("a place is left");
             free_sample_marshal(kept);
         }
     }
@@ -8451,25 +8723,28 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let first = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let first = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a place and room")
             .cast::<KeptSample>();
         // SAFETY: the places the clones filled, live until they are let go of below.
         unsafe {
             let holders = |kept: *mut KeptSample| (*kept).parts._block.holders();
             assert_eq!(holders(first), 1, "the parts alone hold it");
-            let loaned = (*first).marshal.as_loaned();
+            let first_cell = (*first).marshal.cell();
+            let loaned = first_cell.loan();
             let _ = (z_sample_attachment(loaned), z_sample_encoding(loaned));
             assert_eq!(holders(first), 1, "its views take no share");
-            let second = clone_sample_marshal(loaned)
+            let second = kept_copy_of(loaned)
                 .expect("a second copy")
                 .cast::<KeptSample>();
             assert_eq!(holders(first), 1, "a clone takes no share of it");
             assert_eq!(holders(second), 1, "a clone holds a block of its own");
             free_sample_marshal(first.cast::<c_void>());
+            let second_cell = (*second).marshal.cell();
             assert_eq!(
-                bytes_at(z_sample_payload((*second).marshal.as_loaned())),
+                bytes_at(z_sample_payload(second_cell.loan())),
                 Some(&b"payload"[..])
             );
             free_sample_marshal(second.cast::<c_void>());
@@ -8491,14 +8766,15 @@ mod tests {
         );
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let refused = unsafe { clone_sample_marshal(marshal.as_loaned()) };
+        let refused = unsafe { kept_copy_of(marshal_cell.loan()) };
         assert_eq!(
             refused.err(),
             Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
         // SAFETY: the payload view of the live marshal.
-        let read = unsafe { bytes_at(z_sample_payload(marshal.as_loaned())) };
+        let read = unsafe { bytes_at(z_sample_payload(marshal_cell.loan())) };
         assert_eq!(read.map(<[u8]>::len), Some(room + 1));
     }
 
@@ -8515,7 +8791,8 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the views of the live marshal.
         unsafe {
             assert_eq!((*z_sample_keyexpr(loaned))._start, view.key.as_ptr());
@@ -8533,9 +8810,10 @@ mod tests {
         let sample = encoded.record();
         // SAFETY: the marshal is let go before `sample` and `encoded`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: the encoding view of the live marshal.
         let hint =
-            unsafe { crate::encoding::encoding_view(z_sample_encoding(marshal.as_loaned())) }
+            unsafe { crate::encoding::encoding_view(z_sample_encoding(marshal_cell.loan())) }
                 .expect("the view carried one");
         assert_eq!(
             hint.schema.map(<[u8]>::as_ptr),
@@ -8556,13 +8834,15 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let owned = unsafe { clone_sample_marshal(marshal.as_loaned()) }
-            .expect("a place and room for the copy");
+        let owned =
+            unsafe { kept_copy_of(marshal_cell.loan()) }.expect("a place and room for the copy");
         let copy = owned.cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            let loaned = (*copy).marshal.as_loaned();
+            let copy_cell = (*copy).marshal.cell();
+            let loaned = copy_cell.loan();
             assert_eq!(keyexpr_str(z_sample_keyexpr(loaned)), Some("demo/clone"));
             assert_ne!((*z_sample_keyexpr(loaned))._start, view.key.as_ptr());
             let payload = bytes_at(z_sample_payload(loaned)).expect("a payload");
@@ -8610,8 +8890,9 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a sample this crate marshalled.
-        let loaned = unsafe { z_sample_encoding(marshal.as_loaned()) };
+        let loaned = unsafe { z_sample_encoding(marshal_cell.loan()) };
         assert!(!loaned.is_null(), "the sample carried an encoding");
         // SAFETY: the loaned encoding the accessor handed out, of the live marshal.
         let handle = unsafe { (*loaned).handle } as usize;
@@ -8628,14 +8909,14 @@ mod tests {
             "the schema is read where the view holds it, not copied"
         );
         // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let kept = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("room for the copy")
             .cast::<KeptSample>();
         // SAFETY: the kept copy, bound at its final address, live until it is let go of below.
         unsafe {
+            let kept_cell = (*kept).marshal.cell();
             let kept_hint =
-                crate::encoding::encoding_view(z_sample_encoding((*kept).marshal.as_loaned()))
-                    .expect("kept");
+                crate::encoding::encoding_view(z_sample_encoding(kept_cell.loan())).expect("kept");
             assert_eq!(
                 (kept_hint.packed_id, kept_hint.schema),
                 (7, Some(&b"utf8"[..]))
@@ -8651,8 +8932,9 @@ mod tests {
         let plain = SampleRef::new("demo/plain", b"x", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `plain`.
         let none = unsafe { SampleMarshal::lent(&plain, true) };
+        let none_cell = none.cell();
         // SAFETY: a sample this crate marshalled.
-        let carried = unsafe { z_sample_encoding(none.as_loaned()) };
+        let carried = unsafe { z_sample_encoding(none_cell.loan()) };
         assert_eq!(
             carried,
             crate::encoding::z_encoding_loan_default(),

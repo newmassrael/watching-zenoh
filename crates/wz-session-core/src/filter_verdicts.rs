@@ -357,8 +357,8 @@ fn shut_for(word: u32, destination: Locality) -> bool {
 fn way_bits<Key: KeyBacking>(row: &WriteFilterRow<Key>) -> u32 {
     #[cfg(feature = "alloc")]
     {
-        match row.plain() {
-            Some(way) if way.params.destination.allows_local() => WAY_LOCAL,
+        match row.plain_params() {
+            Some(params) if params.destination.allows_local() => WAY_LOCAL,
             Some(_) => 0,
             None => NO_WAY,
         }
@@ -460,8 +460,8 @@ mod ways {
             rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         ) {
             publish_rows(&self.words, &self.written, rows, |filter, row| {
-                row.plain()
-                    .and_then(|way| way_word(&way.params))
+                row.plain_params()
+                    .and_then(|params| way_word(&params))
                     .map_or(0, |word| generation_of(filter) | word)
             });
         }

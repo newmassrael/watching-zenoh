@@ -11,7 +11,7 @@
 //! is declared. No place of the session's arena is taken for the entity beside its row, and one
 //! body lets every kind go ([`release_entity_handle`]).
 
-use wz_capi_port::{EntityRow, KeyView};
+use wz_capi_port::EntityRow;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::session::{EngineHold, EngineWeak};
@@ -47,19 +47,16 @@ impl BlockWord {
 }
 
 impl EntityHandle {
-    /// The handle of the entity `row` of `engine`'s session, the key its declaration lent
-    /// (`key`) written as the loan in the row's own words: a weak hold of the engine, for the
-    /// block. A key the declaration lent none of (an entity gone before its declaration returned)
-    /// leaves the loan's words zero, which read as an empty key.
-    pub(crate) fn declared(engine: &EngineHold, row: EntityRow, key: KeyView) -> Self {
-        if !key.is_absent() {
-            if let Some(words) = engine.entity_key_loan(row) {
-                // SAFETY: the words lie in the row, which stands while the entity and its session
-                // do, and no one reads them before the handle is handed out; the loan is lent no
-                // longer than the row stands, as zenoh-pico lends an entity's key from its
-                // session's record (`vendor/zenoh-pico/src/api/api.c` @ `Retrieve keyexpr from session`).
-                unsafe { crate::keyexpr::write_row_loan(words, key, engine) };
-            }
+    /// The handle of the entity `row` of `engine`'s session, the engine written as the owner of
+    /// the loan of its key the session wrote in the row's own words: a weak hold of the engine, for
+    /// the block. An entity gone before its declaration returned has no row, and nothing is written.
+    pub(crate) fn declared(engine: &EngineHold, row: EntityRow) -> Self {
+        if let Some(words) = engine.entity_key_loan(row) {
+            // SAFETY: the words lie in the row, which stands while the entity and its session do,
+            // and no one reads them before the handle is handed out; the loan is lent no longer
+            // than the row stands, as zenoh-pico lends an entity's key from its session's record
+            // (`vendor/zenoh-pico/src/api/api.c` @ `Retrieve keyexpr from session`).
+            unsafe { crate::keyexpr::write_row_owner(words, engine) };
         }
         Self::keyless(engine, row)
     }

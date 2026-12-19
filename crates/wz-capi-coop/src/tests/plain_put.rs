@@ -213,12 +213,18 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/x", &wire);
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
@@ -501,7 +507,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/x", &wire);
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -513,7 +519,13 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
 
         let before = planned(&engine);
         for _ in 0..3 {
@@ -545,7 +557,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         engine.keep_write_filter_plain(
             filter,
             Some((
-                params,
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
                 wz_session_core::session_tables::KeyexprRef::by_id(0),
             )),
         );
@@ -579,7 +591,7 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         let hold = engine
             .acquire_keyexpr("demo/y")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/y", &wire);
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -591,7 +603,13 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
 
         let before = planned(&engine);
         let options = PublishOptions::put();
@@ -688,10 +706,16 @@ pub(super) fn way_with(
     let hold = engine
         .acquire_keyexpr(key)
         .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
     let filter = filter_named(engine, key, &wire);
     opens(filter);
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    engine.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            wire.declared(),
+        )),
+    );
     (hold, filter)
 }
 
@@ -932,8 +956,14 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         let (taken, ready) = (takes(&engine), prepared(&engine));
         bare_puts(3);
         assert_eq!(
@@ -1133,12 +1163,18 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row());
+        let wire = WireKey::aliased_whole(crate::tests::held_mapping(&hold)).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/x", &wire);
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         assert!(engine.lift_write_filter(filter));
 
         let ready = prepared(&engine);
@@ -1486,7 +1522,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
             );
         }
 
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let before = filter_rows(&engine);
         assert!(engine
             .publish_on_wire_all("demo/x", &wire, b"v", &options)
@@ -1538,8 +1574,9 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
 }
 
 /// A bare put of a publisher whose filter's row keeps no plain way is not plain on this session,
-/// and its filter's word says so with nothing taken; a plain put that brings its own facts on the
-/// same row is sent under one take. CONTROL: held back first, by a filter nothing opened, it is
+/// and its filter's word says so with nothing taken: it is sent the general way by its facts,
+/// under the takes a put by options makes; a plain put that brings its own facts on the same row is
+/// sent under one take. CONTROL: held back first, by a filter nothing opened, it is
 /// answered so before its way is read. Turned red by a bare put that takes the session to learn
 /// its row keeps no way (`Session::decide_put`), or a word that answers a put that brings its
 /// facts by the row's way (`FilterVerdicts::way`).
@@ -1563,12 +1600,32 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
             !engine.write_filter_active(filter)
         });
         let before = takes(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::NotPlain,
-            "its row keeps no way"
+        assert!(
+            matches!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "its row keeps no way: sent the general way by its facts"
         );
-        assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
+        let bare = takes(&engine) - before;
+        let options = PublishOptions::put();
+        let before = takes(&engine);
+        assert!(
+            matches!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Options(&options)
+                ),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: a put by options"
+        );
+        assert_eq!(
+            bare,
+            takes(&engine) - before,
+            "its filter's word answers that it is not plain, with nothing taken"
+        );
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
@@ -1582,8 +1639,8 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
             1,
             "CONTROL: a put that brings its facts is sent under one take"
         );
-        sim.reads_until(&engine, "the router to receive the put", || {
-            router.seen(|s| s.pushes) == 1
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 3
         });
     });
 }

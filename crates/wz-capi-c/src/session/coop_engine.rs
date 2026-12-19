@@ -3412,7 +3412,8 @@ mod tests {
         }
     }
 
-    /// Whether a put of `publisher` that brings nothing of its own went the plain way.
+    /// Whether `publisher`'s row keeps the plain way a put of it that brings nothing of its own
+    /// goes, once such a put was sent.
     #[cfg(feature = "peer")]
     unsafe fn goes_plain(publisher: &crate::abi::z_owned_publisher_t) -> bool {
         // SAFETY: the publisher is the caller's, live for the call.
@@ -3420,21 +3421,27 @@ mod tests {
             crate::publisher::publisher_handle(crate::publisher::z_publisher_loan(publisher))
         };
         let state = held.expect("a declared publisher");
-        match state.put_plain(b"v") {
-            Some(sent) => {
-                sent.expect("a put to no one is sent");
-                true
-            }
-            None => false,
-        }
+        let mut payload = payload_of(1);
+        // SAFETY: the publisher is the caller's, live for the call; the payload is a local moved in.
+        let put = unsafe {
+            crate::publisher::z_publisher_put(
+                crate::publisher::z_publisher_loan(publisher),
+                (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                    .cast::<crate::abi::z_moved_bytes_t>(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(put, Z_OK, "a put to no one is sent");
+        state.keeps_plain()
     }
 
     /// A publisher's put that brings nothing of its own goes the plain way its filter's row keeps,
     /// whatever its key is named by and whether or not a subscriber was declared: zenoh's
-    /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants,
-    /// and one of a publisher that writes to its own session alone, are the general publish's.
-    /// Turned red by a publisher that states no plain way or leaves its filter holding
-    /// (`publisher::plain_way`), or by a plain put that leaves the session's own subscriber out.
+    /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants is
+    /// sent the general way by the session and reaches it, and a publisher that writes to its own
+    /// session alone keeps no plain way. Turned red by a publisher that states no plain way or
+    /// leaves its filter holding (`publisher::declare_publisher_stated`), or by a bare put sent
+    /// the plain way past the session's own subscriber (`Session::publish_as_kept` not taken).
     #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
@@ -3485,7 +3492,6 @@ mod tests {
                 use crate::abi::{z_moved_subscriber_t, z_owned_subscriber_t};
                 let heard: &'static Heard = Box::leak(Box::default());
                 let mut subscriber = subscribe(&peer, ke, heard);
-                assert!(!goes_plain(&by_text), "CONTROL: its own session wants it");
                 assert!(
                     send_until_heard(heard, || {
                         let mut payload = payload_of(4);
@@ -3496,7 +3502,7 @@ mod tests {
                             std::ptr::null_mut(),
                         )
                     }),
-                    "the general publish hands it to the session's own subscriber"
+                    "the session sends its bare put the general way to its own subscriber"
                 );
                 assert_eq!(
                     crate::sub::z_undeclare_subscriber(
@@ -3522,7 +3528,7 @@ mod tests {
     }
 
     /// A publisher of a session whose clock stamps what it publishes sends no plain put, which
-    /// carries no time. Turned red by `publisher::plain_way` reading no clock.
+    /// carries no time. Turned red by `publisher::declare_publisher_stated` reading no clock.
     #[cfg(all(feature = "peer", feature = "timestamping"))]
     #[test]
     fn a_stamping_sessions_publisher_sends_no_plain_put() {
@@ -4886,8 +4892,10 @@ mod tests {
 
     /// A queryable is declared on a session of the cooperative engine through the port: the
     /// declaration answers `Z_OK` with a queryable that names its key, and its undeclaration
-    /// `Z_OK` with the handle left in its gravestone state. Turned red by a declaration that
-    /// does not reach the engine's rows (a refusal) or a queryable that keeps no key.
+    /// `Z_OK` with the handle left in its gravestone state; the key it names lies where the engine's
+    /// record keeps it, not in the caller's text. Turned red by a declaration that does not reach
+    /// the engine's rows (a refusal), a queryable that keeps no key, or one that names the
+    /// caller's text.
     #[cfg(all(feature = "peer", feature = "queryable"))]
     #[test]
     fn a_queryable_is_declared_and_undeclared_on_a_session_of_the_engine() {
@@ -4928,9 +4936,12 @@ mod tests {
                 Z_OK
             );
             assert!(z_internal_queryable_check(&queryable));
-            assert_eq!(
-                keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable))),
-                Some("wz/coop/answers")
+            let named = keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable)));
+            assert_eq!(named, Some("wz/coop/answers"));
+            assert_ne!(
+                named.map(str::as_ptr),
+                Some(key.as_ptr().cast::<u8>()),
+                "the record's text, not the caller's"
             );
             assert_eq!(
                 z_undeclare_queryable(
@@ -4939,6 +4950,81 @@ mod tests {
                 Z_OK
             );
             assert!(!z_internal_queryable_check(&queryable), "a gravestone");
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A queryable's closure is let go of at its session's close, and its key is lent past the
+    /// close where the close keeps its record (`closed-entity-key` = `keep`, zenoh-c's, which the
+    /// build's zenoh-session-rules carry), until its undeclaration lets the record go; where the
+    /// close takes the record the key is null past it.
+    ///
+    /// Turned red by a close that keeps the closure ("at the close"), one that lets go of a record
+    /// it keeps ("where it lay"), or a closure let go of twice ("let go of once").
+    #[cfg(all(feature = "peer", feature = "queryable"))]
+    #[test]
+    fn a_queryables_key_past_the_close_is_lent_until_its_undeclaration() {
+        use crate::abi::{
+            z_moved_closure_query_t, z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{keyexpr_str, z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::query::{
+            z_declare_queryable, z_queryable_keyexpr, z_queryable_loan, z_undeclare_queryable,
+        };
+        use crate::session::{z_close, z_session_loan_mut};
+        use std::sync::atomic::Ordering;
+
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let dropped: &'static std::sync::atomic::AtomicUsize = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/kept").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure = query_closure(dropped);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&peer),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let lent =
+                || keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable))).map(str::as_ptr);
+            let before = lent();
+            assert!(before.is_some(), "CONTROL: lent while the session is open");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut peer), std::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                1,
+                "the closure goes at the close"
+            );
+            if cfg!(feature = "zenoh-session-rules") {
+                assert_eq!(lent(), before, "the record's key, where it lay");
+            } else {
+                assert_eq!(lent(), None, "no key past the close");
+            }
+            assert_eq!(
+                z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
@@ -5683,7 +5769,13 @@ mod tests {
                 Z_OK
             );
             assert!(
-                keyexpr_mapping(z_keyexpr_loan(&declared)).is_some(),
+                keyexpr_mapping(
+                    z_keyexpr_loan(&declared),
+                    crate::session::session_handle(z_session_loan(&client))
+                        .expect("an open session")
+                        .engine_ref()
+                )
+                .is_some(),
                 "the declaration binds an id"
             );
             assert!(
@@ -5788,6 +5880,137 @@ mod tests {
             assert!(!z_internal_keyexpr_check(&kept), "a gravestone");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A key declared on one session names nothing on another: a put on another session names it
+    /// by its text, as upstream names a key by its declaration only on the session that declared it
+    /// (`zenoh/src/api/key_expr.rs` @ `Some(d) if d.session == *session => WireExpr {`). The client
+    /// declares a key of its own first, numbered as the other session numbered the put's key, so a
+    /// put that carried the other session's id would name the client's own key at the peer. Turned
+    /// red by a put that names its key by another session's declaration (`KeyexprState::mapping`).
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_key_declared_on_another_session_is_put_by_its_text() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_keyexpr_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_keyexpr_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{
+            keyexpr_mapping, z_declare_keyexpr, z_keyexpr_loan, z_undeclare_keyexpr,
+            z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        };
+
+        let moved = |key: &mut z_owned_keyexpr_t| {
+            (key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
+        };
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let apart = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let heard: &'static Heard = Box::leak(Box::default());
+        let misnamed: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let (code, mut other) =
+                open_stating(&[("mode", "\"peer\"".to_owned()), ("listen/endpoints", apart)]);
+            assert_eq!(code, Z_OK, "a session apart from both");
+
+            let key = CString::new("wz/coop/elsewhere").unwrap();
+            let mine = CString::new("wz/coop/mine").unwrap();
+            let mut key_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key_view, key.as_ptr()), Z_OK);
+            let mut mine_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut mine_view, mine.as_ptr()), Z_OK);
+            let mut subscriber = subscribe(&peer, z_view_keyexpr_loan(&key_view), heard);
+            let mut wrong = subscribe(&peer, z_view_keyexpr_loan(&mine_view), misnamed);
+
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&other),
+                    &mut declared,
+                    z_view_keyexpr_loan(&key_view)
+                ),
+                Z_OK
+            );
+            let mut own: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut own,
+                    z_view_keyexpr_loan(&mine_view)
+                ),
+                Z_OK
+            );
+            let other_engine = crate::session::session_handle(z_session_loan(&other))
+                .expect("an open session")
+                .engine_ref();
+            let client_engine = crate::session::session_handle(z_session_loan(&client))
+                .expect("an open session")
+                .engine_ref();
+            let other_id = keyexpr_mapping(z_keyexpr_loan(&declared), other_engine);
+            assert!(
+                other_id.is_some(),
+                "the other session names the key by its declaration"
+            );
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&own), client_engine),
+                other_id,
+                "CONTROL: the client numbers its own key as the other session numbered the put's"
+            );
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&declared), client_engine),
+                None,
+                "the client names the other session's key by its text"
+            );
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(5);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        z_keyexpr_loan(&declared),
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the put reached the subscriber of its key"
+            );
+            assert_eq!(
+                misnamed.samples.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "no put named the client's own key"
+            );
+
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&other), moved(&mut declared)),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut own)),
+                Z_OK
+            );
+            for entity in [&mut subscriber, &mut wrong] {
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (entity as *mut crate::abi::z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            for session in [&mut client, &mut other, &mut peer] {
+                z_session_drop((session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
         }
     }
 

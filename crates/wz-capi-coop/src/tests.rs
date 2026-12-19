@@ -272,6 +272,40 @@ where
     })
 }
 
+/// The id of the declaration `hold` holds, read at its row's count; `0` for a hold of nothing.
+// Every hold a test reads is of an engine that test holds open past the read, which is the
+// read's contract; one helper says so once for every test.
+fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprId {
+    // SAFETY: the engine the hold was taken of stands for the test that reads it.
+    unsafe { hold.mapping_id() }
+}
+
+/// What the loan at `words` lends, read where the engine lent it
+/// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)): the text, the id of the
+/// declaration it is lent with, read at the count it names (`0` for none), and how many bytes of
+/// the key the declaration covers, read there too ([`Session::key_covers`]).
+// Every loan a test reads is of a record that test holds standing past the read.
+fn lent_of(
+    words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+) -> (String, wz_session_core::wire_id::ExprId, usize) {
+    // SAFETY: the words are a standing record's loan, written as the record was made; a non-zero
+    // count is the head of the declaration's row, which the record holds while it stands.
+    unsafe {
+        let read = *words.as_ptr();
+        let count = read[2] as *const wz_session_core::session_tables::KeyexprCount;
+        let (id, covers) = if count.is_null() {
+            (0, 0)
+        } else {
+            ((*count).facts().id(), Engine::key_covers(&*count))
+        };
+        (
+            wz_session_core::session_tables::KeyLoan::lent_text(words).to_owned(),
+            id,
+            covers,
+        )
+    }
+}
+
 /// The lease a router stand-in's session advertises unless its node states another.
 const ROUTER_LEASE_MS: u64 = 10_000;
 
@@ -2527,12 +2561,43 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
     SessionDrive::close(session);
 }
 
+/// A test's bare write, of an entity declared with a put's default options.
 #[cfg(feature = "push")]
 fn bare() -> wz_capi_port::FilteredWrite<'static> {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params))
+    wz_capi_port::FilteredWrite::Bare(facts_of(
+        wz_session_core::publish_options::QosLevels::of_plain(&params),
+    ))
+}
+
+/// The facts of a test's entity that writes with `levels`, its word as a door's declaration
+/// writes it in its filter's row: what a test's bare write is made with. One for each levels on
+/// each thread, kept for the test's run.
+#[cfg(feature = "push")]
+pub(crate) fn facts_of(
+    levels: wz_session_core::publish_options::QosLevels,
+) -> &'static wz_session_core::session_tables::FilterFacts {
+    use wz_session_core::session_tables::FilterFacts;
+    std::thread_local! {
+        static MADE: core::cell::RefCell<Vec<&'static FilterFacts>> =
+            const { core::cell::RefCell::new(Vec::new()) };
+    }
+    let word = FilterFacts::word_of(levels, None).expect("levels and no encoding make a word");
+    MADE.with(|made| {
+        let mut made = made.borrow_mut();
+        if let Some(facts) = made
+            .iter()
+            .find(|facts| facts.word().load(Ordering::Relaxed) == word)
+        {
+            return *facts;
+        }
+        let facts: &'static FilterFacts = Box::leak(Box::new(FilterFacts::zero()));
+        facts.word().store(word, Ordering::Relaxed);
+        made.push(facts);
+        facts
+    })
 }
 
 /// A batch under which the longest message a session rejoins (`PICO_FRAG_MAX_BYTES`) leaves in a
@@ -3099,8 +3164,8 @@ fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
             .acquire_keyexpr("demo/again/key")
             .expect("the key held once more");
         assert_eq!(
-            first.mapping_id(),
-            second.mapping_id(),
+            crate::tests::held_mapping(&first),
+            crate::tests::held_mapping(&second),
             "{value:?}: one key, one id"
         );
         let subscriber = engine
@@ -3191,7 +3256,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
         let hold = engine
             .acquire_keyexpr("demo/first")
             .expect("room for a key expression declaration");
-        let id = hold.mapping_id();
+        let id = crate::tests::held_mapping(&hold);
         let put = |payload: &'static [u8]| {
             let pushes = router.seen(|s| s.pushes);
             engine
@@ -3297,7 +3362,7 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
         let hold = engine
             .acquire_keyexpr("demo/kept")
             .expect("room for a key expression declaration");
-        let id = hold.mapping_id();
+        let id = crate::tests::held_mapping(&hold);
         hold.release(&*engine);
         fence(&engine, &router, "demo/fence/1");
         let again = engine
@@ -3312,7 +3377,11 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
                 assert_eq!(declared.len(), 2, "and declares it again");
             }
             DeclaredKeyRetire::AtClose => {
-                assert_eq!(again.mapping_id(), id, "the same declaration");
+                assert_eq!(
+                    crate::tests::held_mapping(&again),
+                    id,
+                    "the same declaration"
+                );
                 assert_eq!(
                     (declared, undeclared),
                     (std::vec![u64::from(id)], Vec::new())
@@ -3384,7 +3453,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
         let hold = engine
             .acquire_keyexpr("demo/asked")
             .expect("room for a key expression declaration");
-        let id = hold.mapping_id();
+        let id = crate::tests::held_mapping(&hold);
         let issued = engine.issue_get(
             &wz_capi_port::GetOrder::plain(
                 "demo/asked",
@@ -5237,8 +5306,9 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 
 /// The one entry a declared entity's write goes through (`publish_filtered`) holds a write back
 /// while its filter says nothing matches, and once a subscriber opens the filter sends one with
-/// options the general way and one with none the plain way its row keeps, or answers `NotPlain`
-/// with nothing sent when the row keeps none.
+/// options the general way and one with none the plain way its row keeps, or the general way by
+/// its facts when the row keeps none. Turned red by a bare write answered `NotPlain` for its
+/// caller to send again (`Session::publish_as_kept` not taken).
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
@@ -5293,16 +5363,21 @@ fn a_filtered_publish_is_held_back_then_sent() {
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", bare()),
-        FilteredPut::NotPlain,
-        "a row that keeps no plain form sends nothing itself"
+    assert!(
+        matches!(
+            engine.publish_filtered(filter, b"v", bare()),
+            FilteredPut::Sent(Ok(_))
+        ),
+        "a row that keeps no plain form is sent the general way by its facts"
     );
+    until(&engine, "the router to receive the general put", || {
+        router.seen(|s| s.pushes) == 2
+    });
     let params = opts.plain_put_params().expect("a plain put");
     engine.keep_write_filter_plain(
         filter,
         Some((
-            params,
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
             wz_session_core::session_tables::KeyexprRef::by_id(0),
         )),
     );
@@ -5311,7 +5386,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
-        router.seen(|s| s.pushes) == 2
+        router.seen(|s| s.pushes) == 3
     });
     SessionDrive::close(&*engine);
 }
@@ -6926,10 +7001,11 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
 
-    let id = engine
-        .acquire_keyexpr("demo/named")
-        .expect("a key expression the link takes")
-        .mapping_id();
+    let id = crate::tests::held_mapping(
+        &engine
+            .acquire_keyexpr("demo/named")
+            .expect("a key expression the link takes"),
+    );
     let seen = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let record = seen.clone();
     let declares_before = router.seen(|s| s.declares);

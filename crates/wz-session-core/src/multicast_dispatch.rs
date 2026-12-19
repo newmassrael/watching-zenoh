@@ -1599,6 +1599,14 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
     fn holds_datagram(&self) -> bool {
         self.sink.holds_datagram()
     }
+
+    fn runs_on(&mut self) -> bool {
+        self.sink.runs_on()
+    }
+
+    fn takes_units(&mut self, begun: bool) {
+        self.sink.takes_units(begun);
+    }
 }
 
 // A table that does not grow holds no grown row and no index: both are empty types, so nothing a
@@ -6742,6 +6750,13 @@ mod tests {
                     self.payloads.push(chain);
                 }
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         /// A row that holds its member's buffers, heap ones.

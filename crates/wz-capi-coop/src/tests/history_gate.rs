@@ -626,3 +626,52 @@ fn a_gate_is_refused_where_the_session_cannot_keep_it() {
         );
     });
 }
+
+/// A gated publisher's undeclaration takes its gate with it: its history may then gate another
+/// publisher, which it could not while the first stood. Turned red by an undeclaration that leaves
+/// the publisher's row among the gates (`PublisherGates::filter_gone` in the engine's undeclaration
+/// of a write filter).
+#[test]
+fn an_undeclared_publisher_leaves_its_history_free_to_gate_another() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = sim.open_ip_under(config, policy);
+        sim.reads_until(&engine, "the face to be up", || engine.faces_up() == 1);
+        let first = publisher(&engine);
+        let second = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/gate/second",
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some("demo/gate/second"),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let cache = history(&engine, HISTORY, || {});
+        assert_eq!(
+            engine.gate_write_filter_links(first, cache, wait()),
+            Ok(()),
+            "seed {seed:#x}: the first publisher gated"
+        );
+        assert_eq!(
+            engine.gate_write_filter_links(second, cache, wait()),
+            Err(Refusal::NotHonoured(StatementNotHonoured::LinkHistory)),
+            "CONTROL, seed {seed:#x}: the history gates the first while it stands"
+        );
+        engine.undeclare_write_filter(first);
+        assert_eq!(
+            engine.gate_write_filter_links(second, cache, wait()),
+            Ok(()),
+            "seed {seed:#x}: the first's gate went with it"
+        );
+    });
+}

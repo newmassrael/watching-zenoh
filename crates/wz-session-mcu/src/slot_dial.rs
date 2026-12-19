@@ -92,6 +92,13 @@ impl<E: SessionEvents> EventSink for EventsOf<E> {
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.0.on_record(record);
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// The sink a session driver takes, over the factory's application layer for the session
