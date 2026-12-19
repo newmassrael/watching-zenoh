@@ -2043,6 +2043,22 @@ local = "never"
 plan = ["python3", "scripts/lib/preflight_shapes.py", "units"]
 local = "never"
 
+# THE FORMS A LANDING REACHES, compiled before it lands (pre-push gate 1l): a unit is one form of
+# `scripts/lib/leg_forms.py`, `cargo clippy --all-targets -- -D warnings` of one package in one
+# feature set, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
+# from git by the caller, which hands them to the plan as arguments (`nondefault_legs.py forms
+# --judge`, and `red_life.py --forms` for those past the cut after the landing): the plan runs
+# confined, with the candidate's tree and no history. The default plan, with no units, is refused.
+#
+# `cache = true`: a form's verdict is a function of the tree and its command (the toolchain is the
+# tree's `rust-toolchain.toml`); the integrator's hook runs once to judge and once for the landing
+# push, and the second reads the first's verdicts, as a reading after the landing reads a form a
+# landing at the same tree compiled.
+[checks.land-forms]
+plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
+cache = true
+local = "never"
+
 # THE LANDING QUEUE (bx RFC 0024): `bx --land` submits a commit and one integrator per remote branch
 # rebases it onto `main`, files its ledger round, judges it with this repository's own pre-push hook
 # and pushes. It is main's one writer: a session lands with `scripts/land.sh`, which submits to it,
