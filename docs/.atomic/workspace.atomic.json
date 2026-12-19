@@ -12164,6 +12164,37 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6470": {
+      "decision_summary": "When a face's record of the cooperative engine was folded into the session core's row, two reads in the forms that build the send lock and owed answers still named the record's old fields, and a get's lent leg in a form without groups or routers called a method of a trait it did not import. Those forms did not compile; the reads now reach the row's words and the call names its trait.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: owes_answers and tell_marks read the row's words",
+        "crates/wz-capi-coop/src/engine.rs: own_after_take names DirectRow for its lend calls"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings of wz-capi-coop with query, queryable, threads, accept-pending-close, host-locators passes on the fix; the same forms failed on main as the row fold left them"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6471": {
+      "decision_summary": "Structural replacement ONE-value, step s1, by deletion: a constant encoding is held by its own state. ConstantState, a transparent shell of EncodingState kept for one Debug impl, is deleted with its cast in as_constant; OwnedEncoding::Constant holds &'static EncodingState and the Debug impl moves onto EncodingState. No new type.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/encoding.rs; deploy/fact_owners.json (value holders: ConstantState removed)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 85ce2f4d33 against its one merge base 664eed661b, every image at or below the base, RAM 0 (log sv-val-85ce). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: cargo test -p wz-capi-pico --lib encoding:: 26 passed; clippy wz-capi-pico default and nostd form rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "s2 Flat is kept: it is a one-slice type state, not a copy. s3 (capi-c encoding to EncodingHint) follows."
+      ]
     }
   },
   "inventory_entries": {
