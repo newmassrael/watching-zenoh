@@ -393,7 +393,7 @@ mod tests {
         ignore = "the test asks the host to make files under a directory that is not there, a \
                   host file system the interpreter keeps from its run"
     )]
-    fn a_place_no_file_can_be_made_is_z_eio_and_a_null_argument_is_z_enull() {
+    fn a_place_no_file_can_be_made_is_z_eio() {
         let path = CString::new("/nonexistent/wz/me.crt").unwrap();
         let (rc, out) = make(&path, &CString::new("/nonexistent/wz/me.key").unwrap());
         assert_eq!(
@@ -401,6 +401,13 @@ mod tests {
             "a directory that is not there: the key cannot be made"
         );
         assert_eq!(text(out.file), "the private key");
+    }
+
+    /// A null path or a null answer is refused before anything is read or made. Turned red by a
+    /// door that reads a path or writes an answer it was handed as null.
+    #[test]
+    fn a_null_argument_is_z_enull() {
+        let path = CString::new("/nonexistent/wz/me.crt").unwrap();
         let mut out = core::mem::MaybeUninit::<wz_capi_c_identity_t>::uninit();
         // SAFETY: NULL paths are what is tested; `out` is writable.
         let rc =
