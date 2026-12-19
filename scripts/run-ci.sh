@@ -28559,6 +28559,15 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}every_options_default_writes_the_values_libzenohc_writes"
+    # Every owned type zenoh.h declares through the move rule, on wz and on the real library, which
+    # writes the expected lines.
+    wz_test_args wz-integration-tests zenoh_c_owned_gravestone_twice_and_diff
+    _runci_leg every-owned-type-follows-the-move-rule-as-real-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc every_owned_type_on_wz_capi_c_follows_the_move_rule_as_real_libzenohc" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}every_owned_type_on_wz_capi_c_follows_the_move_rule_as_real_libzenohc"
     # R2954 — `zc_cleanup_orphaned_shm_segments` on both libraries over the
     # same planted `/dev/shm` files: an orphaned `{id}.zenoh` goes, a held one
     # and a non-zenoh file stay. SKIPs on an oracle without the SHM+unstable
