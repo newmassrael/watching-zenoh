@@ -1,0 +1,14 @@
+title = "a datagram socket lends its queued datagram through a thin callback"
+design = "docs/size/steps/reloc-free.md"
+section = "3.3"
+status = "branch"
+branch = "reloc-free-1219"
+change = "I208dc3c6256ee54a05003b3d9244ea55858c7239"
+families = ["links"]
+cases = ["*"]
+owner = "reloc-free-1219"
+after = ["RL-1"]
+# Step 4 of RL. DatagramSocket::lend_recv and the socket table's lend take LendDatagram, a
+# thin_fn_mut! type, for &mut dyn FnMut(&[u8], SocketAddr) -> bool: in the shared library one
+# closure vtable (receive_lent's, 40 B, 2 relocations) and its call_once copy.
+estimate = [80, 300]

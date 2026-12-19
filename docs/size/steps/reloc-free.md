@@ -110,6 +110,10 @@ forwarders, and the `dropper` of a type go; `OneSocket` keeps the identity. A ty
 does not name cannot be held, as today. The scout port's call table is the same shape, one
 implementor per build: it is called by its type.
 
+RL-3a, first: the lend of a queued datagram (`DatagramSocket::lend_recv`, the table's `lend_recv`
+and every reader) takes `LendDatagram`, a `thin_fn_mut!` type, instead of a `&mut dyn FnMut`, so
+no reader's closure lays a vtable. The tables themselves follow in RL-3b.
+
 ### 3.4 Names as one text and offsets (RL-4)
 
 A table of `&str` holds an address and a length per name. The names of a table become one array
