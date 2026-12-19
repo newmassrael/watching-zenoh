@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+When a face's record of the cooperative engine was folded into the session core's row, two reads in the forms that build the send lock and owed answers still named the record's old fields, and a get's lent leg in a form without groups or routers called a method of a trait it did not import. Those forms did not compile; the reads now reach the row's words and the call names its trait.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: owes_answers and tell_marks read the row's words
+- crates/wz-capi-coop/src/engine.rs: own_after_take names DirectRow for its lend calls
+'''
+verification = '''
+- clippy -D warnings of wz-capi-coop with query, queryable, threads, accept-pending-close, host-locators passes on the fix; the same forms failed on main as the row fold left them
+'''
+carry = '''
+- none
+'''
