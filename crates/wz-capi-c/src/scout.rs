@@ -22,7 +22,9 @@ use std::ffi::{c_int, c_void};
 use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::zenoh_config::ZenohNodeConfig;
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::scouting_host::{SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
+use wz_session_core::scouting_host::{
+    ScoutedHello, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+};
 
 use crate::abi::{
     z_loaned_hello_t, z_moved_closure_hello_t, z_moved_config_t, z_moved_hello_t,
@@ -199,26 +201,20 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     })
 }
 
-/// Behind a hello handle: one discovered peer.
+/// Behind a hello handle: one discovered peer, the Hello the scout decoded, read in zenoh-c's
+/// forms when a door asks.
 #[repr(C)]
 pub(crate) struct HelloState {
     /// This state's own address, set once it sits where it stays: the first word a loaned
     /// pointer names (`crate::loan_at`), so a pointer to the state and a pointer to an owned
     /// hello that holds it both read back as this state.
     me: usize,
-    zid: z_id_t,
-    whatami: c_int,
-    locators: Vec<String>,
+    hello: ScoutedHello,
 }
 
 impl HelloState {
-    fn new(zid: z_id_t, whatami: c_int, locators: Vec<String>) -> Self {
-        Self {
-            me: 0,
-            zid,
-            whatami,
-            locators,
-        }
+    fn new(hello: ScoutedHello) -> Self {
+        Self { me: 0, hello }
     }
 
     /// Record the address this state is at. Call it once the state is where it stays.
@@ -250,7 +246,8 @@ unsafe fn hello_state<'a>(this_: *const z_loaned_hello_t) -> Option<&'a HelloSta
 pub unsafe extern "C" fn z_hello_zid(this_: *const z_loaned_hello_t) -> z_id_t {
     guard_val(z_id_t::empty(), || {
         // SAFETY: the caller's contract, delegated.
-        unsafe { hello_state(this_) }.map_or_else(z_id_t::empty, |s| s.zid)
+        unsafe { hello_state(this_) }
+            .map_or_else(z_id_t::empty, |s| z_id_t::from_wire(s.hello.zid.as_slice()))
     })
 }
 
@@ -262,7 +259,8 @@ pub unsafe extern "C" fn z_hello_zid(this_: *const z_loaned_hello_t) -> z_id_t {
 pub unsafe extern "C" fn z_hello_whatami(this_: *const z_loaned_hello_t) -> c_int {
     guard_val(Z_WHATAMI_PEER, || {
         // SAFETY: the caller's contract, delegated.
-        unsafe { hello_state(this_) }.map_or(Z_WHATAMI_PEER, |s| s.whatami)
+        unsafe { hello_state(this_) }
+            .map_or(Z_WHATAMI_PEER, |s| c_int::from(s.hello.whatami.to_api()))
     })
 }
 
@@ -289,10 +287,10 @@ pub unsafe extern "C" fn z_hello_locators(
         unsafe { *locators_out = z_owned_string_array_t::null_value() };
         // SAFETY: the caller's contract, delegated.
         let locators = match unsafe { hello_state(this_) } {
-            Some(state) => state.locators.clone(),
-            None => Vec::new(),
+            Some(state) => state.hello.locators.as_slice(),
+            None => &[],
         };
-        let handle = Box::into_raw(Box::new(StringArrayState::from_strings(&locators))) as Handle;
+        let handle = Box::into_raw(Box::new(StringArrayState::from_strings(locators))) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *locators_out = z_owned_string_array_t::from_handle(handle) };
     });
@@ -371,11 +369,7 @@ pub unsafe extern "C" fn z_hello_clone(dst: *mut z_owned_hello_t, this_: *const 
         let Some(state) = (unsafe { hello_state(this_) }) else {
             return;
         };
-        let mut copy = Box::new(HelloState::new(
-            state.zid,
-            state.whatami,
-            state.locators.clone(),
-        ));
+        let mut copy = Box::new(HelloState::new(state.hello.clone()));
         copy.bind();
         let handle = Box::into_raw(copy) as Handle;
         // SAFETY: the caller's contract.
@@ -570,11 +564,7 @@ pub unsafe extern "C" fn z_scout(
             let Some(call) = user_call else {
                 return;
             };
-            let mut state = HelloState::new(
-                z_id_t::from_wire(&hello.zid),
-                c_int::from(hello.whatami.to_api()),
-                hello.locators.clone(),
-            );
+            let mut state = HelloState::new(hello.clone());
             // Bound where it stays: the callback's argument is the state itself, the first word
             // of which is its address (`crate::loan_at`).
             state.bind();
@@ -919,6 +909,69 @@ mod tests {
             assert_eq!(z_string_array_len(std::ptr::null()), 0);
             assert!(z_string_array_get(std::ptr::null(), 0).is_null());
         }
+    }
+
+    /// A hello's doors read the Hello the scout decoded in zenoh-c's forms: its zid padded to
+    /// sixteen bytes, its role as the API's bit, every locator in wire order; and a clone reads
+    /// the same. Turned red by a door that reads another field of the Hello, or a clone that
+    /// drops one.
+    #[test]
+    fn a_hellos_doors_read_the_decoded_hello_and_its_clone_reads_the_same() {
+        use crate::abi::z_moved_hello_t;
+        use crate::string::{z_string_data, z_string_len};
+        use wz_codecs::whatami::WhatAmI;
+        use wz_session_core::session_zid::SessionZid;
+
+        let decoded = ScoutedHello {
+            version: 9,
+            whatami: WhatAmI::Router,
+            zid: SessionZid::new(&[0x5A, 0x01, 0x02]).expect("a zid a node can have"),
+            locators: vec!["tcp/10.0.0.1:7447".into(), "udp/10.0.0.1:7447".into()],
+        };
+        let mut state = Box::new(HelloState::new(decoded));
+        state.bind();
+        let loaned = &*state as *const HelloState as *const z_loaned_hello_t;
+        let read = |hello: *const z_loaned_hello_t| {
+            // SAFETY: a live hello this test holds, and an owned array it drops.
+            unsafe {
+                let mut arr = z_owned_string_array_t::null_value();
+                z_hello_locators(hello, &mut arr);
+                let array = z_string_array_loan(&arr);
+                let locators: Vec<String> = (0..z_string_array_len(array))
+                    .map(|k| {
+                        let s = z_string_array_get(array, k);
+                        let bytes = std::slice::from_raw_parts(
+                            z_string_data(s).cast::<u8>(),
+                            z_string_len(s),
+                        );
+                        String::from_utf8(bytes.to_vec()).expect("a locator is text")
+                    })
+                    .collect();
+                let mut moved = z_moved_string_array_t { _this: arr };
+                z_string_array_drop(&mut moved);
+                (z_hello_zid(hello).id, z_hello_whatami(hello), locators)
+            }
+        };
+        let mut zid = [0u8; 16];
+        zid[..3].copy_from_slice(&[0x5A, 0x01, 0x02]);
+        let expected = (
+            zid,
+            Z_WHATAMI_ROUTER,
+            vec![
+                String::from("tcp/10.0.0.1:7447"),
+                String::from("udp/10.0.0.1:7447"),
+            ],
+        );
+        assert_eq!(read(loaned), expected, "the hello reads the decoded Hello");
+        let mut copy = z_owned_hello_t::null_value();
+        // SAFETY: a writable owned slot and a live hello.
+        unsafe { z_hello_clone(&mut copy, loaned) };
+        // SAFETY: the owned clone is live.
+        let cloned = unsafe { z_hello_loan(&copy) };
+        assert_eq!(read(cloned), expected, "its clone reads the same");
+        let mut moved = z_moved_hello_t { _this: copy };
+        // SAFETY: the owned clone is live and dropped once.
+        unsafe { z_hello_drop(&mut moved) };
     }
 
     /// A scout of this ABI asks on the family wildcard with no interface to ask on, as zenoh-c's

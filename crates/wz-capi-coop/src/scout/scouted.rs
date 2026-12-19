@@ -46,12 +46,6 @@ impl ScoutedPlan {
     }
 }
 
-/// The thread a session connects on, holding the session's engine until it is dropped or the
-/// session is closed: what an ABI keeps beside the session's drive, dropped before it.
-pub struct Scouted {
-    _connecting: Option<Connecting>,
-}
-
 /// Why what a session finds did not start, which fails its open: the system refused the thread it
 /// runs on, as zenoh's open fails on a scouting socket it cannot bind.
 #[derive(Debug)]
@@ -64,13 +58,15 @@ impl core::fmt::Display for NotStarted {
 }
 
 /// Start what `plan` states for the session `engine` holds, under `policy`, its Scouts asked on
-/// the host's sockets `S` and timed by `clock`, and hold the open for its window.
+/// the host's sockets `S` and timed by `clock`, and hold the open for its window. Answers the
+/// thread the session connects on, none where it autoconnects to nobody: the session's, which an
+/// ABI keeps beside the session's drive and drops before it.
 pub fn start<S, K, L, C, Abi>(
     clock: K,
     plan: ScoutedPlan,
     policy: &SessionPolicy,
     engine: &EngineHold<Session<L, C, Abi>>,
-) -> Result<Scouted, NotStarted>
+) -> Result<Option<Connecting>, NotStarted>
 where
     S: MulticastSocket + ReadableAmong + 'static,
     K: ClockSource + Send + 'static,
@@ -92,9 +88,7 @@ where
         None => None,
     };
     plan.window.hold(engine);
-    Ok(Scouted {
-        _connecting: connecting,
-    })
+    Ok(connecting)
 }
 
 /// The faces to the nodes the scouting finds that its autoconnect admits, for a node that
