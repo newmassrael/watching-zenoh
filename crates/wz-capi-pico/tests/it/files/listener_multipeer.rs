@@ -481,6 +481,7 @@ fn listener_survives_a_peer_disconnect_and_keeps_accepting() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn declare_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
     let _program = crate::programs::admit();
     // `**/c/*` is in canon form, and a zenoh-pico peer's canonizer does not end on it. It is made
@@ -503,7 +504,9 @@ fn declare_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
             Some(on_drop_set),
             ctx,
         );
-        put(&listener, c"x/c/z", c"1");
+        let dialer = open_connect(&world, &streams);
+        world.for_ms(DECLARED_MS);
+        put(&dialer, c"x/c/z", c"1");
         world.until("the put the key matches", || saw(&seen, &["x/c/z"]));
         assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
 
@@ -533,6 +536,7 @@ fn declare_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
             "the moved closure is consumed (C drop runs) on the refused path"
         );
 
+        world.close(dialer);
         world.close(listener);
     }
 }
