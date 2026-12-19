@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declared entity's row holds one key declaration, its own, or the one its key is named by when it has none, as zenoh-pico's entities hold one (ONE-decl-hold).
+'''
+changes = '''
+wz-session-core and wz-capi-coop: the HeldKeyexprs pair, admit_key's pair filter and second room check, number_and_hold's loop, undeclare's second release and the coop loop over the pair deleted. On the wire, an entity announced on a caller's declaration that also owns one no longer holds the caller's: the caller's undeclare is sent at once. Design note docs/design/one-decl-hold.md and its register row.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3 (this step alone): nostd -1024, pdef -976, api -1168, ship -1060, RAM +0 in all four. Named tests: session_tables 304/304, coop 2/2, the new an_entity_outlives_the_callers_declaration_its_key_was_announced_on among them; wz-capi-pico integration tests named key or decl 23/26, the three reds (noncanon_keys_refused) the same on main 31acbd12b3. clippy -D warnings rc 0 in three forms; static gates rc 0.
+'''
+carry = '''
+The three noncanon_keys_refused tests are red on main too and are repaid as their own item. ONE-decl-layer (the engine's and the tables' two declaration layers) follows.
+'''
