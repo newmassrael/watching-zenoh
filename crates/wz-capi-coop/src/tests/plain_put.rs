@@ -2254,9 +2254,14 @@ mod searches {
                     bare_put();
                     bare_put();
                 });
-                bare_put();
-                bare_put();
+                // A thread of its own, so that the keeper, which the join lets run first, is one
+                // preemption away from a put read beside its keep.
+                let beside = threads.spawn(|| {
+                    bare_put();
+                    bare_put();
+                });
                 keeper.join();
+                beside.join();
             });
             let sent = prepared(&engine) - ready;
             counted[sent].fetch_add(1, Ordering::Relaxed);
