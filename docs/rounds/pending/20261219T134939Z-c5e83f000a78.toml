@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each handshake and close send of the session core is kept once: the open, init, batch flush and close writers were inlined copies in each caller.
+'''
+changes = '''
+wz-session-core session_actions: send_open_lent, send_init_lent, flush_open_batch and write_close_on_this_link are one out-of-line body each; send_open_syn/ack, send_init_syn/ack_with_cookie, batch_link, tell_link_end, send_keep_alive and send_close_frame_with_reason call them. No behaviour change.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3: nostd -96, pdef -272, api -272, ship -312, RAM +0 in all four. clippy -p wz-session-core --all-targets -D warnings rc 0; static gates rc 0.
+'''
+carry = '''
+send_init_lent alone gains nothing (+1) and is folded again with init_caps next.
+'''
