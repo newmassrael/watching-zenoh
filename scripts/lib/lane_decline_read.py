@@ -40,8 +40,9 @@ a run that did nothing at all. Reproduced as a command before any edit:
 
 Given a lane's own lines (the run's framing lines removed) and rc == 0:
 
-  ZEROTEST  at least one libtest summary, and the SUM of `passed` over all of
-            them is 0. The lane's tests selected nothing.        (N42)
+  ZEROTEST  at least one libtest summary, and the SUM of `passed` and
+            `failed` over all of them is 0. The lane's tests selected
+            nothing.                                             (N42)
   DECLINED  no work line at all, and at least one decline line.  (N57)
   SILENT    no work line and no decline line: the lane printed nothing.
   WORKED    anything else.
@@ -181,8 +182,11 @@ NOWORK_EXIT = 5
 DECLINE = re.compile(r"\bSKIP\b")
 
 # libtest's summary, `--quiet` included. Both verdict words, because a lane
-# that FAILED its tests is not this file's subject but its count still is.
-LIBTEST = re.compile(r"^\s*test result: (?:ok|FAILED)\.\s+(\d+)\s+passed\b")
+# that FAILED its tests is not this file's subject but its count still is: a
+# test that failed was selected and executed, so it counts as run. A lane that
+# quotes the tail of each failed run of a test held alone (Layer Z8's isolated
+# files) prints only summaries of `0 passed; 1 failed`, and those are tests.
+LIBTEST = re.compile(r"^\s*test result: (?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed\b")
 
 HEADER_OF = "──── Layer {name} ────"
 VERDICT_OF = "Layer {name} pass ("
@@ -220,9 +224,9 @@ def classify(slice_text: str) -> tuple[str, str]:
     declines = [ln for ln in lines if DECLINE.search(ln)]
     work = [ln for ln in lines if not DECLINE.search(ln)]
     summaries = [m for m in (LIBTEST.match(ln) for ln in lines) if m]
-    passed = sum(int(m.group(1)) for m in summaries)
+    executed = sum(int(m.group(1)) + int(m.group(2)) for m in summaries)
 
-    if summaries and passed == 0:
+    if summaries and executed == 0:
         return (
             "ZEROTEST",
             f"{len(summaries)} libtest summary/summaries, 0 test(s) executed "
@@ -424,6 +428,7 @@ FIXTURE_REASON = {
     "worked_with_skip": "one skipped leg among work is NOT a declined lane",
     "zerotest": "N42's shape: summaries present, 0 executed in total",
     "zerotest_amid_work": "ZEROTEST outranks WORKED -- work lines do not hide it",
+    "failed_tests_ran": "a test that failed was executed: summaries of failures alone are work",
     "tests_ran": "a real test run is WORKED even with 0-test targets among it",
     "silent": "a lane that printed nothing left no evidence either",
     "framing_only": "the runner's own lines are not the lane's evidence",
@@ -441,6 +446,12 @@ CASES = [
         "   Compiling wz-session-core\n"
         "test result: ok. 0 passed; 0 failed; 2 ignored\n",
         "ZEROTEST",
+    ),
+    (
+        "failed_tests_ran",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored\n"
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 125 filtered out\n",
+        "WORKED",
     ),
     (
         "tests_ran",

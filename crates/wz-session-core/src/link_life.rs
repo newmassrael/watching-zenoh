@@ -40,7 +40,7 @@
 //! again from the first endpoint once the face's departure is told to the session's watchers of
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
 //! departure untold at most, so the arrival of the next link is never held beside the departure
-//! of the last ([`FaceIo::departure`]). An owner that holds no departure answers at once, and a
+//! of the last (`FaceIo::departure`). An owner that holds no departure answers at once, and a
 //! build without `face-departures` holds none: its lost link is dialled again at once, and the
 //! machine, the phase and the input have no departure in it. The cooperative engine keeps one
 //! such link for each face it holds, and carries out its effects with the face's I/O through the
@@ -1341,7 +1341,7 @@ impl UnicastLink {
     }
 
     /// The peer ended the link that is up with a Close: where the session's `peer-close-is-final`
-    /// holds, its endpoint is dialled no more once the end is told ([`Reconnect::after_peer_close`]).
+    /// holds, its endpoint is dialled no more once the end is told (`Reconnect::after_peer_close`).
     /// Told by the owner before the end, as it reads both off the link.
     pub fn closed_by_peer(&mut self) {
         #[cfg(feature = "carries-peer-close-final")]
@@ -2225,7 +2225,7 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
 
 impl<P: FaceLives> SessionState<P> {
     /// A look at the life of the face at `at`: `input`, what the face brings at `now_us`, told
-    /// to its life, and the effects carried out with the engine's I/O `io` ([`Self::carry`]):
+    /// to its life, and the effects carried out with the engine's I/O `io` (`Self::carry`):
     /// when the life is next to be looked at, `None` for no time of its own or a place no face
     /// holds. [`SessionEndedBy`] the refusal the face's place kept once the life ends the session.
     /// Under the session's lock, which the state is held under, the engine's part among it, which
@@ -4309,14 +4309,42 @@ mod tests {
         assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
     }
 
+    /// The session's attempt timeout the attempt tests state, and the milliseconds a dial after a
+    /// loss is then given: 200 where the build's domain holds it; where the build keeps its own
+    /// value alone (a library whose limits are lent at the open, as zenoh-pico's), that value,
+    /// whose 0 gives such a dial the open's timeout, as zenoh-pico's reopen runs its whole open.
+    fn stated_attempt_timeout() -> (crate::limits::ReconnectAttemptTimeoutMsHeld, u64) {
+        use crate::limit_binding::LimitSpec;
+        use crate::limits::{ReconnectAttemptTimeoutMs, ReconnectAttemptTimeoutMsHeld};
+        if ReconnectAttemptTimeoutMs::DOMAIN.is_singleton() {
+            let build = ReconnectAttemptTimeoutMs::DEFAULT as u64;
+            if build != 200 {
+                assert!(
+                    ReconnectAttemptTimeoutMsHeld::select(200).is_err(),
+                    "a build that keeps its own value refuses every other"
+                );
+            }
+            let given = if build == 0 {
+                TIMES.open_timeout_ms
+            } else {
+                build
+            };
+            return (ReconnectAttemptTimeoutMsHeld::build_default(), given);
+        }
+        let held = ReconnectAttemptTimeoutMsHeld::select(200)
+            .expect("a domain of more than one value holds 200");
+        (held, 200)
+    }
+
     /// A dial after a loss is given the session's attempt timeout where it states one, its
-    /// handshake too, where the open's dials are given the open's timeout. Turned red by
-    /// `LinkData::deadline_from` leaving the attempt timeout unread, or reading it for the open.
+    /// handshake too, where the open's dials are given the open's timeout; a build that keeps an
+    /// attempt timeout of 0 gives it the open's timeout. Turned red by `LinkData::deadline_from`
+    /// leaving the attempt timeout unread, reading it for the open, or reading a 0 as a deadline.
     #[test]
     fn a_dial_after_a_loss_is_given_the_attempt_timeout() {
+        let (attempt_timeout, given_ms) = stated_attempt_timeout();
         let mut reconnect = Reconnect::AT_ONCE;
-        reconnect.attempt_timeout = crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
-            .expect("a test build's domain holds it");
+        reconnect.attempt_timeout = attempt_timeout;
         let times = LinkTimes { reconnect, ..TIMES };
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, times, 1);
@@ -4334,8 +4362,8 @@ mod tests {
         assert_eq!(redial_of(link, lost, 10 * MS).dial(), Some(0));
         assert!(link.input(LinkInput::DialPending, 10 * MS).is_empty());
         assert_eq!(
-            link.wake_at(10 * MS + 199_500),
-            Some(10 * MS + 200 * MS),
+            link.wake_at(10 * MS + given_ms * MS - 500),
+            Some(10 * MS + given_ms * MS),
             "the dial after the loss is given the attempt timeout"
         );
     }
@@ -4348,8 +4376,7 @@ mod tests {
     #[test]
     fn a_dial_after_a_loss_is_given_its_endpoints_own_attempt_bound() {
         let mut reconnect = Reconnect::AT_ONCE;
-        reconnect.attempt_timeout = crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
-            .expect("a test build's domain holds it");
+        reconnect.attempt_timeout = stated_attempt_timeout().0;
         let times = LinkTimes { reconnect, ..TIMES };
         let own = LifeTimes {
             attempt_ms: Some(50),
@@ -4375,7 +4402,7 @@ mod tests {
         assert_eq!(
             link.wake_at(10 * MS + 49_500),
             Some(10 * MS + 50 * MS),
-            "the endpoint's bound, not the session's 200"
+            "the endpoint's bound, not the session's"
         );
     }
 
