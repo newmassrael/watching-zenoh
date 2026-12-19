@@ -6787,15 +6787,13 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
 /// anywhere else, or a lend whose tables the ABI never receives.
 #[test]
 fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
-    use crate::arena::ArenaPlan;
     use wz_session_core::session_tables::EntityKind;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
     let placed = open_over::<PlacedCallbacks>(&router);
     let without = open_over::<wz_capi_port::PortCallbacks>(&other_router);
-    let publishers = ArenaPlan::of(&config(&router), &config(&router).limits)
-        .expect("a plan")
-        .entities()
+    let publishers = crate::arena::entity_rows(&config(&router).limits)
+        .expect("under the build's")
         .of_kind(EntityKind::Publisher);
     assert!(publishers > 0, "the session keeps rows of publishers");
     #[cfg(not(wz_on_use))]

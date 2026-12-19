@@ -29,8 +29,11 @@ use super::entity_tables::lowered;
 use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
+#[cfg(feature = "queryable")]
+use crate::arena::held_queries;
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
+use crate::arena::{entity_rows, key_bytes, table_rows, EntityRows};
 use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused, PlanShape};
 use crate::{ClockSource, CoopConfig, CoopLinks, EngineHold, OpenError};
 
@@ -222,7 +225,12 @@ pub(super) fn plan_into<
         lookup: config.look_ask().map(|ask| ask.port.layout()),
         ..holds
     };
-    crate::engine::lay_out_open(plan, &holds)
+    crate::engine::lay_out_open(
+        plan,
+        &holds,
+        #[cfg(not(wz_on_use))]
+        &config.limits,
+    )
 }
 
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
@@ -309,11 +317,12 @@ fn an_open_whose_limit_is_over_the_builds_value_dials_nothing() {
 #[test]
 fn a_limit_lowered_at_open_lowers_its_row() {
     let lowered = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
-    let at_two = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    assert_eq!(at_two.tables().subscribers, 2);
-    assert_eq!(built.tables().subscribers, caps::MAX_SUBSCRIPTIONS);
+    let rows = |limits: &SessionLimits| {
+        ArenaPlan::of(&client_config(), limits).expect("lays an arena out");
+        table_rows(limits).expect("under the build's").subscribers
+    };
+    assert_eq!(rows(&lowered), 2);
+    assert_eq!(rows(&SessionLimits::defaults()), caps::MAX_SUBSCRIPTIONS);
 }
 
 /// The limits of the engine's record of its declarations are the snapshot's, under the build's
@@ -325,51 +334,44 @@ fn each_declaration_limit_is_the_snapshots_under_the_builds_value() {
         &mut SessionLimits,
         Quota,
     ) -> Result<(), wz_session_core::limit_binding::OutsideLimitDomain>;
-    type Count = fn(&ArenaPlan) -> usize;
+    type Count = fn(&EntityRows) -> usize;
     let cases: [(ArenaLimit, usize, Select, Count); 4] = [
         (
             ArenaLimit::MaxPublishers,
             caps::MAX_PUBLISHERS,
             SessionLimits::select_max_publishers,
-            |plan| {
-                plan.entities()
-                    .of_kind(wz_session_core::session_tables::EntityKind::Publisher)
-            },
+            |rows| rows.of_kind(wz_session_core::session_tables::EntityKind::Publisher),
         ),
         (
             ArenaLimit::MaxQueriers,
             caps::MAX_QUERIERS,
             SessionLimits::select_max_queriers,
-            |plan| {
-                plan.entities()
-                    .of_kind(wz_session_core::session_tables::EntityKind::Querier)
-            },
+            |rows| rows.of_kind(wz_session_core::session_tables::EntityKind::Querier),
         ),
         (
             ArenaLimit::MaxMatchingListeners,
             caps::MAX_MATCHING_LISTENERS,
             SessionLimits::select_max_matching_listeners,
-            |plan| {
-                plan.entities()
-                    .of_kind(wz_session_core::session_tables::EntityKind::MatchingListener)
-            },
+            |rows| rows.of_kind(wz_session_core::session_tables::EntityKind::MatchingListener),
         ),
         (
             ArenaLimit::MaxDeclaredKeyexprs,
             caps::MAX_DECLARED_KEYEXPRS,
             SessionLimits::select_max_declared_keyexprs,
-            |plan| plan.entities().keyexprs,
+            |rows| rows.keyexprs,
         ),
     ];
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
+    let rows = |limits: &SessionLimits| {
+        ArenaPlan::of(&client_config(), limits).expect("lays an arena out");
+        entity_rows(limits).expect("under the build's")
+    };
+    let built = SessionLimits::defaults();
     for (limit, build, select, count) in cases {
         let name = limit.name();
-        assert_eq!(count(&built), build, "{name} with nothing stated");
+        assert_eq!(count(&rows(&built)), build, "{name} with nothing stated");
         let mut one = SessionLimits::defaults();
         if build >= 1 && select(&mut one, Quota::at_most(1)).is_ok() {
-            let plan = ArenaPlan::of(&client_config(), &one).expect("lays an arena out");
-            assert_eq!(count(&plan), 1, "{name} stated as one");
+            assert_eq!(count(&rows(&one)), 1, "{name} stated as one");
         }
         let mut over = SessionLimits::defaults();
         // A build that sizes the table by the limit has no value over it in its domain.
@@ -1405,6 +1407,21 @@ fn the_plan_lays_out_the_faces_rooms_and_their_places() {
     assert!(open.rows().all(|laid| laid.part() != "link rooms"));
 }
 
+/// What an open reads of its limits (`of_limits`) is what the limits it is handed count, in a build
+/// whose limits may differ from the build's as in one that fixes them. Turned red by a read of the
+/// build's counts whatever limits it is handed.
+#[test]
+fn a_count_read_of_the_limits_is_theirs_and_not_the_builds() {
+    let built = SessionLimits::defaults();
+    assert_eq!(
+        crate::arena::of_limits!(table_rows, &built),
+        table_rows(&built)
+    );
+    let lowered = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let rows = crate::arena::of_limits!(table_rows, &lowered).expect("under the build's");
+    assert_eq!(rows.subscribers, 2);
+}
+
 /// The key arena is the `KEY_ARENA_BYTES` the session's limits state, one area with its state: a
 /// lowered value lowers it, and one over the build's refuses the plan, naming the limit and both
 /// values.
@@ -1413,12 +1430,12 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
     let built =
         ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
     assert_eq!(
-        built.key_bytes(),
-        SessionLimits::defaults().key_arena_bytes()
+        key_bytes(&SessionLimits::defaults()),
+        Ok(SessionLimits::defaults().key_arena_bytes())
     );
     let lowered = lowered(|l| l.select_key_arena_bytes(512));
-    let plan = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
-    assert_eq!(plan.key_bytes(), 512);
+    ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
+    assert_eq!(key_bytes(&lowered), Ok(512));
     assert!(built.rows().all(|laid| laid.part() != "key arena"));
     let over = caps::KEY_ARENA_BYTES + 1;
     let mut raised = SessionLimits::defaults();
@@ -1436,13 +1453,13 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
     }
 }
 
-/// A listener lays out the gets and the peer tables of a face for each face it admits, a handshake
+/// A listener lays out the peer tables of a face for each face it admits, a handshake
 /// among them, and for the dial role only when it dials; the buffers of a link for each of those
 /// and for each handshake it may take off its port besides; and the application's tables once,
 /// however many faces it holds.
 #[cfg(feature = "listen")]
 #[test]
-fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
+fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
     let dial = ArenaPlan::of(
         &client_config().with(|config| CoopConfig {
             max_faces: 0,
@@ -1464,19 +1481,16 @@ fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    // The gets pending on the session itself are held apart from every face's, and what a
-    // face's peer writes is held once for each face, never for the session's own gets: counted
-    // in every form.
-    let own = usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
-    if cfg!(feature = "query") {
-        assert_eq!(listening.gets().tables, 3 + own);
-    }
+    // What a face's peer writes is held once for each face, never for the session's own gets:
+    // counted in every form.
     assert_eq!(listening.peers().tables, 3);
     assert!(dial.peers().dial && !listening.peers().dial);
     assert_eq!(link_places(&listening), 3 + handshakes);
     assert_eq!(link_receive_buffers(&dial), 1);
     assert_eq!(
-        dial.gets().rows.queries,
+        table_rows(&SessionLimits::defaults())
+            .expect("the build's own")
+            .pending_queries,
         if cfg!(feature = "query") {
             caps::MAX_PENDING_QUERIES
         } else {
@@ -1512,14 +1526,9 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     let dialling = listener(vec!["tcp/127.0.0.1:7447".to_owned()]);
     assert!(!crate::arena::dials(&only) && crate::arena::dials(&dialling));
     let (only, dialling) = (plan(&only), plan(&dialling));
-    let own = usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
     assert_eq!(link_places(&only), 3 + handshakes);
     assert_eq!(link_places(&dialling), 1 + 3 + handshakes);
-    assert_eq!((only.peers().tables, only.gets().tables), (3, 3 + own));
-    assert_eq!(
-        (dialling.peers().tables, dialling.gets().tables),
-        (1 + 3, 1 + 3 + own)
-    );
+    assert_eq!((only.peers().tables, dialling.peers().tables), (3, 1 + 3));
     assert!(dialling.peers().dial && !only.peers().dial);
     // The bytes are the arena's, which lays a face's tables out only where it lends them.
     #[cfg(not(wz_on_use))]
@@ -2220,7 +2229,7 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    let tables = plan.tables();
+    let tables = table_rows(&SessionLimits::defaults()).expect("the build's own");
     let snapshots = if cfg!(feature = "liveliness-get") {
         caps::MAX_PENDING_LIVELINESS_GETS
     } else {
@@ -2231,7 +2240,6 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
         (caps::MAX_PENDING_QUERIES, snapshots),
         "a row of the tables for each query and each snapshot pending at once, each kind its own"
     );
-    assert_eq!(tables.held_replies, plan.session().held_replies());
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);
     for part in ["ended legs", "leg callbacks", "held replies", "get plane"] {
         assert!(
@@ -2246,12 +2254,12 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
 #[cfg(feature = "queryable")]
 #[test]
 fn the_plan_holds_the_queries_its_limit_resolves() {
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    assert_eq!(built.held_queries(), caps::MAX_PENDING_FINALS);
+    let built = SessionLimits::defaults();
+    ArenaPlan::of(&client_config(), &built).expect("lays an arena out");
+    assert_eq!(held_queries(&built), Ok(caps::MAX_PENDING_FINALS));
     let lowered = lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
-    let at_one = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
-    assert_eq!(at_one.held_queries(), 1);
+    ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
+    assert_eq!(held_queries(&lowered), Ok(1));
 }
 
 /// The rows of the queries a session answers lie in rows of the arena, one for each query the
@@ -2266,7 +2274,7 @@ fn the_plan_holds_the_queries_its_limit_resolves() {
 fn the_plan_lends_a_row_of_held_finals_for_each_query_held() {
     let lowered = lowered(|l| l.select_max_pending_finals(Quota::at_most(3)));
     let plan = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
-    assert_eq!(plan.held_queries(), 3, "the limit is held either way");
+    assert_eq!(held_queries(&lowered), Ok(3));
     let finals: Vec<_> = plan
         .rows()
         .filter(|row| row.part().ends_with(" finals") || row.part() == "kept answers")
@@ -2739,7 +2747,8 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     // The session's table set is one row of the arena; the rows of each of its tables are the
     // plan's own count of them, each table counted here as a row of its own limit was before the
     // set took it.
-    let tables = plan.tables();
+    let limits = SessionLimits::defaults();
+    let tables = table_rows(&limits).expect("the build's own");
     for (rows, limit, what) in [
         (
             tables.keyexprs,
@@ -2757,17 +2766,17 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
         held += 1;
     }
     assert!(held >= 3, "the preset sizes the plan's rows: {plan:?}");
-    let entities = plan.entities();
+    let entities = entity_rows(&limits).expect("the build's own");
     assert_eq!(entities.filters(), Some(filters));
     assert_eq!(
-        plan.gets().rows.queries,
+        tables.pending_queries,
         if cfg!(feature = "query") {
             preset("MAX_PENDING_QUERIES")
         } else {
             0
         }
     );
-    assert_eq!(plan.key_bytes(), preset("KEY_ARENA_BYTES"));
+    assert_eq!(key_bytes(&limits), Ok(preset("KEY_ARENA_BYTES")));
     let reserved = plan.reserved_bytes().expect("within the address space");
     assert_eq!(
         Some(reserved),
@@ -2940,12 +2949,11 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     )
     .expect("the preset is under the build");
 
+    // The gets pending on the session itself are held apart from every face's.
     let own = usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
     assert_eq!(client.peers().tables, 1);
-    assert_eq!(client.gets().tables, 1 + own);
     assert_eq!(link_receive_buffers(&client), 1);
     assert_eq!(peer.peers().tables, faces);
-    assert_eq!(peer.gets().tables, faces + own);
     assert_eq!(link_places(&peer), faces + handshakes);
     // The pools the links share are the arena's; where the tables take their memory on use each
     // link holds its own buffers, which no row counts.
@@ -3242,8 +3250,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         core::alloc::Layout::from_size_align(plan.slot_bytes() + 1, 8).expect("a layout"),
     )
     .expect("the build's limits lay the lookup's sockets out");
-    plan.holding_places(&[wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS])
-        .expect("the build's limits lay the ABI's tables out");
+    plan.holding_places(
+        &[wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS],
+        #[cfg(not(wz_on_use))]
+        &wz_capi_port::KindRows::NONE,
+    )
+    .expect("the build's limits lay the ABI's tables out");
     #[cfg(not(wz_on_use))]
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
@@ -4926,11 +4938,13 @@ fn a_region_lays_its_plan_over_one_that_held_another() {
 #[test]
 fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     use wz_session_core::cache_chunk::{table_bytes, HOLD_BACK_BYTES};
-    let plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
+    let limits = SessionLimits::defaults();
+    let plan = ArenaPlan::of(&client_config(), &limits).expect("a plan");
     let bytes =
         table_bytes(caps::ADVANCED_CACHE_BYTES) + caps::MAX_ADVANCED_SUBSCRIBERS * HOLD_BACK_BYTES;
     assert!(bytes != 0, "the build's default holds a chunk");
-    assert_eq!(plan.session().kind_rows().cache_bytes(), bytes);
+    let counted = crate::arena::abi_rows(&limits).expect("the build's own");
+    assert_eq!(counted.cache_bytes(), bytes);
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));

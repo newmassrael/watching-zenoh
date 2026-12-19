@@ -323,7 +323,12 @@ impl<'h> OpenFrom<'h> {
                 #[cfg(not(feature = "runtime-plan"))]
                 let mut open = ArenaPlan::vacant();
                 open.lay_out(shape, resolve_limits(config))?;
-                lay_out_open(&mut open, holds)?;
+                lay_out_open(
+                    &mut open,
+                    holds,
+                    #[cfg(not(wz_on_use))]
+                    resolve_limits(config),
+                )?;
                 Ok(&*laid_out.write(open))
             }
         }

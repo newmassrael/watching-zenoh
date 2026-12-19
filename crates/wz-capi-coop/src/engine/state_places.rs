@@ -54,8 +54,6 @@ use super::{FacePlane, SeatedFaces};
 #[cfg(not(wz_on_use))]
 use super::{RoomPlace, RoomPlaces};
 #[cfg(feature = "queryable")]
-use crate::arena::SessionRows;
-#[cfg(feature = "queryable")]
 use crate::StatePolicy;
 #[cfg(any(
     feature = "remote-declaration-watch",
@@ -81,13 +79,13 @@ pub(super) struct PlacedTables {
 
 #[cfg(all(feature = "queryable", wz_on_use))]
 impl PlacedTables {
-    /// The session's plain tables where they take their memory on use: each counted as `rows`
-    /// counts its rows, under the build's bound, and holding none until its first row. A count past
-    /// the address space is a table whose first row the allocator refuses.
-    pub(super) fn counted(rows: &SessionRows) -> Self {
+    /// The session's plain tables where they take their memory on use: the queries held counted to
+    /// `held_queries` rows, under the build's bound, and holding none until its first row. A count
+    /// past the address space is a table whose first row the allocator refuses.
+    pub(super) fn counted(held_queries: usize) -> Self {
         Self {
             #[cfg(feature = "queryable")]
-            held_finals: BoundedVec::counted(rows.held_queries()),
+            held_finals: BoundedVec::counted(held_queries),
         }
     }
 }
@@ -149,8 +147,8 @@ unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
 
 #[cfg(any(not(wz_on_use), wz_state_planes))]
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
-    /// The session's plain tables over the rows of their fields of the places at `at`, each of the
-    /// rows `rows` count, at most the region's.
+    /// The session's plain tables over the rows of their fields of the places at `at`, the queries
+    /// held of `held_queries` rows, at most the region's.
     ///
     /// # Safety
     /// `at` points at the places of a region that nothing else reaches the tables' fields of,
@@ -158,7 +156,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
     /// lives: each field is reached by the one table placed over it here, which the session's
     /// planes and its state drop before the region goes.
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
-    pub(super) unsafe fn tables(at: NonNull<Self>, rows: &SessionRows) -> PlacedTables {
+    pub(super) unsafe fn tables(at: NonNull<Self>, held_queries: usize) -> PlacedTables {
         let at = at.as_ptr();
         // SAFETY: the caller's contract; each field holds no value, and a field of a value at a
         // pointer that is not null is not null either.
@@ -167,7 +165,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
                 #[cfg(feature = "queryable")]
                 held_finals: BoundedVec::placed_over(
                     NonNull::new_unchecked(addr_of_mut!((*at).held_finals)),
-                    rows.held_queries(),
+                    held_queries,
                 ),
             }
         }
@@ -533,10 +531,7 @@ mod tests {
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     #[test]
     fn the_plain_tables_take_the_plans_rows_in_the_places() {
-        let shape =
-            PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-        let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
-        let rows = plan.session();
+        let held = crate::arena::held_queries(&SessionLimits::BUILD).expect("the build's own");
         let mut places = std::boxed::Box::new(MaybeUninit::<
             StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
         >::uninit());
@@ -550,9 +545,8 @@ mod tests {
                 >();
         // SAFETY: the places are this test's box, holding no value and reached by the tables alone,
         // which are dropped before it.
-        let tables = unsafe { StatePlaces::tables(at, rows) };
+        let tables = unsafe { StatePlaces::tables(at, held) };
         {
-            let held = rows.held_queries();
             assert!(held <= caps::MAX_PENDING_FINALS);
             assert_eq!(tables.held_finals.free_slots(), held);
             assert!(within.contains(&(tables.held_finals.as_ptr() as usize)));
@@ -567,13 +561,9 @@ mod tests {
     #[cfg(all(feature = "queryable", wz_on_use))]
     #[test]
     fn the_plain_tables_on_use_hold_the_plans_counts_and_no_row() {
-        let shape =
-            PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-        let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
-        let rows = plan.session();
-        let tables = PlacedTables::counted(rows);
+        let held = crate::arena::held_queries(&SessionLimits::BUILD).expect("the build's own");
+        let tables = PlacedTables::counted(held);
         {
-            let held = rows.held_queries();
             assert_eq!(tables.held_finals.free_slots(), held);
             assert!(!tables.held_finals.holds_rows(), "no row before the first");
         }

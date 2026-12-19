@@ -10947,7 +10947,7 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
     wz_session_core::link_admission::takeover(policy.link_takeover())
 }
 
-/// Lay out on `plan`, the rows an open's limits size ([`ArenaPlan::count`]), the cells
+/// Lay out on `plan`, the rows an open's `limits` size ([`ArenaPlan::count`]), the cells
 /// `holds.cells` sizes for each link, the faces' rooms, the ABI's places and then the span the
 /// session's runtime is placed in and the places of its planes,
 /// after every other row: the one plan an open reserves by. Laid
@@ -10958,6 +10958,7 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan: &mut ArenaPlan<ROWS>,
     holds: &OpenHolds,
+    #[cfg(not(wz_on_use))] limits: &wz_session_core::limits::SessionLimits,
 ) -> Result<(), ArenaRefused> {
     #[cfg(not(wz_on_use))]
     plan.lay_cells(holds.cells, holds.links_in_place);
@@ -10965,7 +10966,16 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // own (`state_places::RoomsPlace`) and take no place of the arena.
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
-    if let Err(refused) = plan.lay_places(holds.places) {
+    #[cfg(not(wz_on_use))]
+    let kinds = match crate::arena::abi_rows(limits) {
+        Ok(kinds) => kinds,
+        Err(refused) => return Err(refused),
+    };
+    if let Err(refused) = plan.lay_places(
+        holds.places,
+        #[cfg(not(wz_on_use))]
+        &kinds,
+    ) {
         return Err(refused);
     }
     #[cfg(feature = "lookup-walk")]

@@ -207,7 +207,7 @@ pub(in crate::engine) fn lend_session<
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
         &laid,
         plan.places().places_at(),
-        &plan.session().kind_rows(),
+        &crate::arena::of_limits!(crate::arena::abi_rows, resolve_limits(config))?,
     );
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.places().lookup_from(&laid);
@@ -291,10 +291,13 @@ pub(in crate::engine) fn lend_session<
     // which writes each once; the block is held after every owner written in it (`StateHolds`), and
     // neither moves nor goes back before them.
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
+    #[cfg(feature = "queryable")]
+    let held_queries =
+        crate::arena::of_limits!(crate::arena::held_queries, resolve_limits(config))?;
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
     #[cfg(feature = "queryable")]
-    let tables = unsafe { StatePlaces::tables(region_places, plan.session()) };
+    let tables = unsafe { StatePlaces::tables(region_places, held_queries) };
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.face_sets()) };
@@ -378,7 +381,7 @@ pub(in crate::engine) fn lend_session<
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             resolve_limits(config),
-            &plan.tables(),
+            &crate::arena::of_limits!(crate::arena::table_rows, resolve_limits(config))?,
         )
     };
     let engine_at = claim.value().as_ptr();

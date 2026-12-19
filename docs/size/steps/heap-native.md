@@ -1313,7 +1313,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 - `1d7bac1532`: the `tests::arena` tests that read a link's rows read the count every form keeps
   (`ArenaPlan::links`) through `link_places`, which asserts the row of places in D12 alone, and
   `link_receive_buffers` (the pool's row in D12, one for each link on use);
-  `a_listener_lays_out_the_gets_of_each_face_it_admits` reads the tables' rows under `wz_lent` and
+  `a_listener_lays_out_the_tables_of_each_face_it_admits` reads the tables' rows under `wz_lent` and
   their counts in every form;
   `the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials` compares the arenas'
   bytes only where the arena lays a face's tables out; the CONTROL of
