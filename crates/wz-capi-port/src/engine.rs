@@ -1433,51 +1433,8 @@ impl TokenState {
 }
 
 /// The words an engine that keeps its write filters' records apart from a table of rows keeps for
-/// one filter's entity, in a place of their own that does not move while the record stands: the
-/// loan of the entity's key ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), then the
-/// facts its ABI keeps of the entity
-/// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
-#[repr(C)]
-pub struct FilterWords {
-    loan: wz_session_core::session_tables::KeyLoan,
-    facts: wz_session_core::session_tables::FilterFacts,
-}
-
-impl FilterWords {
-    /// The zero words of a write filter, which its ABI writes once the filter is declared.
-    pub const fn new() -> Self {
-        Self {
-            loan: wz_session_core::session_tables::KeyLoan::zero(),
-            facts: wz_session_core::session_tables::FilterFacts::zero(),
-        }
-    }
-
-    /// The loan, which the engine lends the filter's key in as it makes the record
-    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)).
-    pub fn key_loan(&self) -> &wz_session_core::session_tables::KeyLoan {
-        &self.loan
-    }
-
-    /// The words of the loan, where they lie: at this value's own address.
-    pub fn loan(
-        &self,
-    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
-        self.loan.words()
-    }
-
-    /// The words of the facts, where they lie.
-    pub fn facts(
-        &self,
-    ) -> core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
-        self.facts.words()
-    }
-}
-
-impl Default for FilterWords {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// one filter's entity: the row's own words, of one layout wherever they lie.
+pub use wz_session_core::session_tables::FilterWords;
 
 /// What holds a session's engine for as long as it is held, and reaches it without holding it
 /// ([`Self::Handle`]): a count of an engine of the heap (`Arc`, reached by a `Weak`), or of one an
