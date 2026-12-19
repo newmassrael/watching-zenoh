@@ -934,6 +934,11 @@ new one, no RAM grown.
    cache of the session's due beside the let-go (`due_left`, `LeftDue`, `Timing::left_dues`,
    `quiet_dues`) goes: the let-go's memo alone decides whether the word is written, and a read's
    wait reads the session's timers (`Timing::own_timers_us`) under the hold it makes.
+   2c, the one reader's faces turned by the claimed faces' loop (`step_lent`), is withdrawn: a
+   claim and a give-back a message cost a get over 300 instructions on each side. A claim kept
+   across the passes would hold the face's read slot through each wait, where a close and a
+   callback's reading of the next due take it, and its row lent, which the wait passes over: it
+   asks a second mark of the rows the seat's reader holds itself.
    2d, one walk: the walk that gathers the rows' entries reads their dues as it passes them
    (`face_entries`). Deletes `pass_wait_due` and the wait's second walk. 2e: a session whose
    config names no port and no scouting socket gives a wait no entry of its own but a dial's
