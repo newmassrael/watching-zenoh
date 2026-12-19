@@ -342,7 +342,7 @@ fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> 
 }
 
 /// The id of the Interest the write filter `filter` holds open, read off its row.
-fn asked_id<F: RowCallbacks, P: Storage>(
+fn asked_id<F: RowCallbacks<FilterPresence = Present>, P: Storage>(
     tables: &SessionTables<F, P>,
     filter: WriteFilterHandle,
 ) -> EntityId {
