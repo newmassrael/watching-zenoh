@@ -1,0 +1,14 @@
+title = "the engine and its port carry no form beside a key"
+design = "docs/size/steps/key-form.md"
+section = "3"
+status = "branch"
+branch = "key-form-k2-1219"
+families = ["doors", "keyexpr"]
+cases = ["pico-api-coop-nostd"]
+owner = "key-form-1219"
+# The zenoh-pico bodies of what the step deletes are 0 bytes. A build without the key gate left
+# the form arms out already, so what it saves is the order's and the request's field and the
+# argument that carried them.
+estimate = [0, 200]
+deletes = ["carried_form", "in_canon_form", "GetOrder::in_form", "declare_canonized", "publish_in_form", "KeySpace::canon_key", "BudgetKeys::canon_key", "canon_len", "is_form_of", "CanonUnkept", "DeclareOrder::keyed", "RegisterError::of_canon_unkept"]
+after = ["KF-1", "ONE-decl-layer-1"]

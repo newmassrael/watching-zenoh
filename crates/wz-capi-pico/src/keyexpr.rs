@@ -4242,7 +4242,6 @@ mod arena_key_tests {
             links: wz_session_core::link_restriction::EntityLinks::ANY,
             node: None,
             plain: None,
-            canon: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         // SAFETY: the words are the filter's record's loan, laid out as a key's, written as the

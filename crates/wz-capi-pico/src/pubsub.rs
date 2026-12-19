@@ -5546,7 +5546,7 @@ unsafe fn send_on_session<'a>(
             });
         }
     }
-    let sent = engine.publish_in_form(held, None, &wire, payload, opts);
+    let sent = engine.publish_on_wire_all(held, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
 }

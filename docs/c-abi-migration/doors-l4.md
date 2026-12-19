@@ -591,8 +591,9 @@ it away: one form for each value, the engine's, laid out as the C object, and no
   The rules a move of D1 keeps, and the tests that hold them, which every commit of D1 runs by
   name:
   1. Every door that makes a key refuses a text not in canon form, and no door judges or rewrites
-     one after (owner rulings 2026-11-25 and 2026-12-19; `docs/size/steps/key-form.md`). `key_make` calls the session core's judgement and the preset's canonizer and
-     keeps no copy of either in a door: `the_owned_constructors_refuse_a_text_not_in_canon_form`,
+     one after (owner rulings 2026-11-25 and 2026-12-19; `docs/size/steps/key-form.md`).
+     `key_make` calls the session core's judgement and the preset's canonizer and keeps no copy
+     of either in a door: `the_owned_constructors_refuse_a_text_not_in_canon_form`,
      `every_canon_refusal_answers_picos_code`.
   2. A concatenation refuses a seam (`*` meeting `*`) first, then a result not in canon form;
      folding `key_compose` into `key_make` keeps that order:

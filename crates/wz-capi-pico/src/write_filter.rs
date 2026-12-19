@@ -181,7 +181,6 @@ pub(crate) fn declare_filtered(
             links,
             node,
             plain,
-            canon: None,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
     // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts

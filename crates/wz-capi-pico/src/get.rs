@@ -1712,7 +1712,6 @@ pub(crate) unsafe fn order_get(
     let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
     let order = wz_capi_port::GetOrder {
         keyexpr,
-        canon: None,
         wire: &wire,
         of,
         links: order_links,

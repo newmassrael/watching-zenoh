@@ -29,7 +29,7 @@ text, and the tables keep it as they keep any other.
 | step | deletes |
 |---|---|
 | KF-1 | the doors' rewriting: `declared_form`, `form_within_bound`, `with_sent_key`, `canonized_then`, `SENDS_CANON_FORM`; the kept text of `keyexpr-canonical-only` off: `PartsForm::Verbatim`, `verbatim_parts` |
-| KF-2 | what carried the form to the engine: `carried_form`, `in_canon_form`, the order's and the request's `canon`, `publish_in_form`, `KeySpace::canon_key`, `BudgetKeys::canon_key`, `canon_len`, `is_form_of`, `CanonUnkept` |
+| KF-2 | what carried the form to the engine: `carried_form`, `in_canon_form`, the order's and the request's `canon`, `publish_in_form`, `KeySpace::canon_key`, `BudgetKeys::canon_key`, `canon_len`, `is_form_of`, `CanonUnkept`, `DeclareOrder::keyed` |
 | KF-3 | the outbound key gate: the capability and the session policy `outbound-key-canon`, `OutboundKeyGate`, `outbound_key`, `written_key`, `pico_safe_key`, the marks of slot 2, the pico-abort filter |
 
 The policy `keyexpr-canonical-only` keeps its row, since the preset configurations and the built
