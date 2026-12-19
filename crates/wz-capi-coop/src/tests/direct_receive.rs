@@ -2584,10 +2584,10 @@ fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
     });
 }
 
-/// A client's read gives the buffer its wait was gathered in back to the reader's room as the wait
-/// ends, its one link told nothing of it, so each read waits on the link in its turn. Turned red by
-/// a client's wait whose buffer is carried past it and dropped (`Session::pump_wait`): the next
-/// read finds none to gather in.
+/// Each of a client's reads waits on its one link in the reader's rows, cleared as each wait
+/// begins, its link told nothing of it. Turned red by a client's read that makes no wait on the
+/// link (`Session::one_face_wait`), or rows the next read finds full of the last wait's entries,
+/// which leave the link's out.
 #[cfg(not(any(feature = "listen", feature = "group")))]
 #[test]
 fn each_of_a_clients_reads_waits_on_its_link() {

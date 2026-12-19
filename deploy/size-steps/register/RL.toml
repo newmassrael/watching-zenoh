@@ -1,0 +1,14 @@
+title = "the shipped C library with no pointer in its constants: values, offsets and matches"
+design = "docs/size/steps/reloc-free.md"
+section = "2"
+status = "not-started"
+families = ["payload", "links", "text", "residue", "rest"]
+cases = ["*"]
+owner = "reloc-free-1219"
+# Read on the shared C library by section (note 1): .data.rel.ro 14,080 B and .rela.dyn 21,456 B at
+# 946d475d81, wz's own share to zenoh-pico's ~150 B and ~50 entries; static RAM 1,552 + 200 B of
+# process statics to one word each (RL-6). The estimate is the static images' .rodata the tables
+# lose, which hold no relocation there. Judged at the finished replacement (note 5).
+estimate = [3000, 12000]
+deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS", "Dropper", "DropOf::DROPPER", "OwnerPool::PROCESS"]
+after = ["RL-1"]
