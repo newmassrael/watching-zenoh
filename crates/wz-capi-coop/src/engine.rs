@@ -3244,6 +3244,13 @@ pub struct Session<
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(feature = "group")]
     joins_groups: bool,
+    /// The bound of a read's wait for input and the session's wake beside it (`wait_head`), for a
+    /// session whose config names no port and no scouting group to answer on: the open alone makes
+    /// those, so such a session gives a wait no entry of its own but a dial's answer, which the
+    /// walk of the rows reads, and a quiet read waits with no take of the session's lock
+    /// (`Session::seat_wait`). `None` for any other. Fixed at the open, as `Self::joins_groups` is.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    own_wait: Option<(u64, Option<wz_runtime_coop::session_drive::LinkWait>)>,
     /// Whether the session is a client, whose flush and stop return once its link wrote what they
     /// handed it (`Self::batch_written`): its config's, fixed at the open, and read with no take
     /// of the session's lock, so a session of another kind takes none for it.
@@ -15934,6 +15941,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(feature = "group")]
         let joins_groups = !core.engine.config.groups.is_empty();
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let own_wait = {
+            #[cfg(feature = "listen")]
+            let entries = core.engine.config.listen.count > 0;
+            #[cfg(not(feature = "listen"))]
+            let entries = false;
+            #[cfg(feature = "scout-answer")]
+            let entries = entries || core.engine.scout_answer.is_some();
+            let bound_us = u64::from(core.engine.config.idle_wait_ms).saturating_mul(1_000);
+            (!entries).then(|| wait_head(core, bound_us))
+        };
         #[cfg(wz_blocking_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(not(wz_on_use))]
@@ -15968,6 +15986,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).own_wait).write(own_wait);
             #[cfg(wz_blocking_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
             #[cfg(feature = "group")]
@@ -16134,6 +16154,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     transmit_holder: _,
                 #[cfg(feature = "group")]
                     joins_groups: _,
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                    own_wait: _,
                 #[cfg(wz_blocking_waits)]
                     waits_written: _,
                 #[cfg(feature = "group")]
@@ -23411,6 +23433,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "joins_groups",
             self.joins_groups == !state.config.groups.is_empty(),
+        )]);
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let copies = copies.chain([(
+            "own_wait",
+            self.own_wait.is_none_or(|(most_us, _)| {
+                most_us <= u64::from(state.config.idle_wait_ms).saturating_mul(1_000)
+            }),
         )]);
         #[cfg(wz_blocking_waits)]
         let copies = copies.chain([(
