@@ -940,23 +940,58 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
 
 /// A `udp/` listener whose walk steps a face whose read takes another face's datagram off the
 /// socket they share, after the walk turned that other face, turns it again before the pass ends:
-/// the datagram is heard in that pass and no wait after it is bounded at nothing. The walk is held
-/// after its turn of the first client's face while the first client puts, and the pass asks no
-/// port, so the second face's read alone takes that put off the socket. CONTROL: a sort landed
-/// behind the walk while it was under way. Turned red by a pass that turns again only what its
-/// ports sorted, or nothing (`Session::turn_sorted`, `Session::tell_sorted_behind`): the face
-/// then holds the datagram into the next wait, which is bounded at nothing.
+/// the datagram is heard in that pass and no wait after it is bounded at nothing
+/// ([`sorted_behind_the_walk`]). Turned red by a pass that turns again only what its ports
+/// sorted, or nothing (`Session::turn_sorted`, `Session::tell_sorted_behind`): the face then
+/// holds the datagram into the next wait, which is bounded at nothing.
 // The seat's walk of the faces, which no read makes where the team's threads own the faces
 // (`owners`).
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
 #[test]
 fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
-    let (listener, endpoint) = listening(|config| {
-        config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
-        config.max_faces = 2;
-        config.idle_wait_ms = 10_000;
-        config.lease_ms = 60_000;
-    });
+    let (listener, endpoint) = listening(two_udp_faces);
+    let (behind, polls) = sorted_behind_the_walk(&listener, &endpoint);
+    assert!(behind > 0, "CONTROL: no sort landed behind the walk");
+    assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
+}
+
+/// [`a_datagram_sorted_behind_the_walk_is_read_in_its_pass`] where reads lead and follow each
+/// other and the pass claims its faces, stepped once the read stood up from the seat
+/// (`Session::step_lent`): the datagram the second face's step sorts for the first, which that
+/// read stepped already, is turned before the next pass waits. The pass owes both faces a turn
+/// (`Takes::owes_every_face`), so both are claimed. Turned red by a lead that waits with the tell
+/// left (`Session::lead`), or a step of a claim that tells no sort behind it.
+#[cfg(all(wz_leaders, feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_datagram_sorted_behind_a_claimed_step_is_read_before_the_next_wait() {
+    let (listener, endpoint) = listening_under(reading_concurrently(), two_udp_faces);
+    listener.takes.owes_every_face.store(true, Ordering::SeqCst);
+    let (behind, polls) = sorted_behind_the_walk(&listener, &endpoint);
+    assert!(
+        behind > 0,
+        "CONTROL: no sort landed behind the claimed steps"
+    );
+    assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
+}
+
+/// A listener of two `udp/` faces on a loopback port, whose reads wait 10 s and whose faces' leases
+/// fall due past the test.
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+fn two_udp_faces(config: &mut crate::tests::Stated) {
+    config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
+    config.max_faces = 2;
+    config.idle_wait_ms = 10_000;
+    config.lease_ms = 60_000;
+}
+
+/// Two clients of `listener`, on `endpoint`, each a quiet face; then a put of the second client,
+/// whose pass is held after its turn of the first face (`Takes::walk_holds`) while the first client
+/// puts, and asks no port (`Takes::ports_kept_out`), so the second face's read alone takes that
+/// put off the socket, behind the first face's turn. The sorts that landed behind a walk under
+/// way, and the quiet waits bounded at nothing, from the second put until the read waits for a
+/// time again, both puts heard.
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+fn sorted_behind_the_walk(listener: &Stepped, endpoint: &str) -> (usize, usize) {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -971,10 +1006,10 @@ fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
             }),
         )
         .expect("the listener declares the subscriber");
-    let first = client(&endpoint, 0xc1);
+    let first = client(endpoint, 0xc1);
     until("the first client's face", || listener.faces_up() == 1);
     until_known(&first);
-    let second = client(&endpoint, 0xc2);
+    let second = client(endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
     until_known(&second);
     for peer in [&first, &second] {
@@ -984,7 +1019,7 @@ fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
     }
     until("both faces found quiet", || listener.quiet_faces() == 2);
     until("CONTROL: the quiet read waiting", || {
-        in_quiet_wait(&listener)
+        in_quiet_wait(listener)
     });
     let takes = &listener.takes;
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
@@ -1005,15 +1040,16 @@ fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
         heard.load(Ordering::SeqCst) >= from + 2
     });
     until("the listener's read waiting for a time", || {
-        in_quiet_wait(&listener) && takes.quiet_wait_bound_us.load(Ordering::SeqCst) > 0
+        in_quiet_wait(listener) && takes.quiet_wait_bound_us.load(Ordering::SeqCst) > 0
     });
     takes.ports_kept_out.store(false, Ordering::SeqCst);
-    let behind = read(&takes.sorts_behind_walk) - behind;
-    let polls = read(&takes.quiet_zero_waits) - polls;
+    let sorted = (
+        read(&takes.sorts_behind_walk) - behind,
+        read(&takes.quiet_zero_waits) - polls,
+    );
     drop(second);
     drop(first);
-    assert!(behind > 0, "CONTROL: no sort landed behind the walk");
-    assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
+    sorted
 }
 
 /// The read task's stop ends a quiet read within one wait bound of the session: the read's

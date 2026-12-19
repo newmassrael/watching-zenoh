@@ -218,6 +218,13 @@ impl<W: WordCell> FaceMarks<W> {
         self.leave_tell(SORT_TELL_BIT);
     }
 
+    /// Whether a tell of input sorted behind the pass's walk is left on the table's first row, the
+    /// tell kept.
+    #[inline(always)]
+    pub fn sort_told(&self) -> bool {
+        self.marks.load(Ordering::Acquire) & SORT_TELL_BIT != 0
+    }
+
     /// Take the tell of input sorted behind the pass's walk off the table's first row: whether
     /// this call cleared it. One load where none is left.
     #[inline(always)]
@@ -409,6 +416,8 @@ mod tests {
         assert!(!dial.take_sort_tell(), "no sort is told on a new table");
         dial.leave_sort_tell();
         dial.leave_sort_tell();
+        assert!(dial.sort_told(), "a tell left is told");
+        assert!(dial.sort_told(), "a look at the tell keeps it");
         assert!(
             !dial.take_send_tell(),
             "a sort's tell is not the send lock's"
@@ -421,6 +430,7 @@ mod tests {
             "the marks and the tell written beside it keep it"
         );
         assert!(!dial.take_sort_tell(), "a sort's tell is taken once");
+        assert!(!dial.sort_told(), "a tell taken is no longer told");
         assert!(
             dial.take_send_tell()
                 && dial.owes_parts()

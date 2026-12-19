@@ -3380,7 +3380,7 @@ pub struct Session<
     dial_opened: AtomicBool,
     /// Where the read's walk of the rows stands in the pass under way, for a read of a `udp/` link
     /// that sorts another link's input off the socket they share (`direct::Session::walk_reaches`):
-    /// the rows below it passed, `u32::MAX` once the walk is over, 0 between passes.
+    /// the rows below it passed, `u32::MAX` once the walk is over, 0 from the next wait's start.
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     walk_at: crate::atomic::AtomicU32,
     /// What the session's links, which the ABI did not open with the open, wait for (`held`): the
