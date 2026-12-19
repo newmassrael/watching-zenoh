@@ -14703,14 +14703,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sleeps = most_ms;
         for face in self.direct.walked() {
             loop {
-                // SAFETY: `face.site` is the place of the face `face.transmit` lies in, which lies
-                // in the engine's place until the engine drops; `me` is this thread's word, and
-                // the hold reaches nothing of the link.
-                match unsafe { face.transmit.try_keep(&face.site, me) } {
+                // SAFETY: `face.site` is the place of the face `face.words.transmit` lies in, which
+                // lies in the engine's place until the engine drops; `me` is this thread's word,
+                // and the hold reaches nothing of the link.
+                match unsafe { face.words.transmit.try_keep(&face.site, me) } {
                     Lend::Lent(()) => {
                         // A publish of another thread finds the place held as by a send.
                         #[cfg(wz_put_marks)]
-                        face.put_holds.store(true, Ordering::Relaxed);
+                        face.words.put_holds.store(true, Ordering::Relaxed);
                         break;
                     }
                     Lend::Empty => break,
@@ -14750,10 +14750,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for face in self.direct.iter().rev() {
             // Cleared under the hold, before it is let go of.
             #[cfg(wz_put_marks)]
-            if face.transmit.kept_by(me) {
-                face.put_holds.store(false, Ordering::Relaxed);
+            if face.words.transmit.kept_by(me) {
+                face.words.put_holds.store(false, Ordering::Relaxed);
             }
-            face.transmit.let_go(me);
+            face.words.transmit.let_go(me);
         }
         self.transmit_holder.store(0, Ordering::Release);
     }

@@ -228,7 +228,7 @@ impl ScoutLink {
                 if hello.zid == zid || !posted.insert(hello.zid.to_vec()) {
                     return true;
                 }
-                match autoconnect_verdict(&policy, &hello) {
+                match autoconnect_verdict(&policy, hello) {
                     AutoconnectVerdict::Dial(intent) => intents.send(intent).is_ok(),
                     _ => true,
                 }
@@ -258,7 +258,7 @@ impl ScoutLink {
         what: u8,
         asker: Option<SessionZid>,
         clock: TokioTime,
-        mut each: impl FnMut(Delivery) -> bool,
+        mut each: impl FnMut(Delivery<'_>) -> bool,
     ) {
         // Told when `each` declines, so the window it declined in is let go of at once.
         let declined = Notify::new();
@@ -294,11 +294,12 @@ impl ScoutLink {
     }
 }
 
-/// A Hello a scout hands over, and the window it answered: windows are numbered from 0.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Delivery {
+/// A Hello a scout hands over, lent where the window's record keeps it, and the window it
+/// answered: windows are numbered from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delivery<'a> {
     /// What the responder said of itself.
-    pub hello: ScoutedHello,
+    pub hello: &'a ScoutedHello,
     /// The window it answered.
     pub window: u64,
 }
@@ -316,7 +317,7 @@ struct Handing<'e, F> {
     declined: bool,
 }
 
-impl<'e, F: FnMut(Delivery) -> bool> Handing<'e, F> {
+impl<'e, F: FnMut(Delivery<'_>) -> bool> Handing<'e, F> {
     /// A record of window `window` that hands `each` the Hellos of the roles `what` names, and
     /// tells `told` when `each` declines.
     fn new(what: u8, window: u64, each: &'e mut F, told: &'e Notify) -> Self {
@@ -337,7 +338,7 @@ impl<'e, F: FnMut(Delivery) -> bool> Handing<'e, F> {
     }
 }
 
-impl<F: FnMut(Delivery) -> bool> HelloRecord for Handing<'_, F> {
+impl<F: FnMut(Delivery<'_>) -> bool> HelloRecord for Handing<'_, F> {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
         self.hellos.stage(bytes, exit_on_first)
     }
@@ -366,17 +367,14 @@ fn hand_over(
     what: u8,
     window: u64,
     handed: &mut usize,
-    each: &mut impl FnMut(Delivery) -> bool,
+    each: &mut impl FnMut(Delivery<'_>) -> bool,
 ) -> bool {
     for hello in hellos.hellos().iter().skip(*handed) {
         *handed += 1;
         if what & hello.whatami.to_api() == 0 {
             continue;
         }
-        if !each(Delivery {
-            hello: hello.clone(),
-            window,
-        }) {
+        if !each(Delivery { hello, window }) {
             return false;
         }
     }
@@ -406,7 +404,7 @@ impl ScoutStream {
         plan: ScoutingPlan,
         policy: SessionPolicy,
         what: u8,
-        mut each: impl FnMut(ScoutedHello) + Send + 'static,
+        mut each: impl FnMut(&ScoutedHello) + Send + 'static,
     ) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -456,7 +454,7 @@ pub fn scout_for(
     what: u8,
     clock: TokioTime,
     budget_ms: u64,
-    mut each: impl FnMut(ScoutedHello),
+    mut each: impl FnMut(&ScoutedHello),
 ) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -624,7 +622,7 @@ mod tests {
         const NONE: u8 = 0b11;
         let told = Notify::new();
         let mut got = Vec::new();
-        let mut each = |delivery: Delivery| {
+        let mut each = |delivery: Delivery<'_>| {
             got.push((delivery.hello.zid[0], delivery.window));
             true
         };
@@ -652,7 +650,7 @@ mod tests {
     async fn a_caller_that_declines_ends_the_window() {
         let told = Notify::new();
         let mut calls = 0;
-        let mut declines = |_: Delivery| {
+        let mut declines = |_: Delivery<'_>| {
             calls += 1;
             false
         };

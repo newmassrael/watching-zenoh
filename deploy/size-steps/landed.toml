@@ -1169,3 +1169,19 @@ change = "Ic16a413518d1804dd05273420fe873a08b759f70"
 [[landed]]
 step = "LWIP-coop-1b"
 change = "I9ee5902a8e062de1db300c89cfdf7872ea619db2"
+
+[[landed]]
+step = "ONE-scout-1"
+change = "I54b709566197e703ec6c7a2bbc03273d3fe4bc4c"
+
+[[landed]]
+step = "ONE-scout-2"
+change = "I040f471f02d230fad477a48c1f5ca3bc09bcceac"
+
+[[landed]]
+step = "ONE-scout-3"
+change = "I0d3a05c97afbafb40524922f32c11819890cb443"
+
+[[landed]]
+step = "ONE-scout-4"
+change = "Ia879447e9014ffa1aa51b8140295693a06240554"

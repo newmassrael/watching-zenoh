@@ -1782,14 +1782,21 @@ mod tests {
         assert!(!runs_the_cooperative_engine(" zenoh/engine-coop-extra"));
     }
 
-    /// The test build of `engine-coop` is one whose features run on it.
+    /// The test build of `engine-coop` is one whose features run on it, but where
+    /// `preset-ap-full` asks the zenoh crate for its default engine too (`wz/api-compat-rust`):
+    /// that build runs the tokio one, and the cooperative run is refused there by its reason.
+    /// Turned red by a build of the preset that opens on the cooperative engine, one without it
+    /// that does not, or a refusal given where the run is not refused.
     #[test]
-    fn this_build_runs_the_cooperative_engine() {
-        assert!(
+    fn this_build_runs_the_cooperative_engine_unless_the_full_preset_asks_for_tokio() {
+        let tokio_asked = cfg!(feature = "preset-ap-full");
+        assert_eq!(
             runs_the_cooperative_engine(zenoh::FEATURES),
+            !tokio_asked,
             "{}",
             zenoh::FEATURES
         );
+        assert_eq!(tokio_engine_refusal().is_some(), tokio_asked);
     }
 
     fn words(words: &[&str]) -> Vec<String> {
