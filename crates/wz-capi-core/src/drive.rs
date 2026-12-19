@@ -2187,6 +2187,13 @@ impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
                 held.admit(facts)
             })
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// What a pumped face's thread is given of its face beside its link and its machine

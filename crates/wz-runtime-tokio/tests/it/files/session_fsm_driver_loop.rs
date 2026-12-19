@@ -1552,6 +1552,13 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
         fn holds_datagram(&self) -> bool {
             true
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     let (actions, mut engine) = fresh_setup();
@@ -1801,6 +1808,13 @@ async fn an_empty_datagram_is_passed_over_lent_or_kept() {
         fn holds_datagram(&self) -> bool {
             true
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     let mut reader = DatagramReader::new();

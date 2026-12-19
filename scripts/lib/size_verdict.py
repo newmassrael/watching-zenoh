@@ -957,6 +957,38 @@ def selftest_script(expect: Callable[..., None]) -> None:
                    f"--product size-ship --at D --source measured=D --source toolchain=D --source peer=C bound={ta}"],
                (rc, said, calls))
 
+        # Red where a head of two merge bases is measured against one of them: either alone counts
+        # what main already holds as the head's. M1 lands on main and H1 on the head over D, each
+        # side merges the other's, and the bases of the head and main are M1 and H1.
+        land()
+        git("checkout", "-q", "-b", "mainline")
+        (repo / "m").write_text("m\n")
+        git("add", "m")
+        git("commit", "-q", "-m", "M1")
+        git("checkout", "-q", "main")
+        (repo / "h").write_text("h\n")
+        git("add", "h")
+        git("commit", "-q", "-m", "H1")
+        git("merge", "-q", "--no-ff", "-m", "H2", "mainline")
+        git("checkout", "-q", "mainline")
+        git("merge", "-q", "--no-ff", "-m", "M2", "main^1")
+        subprocess.run(["git", "-C", str(root / "origin"), "fetch", "-q", str(repo), "mainline:refs/heads/main"],
+                       env=env, check=True, capture_output=True)
+        git("checkout", "-q", "main")
+        named = {git("rev-parse", "--short=10", f"{side}") for side in ("main^1", "mainline^1")}
+        rc, said, calls, _ = _script_verdict(root, "crossed", ["nostd"])
+        expect("a head of two merge bases with main is refused, the bases named, and nothing is measured",
+               rc == 2 and "HEAD has 2 merge bases" in said and all(b in said for b in named)
+               and "merge origin/main into HEAD" in said and calls == [], (rc, said, calls))
+        git("merge", "-q", "--no-ff", "-m", "H3", "mainline")
+        rc, said, calls, _ = _script_verdict(root, "one", ["nostd"])
+        expect("... and once main is merged into it, the one base is what it is measured against",
+               rc == 0 and f"against merge base {git('rev-parse', '--short=10', 'mainline')}" in said
+               and calls[1:] == [
+                   f"--product size-nostd --at H3 --source measured=M2 --source toolchain=H3 bound={ta}",
+                   f"--product size-nostd --at H3 --source measured=H3 --source toolchain=H3 bound={ta}"],
+               (rc, said, calls))
+
 
 def selftest_instrumented(expect: Callable[..., None]) -> None:
     """A receipt of an instrumented library is refused by what the image holds, its form whatever."""

@@ -3929,6 +3929,13 @@ mod mandatory_extension_seam_tests {
             fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
                 self.0 += 1;
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         // The encoder writes a unit entry's encoding bits off its body, so the entry is written as
@@ -4026,6 +4033,13 @@ mod walk_admission_tests {
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             self.handed += 1;
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// The bytes of `message`'s view, as a peer writes it into a frame.
@@ -4243,6 +4257,13 @@ mod walk_frame_tests {
                     .is_some_and(|held| core::ptr::eq(held, self.frame)),
             );
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// The records of `payload`, walked as lying in `frame`, into `host`.

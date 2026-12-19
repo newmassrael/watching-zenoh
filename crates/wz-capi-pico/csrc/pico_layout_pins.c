@@ -14,11 +14,14 @@
  * `repr(C)` over pointer-sized words, and each line below states how many; the crate's test
  * `layout_pins` holds every count to the Rust declaration it names, so the two cannot drift.
  *
- * An owned element (a sample, a query) is the Rust layer's handle in its first word and inert
- * padding after it (`element_bytes` in src/abi.rs), so what it needs of the program's storage is
- * that word.
+ * An owned element is a cell (`Cell` in src/abi.rs): the Rust layer's handle in its first word,
+ * after it the fields of pico's element a program reads as fields, and inert padding. A query, a
+ * reply and an error reply are the handle alone, so what they need of the program's storage is
+ * that word. A sample's cell also holds the payload a program reads as `sample->payload`, so it
+ * needs the words up to that field's end, and the field has to sit where pico's header puts it.
  */
 
+#include <stddef.h>
 #include <zenoh-pico.h>
 
 #define WZ_PIN_WORDS_CHECK(type, words)                                                          \
@@ -27,12 +30,16 @@
 #define WZ_PIN_HANDLE_CHECK(type)                                                                \
 	_Static_assert(sizeof(type) >= sizeof(void *),                                           \
 		       #type " cannot hold the wz Rust layer's handle")
+#define WZ_PIN_FIELD_CHECK(type, field, words)                                                   \
+	_Static_assert(offsetof(type, field) == (words) * sizeof(void *),                        \
+		       #type "." #field " is not where the wz Rust layer writes it")
 
-/* One line per type: the test reads `WZ_PIN_WORDS(<type>, <words>);` and `WZ_PIN_HANDLE(<type>);`
- * as written here, so each stays on one line.
+/* One line per type: the test reads `WZ_PIN_WORDS(<type>, <words>);`, `WZ_PIN_HANDLE(<type>);`
+ * and `WZ_PIN_FIELD(<type>, <field>, <words>);` as written here, so each stays on one line.
  */
 #define WZ_PIN_WORDS(type, words) WZ_PIN_WORDS_CHECK(type, words)
 #define WZ_PIN_HANDLE(type) WZ_PIN_HANDLE_CHECK(type)
+#define WZ_PIN_FIELD(type, field, words) WZ_PIN_FIELD_CHECK(type, field, words)
 
 WZ_PIN_WORDS(z_owned_session_t, 2);
 WZ_PIN_WORDS(z_owned_config_t, 4);
@@ -41,7 +48,8 @@ WZ_PIN_WORDS(z_owned_string_t, 4);
 WZ_PIN_WORDS(z_view_keyexpr_t, 6);
 WZ_PIN_WORDS(z_view_string_t, 4);
 WZ_PIN_WORDS(z_owned_encoding_t, 5);
-WZ_PIN_HANDLE(z_owned_sample_t);
+WZ_PIN_WORDS(z_owned_sample_t, 10);
+WZ_PIN_FIELD(_z_sample_t, payload, 6);
 
 #if Z_FEATURE_QUERYABLE == 1
 WZ_PIN_WORDS(z_owned_closure_query_t, 3);
@@ -52,4 +60,6 @@ WZ_PIN_HANDLE(z_owned_query_t);
 /* The querier is the Rust layer's only where the build asks queries. */
 #if Z_FEATURE_QUERY == 1
 WZ_PIN_WORDS(z_owned_querier_t, 23);
+WZ_PIN_HANDLE(z_owned_reply_t);
+WZ_PIN_HANDLE(z_owned_reply_err_t);
 #endif

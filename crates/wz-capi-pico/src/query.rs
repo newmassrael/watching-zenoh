@@ -732,16 +732,12 @@ impl QueryMarshal {
     }
 }
 
-/// Read the marshal behind a loaned query, or `None` if the pointer is null or
-/// the marshal is spent (its callback already returned).
+/// The marshal the loaned query's cell names, or `None` on a null pointer or an empty cell.
 ///
 /// # Safety
-/// `query` must be null or a pointer this crate handed to a query callback.
+/// `query` must be null or a query's cell this crate wrote.
 pub(crate) unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryMarshal> {
-    if query.is_null() {
-        return None;
-    }
-    Some(&*(query as *const QueryMarshal))
+    crate::abi::handle_ref::<z_loaned_query_t, QueryMarshal>(query)
 }
 
 /// A C queryable's closure as its door takes it: the queryable plane's instantiation of the shared
@@ -844,10 +840,15 @@ pub(crate) unsafe fn marshal_query(
             None,
         );
     }
+    let mut cell = crate::abi::Cell::lending(marshal.as_ptr());
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed query is valid only
-    // for its length (pico's contract).
+    // for its length (pico's contract). A take empties the cell, so the pointer is its mutable one.
     unsafe {
-        crate::ffi::InCallback::call(call, marshal.as_ptr().cast::<c_void>(), context);
+        crate::ffi::InCallback::call(
+            call,
+            core::ptr::from_mut(&mut cell).cast_const().cast::<c_void>(),
+            context,
+        );
     }
 }
 
@@ -897,18 +898,41 @@ unsafe fn free_query_marshal(handle: *mut c_void) {
     crate::object_slot::release(marshal);
 }
 
-/// Escape a borrowed query into an owned one bound to a deferred responder.
+/// Escape the query the loaned cell `src` names into an owned one bound to a deferred responder,
+/// and write at `dst` the owned cell that names it.
 ///
 /// # Safety
-/// `src` must be null or a pointer this crate handed to a query callback.
-unsafe fn clone_query_marshal(src: *const z_loaned_query_t) -> Result<*mut c_void, ZResult> {
-    let Some(marshal) = query_marshal(src) else {
-        return Err(crate::result::Z_ERR_GENERIC);
-    };
+/// `dst` is a nulled owned query; `src` a query's cell whose handle is not null, which every
+/// caller has checked, so it is read without a check of its own.
+unsafe fn keep_query(dst: *mut u8, src: *const c_void) -> ZResult {
+    match clone_query_marshal(&*src.cast::<*const QueryMarshal>().read()) {
+        Ok(kept) => {
+            dst.cast::<*mut c_void>().write(kept);
+            crate::result::Z_OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// How the query cell `cell` holds the query it names: an owned query's is one of the owners of
+/// its kept query, and a callback's lends what the engine lends.
+///
+/// # Safety
+/// `cell` is a query's cell whose handle is not null.
+unsafe fn query_holding(cell: *const c_void) -> crate::abi::Holding {
+    match query_marshal(cell.cast()) {
+        Some(marshal) if marshal.deferred.is_some() => crate::abi::Holding::Owns,
+        _ => crate::abi::Holding::Lends,
+    }
+}
+
+/// The kept query of the query `marshal`: one count more of a query kept already, the same object,
+/// and of a callback's query an escaped copy in a place of its own.
+fn clone_query_marshal(marshal: &QueryMarshal) -> Result<*mut c_void, ZResult> {
     // A query kept already is the one object every clone of it holds: one count more of it.
     if let Some(deferred) = marshal.deferred.as_ref() {
         deferred.hold_once_more()?;
-        return Ok(src.cast_mut().cast::<c_void>());
+        return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
     }
     // Only a marshal the DISPATCH built is escaped by a copy: the session it must reply through,
     // held weakly by the copy, and the call the keep is taken through both come from there. A
@@ -959,9 +983,11 @@ crate::abi::impl_boxed_element!(
     z_owned_query_t,
     z_moved_query_t,
     z_loaned_query_t,
+    (),
     16,
     free_query_marshal,
-    clone_query_marshal,
+    keep_query,
+    query_holding,
     z_internal_query_null,
     z_internal_query_check,
     z_query_loan,
@@ -1809,7 +1835,7 @@ pub unsafe extern "C" fn z_query_clone(
         dst.cast(),
         this_.cast(),
         <z_owned_query_t>::facts(),
-        <z_owned_query_t>::keep_copy,
+        <z_owned_query_t>::KEEP_COPY,
     )
 }
 
@@ -1963,7 +1989,8 @@ mod tests {
         );
 
         // The accessors built on those views resolve to the query's bytes.
-        let query = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        let query_cell = crate::abi::Cell::lending(&marshal);
+        let query = query_cell.as_loaned::<z_loaned_query_t>();
         unsafe {
             // Read through the one reader of a loaned payload, which knows its words.
             let buf = crate::bytes::bytes_ref(z_query_payload(query))
@@ -2128,7 +2155,8 @@ mod tests {
         let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
         assert_eq!(marshal.own_verdict.get(), KeyVerdict::Unread);
-        let query = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        let query_cell = crate::abi::Cell::lending(&marshal);
+        let query = query_cell.as_loaned::<z_loaned_query_t>();
         // SAFETY: a query this crate marshalled and bound, and its own key's loan.
         unsafe {
             let own = z_query_keyexpr(query);
@@ -2499,7 +2527,8 @@ mod tests {
         use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let read = |marshal: &QueryMarshal| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
-            let loaned = marshal as *const QueryMarshal as *const z_loaned_query_t;
+            let loaned_cell = crate::abi::Cell::lending(marshal);
+            let loaned = loaned_cell.as_loaned::<z_loaned_query_t>();
             // SAFETY: a query this crate marshalled, and an out of this frame.
             let code = unsafe { crate::link_peer::zext_query_get_link_peer(loaned, &mut out) };
             (code, out.id)
@@ -2572,7 +2601,8 @@ mod tests {
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
-        let query = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        let query_cell = crate::abi::Cell::lending(&marshal);
+        let query = query_cell.as_loaned::<z_loaned_query_t>();
         // SAFETY: a query this crate marshalled and bound.
         let loaned = unsafe { z_query_encoding(query) };
         assert!(!loaned.is_null(), "the query carried an encoding");
@@ -2594,7 +2624,8 @@ mod tests {
             let mut kept = marshal.deep_copy_deferred(held, parts);
             drop(marshal);
             kept.bind();
-            let kept_query = &kept as *const QueryMarshal as *const z_loaned_query_t;
+            let kept_query_cell = crate::abi::Cell::lending(&kept);
+            let kept_query = kept_query_cell.as_loaned::<z_loaned_query_t>();
             // SAFETY: the kept copy, bound at its final address.
             let kept_loaned = unsafe { z_query_encoding(kept_query) };
             // SAFETY: the loaned encoding of the live copy.
@@ -2613,7 +2644,8 @@ mod tests {
         // SAFETY: the marshal is dropped before `plain`.
         let mut none = unsafe { QueryMarshal::new(&plain.record()) };
         none.bind();
-        let none_query = &none as *const QueryMarshal as *const z_loaned_query_t;
+        let none_query_cell = crate::abi::Cell::lending(&none);
+        let none_query = none_query_cell.as_loaned::<z_loaned_query_t>();
         // SAFETY: a query this crate marshalled and bound.
         let carried = unsafe { z_query_encoding(none_query) };
         assert_eq!(
@@ -2637,7 +2669,8 @@ mod tests {
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
-        let query = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        let query_cell = crate::abi::Cell::lending(&marshal);
+        let query = query_cell.as_loaned::<z_loaned_query_t>();
         // SAFETY: a query this crate marshalled and bound, and live keys and payloads.
         unsafe {
             let mut ke: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
@@ -2700,10 +2733,7 @@ mod tests {
         // SAFETY: an owned element's null value is all zero bits; the loaned query is live.
         let code = unsafe {
             let mut owned: z_owned_query_t = core::mem::zeroed();
-            z_query_clone(
-                &mut owned,
-                &marshal as *const QueryMarshal as *const z_loaned_query_t,
-            )
+            z_query_clone(&mut owned, crate::abi::Cell::lending(&marshal).as_loaned())
         };
         assert_eq!(code, crate::result::Z_ERR_GENERIC, "no route, nothing kept");
     }
@@ -2897,10 +2927,7 @@ mod tests {
         // SAFETY: an owned element's null value is all zero bits; the loaned query is live.
         let control = unsafe {
             let mut owned: z_owned_query_t = core::mem::zeroed();
-            z_query_clone(
-                &mut owned,
-                &marshal as *const QueryMarshal as *const z_loaned_query_t,
-            )
+            z_query_clone(&mut owned, crate::abi::Cell::lending(&marshal).as_loaned())
         };
         assert_eq!(
             control,

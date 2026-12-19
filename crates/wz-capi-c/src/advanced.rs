@@ -1405,9 +1405,6 @@ struct AdvSubState {
     /// subscriber's own host does not reach: the detection of publishers declares a liveliness
     /// subscriber beside it.
     engine: EngineHold,
-    /// The identity of the session, which the liveliness subscriber the detection of publishers
-    /// declares reports as its own ([`crate::sub::z_subscriber_id`]).
-    zid: [u8; 16],
     /// The subscriber the session's engine hosts. Dropping it retracts everything it declared, in the
     /// order the runtime's own subscriber does, so an implicit `z_drop` and an explicit
     /// `ze_undeclare_advanced_subscriber` take the identical path.
@@ -1679,7 +1676,6 @@ unsafe fn declare_subscriber_state(
     let keyexpr = lent_subscriber_key(&subscriber);
     Ok(Box::new(AdvSubState {
         engine,
-        zid: held.zid(),
         subscriber,
         miss,
         keyexpr,
@@ -2151,7 +2147,6 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         let handle = state_handle(SubscriberHolder {
             engine: state.engine.clone(),
             row,
-            zid: state.zid,
         });
         // SAFETY: `liveliness_subscriber` was checked non-null above.
         unsafe { *liveliness_subscriber = z_owned_subscriber_t::from_handle(handle) };
@@ -2415,7 +2410,6 @@ mod tests {
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
             engine,
-            zid: [0x11; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
             keyexpr: crate::abi::z_loaned_keyexpr_t::null_value(),
@@ -2528,7 +2522,6 @@ mod tests {
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
             engine: engine.clone(),
-            zid: [0x12; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
             keyexpr: crate::abi::z_loaned_keyexpr_t::null_value(),
