@@ -3839,7 +3839,7 @@ pub struct SessionDriveConfig {
 /// [`DriverOutcome::Refused`] at once when the pump is not made
 /// ([`SessionPump::try_new`]): nothing is sent and the link is dropped.
 ///
-/// Absent under `session-slot` with `reassembly`, where a pump is not built on
+/// Absent under `session-slot` with `reassembly`, where no pump is made on
 /// the caller's stack with a heap table behind it: see `SessionPump::try_new`.
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 pub fn run_session<C, L, F>(
