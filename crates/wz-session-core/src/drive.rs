@@ -3664,7 +3664,8 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 /// the state's (`handshake_deadline_for`), and a unit of input taken with no bookkeeping after it
 /// (`UnicastTransport::input_at`) would otherwise leave the due the state before held, as an
 /// InitAck refused leaves the Opening's bound in place of the Closing's.
-#[inline]
+// Out of line: each of the messages and ends that step a session inlined it whole.
+#[inline(never)]
 pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
