@@ -224,7 +224,12 @@ impl Reconnect {
     /// zenoh's: the first dial at once, the rounds after it grown by the connect schedule, an
     /// endpoint dialled again after any end, each dial given the open's timeout. The tests'
     /// pace of it; the open reads its own from the policy (`Self::of`).
-    #[cfg(all(test, feature = "carries-reconnect-pace"))]
+    // Under the conditions of the two tests that read it: the growing redial and `Self::of`'s.
+    #[cfg(all(
+        test,
+        feature = "carries-reconnect-pace",
+        any(feature = "retry-schedule", feature = "carries-peer-close-final")
+    ))]
     const IMMEDIATE_BACKOFF: Self = Self {
         grows: true,
         ..Self::AT_ONCE
