@@ -844,8 +844,8 @@ impl SampleParts {
             unsafe {
                 (
                     crate::bytes::bytes_ref(marshal.attachment_view()).unwrap_or(&unlaid),
-                    crate::encoding::encoding_state(marshal.encoding_view())
-                        .and_then(crate::encoding::EncodingState::schema)
+                    crate::encoding::encoding_held(marshal.encoding_view())
+                        .and_then(crate::encoding::HandleWord::schema)
                         .unwrap_or(&unlaid),
                 )
             }
@@ -6708,8 +6708,8 @@ mod tests {
         found.payload = read(crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload"));
         found.attachment =
             read(crate::bytes::bytes_ref(z_sample_attachment(sample)).expect("an attachment"));
-        found.schema = crate::encoding::encoding_state(encoding)
-            .and_then(crate::encoding::EncodingState::schema)
+        found.schema = crate::encoding::encoding_held(encoding)
+            .and_then(crate::encoding::HandleWord::schema)
             .map(read)
             .unwrap_or_default();
         let mut room = crate::encoding::SchemaRoom::uninit();

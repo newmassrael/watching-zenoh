@@ -22,7 +22,7 @@ use core::ffi::c_char;
 
 use wz_codecs::encoding_ids::{ENCODING_ID_DEFAULT, ENCODING_NAMES};
 
-use crate::encoding::{encoding_state, z_loaned_encoding_t};
+use crate::encoding::{encoding_held, z_loaned_encoding_t};
 use crate::result::{ZResult, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -146,14 +146,14 @@ pub unsafe extern "C" fn zext_encoding_get_parts(
             Err(code) => return code,
         };
         // SAFETY: the caller's: a live loan or null.
-        let parts = match unsafe { encoding_state(encoding) } {
+        let parts = match unsafe { encoding_held(encoding) } {
             // A schema in pieces has no one place to name, as the contiguous view of a payload in
             // pieces is refused.
-            Some(state) if state.schema_in_pieces() => {
+            Some(held) if held.schema_in_pieces() => {
                 return crate::result::Z_EINVAL;
             }
-            Some(state) => {
-                let view = state.view();
+            Some(held) => {
+                let view = held.view();
                 parts_of(view.packed_id, view.schema)
             }
             None => parts_of(u32::from(ENCODING_ID_DEFAULT) << 1, None),
@@ -227,6 +227,25 @@ mod tests {
             );
             z_encoding_drop(z_encoding_move(&mut owned));
         }
+    }
+
+    /// A well-known constant, whose handle is a mark and no state, reads as its id and its text with
+    /// no schema. Turned red by a door that reads a mark as the address of a state, or a constant
+    /// read as the null encoding's default.
+    #[test]
+    fn a_constant_reads_as_its_id_with_no_schema() {
+        let mut out = empty();
+        // SAFETY: a `'static` constant and a live local.
+        unsafe {
+            assert_eq!(
+                zext_encoding_get_parts(crate::encoding::z_encoding_text_plain(), &mut out),
+                Z_OK
+            );
+        }
+        assert_eq!(out.id, 4);
+        assert_eq!(text(out.mime, out.mime_len), b"text/plain");
+        assert!(out.schema.is_null());
+        assert_eq!(out.schema_len, 0);
     }
 
     /// A null encoding reads as the default, with no schema; a null `out` is refused. Turned red

@@ -2095,7 +2095,7 @@ mod tests {
     #[test]
     fn a_reply_lent_walked_lends_its_parts_as_their_pieces() {
         use crate::encoding::{
-            encoding_state, read_encoding, z_encoding_clone, z_encoding_drop, z_encoding_equals,
+            encoding_held, read_encoding, z_encoding_clone, z_encoding_drop, z_encoding_equals,
             z_encoding_loan, z_encoding_move, z_encoding_text_plain, z_encoding_to_string,
             z_owned_encoding_t,
         };
@@ -2118,8 +2118,8 @@ mod tests {
             unsafe {
                 let bytes = |bytes| crate::bytes::bytes_ref(bytes).expect("bytes");
                 let encoding = crate::pubsub::z_sample_encoding(sample);
-                let lent = encoding_state(encoding)
-                    .and_then(crate::encoding::EncodingState::schema)
+                let lent = encoding_held(encoding)
+                    .and_then(crate::encoding::HandleWord::schema)
                     .expect("a schema");
                 let mut room = crate::encoding::SchemaRoom::uninit();
                 let joined = read_encoding(encoding, &mut room)
