@@ -3835,8 +3835,8 @@ pub(crate) struct ReaderOwn {
     asks: bool,
     /// The bound of a wait for input, in milliseconds, the session's entries in `room` were put
     /// under where they are kept for the next wait (`Session::seat_wait`), and 0 where that wait
-    /// puts them anew: after a turn of the session (`Session::session_turn`), which each change of
-    /// what they name owes, and after a pass that left a row lent (`Session::lead`).
+    /// puts them anew: after a turn of the session that a move of the links owed, as each change
+    /// of what they name does, and before one that takes a connection (`Session::session_turn`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     kept_ms: u32,
 }
@@ -7384,6 +7384,11 @@ enum Looked {
 struct SessionServed {
     /// The program calls it left, made with no lock held (`Session::make_seat_calls`).
     calls: SeatCalls,
+    /// Whether the links moved or the bookkeeping was owed whatever its counts
+    /// (`Ledger::links_moved`): what the session's entries of a read's wait are put anew for
+    /// (`ReaderOwn::kept_ms`).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    moved: bool,
     /// Whether a port is to be asked for a connection (`Session::accept_links`).
     #[cfg(feature = "listen")]
     accepts: bool,
@@ -10321,11 +10326,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), SessionClosed> {
         #[cfg(test)]
         self.takes.session_turns.fetch_add(1, Ordering::Relaxed);
-        // What the turn changes of the ports, or what changed and owed it, the next wait names.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        {
-            own.kept_ms = 0;
-        }
         let served = {
             let Some(mut held) = self.live() else {
                 return Ok(());
@@ -10336,6 +10336,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let now_us = now_us.unwrap_or_else(|| core.now_us());
             self.serve_session(core, now_us)
         };
+        // A peer's declaration moves no link, so a message that declares has the next wait put
+        // nothing anew; a connection taken below may, and a port let go of with it.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if served.moved {
+            own.kept_ms = 0;
+        }
         let calls = served.calls;
         // A read that leads makes them once it stood up (`Self::lead_read`), so the next read
         // leads while a callback runs; the one reader of a session makes them here.
@@ -10346,6 +10352,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The ports the pass's wait found ready are asked first, off the marks it left.
         #[cfg(feature = "listen")]
         let read = if served.accepts || own.ports.row().is_some() {
+            #[cfg(feature = "threads")]
+            {
+                own.kept_ms = 0;
+            }
             self.accept_links(&mut own.ports)
         } else {
             Ok(())
@@ -10503,8 +10513,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.direct.dial().words.read.marks.owes_parts() {
             self.pay_owed_parts(core, now_us);
         }
+        // Read before the service settles the count, which may move the links itself.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let moves = core.seen().moves;
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let moved = core.engine.ledger.links_moved(moves);
         let matching = self.serve_ledger(core, now_us);
         SessionServed {
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            moved: moved || core.seen().moves != moves,
             calls: SeatCalls {
                 #[cfg(feature = "liveliness")]
                 lost_tokens: core.faces.retracting(),

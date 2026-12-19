@@ -4664,6 +4664,68 @@ fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadlin
     });
 }
 
+/// How often one read of `listener` took the session's lock.
+#[cfg(not(wz_owners))]
+fn quiet_read_takes(listener: &IpEngine) -> usize {
+    let before = listener.takes.core.load(Ordering::SeqCst);
+    SessionDrive::read(listener, false).expect("the session is open");
+    listener.takes.core.load(Ordering::SeqCst) - before
+}
+
+/// Read `listener` until a quiet read of it takes the session no more.
+#[cfg(not(wz_owners))]
+fn read_until_untaken(listener: &IpEngine) {
+    const READS: usize = 64;
+    let mut reads = 0;
+    while quiet_read_takes(listener) != 0 {
+        assert!(reads < READS, "CONTROL: a quiet read that takes nothing");
+        reads += 1;
+    }
+}
+
+/// A peer's declaration owes the session's turn where a filter of the session meets it, and
+/// changes nothing a read's wait names, so the wait after it finds the session's entries as the
+/// one before left them and takes no lock (`ReaderOwn::kept_ms`). CONTROL: the declaration is
+/// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
+/// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
+// The seat's read of an established face, which no read makes where the team's threads own the
+// faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
+    const READS: usize = 64;
+    const KEY: &str = "demo/told/**";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        read_until_untaken(&listener);
+        let services = listener.services();
+        let _told = counting(&client, KEY);
+        let mut reads = 0;
+        while listener.write_filter_active(filter) || listener.services() == services {
+            assert!(reads < READS, "CONTROL: the declaration's turn");
+            SessionDrive::read(&*listener, false).expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(
+            quiet_read_takes(&listener),
+            0,
+            "the wait after the declaration took the session's lock"
+        );
+    });
+}
+
 /// A get asked from another thread while the program's own read waits ends that wait through the
 /// session's wake, which the open made: no read task was started, the read is the program's
 /// (`SessionDrive::read`), and the world spends each wait at rest. The client keeps the query and
