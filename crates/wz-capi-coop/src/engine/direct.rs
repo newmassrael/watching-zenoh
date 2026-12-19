@@ -7421,11 +7421,6 @@ enum Looked {
 struct SessionServed {
     /// The program calls it left, made with no lock held (`Session::make_seat_calls`).
     calls: SeatCalls,
-    /// Whether the links moved or the bookkeeping was owed whatever its counts
-    /// (`Ledger::links_moved`): what the session's entries of a read's wait are put anew for
-    /// (`ReaderOwn::kept_ms`).
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    moved: bool,
     /// Whether a port is to be asked for a connection (`Session::accept_links`).
     #[cfg(feature = "listen")]
     accepts: bool,
@@ -8895,12 +8890,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             let core = &mut held.0;
-            let served = self.serve_session(core, now_us);
             // The entries a wait keeps are the seat's, so its next pass is told to put them anew.
-            if served.moved {
+            if core.engine.ledger.links_moved(core.seen().moves) {
                 self.waits_moved.store(true, Ordering::Release);
             }
-            served
+            self.serve_session(core, now_us)
         };
         let jobs_due_ms = self.make_seat_calls(served.calls);
         #[cfg(feature = "router")]
@@ -10373,17 +10367,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             };
             let core = &mut held.0;
+            // Read before the service settles the count. A peer's declaration moves no link, so a
+            // message that declares has the next wait put nothing anew; a connection taken below
+            // may, and a port let go of with it.
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            if core.engine.ledger.links_moved(core.seen().moves) {
+                own.kept_ms = 0;
+            }
             #[cfg(feature = "scout-answer")]
             core.answer_scouts(core::mem::take(&mut own.scouts));
             let now_us = now_us.unwrap_or_else(|| core.now_us());
             self.serve_session(core, now_us)
         };
-        // A peer's declaration moves no link, so a message that declares has the next wait put
-        // nothing anew; a connection taken below may, and a port let go of with it.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        if served.moved {
-            own.kept_ms = 0;
-        }
         let calls = served.calls;
         // A read that leads makes them once it stood up (`Self::lead_read`), so the next read
         // leads while a callback runs; the one reader of a session makes them here.
@@ -10555,15 +10550,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.direct.dial().words.read.marks.owes_parts() {
             self.pay_owed_parts(core, now_us);
         }
-        // Read before the service settles the count, which may move the links itself.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let moves = core.seen().moves;
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let moved = core.engine.ledger.links_moved(moves);
         let matching = self.serve_ledger(core, now_us);
         SessionServed {
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            moved: moved || core.seen().moves != moves,
             calls: SeatCalls {
                 #[cfg(feature = "liveliness")]
                 lost_tokens: core.faces.retracting(),
