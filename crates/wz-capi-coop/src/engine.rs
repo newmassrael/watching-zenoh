@@ -18756,7 +18756,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// finds the send lock held reads. A face the take found up whose place holds no link by now
     /// is the leg's to answer (`LegAfterTake::on_no_link`).
     /// What the last leg that failed came to, else `Ok(0)`; `wait` is told which links took it.
-    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
+    /// A get's request's walk: a put's legs are walked by their own (`Self::write_lane`).
+    #[cfg(all(
+        wz_send_legs,
+        wz_send_lock,
+        wz_in_place,
+        any(feature = "query", all(test, feature = "std", wz_reached_faces))
+    ))]
     fn legs_after_take<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
         leg: &G,
@@ -18895,12 +18901,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `leg` sent to each face of `to` once the take that decided it is let go of, where every send
-    /// ends in its call: a put's leg and a get's request alike, once to each face under the send
-    /// lock, whose hold `held` its caller took, each link's room waited for there
-    /// (`Self::legs_after_take`), as zenoh-pico's put writes the message it encoded once to each
-    /// peer under its transmit lock. What the last leg that failed came to, else `Ok(0)`.
+    /// ends in its call: a get's request, once to each face under the send lock, whose hold `held`
+    /// its caller took, each link's room waited for there (`Self::legs_after_take`), as
+    /// zenoh-pico's put writes the message it encoded once to each peer under its transmit lock. A
+    /// put's legs are walked by their own walk (`Self::write_lane`). What the last leg that failed
+    /// came to, else `Ok(0)`.
     // Generic over the leg, as the form with passes is.
-    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
+    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place, feature = "query"))]
     #[inline(never)]
     fn send_by_passes<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
