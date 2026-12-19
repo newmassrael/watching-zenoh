@@ -11348,7 +11348,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let moved = group.look_life(read, &times, now_us);
             if moved.give_up {
-                if let Some(pump) = slot.rx_mut().column.group_mut() {
+                let rx = slot.rx_mut();
+                if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                     pump.give_up();
                 }
                 group.give_up();
