@@ -100,7 +100,8 @@ use wz_session_core::wireexpr_resolve::KeyexprBuf;
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
 #[cfg(not(wz_told_at_once))]
-use wz_session_core::session_tables::told::{Owed, Telling};
+use wz_session_core::session_tables::told::Owed;
+use wz_session_core::session_tables::told::Telling;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(
@@ -1001,7 +1002,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let tables = super::tables(&self.app);
-        let Some(change) = tables.declared_as::<Delta<'_>>(declared) else {
+        let Some(change) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) else {
             return false;
         };
         let links = tables.links_of(declared);
@@ -1014,7 +1015,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
+    // Out of line where groups are told: a key step's rows and the entity's are told by this one
+    // body, the groups' telling laid out once.
     #[cfg(not(wz_told_at_once))]
+    #[cfg_attr(feature = "group", inline(never))]
     fn announce(
         &mut self,
         declared: DeclaredRow,
@@ -1061,7 +1065,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         {
             let tables = super::tables(&self.app);
-            if let Some(delta) = tables.declared_as::<Delta<'_>>(declared) {
+            if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.
                 let links = tables.links_of(declared);
                 self.tell_groups(&delta, links, legs);
@@ -1087,7 +1091,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = legs;
         let links = super::tables(&self.app).links_of(declared);
         #[cfg(wz_told_at_once)]
-        if let Some(change) = super::tables(&self.app).declared_as::<Delta<'_>>(declared) {
+        if let Some(change) =
+            super::tables(&self.app).declared_as::<Delta<'_>>(declared, Telling::AsMade)
+        {
             at_once::tell(self, declared, links, &change, legs);
         }
         #[cfg(feature = "router")]
@@ -1906,7 +1912,7 @@ fn answer_interest<Abi: EngineCallbacks>(
     from: usize,
     made_from: Option<EntityId>,
 ) -> Option<usize> {
-    use wz_session_core::session_tables::told::{Telling, ToldTable};
+    use wz_session_core::session_tables::told::ToldTable;
     let mut at = from;
     loop {
         let here = at;
@@ -4538,7 +4544,7 @@ mod tests {
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
             let row = DeclaredRow::of(declared.handle);
-            match tables.declared_as::<Delta<'_>>(row) {
+            match tables.declared_as::<Delta<'_>>(row, Telling::AsMade) {
                 Some(Delta::Entity {
                     kind: DeclaredKind::Subscriber,
                     id,
@@ -4552,14 +4558,18 @@ mod tests {
                 row: row.row,
             };
             assert!(
-                tables.declared_as::<Delta<'_>>(elsewhere).is_none(),
+                tables
+                    .declared_as::<Delta<'_>>(elsewhere, Telling::AsMade)
+                    .is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
             let undeclared = tables.undeclare(row, wz_session_core::session_tables::Going::Told);
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(
-                tables.declared_as::<Delta<'_>>(row).is_none(),
+                tables
+                    .declared_as::<Delta<'_>>(row, Telling::AsMade)
+                    .is_none(),
                 "a row the tables hold no more names no declaration"
             );
         });
@@ -4600,7 +4610,9 @@ mod tests {
                 DeclaredTable::LivelinessSubscribers,
                 DeclaredTable::Subscribers,
             ] {
-                match tables.declared_as::<Delta<'_>>(DeclaredRow { table, row: bits }) {
+                match tables
+                    .declared_as::<Delta<'_>>(DeclaredRow { table, row: bits }, Telling::AsMade)
+                {
                     Some(Delta::Ask { id, history, .. }) => {
                         assert_eq!(id, live.id, "the row's own id is told");
                         assert!(history, "with the history it asked for");

@@ -991,17 +991,21 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         );
         for (row, said) in &walked {
             assert!(said.is_some(), "CONTROL: {row:?} tells a face something");
-            assert_eq!(&tables.declared_as::<Said<'_>>(*row), said, "{row:?}");
+            assert_eq!(
+                &tables.declared_as::<Said<'_>>(*row, Telling::AsMade),
+                said,
+                "{row:?}"
+            );
         }
     }
     assert_eq!(
-        tables.declared_as::<Said<'_>>(sub_row(&own)),
+        tables.declared_as::<Said<'_>>(sub_row(&own), Telling::AsMade),
         None,
         "an entity told to no peer"
     );
     retract(&mut tables, &sub);
     assert_eq!(
-        tables.declared_as::<Said<'_>>(sub_row(&sub)),
+        tables.declared_as::<Said<'_>>(sub_row(&sub), Telling::AsMade),
         None,
         "a row that went"
     );

@@ -1159,8 +1159,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// face was told went; a declaration where its row stands, its links admit the face and the
     /// face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
     /// written into `said`, the writer's own place for it, where it is made, as `telling` says
-    /// ([`Telling`]): a change is carried through no step's return. `said` is `None` for a kind the build declares to no peer, which
-    /// the face takes as told, and where the face is owed nothing, which returns `None`.
+    /// ([`Telling`]): a change is carried through no step's return. `said` is `None` where the face
+    /// is owed nothing, which returns `None`.
     ///
     /// `from` is where one write of the face reads on from: `0` before it was handed anything
     /// but retractions, moved past each declaration handed. No row goes and none is marked owed
@@ -1241,73 +1241,74 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<DeclaredRow> {
         const ENTITIES: usize = ENTITIES_AT;
         const FILTERS: usize = FILTERS_AT;
-        *said = None;
-        while *from < ENTITIES {
-            let Some((handle, row)) = self.keyexprs.next_from_in(self.keyexprs_lend(), from) else {
-                *from = ENTITIES;
-                break;
-            };
-            if row.told() && reaches(row.links()) && wanted(ToldTable::Keyexprs, handle.erase()) {
-                *said = Some(X::keyexpr(row.id(), row.key()));
-                return Some(DeclaredRow::of(handle));
-            }
-        }
-        while *from < FILTERS {
-            let into = from.saturating_sub(ENTITIES);
-            let pass = into
-                .checked_div(ENTITY_PASS_PLACES)
-                .unwrap_or(ENTITY_PASSES);
-            let mut at = into.checked_rem(ENTITY_PASS_PLACES).unwrap_or(0);
-            let first = ENTITIES.saturating_add(pass.saturating_mul(ENTITY_PASS_PLACES));
-            let Some((handle, row)) = self.next_entity(&mut at) else {
-                *from = first.saturating_add(ENTITY_PASS_PLACES);
-                continue;
-            };
-            *from = first.saturating_add(at);
-            let kind = row.callback().kind();
-            let table = DeclaredTable::of_listener(kind);
-            if entity_pass(table) == Some(pass)
-                && told_entity(kind, row.origin.get(), untold_entity(row))
-                && reaches(row.links)
-                && wanted(ToldTable::Entities, handle.erase())
-            {
-                let row_named = DeclaredRow {
+        loop {
+            *said = None;
+            let row = if *from < ENTITIES {
+                let Some((handle, row)) = self.keyexprs.next_from_in(self.keyexprs_lend(), from)
+                else {
+                    *from = ENTITIES;
+                    continue;
+                };
+                if !reaches(row.links()) || !wanted(ToldTable::Keyexprs, handle.erase()) {
+                    continue;
+                }
+                DeclaredRow::of(handle)
+            } else if *from < FILTERS {
+                let into = from.saturating_sub(ENTITIES);
+                let pass = into
+                    .checked_div(ENTITY_PASS_PLACES)
+                    .unwrap_or(ENTITY_PASSES);
+                let mut at = into.checked_rem(ENTITY_PASS_PLACES).unwrap_or(0);
+                let first = ENTITIES.saturating_add(pass.saturating_mul(ENTITY_PASS_PLACES));
+                let Some((handle, row)) = self.next_entity(&mut at) else {
+                    *from = first.saturating_add(ENTITY_PASS_PLACES);
+                    continue;
+                };
+                *from = first.saturating_add(at);
+                let table = DeclaredTable::of_listener(row.callback().kind());
+                if entity_pass(table) != Some(pass)
+                    || !reaches(row.links)
+                    || !wanted(ToldTable::Entities, handle.erase())
+                {
+                    continue;
+                }
+                DeclaredRow {
                     table,
                     row: handle.to_bits(),
-                };
-                *said = self.entity_as(table, row, telling);
-                return Some(row_named);
-            }
-        }
-        let filters = self.kept_write_filters()?;
-        loop {
-            let mut at = from.saturating_sub(FILTERS);
-            let (handle, row) = filters.next_from(&mut at)?;
-            *from = FILTERS.saturating_add(at);
-            // A face is told a filter's Interest alone: its ask of the groups is no face's.
-            if let Some(told) = row
-                .interest()
-                .and_then(|interest| X::filter(row.plane(), Some(interest), None))
-            {
-                if reaches(row.links()) && wanted(ToldTable::Filters, handle.erase()) {
-                    *said = Some(told);
-                    return Some(DeclaredRow::of(handle));
                 }
+            } else {
+                let mut at = from.saturating_sub(FILTERS);
+                let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
+                *from = FILTERS.saturating_add(at);
+                // A filter that holds no Interest asks the groups alone, which are no face's.
+                if row.interest().is_none()
+                    || !reaches(row.links())
+                    || !wanted(ToldTable::Filters, handle.erase())
+                {
+                    continue;
+                }
+                DeclaredRow::of(handle)
+            };
+            *said = self.declared_as(row, telling);
+            if said.is_some() {
+                return Some(row);
             }
         }
     }
 
     /// What the declaration the row `row` names tells a peer, in the caller's form of it
-    /// ([`OwedAs`]), read as the walk of what a face is owed reads each row it hands
-    /// ([`Self::next_declared`]): a key expression the peers are told, an entity told to them
+    /// ([`OwedAs`]), as `telling` says: a key expression the peers are told, an entity told to them
     /// (`told_entity`), or the Interest a write filter holds. `None` for a row that stands no more,
-    /// for one told to no peer, and for a kind the build declares to no peer. A destination other
-    /// than a face (a group, an Interest's answer) is told a declaration by this one reader, as
-    /// it is made ([`Telling::AsMade`]).
-    // Out of line: the groups' tell of a declaration and an Interest's answer read a row by it,
-    // and each copy inlined held the three tables' reads.
+    /// for one told to no peer, and for a kind the build declares to no peer. The one reader of a
+    /// declaration: the walk of the rows that stand ([`Self::next_declared`]) and a declaration
+    /// told as it is made read a row by it.
+    // Out of line: each copy inlined held the three tables' reads.
     #[inline(never)]
-    pub fn declared_as<'t, X: OwedAs<'t>>(&'t self, row: DeclaredRow) -> Option<X> {
+    pub fn declared_as<'t, X: OwedAs<'t>>(
+        &'t self,
+        row: DeclaredRow,
+        telling: Telling,
+    ) -> Option<X> {
         match ToldTable::of(row.table)? {
             ToldTable::Keyexprs => {
                 let found = self.keyexpr(super::KeyexprHandle::from_bits(row.row)?)?;
@@ -1319,7 +1320,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if !told_entity(kind, found.origin.get(), untold_entity(found)) {
                     return None;
                 }
-                self.entity_as(DeclaredTable::of_listener(kind), found, Telling::AsMade)
+                self.entity_as(DeclaredTable::of_listener(kind), found, telling)
             }
             ToldTable::Filters => {
                 let filters = self.kept_write_filters()?;
@@ -1447,13 +1448,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// What the declaration of the entity `row`, of `table`, tells a face.
-    // Out of line where a group or an Interest's answer is told a declaration too
-    // (`Self::declared_as`): the walk of what a face is owed and that reader share this one body.
-    // Elsewhere the walk is its one caller, which inlines it.
-    #[cfg_attr(
-        any(feature = "session-multicast", feature = "interest-answer"),
-        inline(never)
-    )]
     fn entity_as<'t, X: OwedAs<'t>>(
         &'t self,
         table: DeclaredTable,
