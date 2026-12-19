@@ -22,15 +22,19 @@ use std::time::{Duration, Instant};
 use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{library, Authority, End};
-use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
+use wz_capi_coop::arena::{
+    admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
+};
+use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::EngineHold;
-use wz_capi_coop::{CoopConfig, OpenError, Session};
+use wz_capi_coop::{CoopConfig, OpenError, OpenKeyIds, Session};
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -63,9 +67,9 @@ const ACCEPT: AcceptBudget = AcceptBudget {
 };
 
 /// A config that dials nothing and listens on nothing: what a test states the endpoints of.
-fn base_config() -> CoopConfig {
+fn base_config() -> CoopConfig<Counted> {
     CoopConfig {
-        endpoints: Vec::new(),
+        endpoints: Counted::default(),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
@@ -86,7 +90,7 @@ fn base_config() -> CoopConfig {
         reconnect: wz_capi_coop::Reconnect::AT_ONCE,
         dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 100,
-        listen: Vec::new(),
+        listen: Counted::default(),
         accept_pending: admitted_handshakes(&wz_session_core::limits::SessionLimits::defaults())
             .expect("the build admits its own value"),
         max_faces: admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
@@ -120,8 +124,15 @@ fn base_config() -> CoopConfig {
     }
 }
 
-fn open(dial: TlsDial<PosixTcpDial>, config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
-    Engine::open(
+/// The session `config` opens over the secure channel `dial` makes, dialling the endpoints
+/// `endpoints` and listening on `listen`.
+fn open(
+    dial: TlsDial<PosixTcpDial>,
+    config: CoopConfig<Counted>,
+    endpoints: &[&str],
+    listen: &[&str],
+) -> Result<EngineHold<Engine>, OpenError> {
+    Engine::assemble(
         IpLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_tls(dial)
@@ -129,8 +140,15 @@ fn open(dial: TlsDial<PosixTcpDial>, config: CoopConfig) -> Result<EngineHold<En
             .closed(),
         PosixClock,
         PosixEntropy,
-        config,
+        OpenInput::of(config, endpoints, listen),
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        OpenStorage {
+            memory: &AllocatorMemory,
+            plan: PlanFrom::config(),
+        },
     )
+    .and_then(Engine::open_assembled)
 }
 
 /// A session whose read task is running, closed when it is let go of.
@@ -212,9 +230,10 @@ fn listening(dial: TlsDial<PosixTcpDial>, zid: SessionZid) -> (Stepped, String) 
         CoopConfig {
             whatami: WhatAmI::Peer,
             zid: Some(zid.into()),
-            listen: vec!["tls/127.0.0.1:0".to_owned()],
             ..base_config()
         },
+        &[],
+        &["tls/127.0.0.1:0"],
     )
     .expect("the listener opens");
     let endpoint = engine.listening().pop().expect("one port is bound");
@@ -231,11 +250,12 @@ fn client(
     open(
         dial,
         CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
             zid: Some(zid.into()),
             open_timeout_ms,
             ..base_config()
         },
+        &[endpoint],
+        &[],
     )
     .map(Stepped::new)
 }

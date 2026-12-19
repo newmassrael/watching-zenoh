@@ -18,6 +18,7 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
     OpenStorage, PlanFrom, PlanShape,
 };
+use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 use wz_runtime_posix::host;
 use wz_session_core::caps;
@@ -29,6 +30,9 @@ use wz_session_core::session_zid::WireZid;
 use wz_session_core::WhatAmI;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
+
+/// A loopback port nothing answers a session on.
+const NOTHING_ANSWERS: &str = "tcp/127.0.0.1:9";
 
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
@@ -56,12 +60,11 @@ impl ArenaMemory for Counting {
     }
 }
 
-/// A client's config that dials a loopback port nothing answers a session on, given a tenth of a
-/// second to.
-fn config() -> CoopConfig {
+/// A client's config that dials [`NOTHING_ANSWERS`], given a tenth of a second to.
+fn config() -> CoopConfig<Counted> {
     let limits = SessionLimits::defaults();
     CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:9".to_owned()],
+        endpoints: Counted::of([NOTHING_ANSWERS]),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
@@ -79,7 +82,7 @@ fn config() -> CoopConfig {
         reconnect: wz_capi_coop::Reconnect::AT_ONCE,
         dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 10,
-        listen: Vec::new(),
+        listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
         groups: Vec::new(),
@@ -136,14 +139,14 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
     let region: &'static OpenRegion = Box::leak(Box::new(
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
-    Engine::open_made_in(
+    Engine::assemble(
         host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .waited_by_owner()
             .closed(),
         host::Clock,
         host::Entropy,
-        || config,
+        OpenInput::of(config, &[NOTHING_ANSWERS], &[]),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
@@ -154,6 +157,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
             },
         },
     )
+    .and_then(Engine::open_assembled)
 }
 
 /// The opens past the build's `ENGINE_ROWS` rows, held all at once. On the fixed policy the
