@@ -108,7 +108,7 @@ pub(in crate::engine) fn lend_session<
     })?;
     // SAFETY: the rows are the block's, `waits` of them, which moves none of them as it moves and
     // is held beside the room by the reader for as long as the room (`Lent::wait_rows`).
-    let room = unsafe { WaitRoom::over(NonNull::from(&mut *wait_rows).cast(), waits) };
+    let room = unsafe { WaitRows::over(NonNull::from(&mut *wait_rows).cast(), waits) };
     // The session's image, the one block the open takes, zeroed: the state of the session's own
     // values and its key budget, and the place its engine is written in. The state's owner and the
     // engine's claim each hold a count of the block, so a refusal below gives it back once its
