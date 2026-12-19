@@ -775,8 +775,18 @@ fn one_closes(policies: &'static [(&'static CStr, &'static CStr)], lost: usize) 
 /// `// Peer will be dropped thanks to the error`). The lost node's endpoint, dialled again, ends
 /// at once, so a walk past it reaches the other's at once. Turned red by a dial woken by the loss
 /// that walks on to the endpoint of a node the session holds.
+///
+/// Whether the lost node is dialled again is the build's: where the dial role stands by for a
+/// node another link holds (an admission compiled in refuses its link there whatever the policy
+/// says, and `crossing-links` `tie-by-zid` ends it), the node it stood by for is dialled again
+/// once lost; where each link is a face of its own and a peer dials nothing again (`keep-each`
+/// and `reconnect` `as-mode`), none is, as zenoh-pico's peer marks a connect locator done once
+/// it was added (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `peer->_state = _Z_PENDING_PEER_STATE_DONE;`).
 #[test]
 fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
+    use wz_session_core::policy::{CrossingLinks, Reconnect};
+    use wz_session_core::policy_binding::PolicyValue;
     let read: Vec<_> = admissions()
         .into_iter()
         .flat_map(|policies| [1, 2].map(|lost| (policies, lost, one_closes(policies, lost))))
@@ -787,13 +797,25 @@ fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
         "under each policy and each node lost, the first node's connections to the second and \
          the third before the loss and after: {read:?}"
     );
-    // CONTROL: the node whose endpoint the dial role settled on is dialled again once lost.
+    let stands_by = cfg!(feature = "link-admission")
+        || <CrossingLinks as PolicyValue>::DEFAULT == CrossingLinks::TieByZid;
+    let peer_dials_none_again = matches!(
+        <Reconnect as PolicyValue>::DEFAULT,
+        Reconnect::AsMode | Reconnect::None
+    );
     for policies in admissions() {
-        assert!(
-            read.iter().any(|(stated, lost, [before, after])| {
-                *stated == policies && after[lost - 1] > before[lost - 1]
-            }),
-            "{policies:?}: a lost node is dialled again: {read:?}"
-        );
+        let under = || read.iter().filter(move |(stated, ..)| *stated == policies);
+        if stands_by {
+            // CONTROL: the node whose endpoint the dial role stood by for is dialled again.
+            assert!(
+                under().any(|(_, lost, [before, after])| after[lost - 1] > before[lost - 1]),
+                "{policies:?}: a lost node is dialled again: {read:?}"
+            );
+        } else if peer_dials_none_again {
+            assert!(
+                under().all(|(_, _, [before, after])| after == before),
+                "{policies:?}: no node is dialled again, the lost one included: {read:?}"
+            );
+        }
     }
 }

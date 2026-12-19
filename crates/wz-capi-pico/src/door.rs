@@ -1096,13 +1096,12 @@ mod tests {
         }
     }
 
-    /// The one body lends a declared handle its key by the kind's own facts: a subscriber's, a
-    /// queryable's and a liveliness subscriber's handle lends the key it was declared on, and a
-    /// token's lends none. Turned red by a body that reads the loan rule from the token's facts (the
-    /// others would lend none). A body that reads a lending kind's rule for the token is not seen
-    /// here: the cooperative engine answers a token's declaration with no key, so the token lends
-    /// none whatever rule is read; `each_declaring_door_reads_its_own_kinds_rules` holds the
-    /// token's row to its own facts.
+    /// The one body lends a declared handle its key by the kind's own facts. The session writes every
+    /// row's key in the row's words as it puts the row, so each handle reads its own key there; a
+    /// subscriber's, a queryable's and a liveliness subscriber's handle then names its session as the
+    /// loan's owner, which a key made of the loan reads, and a token's names none, as no door lends a
+    /// token's key. Turned red by a body that reads one kind's facts for every kind: the token's
+    /// would leave the others' loans with no owner, a lending kind's would write one for the token.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -1123,22 +1122,22 @@ mod tests {
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
 
-        /// The length of the key the handle in `block` lends, zero for none or for a row that keeps
-        /// no loan.
+        /// The length of the key the row of the handle in `block` keeps, and whether its loan names
+        /// an owner; `(0, false)` for a row that keeps no loan.
         ///
         /// # Safety
         /// `block` is a live entity's owned block.
-        unsafe fn lent_len<T>(block: &T) -> usize {
+        unsafe fn lent<T>(block: &T) -> (usize, bool) {
             // SAFETY: the caller's.
             let handle =
                 unsafe { crate::entity_handle::entity_of(core::ptr::from_ref(block).cast()) }
                     .expect("a declared entity's block holds its handle");
             let loan = handle.key_loan();
             if loan.is_null() {
-                return 0;
+                return (0, false);
             }
-            // SAFETY: a standing entity's row keeps its loan's words, zero for no key.
-            unsafe { (*loan)._len }
+            // SAFETY: a standing entity's row keeps its loan's words.
+            unsafe { ((*loan)._len, !(*loan)._state.is_null()) }
         }
 
         let mut session = listening_on_loopback();
@@ -1209,20 +1208,24 @@ mod tests {
             );
 
             assert_eq!(
-                lent_len(&subscriber),
-                key.len(),
+                lent(&subscriber),
+                (key.len(), true),
                 "a subscriber lends its key"
             );
-            assert_eq!(lent_len(&queryable), key.len(), "a queryable lends its key");
             assert_eq!(
-                lent_len(&liveliness),
-                key.len(),
+                lent(&queryable),
+                (key.len(), true),
+                "a queryable lends its key"
+            );
+            assert_eq!(
+                lent(&liveliness),
+                (key.len(), true),
                 "a liveliness subscriber lends its key"
             );
             assert_eq!(
-                lent_len(&token),
-                0,
-                "a token lends none, as its declaration answers none"
+                lent(&token),
+                (token_key.len(), false),
+                "a token's row keeps its key, and no owner is written, as no door lends it"
             );
 
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
