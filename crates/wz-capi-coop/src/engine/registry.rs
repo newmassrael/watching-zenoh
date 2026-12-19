@@ -435,7 +435,7 @@ impl Departed {
     ) -> Option<u64> {
         self.retractions_changed();
         let mut taken = None;
-        faces.each_retracting(&mut |at, set| {
+        faces.each_retracting(OnRetracting::new(&mut |at, set| {
             if set.peer.tokens_mut().take_lost(&mut *news) {
                 taken = Some(face_leg(at));
                 false
@@ -443,7 +443,7 @@ impl Departed {
                 set.retracting = false;
                 true
             }
-        });
+        }));
         if taken.is_some() {
             matching.wrote();
         }
@@ -1286,9 +1286,9 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     // Out of line: each walk of the faces inlined the walk of the held places and the filter.
     #[inline(never)]
     #[cfg(wz_walks_face_sets)]
-    fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
+    fn each(&self, mut each: OnFace<'_>) {
         for (_, place) in standing(self) {
-            each(place.id, &place.row);
+            each.call(place.id, &place.row);
         }
     }
 
@@ -1321,10 +1321,10 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 
     #[cfg(feature = "liveliness")]
-    fn each_retracting(&mut self, each: &mut dyn FnMut(usize, &mut FaceRow) -> bool) {
+    fn each_retracting(&mut self, mut each: OnRetracting<'_>) {
         for at in 0..self.places() {
             if let Some(place) = self.get_mut(at).filter(|place| place.row.retracting) {
-                if !each(at, &mut place.row) {
+                if !each.call(at, &mut place.row) {
                     return;
                 }
             }
@@ -1340,12 +1340,31 @@ struct BesideSets<'a, Rec: PeerParts>(
 
 #[cfg(any(feature = "listen", feature = "group"))]
 impl<Rec: RowParts> OtherSets for BesideSets<'_, Rec> {
-    fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool {
+    fn any(&self, mut holds: Holds<'_>) -> bool {
         self.0
             .clone()
             .filter(|place| !place.told.departed())
-            .any(|place| holds(&place.row))
+            .any(|place| holds.call(&place.row))
     }
+}
+
+#[cfg(wz_walks_face_sets)]
+wz_session_core::thin_fn_mut! {
+    /// What [`FaceSets::each`] hands each face's id and set: a thin callback, as [`SplitWith`].
+    pub(super) struct OnFace: FnMut(id: FaceId, face: &FaceRow);
+}
+
+#[cfg(feature = "liveliness")]
+wz_session_core::thin_fn_mut! {
+    /// What [`FaceSets::each_retracting`] hands each set that owes a retraction, with its place,
+    /// to write: `false` ends the walk. A thin callback, as [`SplitWith`].
+    pub(super) struct OnRetracting: FnMut(at: usize, face: &mut FaceRow) -> bool;
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+wz_session_core::thin_fn_mut! {
+    /// What [`OtherSets::any`] asks of each set: a thin callback, as [`SplitWith`].
+    pub(super) struct Holds: FnMut(face: &FaceRow) -> bool;
 }
 
 wz_session_core::thin_fn_mut! {
@@ -1378,7 +1397,7 @@ pub(super) trait FaceSets {
     /// Hand `each` the set of every face the table holds, with the face's id, in the order of
     /// their places, the dial role's first.
     #[cfg(wz_walks_face_sets)]
-    fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow));
+    fn each(&self, each: OnFace<'_>);
 
     /// Whether the peer of any face the table holds declared what `plane` counts on `keyexpr`, its
     /// key read as `rule` says ([`face_declares`]): the walk a write filter's verdict reads. A
@@ -1400,7 +1419,7 @@ pub(super) trait FaceSets {
     /// held face's or one its departed face's place keeps, in the order of the places, to write
     /// with its place, until `each` answers `false`. A build without liveliness owes none.
     #[cfg(feature = "liveliness")]
-    fn each_retracting(&mut self, each: &mut dyn FnMut(usize, &mut FaceRow) -> bool);
+    fn each_retracting(&mut self, each: OnRetracting<'_>);
 }
 
 /// The sets of the faces held beside the one a call acts on, which the matching verdicts of that
@@ -1410,7 +1429,7 @@ pub(super) trait OtherSets {
     // Counted only by a build that adds faces (`Others`): one of the dial role's face alone has
     // no face beside the caller's, and its verdicts read none.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool;
+    fn any(&self, holds: Holds<'_>) -> bool;
 }
 
 /// The sets beside a call in a build that adds no face: the dial role's face is the only one the
@@ -1432,16 +1451,18 @@ impl OtherPeers for Others<'_> {
         &self,
         criterion: &wz_session_core::declare::subscriber::PublisherCriterion,
     ) -> bool {
-        self.0
-            .any(&mut |face| face.peer.remote_subscribers().has_matching_for(criterion))
+        self.0.any(Holds::new(&mut |face| {
+            face.peer.remote_subscribers().has_matching_for(criterion)
+        }))
     }
 
     // Without a querier or a queryable the faces hold no queryable a peer declared, and the
     // trait's own answer (none) is this engine's.
     #[cfg(any(feature = "query", feature = "queryable"))]
     fn answers(&self, criterion: &wz_session_core::declare::queryable::QuerierCriterion) -> bool {
-        self.0
-            .any(&mut |face| face.peer.remote_queryables().has_matching_for(criterion))
+        self.0.any(Holds::new(&mut |face| {
+            face.peer.remote_queryables().has_matching_for(criterion)
+        }))
     }
 }
 
@@ -2146,10 +2167,10 @@ impl PeerDeclarations for Peers<'_> {
         #[cfg(feature = "publish-target")]
         if let Some(nodes) = self.nodes {
             let mut declared = false;
-            self.faces.each(&mut |id, face| {
+            self.faces.each(OnFace::new(&mut |id, face| {
                 declared = declared
                     || (nodes.names(id, node) && face_declares(face, plane, key, KeyRule::Meets));
-            });
+            }));
             return declared;
         }
         // No face is any node's where the engine reads no node.
@@ -2179,9 +2200,9 @@ impl PeerDeclarations for Peers<'_> {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         let mut declared = false;
-        self.faces.each(&mut |_, face| {
+        self.faces.each(OnFace::new(&mut |_, face| {
             declared = declared || face_includes(face, key, complete_required);
-        });
+        }));
         declared
     }
 
@@ -2845,7 +2866,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             self.state
                 .app
                 .tables
-                .turn_plans(|| faces.each(&mut |_, face| face.peer.forget_plans()));
+                .turn_plans(|| faces.each(OnFace::new(&mut |_, face| face.peer.forget_plans())));
         }
         match face_set(
             #[cfg(all(test, feature = "std"))]
@@ -3789,11 +3810,11 @@ pub(super) mod test_faces {
 
     #[cfg(any(feature = "listen", feature = "group"))]
     impl OtherSets for Beside<'_> {
-        fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool {
+        fn any(&self, mut holds: Holds<'_>) -> bool {
             self.ids.iter().zip(self.sets.iter()).any(|(ids, sets)| {
                 ids.iter().zip(sets.iter()).any(|(id, set)| {
                     // SAFETY: a held place holds a whole set.
-                    id.is_some() && holds(unsafe { set.assume_init_ref() })
+                    id.is_some() && holds.call(unsafe { set.assume_init_ref() })
                 })
             })
         }
@@ -3857,8 +3878,8 @@ pub(super) mod test_faces {
         }
 
         #[cfg(wz_walks_face_sets)]
-        fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
-            self.walk(each);
+        fn each(&self, mut each: OnFace<'_>) {
+            self.walk(&mut |id, face| each.call(id, face));
         }
 
         fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
@@ -3889,14 +3910,14 @@ pub(super) mod test_faces {
         }
 
         #[cfg(feature = "liveliness")]
-        fn each_retracting(&mut self, each: &mut dyn FnMut(usize, &mut FaceRow) -> bool) {
+        fn each_retracting(&mut self, mut each: OnRetracting<'_>) {
             for (at, (id, set)) in self.ids.iter().zip(self.sets.iter_mut()).enumerate() {
                 if id.is_none() {
                     continue;
                 }
                 // SAFETY: a held place holds a whole set.
                 let set = unsafe { set.assume_init_mut() };
-                if set.retracting && !each(at, set) {
+                if set.retracting && !each.call(at, set) {
                     return;
                 }
             }
@@ -4603,7 +4624,9 @@ mod tests {
             let mut hand = Dispatch::over(&mut held.state);
             hand.control().with_face(face, false, |_, _, _, _, others| {
                 let has = |key: &str| {
-                    others.any(&mut |set| set.peer.remote_subscribers().has_matching(key))
+                    others.any(Holds::new(&mut |set| {
+                        set.peer.remote_subscribers().has_matching(key)
+                    }))
                 };
                 seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
             });

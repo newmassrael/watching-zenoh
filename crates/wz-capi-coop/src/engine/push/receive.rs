@@ -22,9 +22,9 @@ pub(in crate::engine) fn in_place_fallbacks(
     faces: &dyn FaceSets,
 ) -> wz_session_core::pubsub::InPlaceFallbacks {
     let mut sum = wz_session_core::pubsub::InPlaceFallbacks::default();
-    faces.each(&mut |_, face| {
+    faces.each(super::super::registry::OnFace::new(&mut |_, face| {
         sum = core::mem::take(&mut sum).plus(face.peer.subscribers().in_place_fallbacks());
-    });
+    }));
     sum
 }
 
