@@ -1146,12 +1146,12 @@ impl Link {
 
     /// Wake the writer's side where what the link holds may be offered now: a waiter that found
     /// it lent or under a call kept its waker there (`AppLinkTable::owes_program`).
-    fn wake_offerable(&mut self) -> Effects {
+    fn wake_offerable(&mut self, owed: &mut Owed) -> Effects {
         if !self.offerable() {
             return Effects::default();
         }
         let writer = self.writer.take();
-        self.wake(writer)
+        self.wake(owed, writer)
     }
 
     /// A call the table let through on the link ended: a close or a drained left due for it is
@@ -2738,7 +2738,7 @@ impl AppLinkTable {
                 }
             }
         };
-        effects.absorb(link.wake_offerable());
+        effects.absorb(link.wake_offerable(owed));
         self.free_if_done(handle);
         (step, effects)
     }
@@ -2842,7 +2842,7 @@ impl AppLinkTable {
                 let writer = link.writer.take();
                 link.wake(owed, writer)
             } else {
-                link.wake_offerable()
+                link.wake_offerable(owed)
             };
         self.free_if_done(handle);
         effects
@@ -2891,11 +2891,11 @@ impl AppLinkTable {
 
     /// The program's drained of `handle`, which [`Self::next_due`] handed out, returned.
     pub fn drained_done(&mut self, handle: LinkHandle) -> Effects {
-        let Some(link) = self.link_mut(handle) else {
+        let Some((link, owed)) = self.link_owed(handle) else {
             return Effects::default();
         };
         let mut effects = link.call_ended();
-        effects.absorb(link.wake_offerable());
+        effects.absorb(link.wake_offerable(owed));
         self.free_if_done(handle);
         effects
     }
@@ -3267,6 +3267,39 @@ mod tests {
         assert_eq!(count.0.load(Ordering::SeqCst), 2, "woken as the send ended");
         assert!(table.owes_program(link, None));
         assert_eq!(held(&table, link), b"held", "CONTROL: still held");
+    }
+
+    /// The wake of a waiter for held bytes no writer offered is counted as due where it is made
+    /// due, as the lent run comes back with the bytes still held and as the send out on the link
+    /// ends, and the count goes when the wake is handed out. Turned red by `wake_offerable`
+    /// keeping the waker without counting it, which leaves a wake due that the host is never
+    /// handed.
+    #[test]
+    fn a_wake_for_held_bytes_is_counted_where_it_is_made_due() {
+        let mut table = AppLinkTable::new();
+        let link = open_stream(&mut table);
+        table
+            .hold_remainder(link, b"held")
+            .expect("an open link holds a remainder");
+        let (count, waker) = counter();
+        let _ = table.lend_remainder(link).expect("the front run");
+        assert!(!table.owes_program(link, Some(&waker)), "lent");
+        let effects = table.give_back_remainder(link, 0);
+        assert_eq!(table.owed.wakes, 1, "due as the run comes back");
+        assert_counted(&table);
+        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(table.owed, Owed::NONE, "handed out");
+
+        let SendGate::Go(ticket) = table.begin_send(link, None) else {
+            panic!("an open link lets a send through");
+        };
+        assert!(!table.owes_program(link, Some(&waker)), "a send is out");
+        let (_, effects) = table.send_answered(ticket, 2, ProgramSend::Wrote(2));
+        assert_eq!(table.owed.wakes, 1, "due as the send ends");
+        assert_counted(&table);
+        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(table.owed, Owed::NONE, "handed out");
+        assert_eq!(count.0.load(Ordering::SeqCst), 2, "CONTROL: woken twice");
     }
 
     /// The bytes `handle` holds for the program, in order.
