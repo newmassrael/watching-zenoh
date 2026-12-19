@@ -12195,6 +12195,22 @@
       "carry_forward_bullets": [
         "s2 Flat is kept: it is a one-slice type state, not a copy. s3 (capi-c encoding to EncodingHint) follows."
       ]
+    },
+    "Round 6472": {
+      "decision_summary": "A write filter's facts were built under a condition wider than their readers: a build with the unstable API but without query compiled them and never read them, which a warning denied fails. They are now built where the querier reads them (query with the unstable API) and where their test does.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/write_filter.rs: the cfg of facts names its two readers"
+      ],
+      "verification_bullets": [
+        "fail then pass: thumbv7em os-zephyr, link-udp, connectivity, multi-thread and host os-host, link-udp, connectivity; with query added it still checks",
+        "clippy -D warnings on wz-capi-pico default and with unstable-api, connectivity, all targets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
