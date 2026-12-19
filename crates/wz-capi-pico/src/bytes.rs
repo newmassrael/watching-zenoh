@@ -1105,6 +1105,9 @@ impl ByteBuf {
 
     /// The bytes in one slice where they lie in one piece, or in none; `None` for a chain of more,
     /// whose reader takes them piece by piece or joined ([`Self::joined`]).
+    // Out of line: every door that sends reads its payload and its attachment here, and the walk
+    // to the piece inlined at each is several times the call.
+    #[inline(never)]
     pub(crate) fn flat(&self) -> Option<&[u8]> {
         if self.run().is_some() {
             return None;
@@ -1685,6 +1688,40 @@ const _: () = {
     assert!(core::mem::size_of::<z_owned_bytes_t>() == core::mem::size_of::<[usize; 4]>());
     assert!(core::mem::align_of::<ByteBuf>() <= core::mem::align_of::<z_owned_bytes_t>());
 };
+
+/// Take a moved payload for a door that reads it for the call, in one piece, as the session's send
+/// takes one slice, its value left null: `Ok(None)` for a null one. A BORROW is read where its
+/// marshal holds it, which outlives the call, so a send of a delivered sample's payload copies
+/// nothing; a chain's pieces are joined into a block of their own, refused for want of room
+/// (`Err`). Every arm nulls the source, so pico's consume-on-all-paths contract holds whatever
+/// the call answers.
+///
+/// # Safety
+/// `payload` must be null or a valid `z_moved_bytes_t` whose value is null, a payload a
+/// constructor of this crate placed, or a BORROW of a payload that outlives what is answered.
+// Out of line: every door that sends takes a payload or an attachment by it.
+#[inline(never)]
+pub(crate) unsafe fn take_moved_bytes(
+    payload: *mut z_moved_bytes_t,
+) -> Result<Option<ByteBuf>, NoRoom> {
+    if payload.is_null() || (*payload)._this.handle.is_null() {
+        return Ok(None);
+    }
+    let borrowed = crate::abi::HandleOwnership::handle_is_borrowed(&(*payload)._this);
+    let mut buf =
+        core::mem::ManuallyDrop::new(take_payload(core::ptr::addr_of_mut!((*payload)._this)));
+    let one = match buf.flat() {
+        // SAFETY: bytes the borrow's marshal holds, which outlive what is answered.
+        Some(bytes) if borrowed => return Ok(Some(unsafe { ByteBuf::lent(bytes) })),
+        Some(_) => return Ok(Some(core::mem::ManuallyDrop::into_inner(buf))),
+        None => buf.copied(),
+    };
+    if !borrowed {
+        // SAFETY: the caller's chain, let go of once, here: nothing reads it after its join.
+        unsafe { core::mem::ManuallyDrop::drop(&mut buf) };
+    }
+    one.map(Some)
+}
 
 /// The payload the owned value at `obj` holds in its words, taken out of it and the value left
 /// null. A borrow's (`crate::abi::HandleOwnership`) is a copy of its marshal's, which the caller

@@ -5427,17 +5427,15 @@ pub(crate) unsafe fn write_family(
         opts.kind = write.kind;
         let carried = parts.fold(&mut opts);
         let buf = if write.kind == SampleKind::Put {
-            let Some(buf) = read_moved_bytes(payload) else {
-                return Z_ERR_NULL;
-            };
-            match buf.joined_for_send() {
-                Ok(buf) => Some(buf),
+            match crate::bytes::take_moved_bytes(payload) {
+                Ok(Some(buf)) => Some(buf),
+                Ok(None) => return Z_ERR_NULL,
                 Err(no_room) => return no_room.code(),
             }
         } else {
             None
         };
-        let payload = buf.as_deref().map_or(&[][..], |flat| &**flat);
+        let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         let links = match source {
             WriteSource::Session { links, .. } => links,
             WriteSource::Publisher(_) => DoorLinks::NONE,
