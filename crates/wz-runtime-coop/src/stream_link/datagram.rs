@@ -481,12 +481,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             socket.wait_readable(SERVICE_WAIT_MS);
             return;
         };
-        let pooled = buf.is_pooled();
         // A link of a pool that holds no buffer and finds none free waits by `poll` too.
-        let Some(bytes) = buf.bytes() else {
+        let Some((bytes, holders)) = buf.bytes_watched() else {
             socket.wait_readable(SERVICE_WAIT_MS);
             return;
         };
+        let pooled = holders.is_some();
         let mut ahead = false;
         match socket.recv_waiting(bytes) {
             Ok(Some(got)) => {

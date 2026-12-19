@@ -877,21 +877,22 @@ impl<F: CellFlag> RxRegion<F> {
     }
 
     /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
-    /// the shared one left to its other holders: `false`, nothing changed, when the pool has no
-    /// other buffer free or the buffer is no pool's, and the link then reads nothing until one is.
+    /// the shared one left to its other holders, and answer the other as [`Self::bytes_watched`]
+    /// does: `None`, nothing changed, when the pool has no other buffer free or the buffer is no
+    /// pool's, and the link then reads nothing until one is.
     #[cfg(feature = "session-unicast-accept")]
-    pub fn leave(&mut self, from: usize, to: usize) -> bool {
+    pub fn leave(&mut self, from: usize, to: usize) -> Option<(&mut [u8], Option<&F::Count>)> {
         let RxBytes::Pool {
             pool,
             held,
             starved,
         } = &mut self.bytes
         else {
-            return false;
+            return None;
         };
         let Some(mut next) = pool.claim() else {
             *starved = true;
-            return false;
+            return None;
         };
         if let Some(part) = held.as_ref().and_then(|held| held.as_slice().get(from..to)) {
             if let Some(front) = next.as_mut_slice().get_mut(..part.len()) {
@@ -899,8 +900,8 @@ impl<F: CellFlag> RxRegion<F> {
             }
         }
         // The shared buffer is let go of here, to its other holders.
-        *held = Some(next);
-        true
+        let (bytes, count) = held.insert(next).split();
+        Some((bytes, Some(count)))
     }
 
     /// Whether the buffer is a pool's, given back when idle: what a link reads to leave out the
@@ -924,8 +925,8 @@ impl<F: CellFlag> RxRegion<F> {
     }
 
     /// Nothing changed: no buffer of the region's own is a pool's.
-    pub fn leave(&mut self, _from: usize, _to: usize) -> bool {
-        false
+    pub fn leave(&mut self, _from: usize, _to: usize) -> Option<(&mut [u8], Option<&F::Count>)> {
+        None
     }
 
     /// Never: there is no pool.
@@ -1480,7 +1481,9 @@ mod tests {
         bytes[..4].copy_from_slice(b"abcd");
         let (_, count) = region.bytes_watched().expect("the buffer held");
         assert!(count.is_some(), "a pool's buffer counts its holders");
-        assert!(region.leave(1, 3));
+        let (bytes, count) = region.leave(1, 3).expect("another buffer");
+        assert_eq!((bytes.len(), bytes.get(..2)), (16, Some(&b"bc"[..])));
+        assert!(count.is_some(), "the other counts its holders too");
         assert_eq!(
             pool.in_use(),
             1,
@@ -1494,13 +1497,16 @@ mod tests {
         let dry = counted_pool(1);
         let mut only = RxRegion::pooled(dry);
         assert!(only.bytes().is_some());
-        assert!(!only.leave(0, 1), "no other buffer: nothing changed");
+        assert!(
+            only.leave(0, 1).is_none(),
+            "no other buffer: nothing changed"
+        );
         assert!(only.holds() && only.starved());
 
         let mut own = RxRegion::table(table(8, 1).claim().expect("a buffer"));
         let (_, count) = own.bytes_watched().expect("its bytes");
         assert!(count.is_none(), "no payload shares a table's buffer");
-        assert!(!own.leave(0, 1));
+        assert!(own.leave(0, 1).is_none());
     }
 
     /// A buffer of a table or of the counted table is the region's for its life, in every build,
@@ -1517,7 +1523,7 @@ mod tests {
         assert_eq!(lent.in_use(), 1, "a table's buffer stays the region's");
         let (_, count) = own.bytes_watched().expect("its bytes");
         assert!(count.is_none(), "no payload shares a table's buffer");
-        assert!(!own.leave(0, 1), "nothing to leave");
+        assert!(own.leave(0, 1).is_none(), "nothing to leave");
         drop(own);
         assert_eq!(lent.in_use(), 0, "and goes back with the region");
 
@@ -1527,7 +1533,7 @@ mod tests {
         assert!(!kept.is_pooled() && kept.holds() && !kept.starved());
         assert_eq!(kept.capacity(), 16);
         assert_eq!(counted.in_use(), 1, "a counted buffer stays the region's");
-        assert!(!kept.leave(0, 1));
+        assert!(kept.leave(0, 1).is_none());
         drop(kept);
         assert_eq!(counted.in_use(), 0);
 

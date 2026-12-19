@@ -1526,28 +1526,26 @@ impl StreamFraming {
         }
     }
 
-    /// How many bytes `part`, the front of a unit a receive holds part of, lacks, as far as the
-    /// part tells: the rest of the unit, or of the head that says how long it is while the head
-    /// has not all arrived, so a read for them never passes the unit's end. `None` once the unit
-    /// is whole, and for bytes the framing reads as no unit, which the receive's front answers. A
-    /// link that shares its receive buffer reads no more than that (`StreamFlow::room_end`).
+    /// Where the unit `part` is the front of ends, from its start, as far as the part tells: the
+    /// unit's end, or the end of the head that says how long it is while the head has not all
+    /// arrived, so a read up to it never passes the unit's end. What zenoh's own framing and the
+    /// lean transport's answered the part with says it (`need`, [`Front::Partial`]); a framing
+    /// whose front asks only for one byte more reads the part. `None` once the unit is whole, and
+    /// for bytes the framing reads as no unit, which the receive's front answers. A link that
+    /// shares its receive buffer reads no further than that (`StreamFlow::room_end`).
     #[cfg(feature = "session-unicast-accept")]
-    fn rest(&self, part: &[u8]) -> Option<usize> {
+    #[inline(always)]
+    fn unit_end(&self, part: &[u8], need: usize) -> Option<usize> {
+        #[cfg(any(feature = "ws", feature = "serial"))]
+        let behind = |rest: usize| part.len().saturating_add(rest);
+        #[cfg(not(any(feature = "ws", feature = "serial")))]
+        let _ = part;
         match self {
-            Self::LengthPrefix => {
-                let whole = part.first_chunk::<STREAM_BATCH_LENGTH_BYTES>().map_or(
-                    STREAM_BATCH_LENGTH_BYTES,
-                    |prefix| {
-                        usize::from(u16::from_le_bytes(*prefix))
-                            .saturating_add(STREAM_BATCH_LENGTH_BYTES)
-                    },
-                );
-                whole.checked_sub(part.len()).filter(|&rest| rest > 0)
-            }
+            Self::LengthPrefix => Some(need),
             #[cfg(feature = "ws")]
-            Self::Ws(_) => crate::ws_link::WsFraming::rest(part),
+            Self::Ws(_) => crate::ws_link::WsFraming::rest(part).map(behind),
             #[cfg(feature = "serial")]
-            Self::Serial(_) => crate::serial_link::SerialFraming::rest(part),
+            Self::Serial(_) => crate::serial_link::SerialFraming::rest(part).map(behind),
         }
     }
 
@@ -1893,11 +1891,12 @@ impl Framing<'_> {
         }
     }
 
-    /// [`StreamFraming::rest`]; a datagram is whole or not read.
+    /// [`StreamFraming::unit_end`]; a datagram is whole or not read.
     #[cfg(feature = "session-unicast-accept")]
-    fn rest(self, part: &[u8]) -> Option<usize> {
+    #[inline(always)]
+    fn unit_end(self, part: &[u8], need: usize) -> Option<usize> {
         match self {
-            Self::Stream(framing) => framing.rest(part),
+            Self::Stream(framing) => framing.unit_end(part, need),
             Self::Datagram => None,
         }
     }
@@ -2047,17 +2046,6 @@ fn front_lean(held: &[u8], capacity: usize) -> Front {
             used: whole,
         }
     }
-}
-
-/// [`StreamFraming::rest`] of a stream the lean transport frames.
-#[cfg(all(feature = "transport-lowlatency", feature = "session-unicast-accept"))]
-fn rest_lean(part: &[u8]) -> Option<usize> {
-    let whole = part
-        .first_chunk::<LEAN_LENGTH_BYTES>()
-        .map_or(LEAN_LENGTH_BYTES, |prefix| {
-            lean_length(*prefix).saturating_add(LEAN_LENGTH_BYTES)
-        });
-    whole.checked_sub(part.len()).filter(|&rest| rest > 0)
 }
 
 /// [`seal_length`] at the lean transport's length: where the bytes to write start, `None` when the
@@ -3195,7 +3183,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Where the room a read for the rest of the batch `bytes[..held]` is part of ends. A link
     /// whose buffer is a pool's reads no further than the end of that batch's unit, or of the
-    /// head that says where the unit ends (`StreamFraming::rest`), as zenoh-pico reads
+    /// head that says where the unit ends (`StreamFraming::unit_end`), as zenoh-pico reads
     /// the rest of a peer's batch into a buffer of the batch's length
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `read_size = _z_link_socket_recv_zbuf(ztu->_common._link, &peer->flow_buff, peer->_socket);`):
@@ -3204,10 +3192,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// holds none reads nothing and its peer's sends wait. Bounded, the buffer holds whole batches
     /// once the read completes the part, and goes back once they are handed over. A buffer that
     /// holds nothing yet, and one of the link's own, is read to its end. The end is fixed by
-    /// `held` and the part's bytes alone, so a read posted into the room is handed the same room
-    /// again while the part waits for it.
+    /// `held`, the part's bytes and what the front answered them with (`need`) alone, so a read
+    /// posted into the room is handed the same room again while the part waits for it. A need kept
+    /// between two receives may be below the part held (`Behind::part`): a byte more is read then,
+    /// and the front asked again.
     #[inline(always)]
-    fn room_end(&self, bytes: &[u8], held: usize, pooled: bool) -> usize {
+    fn room_end(&self, bytes: &[u8], held: usize, need: usize, pooled: bool) -> usize {
         // A unit read through is read to its end and no further: the bytes behind it are the next
         // unit's, which the sieve would take for its own.
         // The receive moved the unit to the front of the buffer before it reads for the rest.
@@ -3217,12 +3207,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         #[cfg(feature = "session-unicast-accept")]
         if pooled && held > 0 {
-            if let Some(rest) = self.rest(bytes.get(..held).unwrap_or_default()) {
-                return held.saturating_add(rest).min(bytes.len());
+            let part = bytes.get(..held).unwrap_or_default();
+            if let Some(end) = self.framing().unit_end(part, need) {
+                return end.max(held.saturating_add(1)).min(bytes.len());
             }
         }
         #[cfg(not(feature = "session-unicast-accept"))]
-        let _ = (held, pooled);
+        let _ = (held, need, pooled);
         bytes.len()
     }
 
@@ -3254,11 +3245,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A link of a pool that holds no buffer and finds none free reads nothing: what its peer
         // sent waits in the stack (`SessionDatagramLink::waits_for_buffer`).
         // The count of the buffer's holders is read beside its bytes, so a payload that shares the
-        // buffer is seen where the link would write below where it has read to.
-        let pooled = buf.is_pooled();
+        // buffer is seen where the link would write below where it has read to; only a buffer of a
+        // pool counts its holders.
         let Some((mut bytes, mut holders)) = buf.bytes_watched() else {
             return false;
         };
+        let pooled = holders.is_some();
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
         // A link whose end awaits the answer to its opening request reads it first, where its
@@ -3364,15 +3356,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // again; meanwhile it holds no input to take, so it waits for a buffer as a
                         // link the pool has none for does (`SessionDatagramLink::waits_for_buffer`)
                         // rather than turn on a part it cannot read.
-                        // Only a buffer of a pool counts its holders.
                         let shared = holders.is_some_and(|count| {
                             count.get(core::sync::atomic::Ordering::Acquire) > 1
                         });
                         if shared {
-                            if !buf.leave(start, held) {
-                                break None;
-                            }
-                            (bytes, holders) = match buf.bytes_watched() {
+                            (bytes, holders) = match buf.leave(start, held) {
                                 Some(view) => view,
                                 None => break None,
                             };
@@ -3396,7 +3384,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         held = held.wrapping_sub(start);
                         start = 0;
                     }
-                    let room = self.room_end(bytes, held, pooled);
+                    let room = self.room_end(bytes, held, need, pooled);
                     match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
@@ -3730,17 +3718,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return LEAN_LENGTH_BYTES;
         }
         self.framing().headroom()
-    }
-
-    /// [`StreamFraming::rest`], at the lean transport's length once the link frames as it does.
-    #[cfg(feature = "session-unicast-accept")]
-    #[inline(always)]
-    fn rest(&self, part: &[u8]) -> Option<usize> {
-        #[cfg(feature = "transport-lowlatency")]
-        if self.is_lean() {
-            return rest_lean(part);
-        }
-        self.framing().rest(part)
     }
 
     /// [`StreamFraming::sealed_room`], at the lean transport's, which seals a batch where it
@@ -7132,16 +7109,26 @@ mod tests {
         assert_eq!(pool.in_use(), 0);
     }
 
+    /// How many bytes `part` lacks as a receive over a pool reads for them: to where
+    /// [`StreamFraming::unit_end`] says the part its front answered ends, `None` for what the
+    /// front reads as no part.
+    #[cfg(feature = "session-unicast-accept")]
+    fn lacks(framing: &StreamFraming, part: &[u8]) -> Option<usize> {
+        match framing.front(&mut part.to_vec(), usize::MAX, false) {
+            Front::Partial { need } => framing.unit_end(part, need)?.checked_sub(part.len()),
+            _ => None,
+        }
+    }
+
     /// Read `wire`, one unit of `framing`'s, from each place it may be cut, by what
-    /// [`StreamFraming::rest`] says the part lacks: every read is of one byte or more and ends
-    /// inside the unit, the reads reach its end, and the whole unit lacks nothing.
+    /// [`lacks`] says the part lacks: every read is of one byte or more and ends inside the unit,
+    /// the reads reach its end, and the whole unit lacks nothing.
     #[cfg(feature = "session-unicast-accept")]
     fn rest_reads_to_the_end_of_the_unit(framing: &StreamFraming, wire: &[u8]) {
         for cut in 1..wire.len() {
             let mut held = cut;
             while held < wire.len() {
-                let lacking = framing
-                    .rest(&wire[..held])
+                let lacking = lacks(framing, &wire[..held])
                     .unwrap_or_else(|| panic!("a part of {held} bytes of {wire:?} lacks some"));
                 assert!(
                     lacking > 0 && held + lacking <= wire.len(),
@@ -7150,7 +7137,23 @@ mod tests {
                 held += lacking;
             }
         }
-        assert_eq!(framing.rest(wire), None, "the unit is whole");
+        assert_eq!(lacks(framing, wire), None, "the unit is whole");
+    }
+
+    /// A need kept between two receives may lie below the part held (`Behind::part` holds less than
+    /// the longest batch needs): the room still takes a byte, where a room of none would read as
+    /// the peer's end. The CONTROLS are the need of the batch held part of, the buffer's end past
+    /// it, and a buffer of the link's own, read to its end. Turned red by a room that ends where
+    /// the kept need does.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_need_below_the_part_held_leaves_room_for_a_byte() {
+        let link = pooled(pool(1));
+        let bytes = [0xFF; 32];
+        assert_eq!(link.room_end(&bytes, 10, 4, true), 11);
+        assert_eq!(link.room_end(&bytes, 10, 20, true), 20, "CONTROL");
+        assert_eq!(link.room_end(&bytes, 10, 40, true), 32, "CONTROL");
+        assert_eq!(link.room_end(&bytes, 10, 20, false), 32, "CONTROL");
     }
 
     /// Over a pool of one buffer, a link that holds part of a batch, its length cut in two, reads
@@ -7365,10 +7368,10 @@ mod tests {
     fn the_rest_of_a_length_prefixed_part_is_told_by_its_length() {
         let framing = StreamFraming::LengthPrefix;
         let wire = batch(b"abc");
-        assert_eq!(framing.rest(&wire[..1]), Some(1), "half a length");
-        assert_eq!(framing.rest(&wire[..2]), Some(3));
-        assert_eq!(framing.rest(&wire[..4]), Some(1));
-        assert_eq!(framing.rest(&wire), None, "the batch is whole");
+        assert_eq!(lacks(&framing, &wire[..1]), Some(1), "half a length");
+        assert_eq!(lacks(&framing, &wire[..2]), Some(3));
+        assert_eq!(lacks(&framing, &wire[..4]), Some(1));
+        assert_eq!(lacks(&framing, &wire), None, "the batch is whole");
         rest_reads_to_the_end_of_the_unit(&framing, &wire);
     }
 
@@ -7385,7 +7388,7 @@ mod tests {
     /// reads only the rest of that head and then of its frame
     /// (`reads_only_the_rest_of_the_unit_it_holds_part_of`). Turned red by `WsFraming::rest`
     /// answering `None` for a part of a message (the link then reads its pooled buffer to its
-    /// end), or by `StreamFraming::rest` not asking it.
+    /// end), or by `StreamFraming::unit_end` not asking it.
     #[cfg(all(feature = "session-unicast-accept", feature = "ws"))]
     #[test]
     fn a_ws_link_over_a_pool_reads_only_the_rest_of_the_message_it_holds_part_of() {
@@ -7404,15 +7407,15 @@ mod tests {
     #[test]
     fn the_rest_of_a_ws_part_is_told_by_its_frames_heads() {
         let framing = ws_client();
-        assert_eq!(framing.rest(&[0x82]), Some(1), "half the shortest head");
-        assert_eq!(framing.rest(&[0x82, 0x7E]), Some(2), "a 16-bit length");
-        assert_eq!(framing.rest(&[0x82, 0x7F]), Some(8), "a 64-bit length");
+        assert_eq!(lacks(&framing, &[0x82]), Some(1), "half the shortest head");
+        assert_eq!(lacks(&framing, &[0x82, 0x7E]), Some(2), "a 16-bit length");
+        assert_eq!(lacks(&framing, &[0x82, 0x7F]), Some(8), "a 64-bit length");
         assert_eq!(
-            framing.rest(&[0x82, 0xFE]),
+            lacks(&framing, &[0x82, 0xFE]),
             Some(6),
             "a length and a mask key"
         );
-        assert_eq!(framing.rest(&[0x82, 5, b'f']), Some(4));
+        assert_eq!(lacks(&framing, &[0x82, 5, b'f']), Some(4));
         // A message in two frames, a Ping between them.
         let message = [
             &[0x02, 2, b'a', b'b'][..],
@@ -7420,12 +7423,12 @@ mod tests {
             &[0x80, 3, b'c', b'd', b'e'],
         ]
         .concat();
-        assert_eq!(framing.rest(&message[..4]), Some(2), "the next head");
-        assert_eq!(framing.rest(&message[..7]), Some(2), "past the Ping");
-        assert_eq!(framing.rest(&message[..9]), Some(3));
+        assert_eq!(lacks(&framing, &message[..4]), Some(2), "the next head");
+        assert_eq!(lacks(&framing, &message[..7]), Some(2), "past the Ping");
+        assert_eq!(lacks(&framing, &message[..9]), Some(3));
         rest_reads_to_the_end_of_the_unit(&framing, &message);
-        assert_eq!(framing.rest(&[0x89, 0]), None, "a Ping before a message");
-        assert_eq!(framing.rest(&[0xF2, 1]), None, "reserved bits set");
+        assert_eq!(lacks(&framing, &[0x89, 0]), None, "a Ping before a message");
+        assert_eq!(lacks(&framing, &[0xF2, 1]), None, "reserved bits set");
     }
 
     /// A serial line's framing, of a line no test opens.
@@ -7448,7 +7451,7 @@ mod tests {
     /// block by block to the frame's end marker and no further
     /// (`reads_only_the_rest_of_the_unit_it_holds_part_of`). Turned red by `SerialFraming::rest`
     /// answering `None` for a part of a frame (the link then reads its pooled buffer to its end),
-    /// or by `StreamFraming::rest` not asking it.
+    /// or by `StreamFraming::unit_end` not asking it.
     #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
     #[test]
     fn a_serial_link_over_a_pool_reads_only_the_rest_of_the_frame_it_holds_part_of() {
@@ -7494,12 +7497,12 @@ mod tests {
         let framing = serial();
         let short = sealed(&framing, b"abc");
         assert_eq!(
-            framing.rest(&short[..1]),
+            lacks(&framing, &short[..1]),
             Some(usize::from(short[0])),
             "through the byte after the first block"
         );
         assert_eq!(
-            framing.rest(&short[..short.len() - 1]),
+            lacks(&framing, &short[..short.len() - 1]),
             Some(1),
             "the end marker"
         );
