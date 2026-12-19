@@ -7094,7 +7094,7 @@ mod staged_replies {
 /// send resolves it through (`SessionLinkActions::with_outbound_mapping`).
 #[cfg(all(
     feature = "transport-stats",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     not(feature = "tx-lend-only")
 ))]
