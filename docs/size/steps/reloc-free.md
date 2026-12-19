@@ -84,6 +84,15 @@ same one indirect call, and no table is made. The step moves every `&dyn` of one
 borrowed `dyn FnMut` / `dyn Fn` of the library's crates to a type that macro declares, so no
 second form of a borrowed callee is left, and adds no other type of the kind.
 
+RL-2a moves the engine's closures that the library's symbols show behind a vtable and that no
+other lane's files hold: the face table's walks (`FaceSets::each`, `each_retracting`,
+`OtherSets::any`), a group's answer sink (`GroupPush::answer`) and a put's leg
+(`Session::walk_lent_legs`). Left for the steps that own their seams: the datagram socket's
+`lend_recv` (RL-3, with the socket tables), the owners' pool's `reach` and `made` (RL-6), the
+codec runtime's `RunWalk::each` (RL-7, asked of the code generator), the criterion of a
+declaration's own half (`&dyn Fn(&Criterion)`, one table across many signatures), and a thread's
+body, which `std::thread` boxes itself.
+
 Not this step's: the 43 `TableCall` tables, which PC-5 deletes with the lock they are lent to; a
 callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engines'
 `app_link.rs`, `program_port.rs`) waits for PC-5 to land.

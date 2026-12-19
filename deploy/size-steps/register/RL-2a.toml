@@ -1,0 +1,14 @@
+title = "the engine's face walks, group answer sink and put legs lend their closures thinly"
+design = "docs/size/steps/reloc-free.md"
+section = "3.2"
+status = "branch"
+branch = "reloc-free-1219"
+change = "I4ceab001ccfd61b62af5a4247f0221025d0ea011"
+families = ["links"]
+cases = ["*"]
+owner = "reloc-free-1219"
+after = ["RL-1"]
+# Step 3 of RL. Closures lent as &mut dyn FnMut by FaceSets::each/each_retracting,
+# OtherSets::any, GroupPush::answer and Session::walk_lent_legs go through thin_fn_mut! types:
+# about 10 closure vtables of 40 B (2 relocations each) and the call_once copy of each body.
+estimate = [600, 1400]
