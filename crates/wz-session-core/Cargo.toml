@@ -121,6 +121,7 @@ default = [
     "sourced-tokens",
     "unknown-retraction-count",
     "key-matching-listener",
+    "close-undeclarations",
     "shared-application-half",
     "link-end-names",
 ]
@@ -347,6 +348,15 @@ unknown-retraction-count = []
 # undeclaration of its filter is linked. On by default; the cooperative engine names it through its
 # own `key-matching-listener`, which the pico C ABI leaves off.
 key-matching-listener = []
+
+# `close-undeclarations`: a close that undeclares the session's entities one by one keeps each told
+# key whose last holder goes `Retired` under its id and retracts none
+# (`SessionTables::begin_close_undeclarations`), so a close that stops leaves every peer's id of it
+# whole. On by default; the cooperative engine names it through its own `close-undeclarations`,
+# which the pico C ABI selects with `open-declared` alone. Without it, and with
+# `declared-key-retire` fixed to `at-undeclare`, no key is ever retired, and neither the revival
+# of a retired key nor the eviction of one from a full table is linked.
+close-undeclarations = []
 
 # `declaration-aggregation`: a row of the one table of entities that stands for the subscribers an
 # aggregate of the session's `aggregation/subscribers` includes (`ListenerKind::Aggregate`): told
