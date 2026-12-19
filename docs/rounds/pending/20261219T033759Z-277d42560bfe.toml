@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-interest, by deletion: OpenedInterest, a copied record of an interest, is deleted and the interest id is read from its write filter's row; the slot-profile fuzz target, a package that kept its own session slot beside the session's, is deleted. No new type.
+'''
+changes = '''
+The interest steps b2a2d6bfc9 and f25172035c, the fuzz package deletion 1bd0349b0c, and a conflict-free merge of origin/main 4a87edd171; deploy/fact_owners.json.
+'''
+verification = '''
+Coordinator size-verdict of 277d42560b against its one merge base 4a87edd171: every image (nostd, pdef, api, ship) at or below the base, RAM 0 (log sv-int-277d). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: cargo check and clippy of the crates touched rc 0 before the merge.
+'''
+carry = '''
+interest stays RED: the rest of its holders is the second engine stack's, carried by the tokio exit.
+'''
