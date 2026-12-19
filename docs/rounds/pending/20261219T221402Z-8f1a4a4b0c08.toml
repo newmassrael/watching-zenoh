@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An answer that lost a declaration sends no Final, and a liveliness get's answer is judged by what arrived, not by the host's clock.
+'''
+changes = '''
+wz-session-core: a link's answer, a token's, a subscriber's two, a queryable's and an owed reply end without a Final when a declaration in them is refused, as zenoh-pico's do; only NoRoom is kept and tried again. In a session that stamps QoS a token's answer is sent at the declare QoS its Final has, as zenoh 1.10.2 sends it. The liveliness tests give a judged get 20 seconds, and two model tests run in a leg lane C1mc already had.
+'''
+verification = '''
+Each new test was seen red on the code before it. With a link that has no room a token's answer was dropped after 1000 us while its Final waited. On this merge with 00ab254105 the token, interest, liveliness and answer tests pass: 84 in wz-runtime-tokio, 282 in wz-router-core, 444 in wz-session-core, 168 in wz-capi-coop. nostd, pdef and api +0, ship -176, RAM +0.
+'''
+carry = '''
+A token's answer changes its bytes on the wire in the zenoh and zenoh-c presets; it was not run against a live zenohd here. A refusal other than NoRoom is not tried again: the one who asks ends at its own deadline. The recorded red is read as a stall of the host, not proven.
+'''
