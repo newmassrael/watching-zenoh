@@ -262,7 +262,7 @@ trait LentView<'f>: Sized {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
 
     /// Read the record as the member of a group tagged `sender` sent it: a Declare names its entity
@@ -302,21 +302,42 @@ fn lend_where_read<'f, V>(
     rules: crate::ext_admit::ChainRules,
     envelope: crate::ext_admit::NetworkEnvelope,
     cursor: &mut SceCursor<'f>,
-    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'f>) -> V,
-    hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
+    read: impl Fn(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'f>) -> V,
+    mut hand: impl FnMut(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
+) -> Result<(), crate::parse_error::InboundParseError> {
+    read_judged(rules, envelope, cursor, &mut |reader, hook| {
+        let mut view = read(reader, hook);
+        // The frame's own refusal is the answer, which the cursor gives, the entry a chain
+        // refused named by the hook.
+        if !reader.clean() {
+            return Ok(());
+        }
+        hand(&mut view)
+    })
+}
+
+/// The frame at `cursor`, its chains judged as a message of kind `envelope`, read by `read`:
+/// what `read` answers, or the refusal of the frame, the entry a chain refused named. Of no kind,
+/// so every kind read where it is handed from shares this one body, and only the read of its view
+/// and its hand are its own ([`lend_where_read`]).
+#[cfg(any(
+    all(feature = "codec-response-final", feature = "rx-response"),
+    feature = "rx-control"
+))]
+#[inline(never)]
+fn read_judged<'f>(
+    rules: crate::ext_admit::ChainRules,
+    envelope: crate::ext_admit::NetworkEnvelope,
+    cursor: &mut SceCursor<'f>,
+    read: &mut dyn FnMut(
+        &mut SceReader<'f>,
+        &mut crate::ext_admit::ChainAdmission<'f>,
+    ) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(envelope));
     hook.judged(cursor, |cursor, hook| {
-        cursor.read_frame(|reader| {
-            let mut view = read(reader, hook);
-            // The frame's own refusal is the answer, which the cursor gives, the entry a chain
-            // refused named by the hook.
-            if !reader.clean() {
-                return Ok(());
-            }
-            hand(&mut view)
-        })
+        cursor.read_frame(|reader| read(reader, hook))
     })
     .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
 }
@@ -326,7 +347,7 @@ impl<'f> LentView<'f> for PushRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        mut hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let mut view = Self::default();
         read_push(rules, cursor, &mut view)?;
@@ -348,7 +369,7 @@ impl<'f> LentView<'f> for super::RequestRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        mut hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let mut view = Self::default();
         read_request(rules, cursor, &mut view)?;
@@ -370,7 +391,7 @@ impl<'f> LentView<'f> for super::ResponseRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        mut hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let mut view = Self::default();
         read_response(rules, cursor, &mut view)?;
@@ -392,7 +413,7 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
             rules,
@@ -413,7 +434,7 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
             rules,
@@ -453,7 +474,7 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
             rules,
@@ -479,7 +500,7 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
+        hand: impl FnMut(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
             rules,

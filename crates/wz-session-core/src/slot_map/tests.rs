@@ -2849,7 +2849,7 @@ mod late {
         drop(map);
     }
 
-    /// A slot whose row's pages the system refuses is not added, by each of the three ways a table
+    /// A slot whose row's pages the system refuses is not added, by each of the two ways a table
     /// adds one: the call is refused as by a full table, nothing of the table or the account moves,
     /// and the next call that the system answers takes the row. Turned red by a way that skips the
     /// commit, or that counts a slot before it.
@@ -2868,13 +2868,11 @@ mod late {
             map.insert([2; 1023]).expect("the table has room");
         }
         assert_eq!((account.waiting(), taken()), (waiting, std::vec![]));
-        let lend = map.lend();
-        for way in 0..3 {
+        for way in 0..2 {
             refuse_after(Some(0));
             let refused = match way {
                 0 => map.insert([3; 1023]).is_err(),
-                1 => map.vacant().is_none(),
-                _ => !map.table_mut().cols.grow(lend),
+                _ => map.vacant().is_none(),
             };
             assert!(refused, "way {way} is refused");
             assert_eq!((map.slots(), map.len()), (held, held), "way {way}");
