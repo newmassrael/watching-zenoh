@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Census of the second engine's callers (stage 4 of the one-engine ruling), documents only: the bodies only the second engine uses are separated by line from those the coop engine also calls (which stay), and each caller crate or image gets a verdict by the rule: moved onto coop where it alone covers a platform or capability, deleted where another image covers the same, or following another row. The capabilities a delete would retire are named per row.
+'''
+changes = '''
+docs/design/second-engine-callers.md (new).
+'''
+verification = '''
+Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: 15 static gates rc 0 including size_register_gate --check. Documents only; the images cannot move.
+'''
+carry = '''
+The delete rows (I8, C2, WindowsStack) wait on an owner ruling; the move rows are stages 1 to 3 and their own steps.
+'''
