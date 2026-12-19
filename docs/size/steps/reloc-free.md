@@ -38,7 +38,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | `erased_socket` tables (`AppStream`, `AppDatagram`, `TlsStream`, `PosixTcp`, `UdpLinkSocket`, 240 B each) | 1,200 | ~150 | a match of the place's types (3.3) | 0 | RL-3 |
 | `locator_grammar` option table | 800 | ~100 | one text of the names and their offsets (3.4) | 0 | RL-4a |
 | `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4b |
-| `switch.table` (made of a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4b |
+| `switch.table` of `SnapshotField::names` (a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4b |
 | scout port's call table | 96 | 7 | the port's calls by name (3.3) | 0 | RL-3 |
 | pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | an index into one table of plain values; the order function a match (3.5) | 0 | RL-5 |
 | codec `*_EXTENSIONS_ADMIT` (10 x 64 B, generated) | 640 | 20 | asked of the code generator (3.7) | 0 | RL-7 |
@@ -135,6 +135,11 @@ alone (a byte each), their names are a `NameText` at the same places, and each k
 call in a `match` (`LinkKey::read_into`), not an address in the row. Deleted: `KeyRow`, its
 `RowReader`, `LinkKey::reader`. The `[&str]` arrays and the other `match`es that answer a name
 at run time follow as RL-4b, read off the library's symbols.
+
+RL-4b, first: the generated `SnapshotField::names` (the `switch.table` of 82 addresses
+`policy_document::write_layer` reads) answers from `FIELD_NAMES`, a `NameText` the generator lays
+out of each policy's `NAMES` in the order of the fields. `NameText::get` is a `const fn`, so the
+constants that check a row's names read them as the code does.
 
 ### 3.5 Entity descriptors by index (RL-5)
 

@@ -1,0 +1,14 @@
+title = "a policy field's names read from one text"
+design = "docs/size/steps/reloc-free.md"
+section = "3.4"
+status = "branch"
+branch = "reloc-free-1219"
+change = "I51ee61c5db7ea62a326c8c4f8458b94b25936432"
+families = ["rest"]
+cases = ["*"]
+owner = "reloc-free-1219"
+after = ["RL-4a"]
+# Step 6 of RL. The generated SnapshotField::names, a match of every policy's names, made a
+# switch.table of 82 addresses in the shared library (656 B, 82 relocations, read by
+# policy_document::write_layer); the names are one NameText the generator lays out.
+estimate = [300, 2700]

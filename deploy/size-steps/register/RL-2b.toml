@@ -11,3 +11,6 @@ after = ["RL-1"]
 # Step 5 of RL. tx_buf::WireWrite, a trait object every send handed its dispatch, is a thin_fn!
 # type: in the shared library 14 writer vtables of 32 B, one relocation each.
 estimate = [500, 800]
+measured = ["nostd=-184", "pdef=-280", "api=-280", "ship=-372"]
+# size-verdict of 1602d000d7 against 2db5fb8772, less that of c37b9ed7f7; RAM +0 on each image.
+# data.rel.ro: nostd -96, pdef -432, api -352 against c37b9ed7f7.
