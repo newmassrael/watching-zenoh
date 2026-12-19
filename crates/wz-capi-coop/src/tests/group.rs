@@ -8774,6 +8774,7 @@ mod member_interest {
         /// an answer that sends its Final past the refusal (`MemberAnswer::stopped`), by an owed
         /// answer no walk goes on with (`GroupNotes::answer_owed`), by one written again from its
         /// first row, or by a refusal counted as a drop.
+        #[cfg(feature = "group-answer-resume")]
         #[test]
         fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
             const INTEREST: u64 = 11;
@@ -8825,6 +8826,7 @@ mod member_interest {
         /// declaration told once. Turned red by a second answer written past the owed one, by one
         /// kept beside it, by a drop left uncounted (`GroupNotes::answer_member`), or by an owed
         /// answer written again from its first row.
+        #[cfg(feature = "group-answer-resume")]
         #[test]
         fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
             const FIRST: u64 = 12;
@@ -8875,6 +8877,60 @@ mod member_interest {
                 "the second answered with nothing, no Final"
             );
             assert_eq!(session.group_drops(), drops + 1, "no other drop");
+            SessionDrive::close(&*session);
+        }
+
+        /// Without `group-answer-resume`, as zenoh-pico answers on its multicast transport: a
+        /// member's Interest whose second declaration the socket refuses has its answer stop
+        /// there. Once the socket takes datagrams again the refused declaration leaves from where
+        /// the group's send kept it, and nothing after it: no third declaration, no Final, on any
+        /// later walk, and nothing counted as dropped. CONTROL: the first declaration left before
+        /// the socket filled. Turned red by an answer kept past the call that began it
+        /// (`GroupNotes::answer_member`, `KEEPS_ANSWERS`), by a walk that goes on with it
+        /// (`GroupNotes::owes_answer`), or by a Final sent past the refusal.
+        #[cfg(not(feature = "group-answer-resume"))]
+        #[test]
+        fn an_answer_the_socket_refuses_part_of_stops_there_with_no_final() {
+            const INTEREST: u64 = 14;
+            let network = Arc::new(Network::default());
+            let gate = Arc::new(Gate {
+                interest: INTEREST,
+                fill_at: 2,
+                ..Gate::default()
+            });
+            let (session, transport) = open_refusing(&network, &gate);
+            let _first = subscribe(&session, "demo/cut/a");
+            let _second = subscribe(&session, "demo/cut/b");
+            let _third = subscribe(&session, "demo/cut/c");
+            let since = network.datagrams.lock().unwrap().len();
+            let drops = session.group_drops();
+            ask(&network, subscribers_on(INTEREST, "demo/cut/**"));
+            read_until(
+                &session,
+                "the socket to refuse the second declaration",
+                || gate.full.load(SeqCst),
+            );
+            read_on(&session);
+            assert_eq!(
+                declarations(&said(&network, since, Some(INTEREST))),
+                [Said::Subscriber],
+                "CONTROL: the first declaration, and no Final"
+            );
+            writable(&gate, &transport);
+            read_until(&session, "the refused declaration to leave", || {
+                declarations(&said(&network, since, Some(INTEREST))).len() > 1
+            });
+            read_on(&session);
+            assert_eq!(
+                declarations(&said(&network, since, Some(INTEREST))),
+                [Said::Subscriber, Said::Subscriber],
+                "the refused declaration as the socket took it, and nothing after it"
+            );
+            assert_eq!(
+                session.group_drops(),
+                drops,
+                "nothing of the answer was counted as dropped"
+            );
             SessionDrive::close(&*session);
         }
 

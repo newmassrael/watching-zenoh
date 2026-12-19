@@ -1319,6 +1319,11 @@ group-port-kept = ["wz-capi-coop?/group-port-kept"]
 # zenoh-pico preset: a join is waited for with no deadline and one that comes to nothing before
 # any was up fails the open, as zenoh-pico's open of a group fails with its transport.
 group-join-retry = ["wz-capi-coop?/group-join-retry"]
+# `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused
+# kept and gone on with from there (`wz-capi-coop`'s feature of the same name). Off in a build that
+# names nothing and in the zenoh-pico preset: the answer stops at the refused reply with no Final,
+# as zenoh-pico's answer on its multicast transport stops at the send that failed.
+group-answer-resume = ["wz-capi-coop?/group-answer-resume"]
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in the
 # zenoh-pico preset: the policy holds os-default alone, as no socket of zenoh-pico's sets the
@@ -2121,6 +2126,7 @@ pinning-lock = [
     "group-own-source-filter",
     "group-port-kept",
     "group-join-retry",
+    "group-answer-resume",
     "multicast-loopback",
     "multicast-beside-unicast",
     "connect-joins-group",

@@ -1,0 +1,3 @@
+summary = '''A member's answer that stopped at the reply the group's socket refused kept and gone on with from that reply, in a build with group-answer-resume (off by default, as in the zenoh-pico preset); without it the answer stops at the refused reply with no Final and nothing of it is kept.'''
+change = "addition"
+adds = ["group-answer-resume"]

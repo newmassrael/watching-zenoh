@@ -556,6 +556,10 @@ group-port-kept = []
 # (`wz-capi-pico/group-join-retry`): this engine's groups are joined by the tokio runtime whatever
 # is named, so the feature only carries the capability's name.
 group-join-retry = []
+# A member's answer kept and gone on with past the reply its group's socket refused
+# (`wz-capi-pico/group-answer-resume`): this engine's groups are run by the tokio runtime whatever
+# is named, so the feature only carries the capability's name.
+group-answer-resume = []
 # The `multicast-loopback` policy's on and off (`wz-capi-pico/multicast-loopback`): this engine's
 # runtime sets the loopback on its groups' and scouts' sockets whatever is named, so the feature
 # carries the capability's name and the policy's two values.

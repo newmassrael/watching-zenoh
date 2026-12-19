@@ -4469,13 +4469,26 @@ impl<
     /// socket, as a link's does. One answer is owed at most: a new ask that finds the owed one
     /// still refused is answered with nothing, no Final, and counted as a dropped reply, so its
     /// member's Interest ends unanswered rather than wrong; a group's read, which serves every
-    /// member, does not stop for it as a link's does.
+    /// member, does not stop for it as a link's does. A row that keeps no answer
+    /// ([`KEEPS_ANSWERS`]) writes it here and nowhere else, up to the reply the socket refused.
     pub(super) fn answer_member(
         &self,
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
+        // Nothing of an answer outlives this call where the row keeps none: it is written from
+        // its first row and stops at the reply the socket refused, with no Final.
+        if !KEEPS_ANSWERS {
+            let _ = super::replay::answer_member(
+                tables,
+                ask,
+                &mut AnswerProgress::start(tables),
+                self.slot.row().facts().answering,
+                &StageReplies(tx),
+            );
+            return;
+        }
         if self.keep_member_ask(tx, tables, ask, true) {
             let _ = self.answer_owed(tx, tables);
         }
@@ -4567,7 +4580,7 @@ impl<
     /// group's row due on its tick (`GroupPump::due_us`).
     pub(super) fn owes_answer(&self) -> bool {
         // SAFETY: as `Self::owed`'s: no body of the notes that reaches it runs meanwhile.
-        unsafe { &*self.cells().owed.get() }.is_some()
+        KEEPS_ANSWERS && unsafe { &*self.cells().owed.get() }.is_some()
     }
 
     /// The rest of the answer the group owes a member, where the row's cells keep it.
@@ -4606,10 +4619,13 @@ impl<
             self.slot.row().facts().answering,
             &StageReplies(tx),
         );
-        if whole {
+        // Without `group-answer-resume` an answer put off to its frame's end is written there
+        // once, and stops at the reply the socket refused as one written at once does.
+        let gone = whole || !RESUMES_ANSWERS;
+        if gone {
             *owed = None;
         }
-        whole
+        gone
     }
 }
 
@@ -5195,6 +5211,19 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
         self.link.hold_for(wait_us)
     }
 }
+
+/// Whether a member's answer that stopped at the reply the socket refused is kept in its row and
+/// gone on with from there by the row's walks (`group-answer-resume`). Off, as zenoh-pico's
+/// answer on its multicast transport, which stops at the send that failed
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `if (ret == _Z_RES_OK && _Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_SUBSCRIBERS)) {`): what was written stays
+/// written, no Final follows, and nothing of the answer is kept.
+const RESUMES_ANSWERS: bool = cfg!(feature = "group-answer-resume");
+
+/// Whether a group's row keeps a member's answer past the call that began it: to go on with it
+/// ([`RESUMES_ANSWERS`]), or to write it at the end of its frame where the build's domain of
+/// `repeated-current-interest` holds `answer-once` (`GroupNotes::put_off_member`).
+const KEEPS_ANSWERS: bool = RESUMES_ANSWERS || super::replay::ANSWER_ONCE_ALLOWED;
 
 wz_session_core::thin_fn_mut! {
     /// What a lend of a group's row's send place hands the group's send part to

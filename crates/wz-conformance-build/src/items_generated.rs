@@ -196,6 +196,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("group-own-source-filter", &["core", "pico", "c"]),
     ("group-port-kept", &["core", "pico", "c"]),
     ("group-join-retry", &["core", "pico", "c"]),
+    ("group-answer-resume", &["core", "pico", "c"]),
     ("multicast-loopback", &["core", "pico", "c"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("connect-joins-group", &["core", "pico"]),

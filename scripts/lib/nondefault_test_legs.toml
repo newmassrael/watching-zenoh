@@ -2291,6 +2291,32 @@
 "wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a group" = ""
 "wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a link-facts" = ""
 
+# A member's answer the group's socket refused part of, without `group-answer-resume` (a default
+# of the crate) and with the send socket's hold, as the zenoh-pico preset answers: the answer stops
+# at the refused reply with no Final (`tests::group::member_interest::owed::`). The crate's other
+# defaults the module reads are named, so the resume is the one switch the row leaves out.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb" = "wz-capi-coop|hook|tests::group::member_interest::owed::|"
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb -default" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb accept-cookie" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb app-transport" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb dial-address-reader" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb dial-in-flight" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb engine-rows" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb face-send-places" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb group" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb handshake-regions" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb key-matching-listener" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb multicast-locator-keys" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb multicast-send-hold" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb query-replies-with-final" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb std" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb threads" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb transport-stats" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb tx-expiry-run" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb tx-fragment-credit" = ""
+"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb tx-held-wait" = ""
+
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
 # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
 "wz-capi-coop:tests::group::shared_memory:::4415e362" = "wz-capi-coop|hook|tests::group::shared_memory::|"
@@ -3847,6 +3873,7 @@
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
