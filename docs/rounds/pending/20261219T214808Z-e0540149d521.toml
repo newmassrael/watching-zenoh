@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a face's change states the order the engine keeps today: the change first, then the record behind it, in one turn.
+'''
+changes = '''
+wz-capi-coop tests only: the Close and another face's sample are both laid before the listener, the world is turned once, and down then sample are asserted; a test helper turns one stand-in alone.
+'''
+verification = '''
+The test is red at f02d751022 and since 72e9b87cbe, green at its parent 26e4e2a0b2: from that commit the read that takes a Close also tells the leaving, as it was written to, where the next read told it before. It passes in the connectivity, listen, liveliness and query form and with threads and read-team added, over eight seeds each. Clippy passes.
+'''
+carry = '''
+None.
+'''
