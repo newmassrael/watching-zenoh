@@ -34,7 +34,7 @@ use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
-use super::open_with_policy;
+use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
 #[cfg(wz_leaders)]
@@ -257,7 +257,7 @@ fn listening_under(
     policy: SessionPolicy,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (Stepped, String) {
-    stepped_listener(open_with_policy(listener_config(tune), policy))
+    stepped_listener(open_with_under(listener_config(tune), policy))
 }
 
 /// [`listening`], under the policies whose reads lead and follow each other where the faces go
@@ -278,7 +278,7 @@ fn listening_to_own(tune: impl FnOnce(&mut crate::tests::Stated)) -> (Stepped, S
 /// other, so its faces go to the pool's owners ([`listening_to_own`]).
 #[cfg(wz_owners)]
 fn client_to_own(endpoint: &str, id: u8) -> Stepped {
-    Stepped::new(open_with_policy(
+    Stepped::new(open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 zid: config_zid(id),
@@ -2060,7 +2060,7 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
     two_program_threads_read(open_with, false);
     #[cfg(wz_leaders)]
     two_program_threads_read(
-        |config| open_with_policy(config, reading_concurrently()),
+        |config| open_with_under(config, reading_concurrently()),
         true,
     );
 }
@@ -2208,7 +2208,7 @@ fn two_faces_are_processed_in_parallel() {
     // the test runs: what ends a wait is a put.
     const BOUND_MS: u32 = 600_000;
     const LEASE_MS: u64 = 600_000;
-    let listener = open_with_policy(
+    let listener = open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -2358,7 +2358,7 @@ fn two_faces_are_processed_in_parallel() {
 #[test]
 fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
     const BOUND_MS: u32 = 200;
-    let listener = open_with_policy(
+    let listener = open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -2624,7 +2624,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     use wz_session_core::driver_loop::RecordKind;
 
     const PUTS: u16 = 400;
-    let listener = open_with_policy(
+    let listener = open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -3751,7 +3751,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
-    let ping = Stepped::new(open_with_policy(
+    let ping = Stepped::new(open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 zid: config_zid(0xc1),
@@ -4145,7 +4145,7 @@ fn a_link_comes_up_while_a_due_job_blocks() {
 #[cfg(all(wz_owners, feature = "ticker"))]
 #[test]
 fn a_link_comes_up_while_the_leader_runs_a_due_job() {
-    let engine = open_with_policy(
+    let engine = open_with_under(
         listener_config(|config| {
             config.lease_ms = 60_000;
         }),
@@ -4213,7 +4213,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
     /// Redials made, each a race of the peer's first puts with the seat's turn.
     const REDIALS: u8 = 8;
     let (first, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
-    let dialler = Stepped::new(open_with_policy(
+    let dialler = Stepped::new(open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 zid: config_zid(0xd1),
@@ -5622,7 +5622,7 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             )
             .expect("the listener declares the blocking subscriber");
         let (heard, _) = hearing_on_threads(&listener, QUIET);
-        let peer = Stepped::new(open_with_policy(
+        let peer = Stepped::new(open_with_under(
             client_config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xc1),
@@ -5740,7 +5740,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
             )
             .expect("the listener declares the blocking subscriber");
         let (quiet, _) = hearing_on_threads(&listener, QUIET);
-        let peer = Stepped::new(open_with_policy(
+        let peer = Stepped::new(open_with_under(
             client_config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xc2),
@@ -5886,7 +5886,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
         )
         .expect("the listener declares the blocking subscriber");
     let (quiet, _) = hearing_on_threads(&listener, QUIET);
-    let peer = Stepped::new(open_with_policy(
+    let peer = Stepped::new(open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 zid: config_zid(0xc3),

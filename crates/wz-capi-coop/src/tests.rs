@@ -2719,7 +2719,7 @@ fn open(router: &Router) -> EngineHold<Engine> {
 
 fn open_with(config: Stated) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    open_with_policy(config, policy)
+    open_with_under(config, policy)
 }
 
 /// `policy` with its session's links' fragments rejoined in their faces' reassembly Routers
@@ -2736,7 +2736,7 @@ fn in_routers(
 }
 
 /// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
-fn open_with_policy(
+fn open_with_under(
     config: Stated,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> EngineHold<Engine> {
@@ -3153,7 +3153,7 @@ fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
         policy
             .select_redeclared_key_announce(value)
             .expect("policy-selection keeps every value in the test build's domain");
-        let engine = open_with_policy(opening, policy);
+        let engine = open_with_under(opening, policy);
         let before = router.seen(|s| s.declared_kinds.len());
         let first = engine
             .acquire_keyexpr("demo/again/key")
@@ -3210,7 +3210,7 @@ fn open_keyed(
     policy
         .select_redeclared_key_announce(wz_session_core::policy::RedeclaredKeyAnnounce::Once)
         .expect("policy-selection keeps every value in the test build's domain");
-    open_with_policy(opening, policy)
+    open_with_under(opening, policy)
 }
 
 /// Declare a subscriber on the literal `key` and wait for the router to hear it: what was sent
@@ -4546,7 +4546,7 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     let router = Router::start(CatchAll::None);
     let config = config(&router);
     let policy = in_routers(crate::engine::resolve_policy(&config));
-    let engine = open_with_policy(config, policy);
+    let engine = open_with_under(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {
@@ -4592,7 +4592,7 @@ fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
     let router = Router::start(CatchAll::None);
     let config = config(&router);
     let policy = in_routers(crate::engine::resolve_policy(&config));
-    let engine = open_with_policy(config, policy);
+    let engine = open_with_under(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {

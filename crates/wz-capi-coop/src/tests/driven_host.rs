@@ -27,7 +27,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 #[cfg(wz_owners)]
-use super::open_with_policy;
+use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold, ProgramTaskRefused};
 
@@ -147,7 +147,7 @@ fn listening_to_own() -> (EngineHold<Engine>, String) {
     policy
         .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
         .expect("a build carrying concurrent-reads admits it on");
-    bound(open_with_policy(listener_config(), policy))
+    bound(open_with_under(listener_config(), policy))
 }
 
 /// The config of [`listening`]'s session.

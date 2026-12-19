@@ -176,7 +176,7 @@ mod listen {
     use std::time::Duration;
 
     #[cfg(feature = "link-admission")]
-    use super::super::{admitting, open_with_policy};
+    use super::super::{admitting, open_with_under};
     use super::super::{client_config, config_zid, open_with, Engine};
     use super::{eventually, hearing, payload, put, OwnThread};
     use crate::CoopConfig;
@@ -214,7 +214,7 @@ mod listen {
         policy: wz_session_core::policy::SessionPolicy,
     ) -> (OwnThread<Engine>, String) {
         let session = OwnThread::open(move || {
-            open_with_policy(
+            open_with_under(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
@@ -242,7 +242,7 @@ mod listen {
     ) -> OwnThread<Engine> {
         let endpoint = endpoint.to_owned();
         OwnThread::open(move || {
-            open_with_policy(
+            open_with_under(
                 client_config()
                     .with(|config| CoopConfig {
                         zid: config_zid(zid),

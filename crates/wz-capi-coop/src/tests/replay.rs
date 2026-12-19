@@ -447,7 +447,7 @@ impl Owing {
         });
         let mut policy = crate::engine::resolve_policy(&config);
         select(&mut policy);
-        let engine = super::open_with_policy(config, policy);
+        let engine = super::open_with_under(config, policy);
         let keys = ["owed/a", "owed/b", "owed/c"];
         let holds: Vec<_> = keys
             .iter()
@@ -981,7 +981,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
         policy
             .select_initial_push_remote(push)
             .expect("policy-selection keeps every value in the test build's domain");
-        let engine = super::open_with_policy(opening, policy);
+        let engine = super::open_with_under(opening, policy);
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
@@ -1768,7 +1768,7 @@ fn replayed_under(
     policy
         .select_initial_push_remote(push)
         .expect("policy-selection keeps every value in the test build's domain");
-    let engine = super::open_with_policy(opening, policy);
+    let engine = super::open_with_under(opening, policy);
     for key in keys {
         subscribe(&engine, key);
     }

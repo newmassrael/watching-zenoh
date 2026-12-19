@@ -46,7 +46,7 @@ fn an_on_use_listener_closes_a_link_past_its_faces_unread() {
         policy
             .select_link_refusal(wz_session_core::policy::LinkRefusal::Fin)
             .expect("policy-selection keeps every value in the test build's domain");
-        let engine = super::open_with_policy(config, policy);
+        let engine = super::open_with_under(config, policy);
         let endpoint = crate::tests::listened(&engine)
             .pop()
             .expect("one port is bound");
