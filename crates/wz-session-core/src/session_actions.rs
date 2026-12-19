@@ -6630,6 +6630,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
         #[cfg(feature = "tx-kept-chain")]
         {
+            if R::SENDS_END_IN_CALL {
+                return 0;
+            }
             let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
             crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
             before
@@ -6662,7 +6665,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return false;
             }
             self.tx.conduits.keeps_chain_for(sender)
@@ -6684,7 +6687,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return None;
             }
             self.tx.conduits.kept_chain_sent(sender)

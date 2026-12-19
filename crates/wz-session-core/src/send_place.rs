@@ -107,6 +107,11 @@ pub trait PlaceWire {
     /// group's) says no, and the place records no loss for it, which no one would read.
     const TELLS_LOSS: bool = true;
 
+    /// Whether a sender may come back for the chain its link found no room for, which the place
+    /// keeps for it (`tx-kept-chain`): not where every send ends in the call that makes it
+    /// ([`crate::link::SessionRuntime::SENDS_END_IN_CALL`]), whose place is written without it.
+    const KEEPS_CHAINS: bool = true;
+
     /// When the link's pacing of its fragments (`datagram-fragment-pacing`) next lets the
     /// fragment it refused leave, on the host's clock in microseconds: what the place's holder
     /// wakes on to offer what it keeps again. `None` for a link that refused nothing for its
@@ -1710,14 +1715,12 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     {
         let Self { lend, sns, state } = self;
         let mut io = IoOf { lend, wire };
-        state.push_within(
-            as_body(&mut io),
-            as_numbers(sns),
-            message,
-            body,
-            ride,
-            deadline,
-        )
+        let (io, sns) = (as_body(&mut io), as_numbers(sns));
+        if W::KEEPS_CHAINS {
+            state.push_within::<true, _, _>(io, sns, message, body, ride, deadline)
+        } else {
+            state.push_within::<false, _, _>(io, sns, message, body, ride, deadline)
+        }
     }
 
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
@@ -1814,9 +1817,9 @@ impl PlaceState {
     }
 
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
-    /// frames numbered from `sns`.
+    /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`].
     #[cfg_attr(wz_place_one_body, inline(never))]
-    fn push_within<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn push_within<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
         sns: &mut S,
@@ -1835,8 +1838,11 @@ impl PlaceState {
             self.loss.writes(&message);
         }
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-        if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body) {
-            return answer;
+        if KEEPS {
+            if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body)
+            {
+                return answer;
+            }
         }
         if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
@@ -1932,7 +1938,7 @@ impl PlaceState {
                     self.release(io);
                     return io.fell_short();
                 }
-                self.chain(io, sns, lane, deadline, body)
+                self.chain::<KEEPS, _, _>(io, sns, lane, deadline, body)
             }
             Err(error) => {
                 self.release(io);
@@ -2314,7 +2320,7 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
-    fn chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn chain<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
         sns: &mut S,
@@ -2328,7 +2334,7 @@ impl PlaceState {
             self.limits.sn_mask,
             ext_qos(lane.priority),
         );
-        self.chain_from(io, sns, lane, deadline, body, plan)
+        self.chain_from::<KEEPS, _, _>(io, sns, lane, deadline, body, plan)
     }
 
     /// The chain kept on the place for its sender (`KeptChain`), gone on with where that sender
@@ -2360,7 +2366,7 @@ impl PlaceState {
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
-            return Some(self.chain_from(io, sns, lane, deadline, body, kept.plan));
+            return Some(self.chain_from::<true, _, _>(io, sns, lane, deadline, body, kept.plan));
         }
         #[cfg(wz_chain_to_end)]
         if !its_sender && kept.to_end {
@@ -2382,7 +2388,7 @@ impl PlaceState {
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
     #[cfg_attr(wz_place_one_body, inline(never))]
-    fn chain_from<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn chain_from<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
         sns: &mut S,
@@ -2459,7 +2465,7 @@ impl PlaceState {
                     // (`io/zenoh-transport/src/common/pipeline.rs` @
                     // `// Wait for an available batch until deadline`).
                     #[cfg(feature = "tx-kept-chain")]
-                    Reserved::NoRoom(_) if deadline.keeps_chain() => {
+                    Reserved::NoRoom(_) if KEEPS && deadline.keeps_chain() => {
                         plan.back_to(&span);
                         self.kept = Some(KeptChain {
                             sender: deadline.sender(),
@@ -2650,7 +2656,7 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     )))]
-    fn chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn chain<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
         sns: &mut S,
@@ -3974,6 +3980,86 @@ mod tests {
             ),
             Ok(PushOutcome::Pushed),
             "the place is free once the chain is done"
+        );
+    }
+
+    /// The socket of [`Socket`] reached through a wire whose every send ends in the call that
+    /// makes it.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    struct EndsInCall<'s>(&'s Socket);
+
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    impl PlaceWire for EndsInCall<'_> {
+        const KEEPS_CHAINS: bool = false;
+
+        fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
+            self.0.offer(datagram, priority, reliable)
+        }
+
+        fn wait_room(&self, wait_us: u64) -> Waited {
+            self.0.wait_room(wait_us)
+        }
+
+        fn ended(&self) -> bool {
+            self.0.ended()
+        }
+
+        fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
+            self.0.frame_room(priority, reliable, wait)
+        }
+    }
+
+    /// A chain cut for want of room is kept for no one on a wire whose sends end in their call,
+    /// whoever its sender says it is: the next message of another sender is written behind it. The
+    /// CONTROL is the same chain on a wire whose senders come back, which refuses that message.
+    /// Turned red by a push that keeps a chain, or resumes one, whatever its wire's
+    /// `PlaceWire::KEEPS_CHAINS`.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_wire_whose_sends_end_in_their_call_keeps_no_chain() {
+        let conf = waits(0);
+        let other = PushDeadline::probe(false, &conf).of_sender(8);
+        let comes_back = Socket::with_room(64);
+        let mut control = place(24, false);
+        keep_a_chain(&mut control, &comes_back, &conf);
+        assert_eq!(
+            push_by(
+                &mut control,
+                &comes_back,
+                message(true, false),
+                b"next",
+                other
+            ),
+            Ok(PushOutcome::Congested),
+            "CONTROL: refused behind the kept chain"
+        );
+
+        let socket = Socket::with_room(64);
+        socket
+            .rooms
+            .borrow_mut()
+            .extend([LinkRoom::Free, LinkRoom::Congested]);
+        let wire = EndsInCall(&socket);
+        let mut place = place(24, false);
+        let mut send = |bytes: &'static [u8], deadline| {
+            let body = body(bytes);
+            place.push_riding(
+                &wire,
+                message(true, false),
+                &body as &dyn WireWrite,
+                ALONE,
+                deadline,
+            )
+        };
+        assert_eq!(
+            send(LONG, PushDeadline::probe(false, &conf).of_sender(7)),
+            Ok(PushOutcome::Congested),
+            "the chain found no room"
+        );
+        assert_eq!(
+            send(b"next", other),
+            Ok(PushOutcome::Pushed),
+            "none is kept"
         );
     }
 
