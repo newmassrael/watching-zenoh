@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A limit of the configuration document can be declared as belonging to one capability. The generator then emits everything of that limit (its value, its binding, its rows in the limit tables, its names and its Kconfig entry) under that capability's feature alone, so a build without the capability carries none of its bytes. A build without the capability that states the limit is refused at compile time.
+'''
+changes = '''
+- scripts/lib/wz_config.py: the capability key of a limit, emitted under its feature, its refusals and checks
+- deploy/wz-config.toml: the key described in the header comment; the generated files unchanged
+'''
+verification = '''
+- wz_config --selftest 1045 of 1045 with 11 mutants each failing; wz_config --check: 22 generated files current
+- a trial limit of a capability compiled with that feature on and off (cargo check, not committed); reason_review_pin_gate --check OK
+'''
+carry = '''
+- five limits read by one capability through read_by still carry their rows in builds without it; moving them to the capability key is a lane of its own
+'''
