@@ -1324,13 +1324,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
+        let droppable = self.drops_put(&put.by);
         // A bare put a take of its filter's kept is sent as that take sent it, under each
         // face's own place alone or under the send lock every face shares (`Self::put_prepared`),
         // asked for before the put's way: one its filter holds back, or that is not plain, has no
         // prepared put. A plain put is the links' alone: one a subscriber of the session wants is
         // not plain.
         #[cfg(any(wz_face_places, wz_send_lock))]
-        if let Some(sent) = self.put_prepared(put) {
+        if let Some(sent) = self.put_prepared(put, droppable) {
             return FilteredPut::Sent(sent);
         }
         // Each face's place is taken before the session, as every send on it takes them; one that
@@ -1347,7 +1348,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
-        let droppable = self.drops_put(&put.by);
         let remote = match put.by {
             PutBy::Options(opts) => {
                 opts.allowed_destination.allows_remote()
@@ -2237,13 +2237,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared(
         &self,
         put: &PutOn<'_>,
+        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(feature = "group")]
         if self.joins_groups {
             if !self.puts_to_groups_alone() {
                 return None;
             }
-            let droppable = self.drops_put(&put.by);
             return self
                 .put_prepared_group(put, droppable)
                 .map(|(_, sent)| sent);
@@ -2257,7 +2257,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             report: None,
         };
-        let sent = self.send_prepared(&leg, prepared.reached());
+        let sent = self.send_prepared(&leg, prepared.reached(), droppable);
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -2276,12 +2276,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
+        droppable: bool,
     ) -> Result<usize, FanoutError> {
-        let drops = self.drops(
-            leg.put.send.reliable,
-            leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-        );
-        let wait = SendWait::of(drops);
+        let wait = SendWait::of(droppable);
         wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
@@ -2297,6 +2294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared(
         &self,
         put: &PutOn<'_>,
+        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         let PutBy::Bare(_) = put.by else {
             return None;
@@ -2309,31 +2307,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.prepared.marked(filter) {
             return None;
         }
-        let droppable = self.drops_put(&put.by);
         let wait = SendWait::of(droppable);
-        // The lock taken here as `Self::send_to_publish` takes it, which is asked only for what
-        // follows a droppable put's failed try of it.
-        let send = match if droppable {
-            self.try_send_held()
+        let send = if droppable {
+            self.try_send_held()?
         } else {
-            Some(self.send_held())
-        } {
-            Some(_) if self.closed.load(Ordering::Acquire) => return None,
-            Some(send) => send,
-            None => match self.send_to_publish(droppable) {
-                ToPublish::Live(send) => send,
-                ToPublish::Closed => return None,
-                // Dropped before anything of the put was read, as a take's put is dropped.
-                ToPublish::DroppedOn { told, .. } => {
-                    self.count_unsent_drop();
-                    return Some(if told {
-                        Err(FanoutError::HeldConduit)
-                    } else {
-                        Ok(0)
-                    });
-                }
-            },
+            self.send_held()
         };
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         // A put on a thread that held the session would read one kept before a write of that same
         // hold standing; the lock is not reentrant and no callback runs under it, so none does.
         debug_assert_ne!(
