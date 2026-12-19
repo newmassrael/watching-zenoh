@@ -438,7 +438,7 @@ fn a_datagram_socket_that_does_not_lend_is_asked_no_lend() {
     let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops));
     assert!(!datagram.lends_in_place());
     assert_eq!(
-        datagram.lend_recv(&mut |_, _| true),
+        datagram.lend_recv(crate::udp_link::LendDatagram::new(&mut |_, _| true)),
         Err(SocketFault::WRONG_FLOW)
     );
 }

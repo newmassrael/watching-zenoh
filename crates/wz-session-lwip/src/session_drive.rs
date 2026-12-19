@@ -133,10 +133,12 @@ mod tests {
         link.check_timeouts();
         let mut out = vec![];
         while socket
-            .lend_recv(&mut |bytes, _from| {
-                out.push(bytes.to_vec());
-                true
-            })
+            .lend_recv(wz_runtime_coop::udp_link::LendDatagram::new(
+                &mut |bytes, _from| {
+                    out.push(bytes.to_vec());
+                    true
+                },
+            ))
             .expect("a sound socket")
         {}
         out

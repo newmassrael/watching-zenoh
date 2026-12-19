@@ -76,13 +76,13 @@ impl DatagramSocket for Queue {
         Ok(None)
     }
 
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, ()> {
+    fn lend_recv(&self, mut f: wz_runtime_coop::udp_link::LendDatagram<'_>) -> Result<bool, ()> {
         let done = {
             let queue = self.inbound.borrow();
             let Some((bytes, from)) = queue.front() else {
                 return Ok(false);
             };
-            f(bytes, *from)
+            f.call(bytes, *from)
         };
         if done {
             self.inbound.borrow_mut().pop_front();

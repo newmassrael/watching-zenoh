@@ -160,10 +160,12 @@ mod tests {
     ) -> Vec<(Vec<u8>, SocketAddr)> {
         let mut got = Vec::new();
         while socket
-            .lend_recv(&mut |bytes, from| {
-                got.push((bytes.to_vec(), from));
-                true
-            })
+            .lend_recv(wz_runtime_coop::udp_link::LendDatagram::new(
+                &mut |bytes, from| {
+                    got.push((bytes.to_vec(), from));
+                    true
+                },
+            ))
             .expect("a sound socket")
         {}
         got
@@ -220,7 +222,11 @@ mod tests {
         a.send_to(at(7495), b"to a").expect("sent");
         admitted[0].0.wait_readable(0);
         assert_eq!(
-            admitted[0].0.lend_recv(&mut |_, _| true),
+            admitted[0]
+                .0
+                .lend_recv(wz_runtime_coop::udp_link::LendDatagram::new(&mut |_, _| {
+                    true
+                })),
             Ok(false),
             "b's datagram at the head is not a's session's"
         );

@@ -428,21 +428,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         loop {
             let mut lent = false;
-            let read = self.datagram_socket().lend_recv(&mut |datagram, from| {
-                // The datagram a receive kept is at the head again, admitted already.
-                let kept = self.rx.behind.replace(Behind::UNREAD) == Behind::WHOLE;
-                if !kept && !self.admit(peer, from, datagram) {
-                    return true;
-                }
-                lent = true;
-                self.rx.asked.set(Asked::Nothing);
-                f.call(datagram);
-                let keep = self.rx.asked.get() == Asked::Keep;
-                if keep {
-                    self.rx.behind.set(Behind::WHOLE);
-                }
-                !keep
-            });
+            let read = self
+                .datagram_socket()
+                .lend_recv(crate::udp_link::LendDatagram::new(&mut |datagram, from| {
+                    // The datagram a receive kept is at the head again, admitted already.
+                    let kept = self.rx.behind.replace(Behind::UNREAD) == Behind::WHOLE;
+                    if !kept && !self.admit(peer, from, datagram) {
+                        return true;
+                    }
+                    lent = true;
+                    self.rx.asked.set(Asked::Nothing);
+                    f.call(datagram);
+                    let keep = self.rx.asked.get() == Asked::Keep;
+                    if keep {
+                        self.rx.behind.set(Behind::WHOLE);
+                    }
+                    !keep
+                }));
             match read {
                 Ok(true) if lent => return true,
                 Ok(true) => {}

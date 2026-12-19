@@ -150,6 +150,13 @@ pub enum ReadDatagram<'a> {
 /// to (`vendor/zenoh-pico/src/link/transport/udp/udp_zephyr.c` @
 /// `socket(endpoint._iptcp->ai_family`): a socket bound to an IPv6 address sends to and receives
 /// from IPv6 addresses, and a stack without the family refuses the bind.
+wz_session_core::thin_fn_mut! {
+    /// What a datagram socket lends the oldest datagram it queued to, with its source
+    /// ([`DatagramSocket::lend_recv`]): `true` where the reader is done with it. A thin callback,
+    /// so each reader's closure is one body in the image and lays no vtable.
+    pub struct LendDatagram: FnMut(datagram: &[u8], from: SocketAddr) -> bool;
+}
+
 pub trait DatagramSocket: Sized {
     /// Why a call failed, as the platform reports it. `Copy`, because the driver keeps the last
     /// receive failure for the deploy to report.
@@ -378,7 +385,7 @@ pub trait DatagramSocket: Sized {
     /// next lend, unchanged (a datagram its session kept). `Ok(false)` when nothing is queued.
     /// Asked only of a socket that lends ([`Self::LENT_CAPACITY`]); the provided form lends
     /// nothing. `f` may send through the socket while it reads.
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+    fn lend_recv(&self, f: LendDatagram<'_>) -> Result<bool, Self::Error> {
         let _ = f;
         Ok(false)
     }
@@ -1529,17 +1536,19 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                 // A socket that lends each datagram where it queued it has no copying receive:
                 // the port copies what it lends into its reads, to sort it as it sorts a read.
                 while self.has_room(reads)
-                    && self.socket.lend_recv(&mut |datagram, from| {
-                        let room = reads.rx.read_into();
-                        let got = Received::copied(datagram.len(), room.len(), from);
-                        if let (Some(to), Some(bytes)) =
-                            (room.get_mut(..got.len), datagram.get(..got.len))
-                        {
-                            to.copy_from_slice(bytes);
-                        }
-                        self.sort(got, reads, reader);
-                        true
-                    })?
+                    && self
+                        .socket
+                        .lend_recv(LendDatagram::new(&mut |datagram, from| {
+                            let room = reads.rx.read_into();
+                            let got = Received::copied(datagram.len(), room.len(), from);
+                            if let (Some(to), Some(bytes)) =
+                                (room.get_mut(..got.len), datagram.get(..got.len))
+                            {
+                                to.copy_from_slice(bytes);
+                            }
+                            self.sort(got, reads, reader);
+                            true
+                        }))?
                 {}
                 return Ok(());
             }
@@ -1809,10 +1818,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     // The datagram is lent where the port holds it; one the session keeps goes back ahead of the
     // peer's others, to be lent again first, as a lending socket leaves it at the queue's head.
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+    fn lend_recv(&self, mut f: LendDatagram<'_>) -> Result<bool, Self::Error> {
         let pumped = self.port.pump(Some(self.peer));
         if let Some(held) = self.port.take_for(self.peer) {
-            if f(held.as_ref(), self.peer) {
+            if f.call(held.as_ref(), self.peer) {
                 self.port.give_back(held);
             } else {
                 self.port.put_back(self.peer, held);
@@ -2009,7 +2018,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         }
     }
 
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+    fn lend_recv(&self, f: LendDatagram<'_>) -> Result<bool, Self::Error> {
         match self {
             Self::Own(socket) => socket.lend_recv(f).map_err(PortPeerError::Socket),
             Self::Port(share) => share.lend_recv(f),
@@ -4210,7 +4219,7 @@ mod tests {
             Err(Refused::Failed)
         }
 
-        fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Refused> {
+        fn lend_recv(&self, mut f: LendDatagram<'_>) -> Result<bool, Refused> {
             if self.failing.get() {
                 return Err(Refused::Failed);
             }
@@ -4219,7 +4228,7 @@ mod tests {
                 let Some((bytes, from)) = queue.front() else {
                     return Ok(false);
                 };
-                f(bytes, *from)
+                f.call(bytes, *from)
             };
             if done {
                 self.inbound.borrow_mut().pop_front();
