@@ -16966,11 +16966,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|core| (core.0.replay_pacing, core.0.engine.policy))
     }
 
-    /// How often the session's read path read its clock since the open ([`Timing::now_us`]): what a
-    /// test of the cost of one read step counts. Read under the lock, uncounted as a take.
+    /// How often the session's read path read its clock since the open, under the session's lock
+    /// ([`Timing::now_us`]) and with nothing of the session held (`direct::SessionDue::now_us`):
+    /// what a test of the cost of one read step counts. Read under the lock, uncounted as a take.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn clock_reads(&self) -> usize {
-        self.lock().0.engine.clock_reads.get()
+        let reads = self.lock().0.engine.clock_reads.get();
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let reads = reads + self.due.clock_reads();
+        reads
     }
 
     /// How often a put looked its write filter's row up since the open (`Self::filter_row`):

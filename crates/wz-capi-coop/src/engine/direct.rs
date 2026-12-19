@@ -3170,6 +3170,9 @@ pub(super) struct SessionDue<L: CoopLinks + 'static, C: ClockSource + 'static, A
     word: RowWord,
     /// A clone of the session's clock, which shares its source.
     clock: C,
+    /// How often a read read the clock here ([`Self::now_us`]), which the tests count.
+    #[cfg(test)]
+    clock_reads: crate::atomic::AtomicUsize,
     /// The config's bound of a read's wait for input (`CoopConfig::idle_wait_ms`), in
     /// microseconds: what an owner's wait is bounded by, as the seat's is.
     #[cfg(wz_owners)]
@@ -3193,10 +3196,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
                 wz_session_core::due_word::DUE_READ_ANEW,
             )),
             clock,
+            #[cfg(test)]
+            clock_reads: crate::atomic::AtomicUsize::new(0),
             #[cfg(wz_owners)]
             idle_wait_us: u64::from(idle_wait_ms).saturating_mul(1000),
             due_of,
         }
+    }
+
+    /// The session's clock, in microseconds, read with nothing of the session held.
+    #[inline(always)]
+    fn now_us(&self) -> u64 {
+        #[cfg(test)]
+        self.clock_reads.fetch_add(1, Ordering::Relaxed);
+        self.clock.now_us()
+    }
+
+    /// How often a read read the clock here since the open ([`Self::now_us`]).
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn clock_reads(&self) -> usize {
+        self.clock_reads.load(Ordering::Relaxed)
     }
 
     /// Write the due `core` leaves, under the hold that lets it go.
@@ -9483,7 +9502,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face whose slot was held elsewhere is looked at again soon.
         let mut pending = false;
         let due = &self.due;
-        let mut now_us = due.clock.now_us();
+        let mut now_us = due.now_us();
         let mut stepped = false;
         // Each face is turned under a claim of its own, its slot let go of before the next face's
         // is taken: a callback that blocks in one face's turn holds that face alone, and an owner
@@ -9510,7 +9529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 owned.owed = false;
                 if stepped {
-                    now_us = due.clock.now_us();
+                    now_us = due.now_us();
                 }
                 stepped = true;
                 let turned = self.group_turn(face, &mut held.0, &mut RowWalk::new(None));
@@ -9560,7 +9579,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owned.owed = false;
             // A turn before this one may have run for long in a callback.
             if stepped {
-                now_us = due.clock.now_us();
+                now_us = due.now_us();
             }
             stepped = true;
             let mut ready = ReadyRows::none(0);
@@ -9641,7 +9660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     fn owned_wait_ms(&self, mine: &[super::owners::Owned], pending: bool) -> u32 {
         let due = &self.due;
-        let now_us = due.clock.now_us();
+        let now_us = due.now_us();
         let mut until_us = now_us.saturating_add(due.idle_wait_us);
         for owned in mine {
             let Some(face) = self.direct.get(owned.at) else {
@@ -9723,7 +9742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         #[cfg(any(feature = "listen", feature = "group"))]
-        let now_us = self.due.clock.now_us();
+        let now_us = self.due.now_us();
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let now_us = self.lead_clock.now_us();
         let ends_us = now_us.saturating_add(*us);
@@ -10810,7 +10829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let now_us = self.due.clock.now_us();
+        let now_us = self.due.now_us();
         // On the epoch the links' sessions measure on, as `CoopTime::ms_at` reads it.
         Some(PassReading {
             now_us,
@@ -10891,7 +10910,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // How long the wait may last for what is due: none where the session's due came, which the
         // session's turn after the wait serves.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let now_us = self.due.clock.now_us();
+        let now_us = self.due.now_us();
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let left_us = if self.session_came(now_us) {
             0

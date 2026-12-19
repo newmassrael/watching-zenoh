@@ -4468,9 +4468,8 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
 /// and the look for a due job share the step's reading and its take. Where a read steps a face with
-/// no look (a build with threads that takes faces), the step reads the clock with nothing of the
-/// session held and the session's clock once, for the wait, and the second take hands the wait's
-/// buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
+/// no look (a build with threads that takes faces), the wait and the step each read the clock with
+/// nothing of the session held, and the second take hands the wait's buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
 /// the next read and takes the session once. A build whose read looks at its faces (one with no
 /// threads that takes faces) serves the session's entry at the reading of the last look, under a
 /// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
@@ -4494,15 +4493,9 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         engine.takes.core.load(Ordering::SeqCst),
     );
     let _ = SessionDrive::read(&*engine, false);
-    // A read that steps a face with no look reads the clock for its step with nothing of the
-    // session held, and looks at no life whose entry did not come.
-    let step_reads = usize::from(!cfg!(all(
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    )));
     assert_eq!(
         engine.clock_reads() - reads,
-        step_reads + 1,
+        2,
         "one reading for the step, and one for a wait bounded by the link's own deadlines"
     );
     // A read whose pass stepped its face with no look keeps the buffer of waits for the next
