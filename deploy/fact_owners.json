@@ -1464,7 +1464,9 @@
       "owner": [
         "wz-session-core::scouting_host::ScoutedHello"
       ],
-      "placement": [],
+      "placement": [
+        "wz-session-core::scouting_host::hello_list::HelloList.hellos"
+      ],
       "lane": "ONE-scout",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1475,9 +1477,15 @@
       "seeds_from": "entity-holders-1218, read from the hello rows",
       "identity": [],
       "holders": [
+        "wz-ap-demo::sessions_driver::survey::tokio_window::Reporting",
         "wz-capi-c::scout::HelloState",
+        "wz-capi-coop::scout::Handing",
+        "wz-capi-core::scouting_node::Delivery",
+        "wz-capi-core::scouting_node::Handing",
         "wz-capi-pico::scout::HelloState",
-        "wz-capi-pico::scout::KeptHello"
+        "wz-capi-pico::scout::KeptHello",
+        "wz-session-core::scouting_host::ScoutedHello",
+        "wz-session-core::scouting_host::hello_list::HelloList"
       ]
     },
     {
