@@ -4781,6 +4781,15 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
 
+# A host library with UDP and the connectivity plane and none of the defaults' TCP: the tests of
+# the endpoints (`endpoint::tests`) compiled where no `tcp/` test is, whose helpers are gated
+# with them, and the connectivity plane's code in a build that leaves most of its neighbours out.
+"wz-capi-pico:endpoint::tests:::ba6fba79" = "wz-capi-pico|hook|endpoint::tests::|"
+"wz-capi-pico:endpoint::tests:::ba6fba79 -default" = ""
+"wz-capi-pico:endpoint::tests:::ba6fba79 connectivity" = ""
+"wz-capi-pico:endpoint::tests:::ba6fba79 link-udp" = ""
+"wz-capi-pico:endpoint::tests:::ba6fba79 os-host" = ""
+
 # A `dtls/` endpoint is handed to the engine as its locator (`link-dtls`).
 "wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1" = "wz-capi-pico|hook|endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator|"
 "wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1 link-dtls" = ""
