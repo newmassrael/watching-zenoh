@@ -30,7 +30,7 @@ use wz_session_core::session_tables::EntityKind;
 /// The row of the place of the session's handle.
 const HANDLE: usize = 0;
 /// The row of the place of the session's value (`crate::session_value`).
-#[cfg(feature = "publisher-settings")]
+#[cfg(wz_session_value)]
 const VALUE: usize = 1;
 /// The row of the place of the memory the session's advanced caches keep their samples in.
 #[cfg(feature = "advanced")]
@@ -38,9 +38,9 @@ const CACHE: usize = 4;
 
 /// The layout of the place of the session's value: of no bytes in a build whose sessions keep
 /// none, whose row the session's plan lays out nothing for.
-#[cfg(feature = "publisher-settings")]
+#[cfg(wz_session_value)]
 const VALUE_LAYOUT: Layout = Layout::new::<crate::session_value::SessionValue>();
-#[cfg(not(feature = "publisher-settings"))]
+#[cfg(not(wz_session_value))]
 const VALUE_LAYOUT: Layout = Layout::new::<()>();
 
 /// The rows of this ABI's places, the handle's, the value's, then the advanced plane's where the
@@ -205,7 +205,7 @@ impl OwnTable {
 }
 
 /// The session's value: its place once claimed, and whether a value was made there.
-#[cfg(feature = "publisher-settings")]
+#[cfg(wz_session_value)]
 struct Value {
     at: Option<NonNull<crate::session_value::SessionValue>>,
     made: bool,
@@ -219,7 +219,7 @@ pub(crate) struct PicoPlaces {
     /// an allocation of its own.
     #[cfg(feature = "tables-on-use")]
     handle: Option<NonNull<u8>>,
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_session_value)]
     value: Value,
     /// The memory of the session's advanced caches, once one was made in its place.
     #[cfg(feature = "advanced")]
@@ -245,7 +245,7 @@ impl PicoPlaces {
             tables,
             #[cfg(feature = "tables-on-use")]
             handle: None,
-            #[cfg(feature = "publisher-settings")]
+            #[cfg(wz_session_value)]
             value: Value {
                 at: None,
                 made: false,
@@ -371,7 +371,7 @@ impl PicoPlaces {
 
     /// The place of the session's value, once, for the value to be made in and then kept
     /// ([`Self::keep_value`]): `None` when it was claimed, or the session holds none.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_session_value)]
     pub(crate) fn claim_value(
         &mut self,
         (): (),
@@ -387,7 +387,7 @@ impl PicoPlaces {
     /// Keep the value made at `at`, the place [`Self::claim_value`] answered: [`Self::value`]
     /// answers it from here, and the places drop it as they go. A place they did not answer keeps
     /// nothing.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_session_value)]
     pub(crate) fn keep_value(&mut self, at: NonNull<crate::session_value::SessionValue>) {
         if self.value.at == Some(at) {
             self.value.made = true;
@@ -491,7 +491,7 @@ impl Drop for PicoPlaces {
     fn drop(&mut self) {
         // The value and the caches' memory first, then the places of the session's own that were
         // allocations of their own: every cache went with its publisher before the places.
-        #[cfg(feature = "publisher-settings")]
+        #[cfg(wz_session_value)]
         if let (Some(value), true) = (self.value.at, self.value.made) {
             // SAFETY: the value made at its place (`SessionValue::keep_in`), dropped once, here;
             // nothing reaches it once the session's state went.
@@ -505,7 +505,7 @@ impl Drop for PicoPlaces {
             #[cfg(feature = "tables-on-use")]
             let _ = self.give_back(CACHE, memory.cast());
         }
-        #[cfg(all(feature = "tables-on-use", feature = "publisher-settings"))]
+        #[cfg(all(feature = "tables-on-use", wz_session_value))]
         if let Some(value) = self.value.at.take() {
             let _ = self.give_back(VALUE, value.cast());
         }
@@ -536,10 +536,7 @@ mod tests {
             PlaceRow::session(crate::session::SessionPlace::LAYOUT)
         );
         assert_eq!(ROWS[1].per, PlacesPer::Session);
-        assert_eq!(
-            ROWS[1].layout.size() != 0,
-            cfg!(feature = "publisher-settings")
-        );
+        assert_eq!(ROWS[1].layout.size() != 0, cfg!(wz_session_value));
         #[cfg(feature = "advanced")]
         assert_eq!(ROWS[CACHE], PlaceRow::session_cache(CacheMemory::HEAD));
         #[cfg(not(feature = "advanced"))]
@@ -667,11 +664,13 @@ mod tests {
         assert!(bytes.iter().all(|byte| *byte == 0), "taken zero");
         assert_eq!(one.claim_handle(()), None, "one handle's place");
 
-        #[cfg(feature = "publisher-settings")]
+        #[cfg(wz_session_value)]
         {
+            #[cfg(feature = "publisher-settings")]
             assert_eq!(one.value(()), None, "no value before one is kept");
             assert!(one.claim_value(()).is_some(), "the value's place");
             assert_eq!(one.claim_value(()), None, "one value's place");
+            #[cfg(feature = "publisher-settings")]
             assert_eq!(
                 one.value(()),
                 None,
