@@ -3092,10 +3092,16 @@ impl PublisherOn<'_> {
         self.publisher.change_metadata(&self.engine, change)
     }
 
-    /// The `eid` half of the global id `z_publisher_id` reports, with the session's id.
+    /// What `z_publisher_id` reports: the `eid`, with the engine whose session's zid it is said of.
     #[cfg(feature = "unstable-api")]
-    pub(crate) fn global_id(&self) -> ([u8; 16], wz_session_core::wire_id::EntityId) {
-        (self.engine.zid(), self.publisher.entity_id(&self.engine))
+    pub(crate) fn global_id(
+        self,
+    ) -> (
+        crate::session::EngineHold,
+        wz_session_core::wire_id::EntityId,
+    ) {
+        let eid = self.publisher.entity_id(&self.engine);
+        (self.engine, eid)
     }
 
     /// The loan `z_publisher_keyexpr` hands back ([`PlainPublisher::lend`]).

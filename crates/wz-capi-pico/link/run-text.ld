@@ -109,6 +109,7 @@ SECTIONS
     *(.text._RNvM*NtCs*_15wz_session_core11peer_tablesINtB*_10PeerTables*E7init_in* .text.unlikely._RNvM*NtCs*_15wz_session_core11peer_tablesINtB*_10PeerTables*E7init_in*)
     *(.text._RNvM*NtCs*_15wz_session_core11query_planeINtB*_10QueryPlane*E19end_arrivals_unsent* .text.unlikely._RNvM*NtCs*_15wz_session_core11query_planeINtB*_10QueryPlane*E19end_arrivals_unsent*)
     *(.text._RNvM*NtCs*_15wz_session_core11session_zidNtB*_10SessionZid3new .text.unlikely._RNvM*NtCs*_15wz_session_core11session_zidNtB*_10SessionZid3new)
+    *(.text._RNvM*NtCs*_15wz_session_core11session_zidNtB*_10SessionZid9to_padded .text.unlikely._RNvM*NtCs*_15wz_session_core11session_zidNtB*_10SessionZid9to_padded)
     *(.text._RNvM*NtCs*_15wz_session_core13slot_observerINtB*_14SlotObserverOf*E8count_at* .text.unlikely._RNvM*NtCs*_15wz_session_core13slot_observerINtB*_14SlotObserverOf*E8count_at*)
     *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E14keyexpr_row_at* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E14keyexpr_row_at*)
     *(.text._RNvM*NtCs*_15wz_session_core14session_timersINtB*_13SessionTimers*E5lower* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_timersINtB*_13SessionTimers*E5lower*)

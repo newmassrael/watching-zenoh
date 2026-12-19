@@ -2623,14 +2623,14 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     declare_miss_listener_on(subscriber, None, callback)
 }
 
-/// The `(zid, eid)` identity behind a loaned advanced publisher, for
+/// The `eid` of a loaned advanced publisher and the engine whose session's zid it is said of, for
 /// [`crate::session::ze_advanced_publisher_id`] (R311y559).
 ///
 /// # Safety
 /// `pub_` must be null or a live loaned advanced publisher.
 pub(crate) unsafe fn advanced_publisher_identity(
     pub_: *const ze_loaned_advanced_publisher_t,
-) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
+) -> Option<(EngineHold, wz_session_core::wire_id::EntityId)> {
     // The wrapped publisher's entity id, as pico's `ze_advanced_publisher_id` is
     // `z_publisher_id` of the publisher it wraps.
     // SAFETY: the caller's.
@@ -2638,10 +2638,8 @@ pub(crate) unsafe fn advanced_publisher_identity(
         return None;
     };
     // SAFETY: the engine held keeps the state's place standing for the call.
-    Some((
-        engine.zid(),
-        unsafe { &(*state).publisher }.entity_id(&engine),
-    ))
+    let eid = unsafe { &(*state).publisher }.entity_id(&engine);
+    Some((engine, eid))
 }
 
 /// The loan of the key of the publisher a loaned advanced publisher wraps, in the words of its
@@ -2663,20 +2661,21 @@ pub(crate) unsafe fn advanced_publisher_keyexpr(
     unsafe { &(*state).publisher }.lend(&engine)
 }
 
-/// The `(zid, eid)` identity behind a loaned advanced subscriber, for
+/// The `eid` of a loaned advanced subscriber and the engine whose session's zid it is said of, for
 /// [`crate::session::ze_advanced_subscriber_id`] (R311y559).
 ///
 /// # Safety
 /// `sub` must be null or a live loaned advanced subscriber.
 pub(crate) unsafe fn advanced_subscriber_identity(
     sub: *const ze_loaned_advanced_subscriber_t,
-) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
+) -> Option<(EngineHold, wz_session_core::wire_id::EntityId)> {
     // SAFETY: the caller's.
     let Reached::Live(state, engine) = (unsafe { reach_block::<AdvSubState>(sub.cast()) }) else {
         return None;
     };
     // SAFETY: the engine held keeps the state's place standing for the call.
-    Some((engine.zid(), unsafe { &*state }.subscriber().id().eid()))
+    let eid = unsafe { &*state }.subscriber().id().eid();
+    Some((engine, eid))
 }
 
 /// The cached keyexpr borrow behind a loaned advanced subscriber.
@@ -4867,6 +4866,13 @@ mod tests {
                 !ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
                 "CONTROL: the publisher lends its key while its session stands"
             );
+            let id = ze_advanced_publisher_id(loaned_pub);
+            assert_eq!(
+                id.zid.id,
+                crate::zid::z_info_zid(loaned).id,
+                "the session's zid"
+            );
+            assert_ne!(id.eid, 0, "the publisher's own eid");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -4909,11 +4915,8 @@ mod tests {
                 ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
                 "no key is lent"
             );
-            assert_eq!(
-                ze_advanced_publisher_id(loaned_pub).zid.id,
-                [0; 16],
-                "the empty id"
-            );
+            let id = ze_advanced_publisher_id(loaned_pub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the empty id");
             assert_eq!(
                 ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
                 Z_OK
@@ -4941,7 +4944,7 @@ mod tests {
     fn an_advanced_subscriber_kept_past_its_session_answers_what_pico_does() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, ze_advanced_subscriber_keyexpr, EngineHold,
+            z_session_move, ze_advanced_subscriber_id, ze_advanced_subscriber_keyexpr, EngineHold,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4998,6 +5001,13 @@ mod tests {
                 !ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
                 "CONTROL: the subscriber lends its key while its session stands"
             );
+            let id = ze_advanced_subscriber_id(loaned_sub);
+            assert_eq!(
+                id.zid.id,
+                crate::zid::z_info_zid(loaned).id,
+                "the session's zid"
+            );
+            assert_ne!(id.eid, 0, "the subscriber's own eid");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -5032,6 +5042,8 @@ mod tests {
                 ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
                 "no key is lent"
             );
+            let id = ze_advanced_subscriber_id(loaned_sub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the empty id");
             assert_eq!(
                 ze_undeclare_sample_miss_listener(ze_sample_miss_listener_move(&mut listener)),
                 Z_OK
