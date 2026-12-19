@@ -8,6 +8,8 @@ families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "coop-perpass-1219"
 # put/8 -2,900 Ir, recv/8 -800 Ir estimated (note 3.5).
+# Measured with PC-1 under it at 730ddff102, RAM 0: nostd 0, pdef 0, api 0, ship -5,180
+# (text -3,040, rodata -2,140); the images that leave app-link off do not move.
 estimate = [300, 1500]
 # The settles of Held::flush and AppWaits move to PC-4: the pass's one settle is a body of the turn.
 deletes = ["TableCall", "TableLock", "LockedCall", "Once", "PortLock", "Held::tell_drained", "AppLinkTable::holds_remainder's crossing", "the send's separate holds for its gate, mark and answer"]
