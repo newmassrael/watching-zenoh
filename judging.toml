@@ -1,5 +1,10 @@
 value = "31acbd12b3e247360992f78354730175e093d70a"
-at = 1797684505
+at = 1797685634
+
+[[prefixes]]
+items = [3070, 3071, 3072]
+verdict = "fail"
+said = "form:wz-capi-pico.9ea00ba2: [gate N] reason before it was recorded."
 
 [[prefixes]]
 items = [3070, 3071, 3072, 3073, 3074, 3075]
