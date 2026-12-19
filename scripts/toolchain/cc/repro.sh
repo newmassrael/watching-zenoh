@@ -6,7 +6,10 @@
 # and its own checks passed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-out="$root/target/cc-repro"
+# shellcheck source=scripts/lib/artifact-root.sh
+source "$root/scripts/lib/artifact-root.sh"
+wz_artifact_root_init "$root" || exit 2
+out="$WZ_ARTIFACTS/target/cc-repro"
 rm -rf -- "$out"
 at=$(mktemp -d)
 trap 'rm -rf -- "$at"' EXIT
