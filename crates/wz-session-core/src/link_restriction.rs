@@ -519,7 +519,7 @@ impl RowLinks {
     }
 
     /// Whether a sample that came in on the face of `face` is heard by the row: every face for a
-    /// row whose rule hears every link ([`LinkRule::HEAR_ALL`]), whose declaration alone is
+    /// row whose rule hears every link (`LinkRule::HEAR_ALL`), whose declaration alone is
     /// limited to its set, else the faces it [`Self::admits`]. Read by the receive of a sample
     /// alone; what the row is told to and answers through stays [`Self::admits`].
     #[inline]
@@ -552,9 +552,9 @@ impl RowLinks {
 }
 
 /// What an entity states of its links: its set, and how a face is read against the set (a
-/// [`LinkRule`], `entity-link-rules`). With no rule the set reads as it does in every build, by
+/// `LinkRule`, `entity-link-rules`). With no rule the set reads as it does in every build, by
 /// either name of a face. What a declaration hands an engine, which makes the entity's row of it
-/// once ([`RowLinks::ruled`]). A build whose rows keep no set (`link-sets` off) carries none to
+/// once (`RowLinks::ruled`). A build whose rows keep no set (`link-sets` off) carries none to
 /// them either: the statement is of no size, every link, and a set is refused where it is stated
 /// ([`Self::stated`]), so no engine of such a build tests what a door handed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

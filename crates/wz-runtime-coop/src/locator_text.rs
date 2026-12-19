@@ -371,7 +371,7 @@ pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
     parse_endpoint::<true>(endpoint, true, true)
 }
 
-/// The text of `endpoint` its one reading reads ([`reading`]), by the build's rule: the whole text
+/// The text of `endpoint` its one reading reads (`reading`), by the build's rule: the whole text
 /// under zenoh's, which reads every pair, and under zenoh-pico's the text up to the end of the last
 /// `#config` pair its link reads, its metadata with it
 /// (`wz_session_core::locator_grammar::read_extent`), so a reader of the same rule reads the same
@@ -425,7 +425,7 @@ pub fn dtls_address_of_tls(endpoint: &str) -> Option<&str> {
 }
 
 /// The keys of a `#config` span the one reading of an endpoint of `scheme` reads by the build's
-/// rule ([`link_keys`], [`serial_keys`]), for a reader of the same span that must read as far as
+/// rule (`link_keys`, `serial_keys`), for a reader of the same span that must read as far as
 /// it does; `None` for a scheme whose link reads no key by them here.
 pub fn config_keys_of(scheme: Scheme) -> Option<LinkKeys> {
     Some(match scheme {
@@ -542,7 +542,7 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
 }
 
 /// What the link `endpoint` names reads of its `#config` span, as the one reading of the text
-/// read it ([`reading`]): the values the dial or the listener of the link applies, read with the
+/// read it (`reading`): the values the dial or the listener of the link applies, read with the
 /// rest of the text and not again apart from it. A link of another kind, a text of no link here
 /// (a dial of no endpoint among them) and a text whose span holds a key its link does not read,
 /// which no link here opens, state none; a value its key's row refuses is that reading's refusal,

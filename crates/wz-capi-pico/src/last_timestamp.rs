@@ -31,50 +31,30 @@
 //! The lock is the port's short one ([`Lock`]) rather than the kernel's mutex: the work under it is
 //! one comparison and one store, and an MCU image then needs no kernel object per session for it.
 //!
-//! Only the advanced plane holds the time beside the session, so only a build with it shares the
-//! time through a counted block of the heap. Any other build keeps it in the session's own state,
-//! in the handle's place the open lends from the session's arena, and its open takes no memory
-//! of the heap for it.
+//! A session holds its time once. Where an entity stamps from it apart from the session's handle
+//! (the advanced publisher, a publisher that timestamps its writes) it lies in the value the
+//! session's engine keeps (`crate::session_value`), which the handle and each such entity reach;
+//! any other build keeps it in the session's own state. Neither takes memory of the heap.
 
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_platform::sync::Lock;
 
 /// Every time one session gives; see the module doc.
-///
-/// With the advanced plane it is cloned into each handle of the session that stamps (the advanced
-/// publisher's plane), and every clone is the same session's: one last time given. Without it the
-/// session's state is its one holder.
-#[cfg_attr(feature = "advanced", derive(Clone))]
 pub(crate) struct SessionTime {
-    #[cfg(feature = "advanced")]
-    last: shared::SharedLast,
-    #[cfg(not(feature = "advanced"))]
     last: LastTimestamp,
+    /// The clock the session's history stamps are read from, when the program set one.
+    #[cfg(feature = "advanced")]
+    history_clock: Lock<Option<HistoryClock>>,
 }
 
 impl SessionTime {
-    /// [`Self::try_new`], on the test's heap.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn new() -> Self {
-        Self::try_new().expect("the test's heap")
-    }
-
-    /// A session that has given no time yet, or `None` when the heap has no room for the block
-    /// its clones share: what a session's open answers with its out-of-memory code.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn try_new() -> Option<Self> {
-        Some(Self {
-            last: shared::SharedLast::try_new()?,
-        })
-    }
-
-    /// A session that has given no time yet, its last time given held where the session holds
-    /// this value.
-    #[cfg(not(feature = "advanced"))]
-    pub(crate) fn new() -> Self {
+    /// A session that has given no time yet, and has no history clock set.
+    pub(crate) const fn new() -> Self {
         Self {
             last: LastTimestamp::new(),
+            #[cfg(feature = "advanced")]
+            history_clock: Lock::new(None),
         }
     }
 
@@ -95,11 +75,11 @@ impl SessionTime {
     }
 
     /// Set the clock the session's advanced publishers stamp their samples with, in place of the
-    /// node clock's proposal; `None` gives the stamps back to the node clock. Every clone of the
+    /// node clock's proposal; `None` gives the stamps back to the node clock. Every reader of the
     /// session's time reads the one setting.
     #[cfg(feature = "advanced")]
     pub(crate) fn set_history_clock(&self, clock: Option<HistoryClock>) {
-        self.last.history_clock().with(|set| *set = clock);
+        self.history_clock.with(|set| *set = clock);
     }
 
     /// The time word the next sample of one of the session's advanced publishers carries: the
@@ -116,7 +96,7 @@ impl SessionTime {
         clock: NodeHlcRef<'_>,
     ) -> Result<u64, wz_session_core::publish_options::PublishError> {
         // Copied out, so the program's clock is called with no lock held.
-        let set = self.last.history_clock().with(|set| *set);
+        let set = self.history_clock.with(|set| *set);
         let proposed = match set {
             Some(history) => history
                 .read_ntp64()
@@ -217,148 +197,20 @@ impl LastTimestamp {
     }
 }
 
-/// The time a session shares with its advanced plane: the last time given and the count of its
-/// holders in one block of the heap.
-#[cfg(feature = "advanced")]
-mod shared {
-    use alloc::boxed::Box;
-    use core::ptr::NonNull;
-    use core::sync::atomic::{fence, AtomicUsize, Ordering};
-
-    use super::{HistoryClock, LastTimestamp};
-    use wz_platform::sync::Lock;
-
-    /// A count past which a count taken is given straight back: no program holds that many, so
-    /// such a count is of holders forgotten, and the time is kept for ever rather than freed under
-    /// one.
-    const MOST_HOLDERS: usize = isize::MAX as usize;
-
-    /// The last time a session gave and the count of the [`SessionTime`](super::SessionTime)s that
-    /// hold it, in one block of the heap.
-    struct Counted {
-        holders: AtomicUsize,
-        last: LastTimestamp,
-        /// The clock the session's history stamps are read from, when the program set one.
-        history_clock: Lock<Option<HistoryClock>>,
-    }
-
-    /// One holder of a session's last time given: `Arc`'s sharing, with a making that a full heap
-    /// refuses rather than ends the program (`Arc` has no such making on a stable toolchain).
-    pub(super) struct SharedLast(NonNull<Counted>);
-
-    // SAFETY: a holder hands out only `&LastTimestamp`, whose lock makes it shareable across
-    // threads, and the last holder frees the block on whichever thread lets go last, as an `Arc`
-    // does.
-    unsafe impl Send for SharedLast {}
-    // SAFETY: as `Send`.
-    unsafe impl Sync for SharedLast {}
-
-    impl Counted {
-        /// A session that has given no time yet, held once.
-        const fn first() -> Self {
-            Self {
-                holders: AtomicUsize::new(1),
-                last: LastTimestamp::new(),
-                history_clock: Lock::new(None),
-            }
-        }
-    }
-
-    impl SharedLast {
-        /// A session that has given no time yet, held once, or `None` when the heap has no room
-        /// for the block.
-        pub(super) fn try_new() -> Option<Self> {
-            let block = crate::bytes::try_box(Counted::first()).ok()?;
-            Some(Self(NonNull::from(Box::leak(block))))
-        }
-
-        fn counted(&self) -> &Counted {
-            // SAFETY: a holder keeps the block, so it is live for as long as the holder is.
-            unsafe { self.0.as_ref() }
-        }
-    }
-
-    impl Clone for SharedLast {
-        fn clone(&self) -> Self {
-            let before = self.counted().holders.fetch_add(1, Ordering::Relaxed);
-            if before > MOST_HOLDERS {
-                self.counted().holders.fetch_sub(1, Ordering::Relaxed);
-            }
-            Self(self.0)
-        }
-    }
-
-    impl Drop for SharedLast {
-        fn drop(&mut self) {
-            if self.counted().holders.fetch_sub(1, Ordering::Release) == 1 {
-                // Every other holder's use of the time is ordered before the block is freed.
-                fence(Ordering::Acquire);
-                // SAFETY: the block was leaked from a `Box` by `try_new`, and no holder is
-                // left to read it.
-                drop(unsafe { Box::from_raw(self.0.as_ptr()) });
-            }
-        }
-    }
-
-    impl SharedLast {
-        /// The session's history clock, which every holder reads.
-        pub(super) fn history_clock(&self) -> &Lock<Option<HistoryClock>> {
-            &self.counted().history_clock
-        }
-    }
-
-    impl core::ops::Deref for SharedLast {
-        type Target = LastTimestamp;
-
-        fn deref(&self) -> &LastTimestamp {
-            &self.counted().last
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
 
     use super::{LastTimestamp, SessionTime};
 
-    /// A session's time the heap has no room for is none, and one it has room for is shared by
-    /// its clones as one made by `new` is, each dropped once. Turned red by `try_new` made with
-    /// `Arc::new`, which ends the process on the refusal, or by a clone that does not count.
+    /// The clock a program set for a session stamps its history samples, ordered after the last
+    /// time given; one that cannot say the time, or names a nanosecond past the second, refuses
+    /// the sample; unset, the node clock proposes again; another session is not touched. Turned
+    /// red by a clock kept apart from the session's time, a reading not passed through the
+    /// session's order, or a failed read that falls back to the node clock.
     #[cfg(feature = "advanced")]
     #[test]
-    fn a_sessions_time_the_heap_has_no_room_for_is_none() {
-        assert!(crate::test_heap::refused(SessionTime::try_new).is_none());
-        let program = SessionTime::try_new().expect("room for the time");
-        let publisher = program.clone();
-        assert_eq!(program.give(4), Some(4));
-        drop(program);
-        assert_eq!(
-            publisher.give(4),
-            Some(5),
-            "the clone outlives the first holder"
-        );
-    }
-
-    /// A clone of a session's times is the same session's: what one gives, the other gives after.
-    #[cfg(feature = "advanced")]
-    #[test]
-    fn every_clone_of_a_sessions_time_gives_after_the_others() {
-        let program = SessionTime::new();
-        let publisher = program.clone();
-        assert_eq!(program.give(9), Some(9));
-        assert_eq!(publisher.give(9), Some(10));
-        assert_eq!(program.give(3), Some(11));
-    }
-
-    /// The clock a program set for a session stamps every clone's history samples, ordered after
-    /// the last time given; one that cannot say the time, or names a nanosecond past the second,
-    /// refuses the sample; unset, the node clock proposes again; another session is not touched.
-    /// Turned red by a clock kept per clone rather than in the shared block, a reading not passed
-    /// through the session's order, or a failed read that falls back to the node clock.
-    #[cfg(feature = "advanced")]
-    #[test]
-    fn a_history_clock_set_for_a_session_stamps_every_clone_of_it_and_no_other() {
+    fn a_history_clock_set_for_a_session_stamps_its_samples_and_no_other_sessions() {
         use super::HistoryClock;
         use core::ffi::c_void;
         use wz_node_time::node_clock::NodeHlc;
@@ -390,7 +242,7 @@ mod tests {
         }
         let hlc = NodeHlc::disabled();
         let program = SessionTime::new();
-        let publisher = program.clone();
+        let publisher = &program;
         let other = SessionTime::new();
         // SAFETY: the reads touch no context and may be called from any thread.
         let clock = |read| unsafe { HistoryClock::new(read, core::ptr::null_mut()) };
@@ -423,12 +275,11 @@ mod tests {
         );
     }
 
-    /// A build without the advanced plane makes a session's time with the heap full, and the time
-    /// gives as a shared one does. Turned red by `SessionTime::new` taking its last time given from
-    /// the heap (the block a build with the plane shares), which the refusal leaves it without.
-    #[cfg(not(feature = "advanced"))]
+    /// A session's time is made with the heap full, whatever the build, and gives as the session's
+    /// last time given says. Turned red by `SessionTime::new` taking its last time given, or its
+    /// history clock, from the heap, which the refusal leaves it without.
     #[test]
-    fn a_sessions_time_without_the_advanced_plane_takes_nothing_of_the_heap() {
+    fn a_sessions_time_takes_nothing_of_the_heap() {
         let time = crate::test_heap::refused(SessionTime::new);
         assert_eq!(time.give(4), Some(4));
         assert_eq!(time.give(4), Some(5), "the last time given is held");

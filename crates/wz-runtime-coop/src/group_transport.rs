@@ -558,7 +558,7 @@ pub trait RxBytes: AsRef<[u8]> + AsMut<[u8]> + 'static {}
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 impl<T: AsRef<[u8]> + AsMut<[u8]> + ?Sized + 'static> RxBytes for T {}
 
-/// The buffer a source that lends its groups none lends ([`HeapGroups`]): a type with no value,
+/// The buffer a source that lends its groups none lends (`HeapGroups`): a type with no value,
 /// so a transport over it holds no lent buffer and its reads of one fall away as it is built.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 #[derive(Debug)]
@@ -587,7 +587,7 @@ impl AsMut<[u8]> for NoneLent {
 /// `O` is the transport's own buffer, made by the transport's crate: this one takes no memory of
 /// the heap, so a build that links no allocator here (`session-slot`) has the type too. `L` is
 /// the buffer its session lends, the one its links' kind's source of groups lends
-/// ([`GroupSource::Lent`]): a cell of a table of the flag the kind's links claim theirs by, or
+/// (`GroupSource::Lent`): a cell of a table of the flag the kind's links claim theirs by, or
 /// [`NoneLent`] where the kind lends its groups none.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub enum GroupRx<O, L = ByteBuf> {

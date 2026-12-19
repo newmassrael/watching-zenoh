@@ -422,7 +422,7 @@ impl<F: CellFlag> TxRegion<F> {
         Some(room)
     }
 
-    /// Whether what the ring has published was left for a later write ([`Self::park`]) and no
+    /// Whether what the ring has published was left for a later write (`Self::park`) and no
     /// write of it has begun since ([`Self::unpark`]). Never in a build whose rings leave nothing
     /// for later (`wz_link_parks`).
     pub fn parked(&self) -> bool {

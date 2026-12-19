@@ -831,6 +831,18 @@ const fn drop_of<T>() -> DropObject {
     unsafe { core::mem::transmute::<unsafe fn(*mut T), DropObject>(core::ptr::drop_in_place::<T>) }
 }
 
+/// Drop the entity's object at `object`, its place left as it is: through the one drop of its type
+/// that its owner's retirement ([`retire_entity`]) calls, so the engine's last holder, retiring an
+/// orphan, carries no copy of it.
+///
+/// # Safety
+/// `object` is a live object of an entity's place, dropped once, here.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn drop_entity<T>(object: *mut T) {
+    // SAFETY: the caller's.
+    unsafe { drop_by(object.cast(), drop_of::<T>()) }
+}
+
 /// Drop the object at `object` with its type's `drop_value`. Out of line, so the drop is a call
 /// through the pointer at every door that retires an entity.
 ///

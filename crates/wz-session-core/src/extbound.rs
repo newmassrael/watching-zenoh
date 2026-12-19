@@ -604,7 +604,7 @@ pub fn wire_legality(ends: LinkEnds, sent: InterestSent, asks: PeerAsks) -> Wire
 /// carries what the two policies say; any other pair carries all but an Interest for what stands
 /// now that asks for more than tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
 /// things a link may be sent ([`InterestSent::place`]), worked out when the crate is built
-/// ([`carried_by`]).
+/// (`carried_by`).
 pub const fn carries_interest(ends: LinkEnds, sent: InterestSent, asks: PeerAsks) -> bool {
     let Some(remote) = ends.peer else {
         return true;
