@@ -2053,10 +2053,6 @@ impl PicoLevels for QosLevels {
 #[repr(transparent)]
 pub(crate) struct PublisherBits(u32);
 
-/// The bit that says the publisher was declared with an encoding, the core's.
-const HAS_ENCODING: u32 = FilterFacts::HAS_ENCODING;
-/// Where the encoding's packed id starts, the core's.
-const ENCODING_AT: u32 = FilterFacts::ENCODING_AT;
 /// The bit that says the publisher's session lets a publish state a retry for links with no room
 /// (policy `publisher-admission-retry`), read off the session's policy as the publisher is
 /// declared: the policy stands for the session's life, and a door on a publisher reaches the
@@ -2079,8 +2075,12 @@ const NO_MATCHING: u32 = 1 << (u32::BITS - 5);
 /// id by.
 #[cfg(test)]
 const ENCODING_BITS: u32 = FilterFacts::ENCODING_BITS;
-// The publisher's own bits lie where the core leaves the word to the entity's kind.
-const _: () = assert!(NO_MATCHING >> FilterFacts::KIND_AT == 1);
+// The publisher's own bits lie where the core leaves the word to the entity's kind, past the
+// encoding's id, which the core reads them out of (`FilterFacts::encoding_in`).
+const _: () = assert!(
+    (NO_MATCHING | ADMITS_TARGETS | RECORDS | TIMESTAMPS | ADMITS_RETRY) >> FilterFacts::KIND_AT
+        == 0b1_1111
+);
 
 /// What a live publisher's settings change (`crate::publisher_settings`).
 #[cfg(feature = "publisher-settings")]
@@ -2179,10 +2179,7 @@ impl PublisherBits {
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
     fn encoding(self) -> Option<u32> {
-        (self.0 & HAS_ENCODING != 0).then_some(
-            (self.0 & !(ADMITS_RETRY | TIMESTAMPS | RECORDS | ADMITS_TARGETS | NO_MATCHING))
-                >> ENCODING_AT,
-        )
+        FilterFacts::encoding_in(self.0)
     }
 
     /// The same bits, a matching listener declared on the publisher where `takes`.
@@ -2374,8 +2371,9 @@ impl PlainPublisher {
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
-    /// carried, read off its own bits with no lock taken, its encoding when the call carried none,
-    /// the session's time when it timestamps its writes and the call carried no time, and its retry
+    /// carried, read off its own bits with no lock taken, and on a put its encoding when the call
+    /// carried none, laid by the body every engine reads the facts word by
+    /// (`FilterFacts::lay_word`), the session's time when it timestamps its writes and the call carried no time, and its retry
     /// when the call carried none, and its metadata for each member the call carried none of. The
     /// filter's row is read for the encoding's schema, when it has
     /// one, and for the publisher's record, when that says something. Refused where the
@@ -2402,17 +2400,12 @@ impl PlainPublisher {
         let bits = sends.bits;
         #[cfg(not(feature = "publisher-settings"))]
         let bits = self.bits(engine);
-        bits.levels().apply(opts);
+        FilterFacts::lay_word(bits.0, opts, &|| self.schema(engine));
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
             opts.admission_retry = opts
                 .admission_retry
                 .or_else(|| crate::publish_retry::retry_of(sends.retry));
-        }
-        if opts.encoding.is_none() {
-            if let Some(encoding) = self.encoding_of(bits, engine) {
-                opts.set_encoding_ref(encoding);
-            }
         }
         #[cfg(feature = "publisher-settings")]
         if bits.timestamps() && opts.timestamp.is_none() {
@@ -2451,23 +2444,15 @@ impl PlainPublisher {
         }
     }
 
-    /// The encoding `bits` say the publisher was declared with, its schema where the filter's row
-    /// keeps it; `None` for a publisher declared with none.
-    fn encoding_of<'a>(
-        &'a self,
-        bits: PublisherBits,
-        engine: &crate::session::EngineHold,
-    ) -> Option<EncodingRef<'a>> {
-        let packed_id = bits.encoding()?;
-        // The packed id's low bit says the encoding has a schema (`EncodingHint::packed_id`).
+    /// The schema of the encoding the publisher was declared with, where the filter's row keeps
+    /// one.
+    fn schema<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a [u8]> {
         // SAFETY: the filter's row keeps the schema while the filter stands, which it does while
         // the publisher does: its owner retracts it only as it lets the publisher go, after
         // whatever the encoding is lent for.
-        let schema = (packed_id & 1 == 1)
-            .then(|| self.filter.schema(engine))
-            .flatten()
-            .map(|view| unsafe { view.bytes::<'a>() });
-        Some(EncodingRef { packed_id, schema })
+        self.filter
+            .schema(engine)
+            .map(|view| unsafe { view.bytes::<'a>() })
     }
 
     /// Publish on this publisher's key, in its declared wire form and with the
@@ -2888,7 +2873,7 @@ impl PlainPublisher {
         {
             return Some(changed);
         }
-        self.encoding_of(bits, engine)
+        FilterFacts::encoding_ref_in(bits.0, &|| self.schema(engine))
     }
 
     /// Where its metadata lies (`crate::publisher_metadata`); `None` for none.
@@ -7718,9 +7703,10 @@ mod tests {
     /// A publisher's handle is its session's engine and its write filter: its block holds a weak
     /// hold of the engine and no place of the session's, and the encoding it was declared with
     /// lies in its filter's row, a schema that is not UTF-8 kept as its bytes, laid over a put that
-    /// carries none and rendered as pico renders it. Once the publisher is let go of its filter's
-    /// row is gone and its block null. Turned red by a schema kept as other bytes or not kept, an
-    /// encoding not laid over a put, or a handle that outlives its filter.
+    /// carries none and rendered as pico renders it, and over no delete. Once the publisher is let
+    /// go of its filter's row is gone and its block null. Turned red by a schema kept as other
+    /// bytes or not kept, an encoding not laid over a put or laid over a delete, or a handle that
+    /// outlives its filter.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -7803,6 +7789,13 @@ mod tests {
             wz_session_core::encoding_hint::parts_to_bytes(sent.packed_id, sent.schema),
             want,
             "rendered as pico renders it"
+        );
+        let mut deleted = put_options();
+        deleted.kind = wz_session_core::sample::SampleKind::Del;
+        assert!(publisher.apply(&engine, &mut deleted).is_ok());
+        assert!(
+            deleted.encoding.is_none(),
+            "a delete carries no encoding, as pico's hands its write none"
         );
         let filter = publisher.filter.key_loan(&engine).map(|_| ());
         assert!(filter.is_some(), "CONTROL: the filter stands");

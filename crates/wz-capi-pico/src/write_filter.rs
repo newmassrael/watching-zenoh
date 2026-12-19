@@ -419,10 +419,10 @@ impl WriteFilter {
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
     /// keeps them; `None` once the filter is gone or its session closed.
-    // Read by the querier's id door, and by the tests of a peer's lent keys, which reach a router
-    // over TCP.
+    // Read by the querier's id door, which a build has with queries and the unstable API, and by
+    // the tests of a peer's lent keys, which reach a router over TCP.
     #[cfg(any(
-        feature = "unstable-api",
+        all(feature = "query", feature = "unstable-api"),
         all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn facts(

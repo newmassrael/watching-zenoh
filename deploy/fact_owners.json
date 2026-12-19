@@ -1341,13 +1341,11 @@
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::get_legs::OwedLegs",
-        "wz-capi-pico::get::KeptReply"
+        "wz-session-core::get_legs::OwedLegs"
       ],
       "seeds_from": "entity-holders-1218, read from the query rows",
       "identity": [],
       "holders": [
-        "wz-capi-pico::get::KeptReply",
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::reply_hold::HeldReply",
         "wz-session-core::session_tables::SessionTables",
@@ -1513,11 +1511,9 @@
       "identity": [],
       "holders": [
         "wz-capi-c::bytes::BytesState",
-        "wz-capi-c::encoding::EncodingState",
         "wz-capi-pico::bytes::Block",
         "wz-capi-pico::bytes::ByteBuf",
         "wz-capi-pico::bytes::Flat",
-        "wz-capi-pico::encoding::ConstantState",
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
         "wz-capi-pico::get::ReplyParts",
@@ -1532,7 +1528,6 @@
     {"kind": "fields", "types": ["wz-runtime-tokio::session::queryable::OwnedQueryEvent", "wz-session-core::reply_hold::HeldReply"]},
     {"kind": "name", "types": ["wz-capi-c::advanced::AdvPubState", "wz-capi-pico::advanced::AdvPubState"]},
     {"kind": "name", "types": ["wz-capi-c::drive_mode::DriveThread", "wz-capi-pico::drive_mode::DriveThread"]},
-    {"kind": "name", "types": ["wz-capi-c::encoding::EncodingState", "wz-capi-pico::encoding::EncodingState"]},
     {"kind": "name", "types": ["wz-capi-c::scout::HelloState", "wz-capi-pico::scout::HelloState"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::CoopSession", "wz-zenoh::api::session::coop_engine::CoopSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::LinkSession", "wz-runtime-coop::session_drive::LinkSession"]},
