@@ -582,9 +582,9 @@ impl<S: ReplySink, H: ReplyHold> ConsolidatingSink<S, H> {
     /// condition. A no-op in every other mode — `Monotonic` and `None` forward
     /// as they arrive and the cache (if any) is only a staleness record, never a
     /// delivery backlog.
-    fn flush_latest(&mut self) {
+    fn flush_latest(&mut self, rid: crate::wire_id::RequestId) {
         let inner = &mut self.inner;
-        crate::reply_hold::flush_latest(self.mode, &mut self.cache, &mut |reply| {
+        crate::reply_hold::flush_latest(self.mode, &mut self.cache, rid, &mut |reply| {
             inner.on_reply(reply)
         });
     }
@@ -623,9 +623,9 @@ impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
     /// discards what a get held at its deadline, as zenoh-pico does, lets the cache go unread.
     fn on_timeout(&mut self, rid: crate::wire_id::RequestId) {
         match crate::policy_binding::in_build(self.rules.at_deadline) {
-            crate::policy::HeldRepliesAtDeadline::Deliver => self.flush_latest(),
+            crate::policy::HeldRepliesAtDeadline::Deliver => self.flush_latest(rid),
             crate::policy::HeldRepliesAtDeadline::Discard => {
-                crate::reply_hold::flush_latest(self.mode, &mut self.cache, &mut |_| {})
+                crate::reply_hold::flush_latest(self.mode, &mut self.cache, rid, &mut |_| {})
             }
         }
         self.inner.on_timeout(rid);
@@ -636,7 +636,7 @@ impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
         // the terminal signal — the ordering zenoh produces (it flushes, then
         // closes the query) and the one the Reply-before-Final contract already
         // requires everywhere else in this crate.
-        self.flush_latest();
+        self.flush_latest(rid);
         self.inner.on_final(rid);
     }
 }
@@ -686,7 +686,8 @@ impl ReplyHold for HeapHold {
         Ok(crate::reply_hold::Offered::Held)
     }
 
-    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
+    // Each owned reply keeps the id it came with, the get's.
+    fn drain(&mut self, _rid: crate::wire_id::RequestId, each: &mut dyn FnMut(&ReplyRef<'_>)) {
         for (_, reply) in self.0.drain() {
             each(&reply.record());
         }

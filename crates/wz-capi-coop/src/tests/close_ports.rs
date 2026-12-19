@@ -25,13 +25,18 @@ use crate::CoopConfig;
 fn a_closed_sessions_port_is_bound_again_while_its_engine_is_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let engine = sim.open_ip(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0x5c),
-            listen: vec![format!("tcp/{SESSION_HOST}:0")],
-            ..client_config()
-        });
-        let bound = engine.listening().pop().expect("one port is bound");
+        let engine = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0x5c),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+        );
+        let bound = crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound");
         let at: SocketAddr = bound
             .strip_prefix("tcp/")
             .and_then(|address| address.parse().ok())

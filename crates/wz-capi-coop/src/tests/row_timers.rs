@@ -63,12 +63,12 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
         // the session's lease paces them for it under either `link-lease` rule.
         let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         // Dialled again once lost, so the session stays open past its one face.
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         assert_eq!(
             engine.faces_up(),
             1,
@@ -110,10 +110,10 @@ fn a_link_that_speaks_every_tick_sends_no_keep_alive_and_a_quiet_one_does() {
         // A quiet router of the session's lease, whose keep-alives come in time under either
         // `link-lease` rule.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        });
+            ..config
+        }));
         let began = now_ms(&sim);
         sim.steps_with_time(&engine, STEP_MS, "a lease past the bring-up", || {
             now_ms(&sim) - began >= LEASE_MS
@@ -161,10 +161,10 @@ fn a_keep_alive_leaves_one_interval_after_the_last_send() {
         // A quiet router of the session's lease, whose keep-alives come in time under either
         // `link-lease` rule.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
-        let config = CoopConfig {
+        let config = sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        };
+            ..config
+        });
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_keep_alive_pace(KeepAlivePace::AfterLastSend)

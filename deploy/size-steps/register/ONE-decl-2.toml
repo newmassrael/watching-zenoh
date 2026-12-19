@@ -1,0 +1,14 @@
+title = "a declaration's translations deleted: the announced key read once"
+design = "docs/size/steps/one-decl-entry.md"
+section = "4.4"
+status = "branch"
+branch = "decl-d4-1219"
+change = "I94af5a80c14a70e2afb32605f650cdd4843d5943"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# The door read the caller's wire name before the take and the engine had the caller's held
+# declaration already; the engine names the announced key by it (WireKey::on_held).
+estimate = [150, 300]
+deletes = ["joined_wire_key_of"]
+after = ["ONE-decl-1"]

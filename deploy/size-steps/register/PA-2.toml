@@ -1,0 +1,21 @@
+title = "the three payload pools become one arena: a value refused only when no free block holds it"
+design = "docs/size/steps/payload-arena.md"
+section = "5.2"
+status = "branch"
+branch = "capi-pico-arena-pa2-1219"
+change = "I8e296243904444c323ed7ad227962958421a8eec"
+families = ["doors", "heap"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 2 of 5: the same bytes and the same five limits, one allocator; the
+# allocator linked (+1,000 to +1,500 est.), the pools' payload walk deleted (-200 to -300 est.).
+# RAM 0: the arena is the bytes the three pools had, its control carved from them.
+# Measured at 7acf63aadc (note 5.2): nostd +2,192 (text +2,144, rodata +48), pdef and api
+# +2,176; then at b13d328043, a free block laid in one body and the holder's bits written at
+# take: the values below, the commit -144, -128 and -160. RAM 0 in all three; ship not
+# measured, its build machine failed to start its container.
+estimate = [-1300, -700]
+measured = ["nostd=+2048", "pdef=+2048", "api=+2016"]
+deletes = ["process_pool::payload_block_of"]
+adds = ["Tlsf::remove", "Tlsf::lay_free"]
+after = ["PA-1"]

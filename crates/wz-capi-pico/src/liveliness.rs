@@ -132,7 +132,7 @@ pub(crate) fn declare_token(
         Some(session.mode),
         keyexpr,
         existing,
-        None,
+        false,
         wz_capi_port::EntityOrder::token(),
         links,
     )
@@ -432,7 +432,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         None,
         keyexpr,
         existing,
-        None,
+        false,
         wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
         wz_session_core::link_restriction::EntityLinks::ANY,
     )

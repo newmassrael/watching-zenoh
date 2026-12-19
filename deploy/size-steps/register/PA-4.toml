@@ -1,0 +1,11 @@
+title = "what a zext entity keeps reserved when it is made, by its declared depth and element bytes"
+design = "docs/size/steps/payload-arena.md"
+section = "5.4"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 4 of 5: admission control; a zext channel's, cache's and recovery's
+# depth x element bytes taken when it is made, -78 there; zenoh-pico channels as zenoh-pico's.
+estimate = [-700, -300]
+after = ["PA-3"]

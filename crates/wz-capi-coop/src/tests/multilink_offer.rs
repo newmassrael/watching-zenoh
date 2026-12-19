@@ -19,11 +19,11 @@ use super::transport_mode::{tapped_exchange_between, two_sessions_exchange_puts}
 use crate::{CoopConfig, SessionMaxLinks};
 
 /// The client's config, holding up to `max_links` links to a peer.
-pub(super) fn holding(max_links: usize) -> CoopConfig {
-    CoopConfig {
+pub(super) fn holding(max_links: usize) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         max_links: Some(SessionMaxLinks::new(max_links).expect("more than one link")),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// The modulus of the session's key, which the extension's first message of each direction
@@ -39,7 +39,10 @@ fn init_of(stream: &[u8]) -> &[u8] {
 
 /// The lengths of the InitSyn and the InitAck of a link between a listener of `at_listener` and
 /// a client of `at_client` that exchanged puts.
-fn init_lengths(at_listener: CoopConfig, at_client: CoopConfig) -> (usize, usize) {
+fn init_lengths(
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
+) -> (usize, usize) {
     let tap = tapped_exchange_between(at_listener, at_client, b"put", SEEDS[0]);
     (init_of(&tap.towards).len(), init_of(&tap.from).len())
 }
@@ -90,23 +93,29 @@ fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
         let sim = Sim::new(seed);
         let listening = sim.open_ip_on(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: Some(WireZid::from_array([0xa1; 16])),
-                listen: vec![format!("tcp/{SESSION_HOST}:0")],
-                ..holding(2)
-            },
+            holding(2)
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: Some(WireZid::from_array([0xa1; 16])),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
         );
-        let endpoint = listening.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&listening)
+            .pop()
+            .expect("one port is bound");
         let listener = sim.hand(listening);
-        let client = sim.hand(sim.open_ip_on(
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
-            CoopConfig {
-                endpoints: vec![endpoint],
-                zid: Some(WireZid::from_array([0xc1; 16])),
-                ..holding(2)
-            },
-        ));
+        let client = sim.hand(
+            sim.open_ip_on(
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+                holding(2)
+                    .with(|config| CoopConfig {
+                        zid: Some(WireZid::from_array([0xc1; 16])),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
+            ),
+        );
         sim.turns_until("each end to hold the other's face", || {
             listener.faces_up() == 1 && client.faces_up() == 1
         });

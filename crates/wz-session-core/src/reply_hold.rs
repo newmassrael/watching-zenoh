@@ -85,8 +85,9 @@ pub trait ReplyHold {
         whole: bool,
         tie: ConsolidationTie,
     ) -> Result<Offered, HoldRefused>;
-    /// Hand every whole reply held to `each`, and hold nothing after.
-    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>));
+    /// Hand every whole reply held to `each`, and hold nothing after: under `rid`, the request id
+    /// of the get they answer, where the hold keeps none of its own.
+    fn drain(&mut self, rid: crate::wire_id::RequestId, each: &mut dyn FnMut(&ReplyRef<'_>));
 }
 
 /// What a session's policies say of the replies its consolidating gets hold: what a get's
@@ -217,10 +218,11 @@ pub fn consolidate<H: ReplyHold + ?Sized>(
 pub fn flush_latest<H: ReplyHold + ?Sized>(
     mode: ConsolidationMode,
     hold: &mut H,
+    rid: crate::wire_id::RequestId,
     forward: &mut dyn FnMut(&ReplyRef<'_>),
 ) {
     if mode == ConsolidationMode::Latest {
-        hold.drain(forward);
+        hold.drain(rid, forward);
     }
 }
 
@@ -232,7 +234,6 @@ pub struct HeldReply<P: Storage> {
     /// The link of the row after it in its get's chain or in the hold's free rows; [`NIL`] for the
     /// last, and for a row lent out.
     next: u16,
-    rid: crate::wire_id::RequestId,
     kind: ReplyKind,
     whole: bool,
     qos: Option<QosLevel>,
@@ -282,7 +283,6 @@ impl<P: Storage> HeldReply<P> {
     fn empty() -> Self {
         Self {
             next: NIL,
-            rid: 0,
             kind: ReplyKind::Put,
             whole: false,
             qos: None,
@@ -353,7 +353,6 @@ impl<P: Storage> HeldReply<P> {
             Some((id, eid)) => Some((zid(id)?, eid)),
             None => None,
         };
-        self.rid = reply.rid;
         self.kind = reply.kind;
         self.whole = whole;
         self.qos = reply.qos;
@@ -426,8 +425,9 @@ impl<P: Storage> HeldReply<P> {
     }
 
     /// The reply the row holds, as the record a get's sink is handed: every field borrowed from
-    /// the row.
-    pub fn record(&self) -> ReplyRef<'_> {
+    /// the row but `rid`, its get's request id, which the get's handle names
+    /// ([`crate::session_tables::request_of`]) and no row of its chain keeps.
+    pub fn record(&self, rid: crate::wire_id::RequestId) -> ReplyRef<'_> {
         // A Del's body carries no encoding on the wire, so a row of one names none.
         let encoding = match self.kind {
             ReplyKind::Del => None,
@@ -456,7 +456,7 @@ impl<P: Storage> HeldReply<P> {
             link_peer: self.link_peer,
             #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
             payload_shared: self.shared.as_ref(),
-            ..ReplyRef::new(self.rid, self.key(), self.kind, self.payload())
+            ..ReplyRef::new(rid, self.key(), self.kind, self.payload())
         }
     }
 }
@@ -849,11 +849,16 @@ impl<'h, P: Storage> HeldView<'h, P> {
         Ok(Offered::Held)
     }
 
-    fn drain(&mut self, chain: &mut HeldChain, each: &mut dyn FnMut(&ReplyRef<'_>)) {
+    fn drain(
+        &mut self,
+        chain: &mut HeldChain,
+        rid: crate::wire_id::RequestId,
+        each: &mut dyn FnMut(&ReplyRef<'_>),
+    ) {
         let mut at = chain.first;
         while let Some(row) = self.row(at) {
             if row.whole {
-                each(&row.record());
+                each(&row.record(rid));
             }
             at = row.next;
         }
@@ -892,8 +897,8 @@ impl<P: Storage> ReplyHold for HeldFor<'_, P> {
         self.hold.offer(self.chain, reply, whole, tie)
     }
 
-    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
-        self.hold.drain(self.chain, each);
+    fn drain(&mut self, rid: crate::wire_id::RequestId, each: &mut dyn FnMut(&ReplyRef<'_>)) {
+        self.hold.drain(self.chain, rid, each);
     }
 }
 
@@ -910,7 +915,7 @@ mod tests {
     fn lent_keys(lent: &HeldLentChain<Static>) -> Vec<std::string::String> {
         let mut keys = Vec::new();
         // SAFETY: the rows are lent out of the hold, which nothing changes while they are read.
-        unsafe { lent.each(|row| keys.push(std::string::String::from(row.record().keyexpr))) };
+        unsafe { lent.each(|row| keys.push(std::string::String::from(row.record(9).keyexpr))) };
         keys
     }
 
@@ -956,7 +961,8 @@ mod tests {
     }
 
     /// Under `Latest` the newest reply of each key is held, a stale one is dropped, and each get
-    /// takes out only its own, whole: key, payload, encoding, attachment and stamp as they came.
+    /// takes out only its own, whole: key, payload, encoding, attachment and stamp as they came,
+    /// under the request id its get names, which no row keeps.
     #[test]
     fn latest_holds_the_newest_of_each_key_for_each_get() {
         let mut hold = Hold::default();
@@ -984,10 +990,10 @@ mod tests {
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         unsafe {
             taken.each(|row| {
-                let got = row.record();
+                let got = row.record(4);
                 assert_eq!(
                     (got.keyexpr, got.payload, got.rid),
-                    ("a", ReplyRun::from(b"new"), 9)
+                    ("a", ReplyRun::from(b"new"), 4)
                 );
                 assert_eq!(got.encoding, Some((0x0B, Some(ReplyRun::from(b"json")))));
                 assert_eq!(got.attachment, Some(ReplyRun::from(b"att")));
@@ -1035,7 +1041,7 @@ mod tests {
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         unsafe {
             lent.each(|row| {
-                let got = row.record();
+                let got = row.record(9);
                 assert_eq!((got.keyexpr, got.payload), ("a", ReplyRun::from(b"one")));
             });
         }
@@ -1063,7 +1069,7 @@ mod tests {
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         unsafe {
             lent.each(|row| {
-                let got = row.record();
+                let got = row.record(9);
                 assert_eq!(
                     (got.keyexpr, got.payload, got.attachment),
                     ("c", ReplyRun::from(b"three"), Some(ReplyRun::from(b"att"))),
@@ -1246,7 +1252,8 @@ mod tests {
         );
         assert_eq!(hold.refused(), 1, "neither was refused");
         let mut held = Vec::new();
-        hold.of(&mut get).drain(&mut |reply| {
+        hold.of(&mut get).drain(4, &mut |reply| {
+            assert_eq!(reply.rid, 4, "a reply drained under its get's request id");
             if reply.keyexpr == "k/0" {
                 let mut bytes = Vec::new();
                 reply
@@ -1411,7 +1418,7 @@ mod tests {
         // one was lent out.
         unsafe {
             lent.each(|row| {
-                let held = row.record();
+                let held = row.record(9);
                 assert_eq!((held.keyexpr, held.payload), ("a", ReplyRun::from(b"one")));
                 read += 1;
             });
@@ -1535,7 +1542,7 @@ mod tests {
             );
             let again = offer(&mut hold, &mut get, latest, b"two").0;
             let mut kept = Vec::new();
-            hold.of(&mut get).drain(&mut |reply| {
+            hold.of(&mut get).drain(9, &mut |reply| {
                 let mut bytes = Vec::new();
                 reply
                     .payload
@@ -1616,7 +1623,7 @@ mod link_peer_tests {
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         unsafe {
             lent.each(|row| {
-                assert_eq!(row.record().link_peer, Some(peer));
+                assert_eq!(row.record(7).link_peer, Some(peer));
                 read += 1;
             });
         }
@@ -1705,7 +1712,7 @@ mod shared_memory_tests {
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         unsafe {
             lent.each(|row| {
-                let got = row.record();
+                let got = row.record(7);
                 assert_eq!(got.payload, payload.as_slice());
                 assert!(
                     got.payload_shared.is_some_and(RxBytes::is_shared_memory),
@@ -1737,7 +1744,7 @@ mod shared_memory_tests {
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         unsafe {
             lent.each(|row| {
-                let got = row.record();
+                let got = row.record(7);
                 assert_eq!(got.payload, plain.as_slice());
                 assert!(got.payload_shared.is_none(), "CONTROL: handed out as bytes");
                 read += 1;

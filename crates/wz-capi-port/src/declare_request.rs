@@ -272,10 +272,11 @@ pub struct DeclareRequest<'a, A: EngineCallbacks = PortCallbacks> {
     pub own: OwnPrefix,
     /// The declaration the caller's key is on this session, when it is one.
     pub held: Option<HeldDeclaration>,
-    /// The key the entity is announced on when its own declaration is not: the caller's key, as
-    /// zenoh-pico announces a subscriber. `None` announces it on its own declaration, as
-    /// zenoh-pico announces a queryable, a token and a liveliness subscriber's Interest.
-    pub announced_on: Option<WireKey>,
+    /// Whether the entity is announced on the caller's key, named by `held` where the caller
+    /// holds its declaration ([`WireKey::on_held`]), as zenoh-pico announces a subscriber; else on
+    /// its own declaration, as zenoh-pico announces a queryable, a token and a liveliness
+    /// subscriber's Interest.
+    pub announced: bool,
     /// Whether its undeclaration names its own key beside its id. A token's names the key it was
     /// announced on, and a liveliness subscriber's Interest ends by its id alone whatever this says.
     pub retracts_naming_key: bool,
@@ -617,7 +618,7 @@ pub(crate) fn declare<E: SessionApi + ?Sized>(
         keyexpr,
         own,
         held,
-        announced_on,
+        announced,
         retracts_naming_key,
         links,
         order,
@@ -627,6 +628,7 @@ pub(crate) fn declare<E: SessionApi + ?Sized>(
     })?;
     let (own, taken) = take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
+    let announced_on = announced.then(|| WireKey::on_held(keyexpr, held));
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
     let declared = if links.is_restricted() {
         engine.declare_entity_on_links(keyexpr, wire, links, retraction, order)

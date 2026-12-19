@@ -1,0 +1,10 @@
+title = "the lwIP and FreeRTOS host as a port of the cooperative engine: its sockets moved into lwIP's crate, the second engine's lwIP bodies deleted"
+design = "docs/design/coop-os-lwip-port.md"
+section = "5"
+status = "not-started"
+# No case of the ledger links lwIP (section 6): the step reaches no family of those cases.
+families = []
+cases = ["*"]
+owner = "one-owner"
+estimate = [0, 0]
+deletes = ["wz_session_lwip::session_drive::spawn_session", "wz_session_lwip::session_drive::session_actions", "wz_session_lwip::links::LwipLinkParts", "wz_session_lwip::datagram::lwip_ip_stack", "wz_session_lwip::stream::LwipTcpStack", "wz_session_lwip::listener::SessionListener", "wz_session_lwip::session_host::SessionHost", "wz_session_lwip::slot_node::SlotAdminNode", "wz_session_lwip::multicast_drive::spawn_multicast_session", "wz_session_lwip::multicast_drive::MulticastSlots"]

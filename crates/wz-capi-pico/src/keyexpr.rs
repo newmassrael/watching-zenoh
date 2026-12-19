@@ -384,29 +384,6 @@ pub(crate) unsafe fn wire_key_on(
     }
 }
 
-/// How `joined`, a key made of the key `ke` lends and a suffix (pico `z_keyexpr_join`), goes on
-/// `shared`'s wire to the links of `links` ([`wire_key_on`]): the declaration `ke`'s key begins
-/// with and the rest of `joined`, while `joined` still begins with the bytes that declaration
-/// covers, as a key made of a loan keeps it (`DeclaredKeyexpr::made_of`); the literal otherwise.
-/// It holds nothing, as [`wire_key_of`]'s key holds nothing: the session's record of the entity
-/// announced on it holds the declaration.
-///
-/// # Safety
-/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
-#[cfg(feature = "advanced")]
-pub(crate) unsafe fn joined_wire_key_of(
-    ke: *const z_loaned_keyexpr_t,
-    joined: &str,
-    shared: &Engine,
-    links: RowLinks,
-) -> WireKey {
-    // SAFETY: the caller's.
-    match unsafe { declared_of(ke) } {
-        Some(key) if key.begins(joined) => key.wire_on(joined.len(), shared, links),
-        _ => WireKey::literal(),
-    }
-}
-
 /// Give a key's hold of its declaration back to `engine`, the engine the key holds, once: at the
 /// row's count, or to the session when it is the last, as pico's refcount retracts the
 /// declaration with its last holder
@@ -4507,7 +4484,7 @@ mod arena_key_tests {
                 keyexpr: "demo/hand/**",
                 own: wz_capi_port::OwnPrefix::NonWild,
                 held: None,
-                announced_on: Some(WireKey::literal()),
+                announced: true,
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::EntityLinks::ANY,
                 order: wz_capi_port::EntityOrder::subscriber(

@@ -57,15 +57,18 @@ fn keyed(key: &[u8]) -> CapiTlsConfig {
 
 /// The open of a session over the host's links and its `dtls/` links under `config`, each of its
 /// endpoints of the key `key`, as an edge that read the key off each endpoint hands them.
-fn try_open(config: CoopConfig, key: &[u8]) -> Result<EngineHold<Engine>, crate::OpenError> {
+fn try_open(
+    config: crate::tests::Stated,
+    key: &[u8],
+) -> Result<EngineHold<Engine>, crate::OpenError> {
     let policy = crate::engine::resolve_policy(&config);
     let dials = config
-        .endpoints
+        .dials()
         .iter()
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint));
     let listens = config
-        .listen
+        .listens()
         .iter()
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Listen, row, endpoint));
@@ -89,11 +92,11 @@ fn try_open(config: CoopConfig, key: &[u8]) -> Result<EngineHold<Engine>, crate:
         .waited_by_owner()
         .placed_in::<Place>();
     let links = with_dtls(links, dtls).waited_by_owner();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
 }
 
 /// [`try_open`], which opens.
-fn open_on(config: CoopConfig, key: &[u8]) -> EngineHold<Engine> {
+fn open_on(config: crate::tests::Stated, key: &[u8]) -> EngineHold<Engine> {
     try_open(config, key).unwrap_or_else(|refused| panic!("the session opens: {refused:?}"))
 }
 
@@ -173,28 +176,32 @@ fn put_until_heard(
 /// A listener on `dtls/127.0.0.1:0` of `KEY` and the endpoint it bound.
 fn listener() -> (Stepped, String) {
     let listener = Stepped::new(open_on(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec!["dtls/127.0.0.1:0".to_owned()],
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["dtls/127.0.0.1:0".to_owned()]),
         KEY,
     ));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     (listener, endpoint)
 }
 
 /// A client that dials `endpoint` with `key`.
 fn client_of(endpoint: &str, key: &[u8], zid: u8) -> Stepped {
     Stepped::new(open_on(
-        CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
-            zid: config_zid(zid),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(zid),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
         key,
     ))
 }
@@ -226,12 +233,13 @@ fn a_client_of_another_key_is_heard_by_no_listener() {
     let (listener, endpoint) = listener();
     let at_lab = hear(&listener, "lab/**");
     let other = try_open(
-        CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc2),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc2),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
         b"fedcba9876543210fedcba9876543210",
     );
     assert!(

@@ -121,9 +121,9 @@ unsafe impl SizedOut for zext_group_binding_t {
 }
 
 /// The code the door answers a refusal of the reader with: a key the build does not read
-/// (`bind=`, `ttl=`, `dscp=` without `multicast-locator-keys`) is a capability the build
-/// lacks, as `z_open` refuses the same locator; every other refusal is a locator that names no
-/// group.
+/// (`bind=`, `ttl=`, `dscp=` without `multicast-locator-keys`), which a reading by zenoh's rule
+/// refuses by name, is a capability the build lacks, as `z_open` refuses the same locator; every
+/// other refusal is a locator that names no group.
 fn refusal_code(refused: GroupLocatorError) -> ZResult {
     let invalid = matches!(
         refused,
@@ -175,7 +175,9 @@ fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
 /// `Z_OK`; `Z_ERR_NULL` for a NULL locator or out; `Z_EINVAL` for a `struct_size` under the
 /// struct, nothing written; `Z_EINVAL` for a locator that is not UTF-8 or names no group the
 /// session joins; `ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
-/// `multicast-locator-keys`) and a group of another kind than UDP. Nothing is written on a refusal.
+/// `multicast-locator-keys`) where it reads by zenoh's rule, and a group of another kind than UDP.
+/// By zenoh-pico's rule the reading stops at such a key, as zenoh-pico's does, and what precedes
+/// it is written, with no sending address. Nothing is written on a refusal.
 ///
 /// # Safety
 /// `locator` is null or a NUL-terminated string; `out` is null or holds `struct_size` writable
@@ -284,25 +286,44 @@ mod tests {
         assert_eq!((six.group.port, six.group.scope_id), (7449, 3));
     }
 
-    /// `bind=` is the sending side's address in a build that reads the key, and refused as a key
-    /// the build does not read otherwise, as `z_open` refuses the locator. Turned red by a door
-    /// that drops the key, or reads one the session would refuse.
+    /// `bind=` as the session reads it, by the build's facts: the sending side's address in a
+    /// build that reads the key (`multicast-locator-keys`); without it, refused as a key the build
+    /// does not carry where the build reads by zenoh's rule, which reads past a key it does not
+    /// know, as `z_open` refuses the locator; and, by zenoh-pico's rule, which stops at such a key
+    /// as zenoh-pico's reader does, the locator read up to it, with no sending address, as `z_open`
+    /// joins it. Turned red by a door that drops the key where the build reads it, or answers
+    /// otherwise than the session joins by.
     #[test]
     fn bind_is_the_sending_address_where_the_build_reads_it() {
+        use wz_session_core::locator_grammar::UnknownKey;
         let locator = c"udp/239.7.7.7:7447#iface=lan7;bind=192.0.2.9:40000";
         let (code, binding) = read(locator);
-        match parse_group_locator(locator.to_str().unwrap(), PairRule::OF_THE_BUILD) {
-            Ok(_) => {
-                assert_eq!(code, Z_OK);
-                assert_eq!(
-                    binding.send,
+        if cfg!(feature = "multicast-locator-keys") {
+            assert_eq!(
+                (code, binding.send),
+                (
+                    Z_OK,
                     zext_link_address_t::of_ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)), 40000, 0)
-                );
-            }
-            Err(_) => assert_eq!(code, ZEXT_ERR_UNSUPPORTED),
+                ),
+                "a build with the key reads it"
+            );
+        } else if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::PassOver) {
+            assert_eq!(
+                code, ZEXT_ERR_UNSUPPORTED,
+                "zenoh's rule refuses the key by name"
+            );
+        } else {
+            assert_eq!(
+                (code, binding.send),
+                (Z_OK, zext_link_address_t::NONE),
+                "zenoh-pico's rule stops at the key"
+            );
+            assert_eq!(
+                interface(&binding),
+                Some("lan7"),
+                "the key before it is read"
+            );
         }
-        #[cfg(feature = "multicast-locator-keys")]
-        assert_eq!(code, Z_OK, "a build with the key reads it");
     }
 
     /// Every refusal writes nothing: a NULL locator or out, a struct short of the base, text that

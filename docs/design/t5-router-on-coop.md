@@ -470,9 +470,10 @@ won (decision 5 of `docs/design/tokio-engine-exit.md`); `engine_swap_perf_gate.p
 build on the cooperative engine while a cell is neither read nor marked `unread`, and holds the
 swap short of WINNING while one is marked.
 
-The cells, as the table holds them (`bx --command ap-router-engines` on the tree before the swap,
-which takes the command and its tokio arm with it; two arms alternating on one
-host, the sides placed by `scripts/host-bench/cpu_layout.py`'s plan `routed`):
+The cells, as the table holds them (`bx --checks router-engines --source coop=<commit>`: the tokio
+arm built from c2bb188628, the last commit with the tokio engine, and the cooperative arm from the
+commit named, in one run, two arms alternating on one host, the sides placed by
+`scripts/host-bench/cpu_layout.py`'s plan `routed`):
 
 | Cell | Now | What the host must give |
 |---|---|---|

@@ -17,7 +17,7 @@ const SEED: u64 = 0xa6;
 
 /// The session `config` opens on `sim`, its links' fragments rejoined in its faces' Routers
 /// (`reassembly-router` on), which these tests are about.
-fn routed(sim: &Sim, config: CoopConfig) -> EngineHold<SimEngine> {
+fn routed(sim: &Sim, config: crate::tests::Stated) -> EngineHold<SimEngine> {
     let policy = super::in_routers(crate::engine::resolve_policy(&config));
     sim.open_under(config, policy)
 }
@@ -30,12 +30,12 @@ fn routed(sim: &Sim, config: CoopConfig) -> EngineHold<SimEngine> {
 fn peer(sim: &Sim) -> EngineHold<SimEngine> {
     let engine = routed(
         sim,
-        CoopConfig {
+        sim.config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa6),
             max_faces: 2,
-            ..sim.config()
-        },
+            ..config
+        }),
     );
     #[cfg(any(wz_on_use, wz_face_spans))]
     engine.make_every_face();
@@ -291,11 +291,11 @@ fn two_faces(
     let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
     let engine = routed(
         sim,
-        CoopConfig {
+        sim.config().with(|config| CoopConfig {
             limits,
             max_faces: 2,
-            ..sim.config()
-        },
+            ..config
+        }),
     );
     engine
         .attach_face(&format!("udp/{SECOND_AT}"))

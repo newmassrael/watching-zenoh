@@ -1565,7 +1565,7 @@ declaration-sync-lose-link = [
     "wz-session-core/declaration-sync-lose-link",
     "wz-session-core/carries-declaration-sync-lose-link",
 ]
-# The key ids every node of a deployment shares (`Session::open_with_key_ids`): the session holds
+# The key ids every node of a deployment shares (`Session::open_made_in`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a form that needs the
 # dictionary is refused.

@@ -3391,15 +3391,14 @@ mod tests {
         assert_eq!(resolved.limits.session, SessionLimits::defaults());
     }
 
-    /// A build that counts no run of expiries refuses a statement of `TX_EXPIRY_CLOSE_AFTER` by
-    /// name, whatever its value: its sessions keep themselves through every expiry, as
-    /// zenoh-pico's do, and a stated count would be taken and never read. Turned red by the
-    /// limit's `READ_FROM_SNAPSHOT` reading `true` in this build: the declaration's `read_by` of
-    /// the limit dropped, or naming another capability than `tx-expiry-run`.
+    /// A build that counts no run of expiries has no `TX_EXPIRY_CLOSE_AFTER`, and refuses a
+    /// statement of it by name, whatever its value: its sessions keep themselves through every
+    /// expiry, as zenoh-pico's do. Turned red by the limit in this build's table: the
+    /// declaration's `capability` of the limit dropped, or naming another than `tx-expiry-run`.
     #[cfg(not(feature = "tx-expiry-run"))]
     #[test]
     fn a_build_without_the_expiry_run_refuses_its_count() {
-        let limit = <crate::limits::TxExpiryCloseAfter as LimitSpec>::LIMIT;
+        let limit = "TX_EXPIRY_CLOSE_AFTER";
         for value in [
             LimitValue::Integer(1),
             LimitValue::Integer(3),
@@ -3410,7 +3409,7 @@ mod tests {
                 resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
             assert_eq!(
                 only(&refusals).reason,
-                Reason::LimitNotRead { limit },
+                Reason::UnknownLimit { limit },
                 "{value:?}"
             );
         }
@@ -3418,8 +3417,8 @@ mod tests {
 
     /// A build that counts the run of expiries reads `TX_EXPIRY_CLOSE_AFTER` from the snapshot:
     /// the build's own count, stated, is selected and recorded as the open's. Turned red by the
-    /// limit's `READ_FROM_SNAPSHOT` reading `false` in this build: the declaration's `read_by`
-    /// of the limit naming a feature the session core's build lacks.
+    /// limit's `READ_FROM_SNAPSHOT` reading `false` in this build: the declaration's
+    /// `capability` of the limit naming a feature the session core's build lacks.
     #[cfg(feature = "tx-expiry-run")]
     #[test]
     fn a_build_with_the_expiry_run_selects_its_count() {

@@ -46,8 +46,8 @@ fn join(endpoint: &str, index: usize) -> GroupJoin {
 }
 
 /// A peer's config that dials nothing and joins `endpoints`, in order.
-fn member_config(member: u8, endpoints: &[&str]) -> CoopConfig {
-    CoopConfig {
+fn member_config(member: u8, endpoints: &[&str]) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(member),
         groups: endpoints
@@ -55,8 +55,8 @@ fn member_config(member: u8, endpoints: &[&str]) -> CoopConfig {
             .enumerate()
             .map(|(index, endpoint)| join(endpoint, index))
             .collect(),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// Open a session for `member` over a stack of `groups`, stepped by `turns`.
@@ -64,7 +64,7 @@ fn open_member(
     turns: &Turns,
     groups: &Arc<Groups>,
     member: u8,
-    config: CoopConfig,
+    config: crate::tests::Stated,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = app_links(SessionTransport::new(
         groups.transport(member),

@@ -61,9 +61,9 @@ use wz_ext_pubsub::advanced_subscriber::{
 use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-lent-storage")]
 use wz_session_core::bounded::ZeroOption;
+use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "entity-link-table")]
 use wz_session_core::link_restriction::LinkRestriction;
-use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::policy::HeldPayloadPieces;
 use wz_session_core::WhatAmI;
 
@@ -71,7 +71,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
-use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_on, DeclaredKeyexpr};
+use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::publication::WriteStatements;
 use crate::pubsub::{
@@ -1339,22 +1339,6 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         order: EntityOrder<crate::session::Callbacks>,
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
-        // The facts say whether the entity is announced on the caller's key; the role says which
-        // key that is for this subscriber: the caller's own, or the heartbeat's joined to it.
-        // The caller's key names the entity by its declaration only where that was told every link
-        // the entity is told to.
-        let announced_on = facts.announced_on(self.keys, || {
-            let session: &crate::session::Engine = engine;
-            let told = RowLinks::keeping(self.links.set());
-            match role {
-                // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
-                EntityRole::Heartbeat => unsafe {
-                    joined_wire_key_of(self.caller, keyexpr, session, told)
-                },
-                // SAFETY: as the heartbeat's.
-                _ => unsafe { wire_key_on(self.caller, session, told) },
-            }
-        });
         crate::door::declare_by(
             facts,
             engine,
@@ -1362,7 +1346,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             Some(self.mode),
             keyexpr,
             self.existing(),
-            announced_on,
+            facts.announced_on_callers(self.keys),
             order,
             self.links,
         )

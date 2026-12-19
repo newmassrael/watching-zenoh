@@ -339,7 +339,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS",
         20,
     ),
-    ("PAYLOAD_CHAIN_PIECES", "WZ_LIMIT_PAYLOAD_CHAIN_PIECES", 16),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",

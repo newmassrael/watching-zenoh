@@ -1343,10 +1343,10 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        });
+            ..config
+        }));
         let received = Arc::new(AtomicUsize::new(0));
         let declares_before = router.seen(|s| s.declares);
         engine
@@ -1411,10 +1411,10 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
         // the session's lease paces them for it under either `link-lease` rule.
         let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        });
+            ..config
+        }));
         let received = Arc::new(AtomicUsize::new(0));
         let declares_before = router.seen(|s| s.declares);
         engine
@@ -1681,10 +1681,10 @@ fn a_keep_alive_runs_no_bookkeeping() {
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
         // the session's lease paces them for it under either `link-lease` rule.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        });
+            ..config
+        }));
         // Whatever the open left owed is served by the reads right after it, half a lease of
         // the session's clock, a read every 10 ms.
         for _ in 0..LEASE_MS / 2 / STEP_MS {
@@ -1893,11 +1893,14 @@ fn a_run_of_declarations_is_read_under_one_hold() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: super::config_zid(0xd1),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xd1),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         sim.rest(&engine);
         let read = || {
             let takes = &engine.takes;
@@ -1938,11 +1941,14 @@ fn a_run_of_declarations_holds_nothing_past_itself() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: super::config_zid(0xd3),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xd3),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let faces = Arc::new(Mutex::new(Vec::new()));
         let session = EngineHold::downgrade(&engine);
         let declares_before = router.seen(|s| s.declares);
@@ -2291,11 +2297,11 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let before = engine.faces_reached_on(LinkRestriction::Any);
         router.send(Command::Close);
         drop(router);
@@ -2715,10 +2721,7 @@ fn a_wait_for_room_is_not_asked_past_the_write_owed() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
         // Express, so the put goes to the link at once rather than waiting in a batch.
@@ -2783,10 +2786,7 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
     each_seed(|seed| {
         let sim = Rc::new(Sim::new(seed));
         let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
         sim.spend_idle_waits();

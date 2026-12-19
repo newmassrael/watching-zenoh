@@ -212,25 +212,31 @@ fn join(endpoint: &str, index: usize) -> GroupJoin {
 
 /// A peer's config for `member` that listens on `listen`, dials `dial` and joins `groups`, in
 /// order, and dials nothing again once a link is gone.
-fn config(member: u8, listen: &[&str], dial: &[&str], groups: &[&str]) -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(member),
-        listen: listen.iter().map(|at| (*at).to_owned()).collect(),
-        endpoints: dial.iter().map(|at| (*at).to_owned()).collect(),
-        groups: groups
-            .iter()
-            .enumerate()
-            .map(|(index, endpoint)| join(endpoint, index))
-            .collect(),
-        lease_ms: 60_000,
-        redial_ms: None,
-        ..client_config()
-    }
+fn config(member: u8, listen: &[&str], dial: &[&str], groups: &[&str]) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(member),
+            groups: groups
+                .iter()
+                .enumerate()
+                .map(|(index, endpoint)| join(endpoint, index))
+                .collect(),
+            lease_ms: 60_000,
+            redial_ms: None,
+            ..config
+        })
+        .dial(dial.iter().map(|at| (*at).to_owned()))
+        .listen(listen.iter().map(|at| (*at).to_owned()))
 }
 
 /// The session of `member` on `net`, opened with `config` and stepped by `turns`.
-fn open(turns: &Turns, net: &Arc<Net>, member: u8, config: CoopConfig) -> EngineHold<Engine> {
+fn open(
+    turns: &Turns,
+    net: &Arc<Net>,
+    member: u8,
+    config: crate::tests::Stated,
+) -> EngineHold<Engine> {
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(End(Arc::clone(net), member)),

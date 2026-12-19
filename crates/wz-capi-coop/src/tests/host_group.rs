@@ -99,9 +99,9 @@ fn open_member_with(
     member: u8,
     endpoint: &str,
     policy: SessionPolicy,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> EngineHold<Engine> {
-    let mut config = CoopConfig {
+    let mut config = client_config().with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(member),
         groups: vec![GroupJoin {
@@ -112,14 +112,14 @@ fn open_member_with(
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
         }],
-        ..client_config()
-    };
+        ..config
+    });
     tune(&mut config);
     let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
         .waited_by_owner()
         .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
         .closed();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the member joins the group on the host's sockets")
 }
 
@@ -136,7 +136,7 @@ fn open_member_with(
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
     let open = |profile: GroupProfile, declarations, policy: SessionPolicy| {
-        let config = CoopConfig {
+        let config = client_config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
             groups: vec![GroupJoin {
@@ -147,13 +147,13 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
             }],
-            ..client_config()
-        };
+            ..config
+        });
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed();
-        Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+        Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .map(|member| wz_capi_port::SessionDrive::close(&*member))
     };
     let pico = profile();
@@ -235,18 +235,18 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
 #[test]
 fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
     let policy = SessionPolicy::defaults();
-    let open = |tune: &dyn Fn(&mut CoopConfig)| {
-        let mut config = CoopConfig {
+    let open = |tune: &dyn Fn(&mut crate::tests::Stated)| {
+        let mut config = client_config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
-            ..client_config()
-        };
+            ..config
+        });
         tune(&mut config);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed();
-        Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+        Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .expect("the peer opens")
     };
     let groups_of = |engine: &Engine| -> Vec<String> {
@@ -278,7 +278,7 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
         .unwrap_or_else(|| panic!("the group's address and a port alone: {group}"));
     assert_ne!(port, 0, "the port the host gave the group's socket");
 
-    let listener = open(&|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]);
+    let listener = open(&|config| config.set_listen(vec!["tcp/127.0.0.1:0".to_owned()]));
     let listed = groups_of(&listener);
     wz_capi_port::SessionDrive::close(&*listener);
     assert!(listed.is_empty(), "a peer in no group lists {listed:?}");
@@ -301,22 +301,22 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
     use wz_session_core::stats_registry::MetricsQuery;
 
     let policy = SessionPolicy::defaults();
-    let open = |tune: &dyn Fn(&mut CoopConfig)| {
-        let mut config = CoopConfig {
+    let open = |tune: &dyn Fn(&mut crate::tests::Stated)| {
+        let mut config = client_config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
             stats: Some(crate::SessionStats {
                 filters: Default::default(),
                 registry: true,
             }),
-            ..client_config()
-        };
+            ..config
+        });
         tune(&mut config);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed();
-        Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+        Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .expect("the peer opens")
     };
     // The registry's open transports, and its open links of UDP, as its document counts them.
@@ -340,7 +340,7 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
     };
 
     // A peer with nothing to open is refused; this one listens, which opens no transport.
-    let alone = open(&|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]);
+    let alone = open(&|config| config.set_listen(vec!["tcp/127.0.0.1:0".to_owned()]));
     let none = counted(&alone);
     wz_capi_port::SessionDrive::close(&*alone);
     assert_eq!(none, (String::from("0"), None), "CONTROL: in no group");
@@ -909,35 +909,38 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     // Beacons a second apart, so the run's deadline is the look's and not the next JOIN's.
-    let slow_beacon = |config: &mut CoopConfig| {
+    let slow_beacon = |config: &mut crate::tests::Stated| {
         for group in &mut config.groups {
             group.profile.join_interval_ms = 1_000;
         }
     };
     let listener = open_member_with(1, &endpoint, policy, |config| {
         slow_beacon(config);
-        config.listen = vec!["tcp/127.0.0.1:0".to_owned()];
+        config.set_listen(vec!["tcp/127.0.0.1:0".to_owned()]);
         config.idle_wait_ms = 1_000;
         config.lease_ms = 60_000;
     });
     let member = open_member_with(2, &endpoint, policy, slow_beacon);
-    let port_endpoint = listener.listening().pop().expect("one port is bound");
+    let port_endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     // The client's open waits for the listener's answer, which only a read of the listener reads.
     for engine in [&listener, &member] {
         SessionDrive::start_read_task(&**engine).expect("the read task starts");
     }
-    let client = Engine::open_with_policy(
+    let client = Engine::open_stated_under(
         host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed(),
         host::Clock,
         host::Entropy,
-        CoopConfig {
-            endpoints: vec![port_endpoint],
-            zid: config_zid(3),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(3),
+                ..config
+            })
+            .dial(vec![port_endpoint]),
         policy,
     )
     .expect("the client dials the listener");
@@ -1024,7 +1027,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
     use wz_session_core::policy::ConcurrentReads;
 
     let endpoint = "udp/224.0.0.1:0#iface=lo";
-    let tune = |config: &mut CoopConfig| config.lease_ms = 60_000;
+    let tune = |config: &mut crate::tests::Stated| config.lease_ms = 60_000;
     // A pool of the test's own: an owner of the process's that holds the row would hold the
     // faces of the tests that run beside this one.
     let pool = || {
@@ -1210,23 +1213,25 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         pool.name(core::num::NonZeroUsize::new(2));
         &*pool
     };
-    let config = |member: u8| CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(member),
-        lease_ms: 60_000,
-        groups: endpoints
-            .iter()
-            .enumerate()
-            .map(|(row, endpoint)| GroupJoin {
-                endpoint: (*endpoint).to_owned(),
-                profile: profile(),
-                is_shm: false,
-                declarations: GroupDeclarations::Entities,
-                slot: wz_session_core::link_restriction::LinkSlot::group(row),
-                loopback: None,
-            })
-            .collect(),
-        ..client_config()
+    let config = |member: u8| {
+        client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(member),
+            lease_ms: 60_000,
+            groups: endpoints
+                .iter()
+                .enumerate()
+                .map(|(row, endpoint)| GroupJoin {
+                    endpoint: (*endpoint).to_owned(),
+                    profile: profile(),
+                    is_shm: false,
+                    declarations: GroupDeclarations::Entities,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(row),
+                    loopback: None,
+                })
+                .collect(),
+            ..config
+        })
     };
     let links = || {
         host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
@@ -1235,7 +1240,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
             .closed()
     };
 
-    let plain = Engine::open_with_policy(links(), host::Clock, host::Entropy, config(1), policy)
+    let plain = Engine::open_stated_under(links(), host::Clock, host::Entropy, config(1), policy)
         .expect("CONTROL: the member joins both groups");
     plain.use_pool(pool());
     SessionDrive::start_read_task(&*plain).expect("the read task starts");
@@ -1261,10 +1266,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         links(),
         host::Clock,
         host::Entropy,
-        super::sim::Stated {
-            config: config(2),
-            statements,
-        },
+        config(2).stating(statements),
         policy,
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {

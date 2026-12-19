@@ -228,6 +228,15 @@ a key with no build row at the median build. Until the first refresh no build ha
 leg rows, measured with their builds, carry them (builds counted once per leg, so heavy keys are
 over-weighted; balance only).
 
+The weights decide balance and no verdict: a plan whose tables weigh under 90 percent of its keys or
+legs is said before and after the legs, and a run whose legs all pass passes (a shard dealt so much
+that it overruns its time fails by that). A run given `--times` (the gate's `WZ_LEGS_TIMES_DIR`, one
+file a shard) writes there every build and passed-leg line, and the hosted shard keeps that file as
+the artifact `c1bnl-times-<n>` whatever its verdict, so every run can refresh the tables:
+`weights-from-log` reads those files as it reads a log. What a commit can repay is held by
+`nondefault_legs.py --check`: the head of the leg table states how many legs may have no row
+(`# Legs with no row, at most: <n>`), the count is held to it both ways, and a refresh lowers it.
+
 ## 8. What stays identical, and what is checked
 
 Unchanged: the `LEGS` and `SKIPS` rows; the row checks (malformed row, scope word, a bare name

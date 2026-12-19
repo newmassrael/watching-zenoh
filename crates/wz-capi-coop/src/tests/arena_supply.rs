@@ -65,13 +65,16 @@ fn observe(
     let sim = Sim::new(seed);
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     watching(FRAME, || {
-        let engine = sim.open_ip(CoopConfig {
-            batch_size: BATCH as u16,
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            tx_queue,
-            link_rx,
-            ..client_config()
-        });
+        let engine = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    batch_size: BATCH as u16,
+                    tx_queue,
+                    link_rx,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         sim.rest(&engine);
         let open = watched();
         traffic(&sim, &peer, &engine);

@@ -36,17 +36,19 @@
 //! and the bytes those take (a slot is its object's own size, so the slots of one class differ),
 //! those in use, the most in use at once and the objects refused for want of a free slot, an open
 //! whose config states more of a held value than its pool holds among them. A
-//! payload refused is counted in the class of the smallest pool of payload blocks that holds it,
-//! or of its own bytes when none does. A pool whose slots are larger than the largest class is
+//! payload block, and a payload refused, is counted in the pool of payload blocks of the smallest
+//! size that holds its bytes, or of the largest past them all. A pool whose slots are larger than the largest class is
 //! reported by none.
 //!
 //! # Payload blocks
 //!
-//! The bytes the payloads, strings and slices a program holds carry lie in three pools of fixed
-//! blocks, small, middle and largest, whose counts the program states
-//! (`small_payload_blocks`, `medium_payload_blocks`, `large_payload_blocks`). The sizes are the
+//! The bytes the payloads, strings and slices a program holds carry lie in one arena of the bytes
+//! of the blocks the program states, small, middle and largest
+//! (`small_payload_blocks`, `medium_payload_blocks`, `large_payload_blocks`), each payload in a
+//! block of its own bytes, refused only when no free block of the arena holds it. The sizes are the
 //! build's: `PAYLOAD_SMALL_BLOCK_BYTES`, `PAYLOAD_MEDIUM_BLOCK_BYTES`, and a largest block that
-//! holds the largest message a session of the build delivers. `payload_bytes`, which stated one
+//! holds the largest message a session of the build delivers; the three kinds report the arena's
+//! blocks of each size. `payload_bytes`, which stated one
 //! area of blocks split and joined in halves, is refused with `Z_EINVAL` when it is not zero: its
 //! bytes say nothing of how many blocks of each size they are, and are not read as if they did.
 //!

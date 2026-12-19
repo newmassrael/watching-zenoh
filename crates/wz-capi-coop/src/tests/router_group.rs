@@ -184,7 +184,7 @@ fn open_on(
     turns: &Turns,
     program: &Arc<Program>,
     side: Side,
-    config: CoopConfig,
+    config: crate::tests::Stated,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
     open_under(turns, program, side, config, policy)
@@ -195,7 +195,7 @@ fn open_under(
     turns: &Turns,
     program: &Arc<Program>,
     side: Side,
-    config: CoopConfig,
+    config: crate::tests::Stated,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> Result<EngineHold<Engine>, OpenError> {
     open_holding(
@@ -213,7 +213,7 @@ fn open_holding(
     turns: &Turns,
     program: &Arc<Program>,
     side: Side,
-    config: CoopConfig,
+    config: crate::tests::Stated,
     policy: wz_session_core::policy::SessionPolicy,
     key_ids: crate::OpenKeyIds,
 ) -> Result<EngineHold<Engine>, OpenError> {
@@ -239,23 +239,24 @@ fn join(endpoint: &str, row: usize) -> GroupJoin {
 }
 
 /// A router node that listens on [`AT`] and joins `groups`.
-fn node_config(groups: Vec<GroupJoin>) -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Router,
-        zid: config_zid(Side::Node.id()),
-        listen: vec![AT.to_owned()],
-        groups,
-        lease_ms: 60_000,
-        node: Some(crate::NodeAsk {
-            south: wz_session_core::region_partition::SouthPartition::Auto,
-            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            drop_future_timestamp: false,
-            interest_timeout: None,
-            link_weights: Default::default(),
-        }),
-        ..client_config()
-    }
+fn node_config(groups: Vec<GroupJoin>) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Router,
+            zid: config_zid(Side::Node.id()),
+            groups,
+            lease_ms: 60_000,
+            node: Some(crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                drop_future_timestamp: false,
+                interest_timeout: None,
+                link_weights: Default::default(),
+            }),
+            ..config
+        })
+        .listen(vec![AT.to_owned()])
 }
 
 /// What a subscriber of a session heard, each payload in the order it was handed.
@@ -337,12 +338,13 @@ fn a_node_routes_between_its_group_and_a_client() {
         &turns,
         &program,
         Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     )
     .expect("the client opens");
     assert_eq!(
@@ -443,12 +445,13 @@ fn a_members_query_reaches_a_client_through_the_node() {
         &turns,
         &program,
         Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     )
     .expect("the client opens");
     turns.until("the link between the node and the client", || {
@@ -542,15 +545,16 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
         &turns,
         &program,
         Side::Node,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(Side::Node.id()),
-            listen: vec![AT.to_owned()],
-            groups: vec![join(GROUP, 0)],
-            lease_ms: 60_000,
-            traffic_policy: Some(denying),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(Side::Node.id()),
+                groups: vec![join(GROUP, 0)],
+                lease_ms: 60_000,
+                traffic_policy: Some(denying),
+                ..config
+            })
+            .listen(vec![AT.to_owned()]),
     )
     .expect("a peer that listens and joins one group opens");
     let member = open_on(
@@ -564,12 +568,13 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
         &turns,
         &program,
         Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     )
     .expect("the client opens");
     turns.until("the link between the peer and the client", || {
@@ -686,7 +691,7 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
 
     let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
-    let config = CoopConfig {
+    let config = node_config(vec![join(GROUP, 0)]).with(|config| CoopConfig {
         traffic_policy: Some(
             InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
                 default_permission: Permission::Allow,
@@ -698,8 +703,8 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
                 ],
             })),
         ),
-        ..node_config(vec![join(GROUP, 0)])
-    };
+        ..config
+    });
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
@@ -717,12 +722,13 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
         &turns,
         &program,
         Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     )
     .expect("the client opens");
     turns.until("the link between the node and the client", || {
@@ -830,12 +836,13 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
         &turns,
         &program,
         Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     )
     .expect("the client opens");
     turns.until("the link between the node and the client", || {
@@ -877,11 +884,12 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
         &turns,
         &program,
         Side::Gateway,
-        CoopConfig {
-            listen: Vec::new(),
-            zid: config_zid(Side::Gateway.id()),
-            ..node_config(vec![join(GROUP, 0)])
-        },
+        node_config(vec![join(GROUP, 0)])
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Gateway.id()),
+                ..config
+            })
+            .listen(Vec::<String>::new()),
     )
     .expect("a second node on the group opens");
     turns.until(

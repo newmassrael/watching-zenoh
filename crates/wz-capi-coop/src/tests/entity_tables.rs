@@ -46,10 +46,7 @@ pub(super) fn lowered(
 
 /// A session of `sim` open to its stand-in under `limits`.
 pub(super) fn open_under(sim: &Sim, limits: SessionLimits) -> EngineHold<SimEngine> {
-    sim.open(CoopConfig {
-        limits,
-        ..sim.config()
-    })
+    sim.open(sim.config().with(|config| CoopConfig { limits, ..config }))
 }
 
 /// Counts its own drop.
@@ -1401,11 +1398,11 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
     let sim = Sim::new(seed);
     let _router = sim.stand_in(CatchAll::None);
     let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         whatami,
         limits,
-        ..sim.config()
-    });
+        ..config
+    }));
     sim.lose_writes_to(STAND_IN_AT);
     let dropped = Arc::new(AtomicUsize::new(0));
     assert!(
@@ -1465,10 +1462,10 @@ fn a_retraction_a_link_refuses_ends_a_peers_link() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            ..sim.config()
-        });
+            ..config
+        }));
         let dropped = Arc::new(AtomicUsize::new(0));
         let before = router.seen(|s| s.declares);
         let first = declare_subscriber(&engine, "demo/r/a", &dropped).expect("a row is free");
@@ -1504,11 +1501,11 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
         for whatami in [WhatAmI::Client, WhatAmI::Peer] {
             let sim = Sim::new(seed);
             let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
-            let engine = sim.open_ip(CoopConfig {
-                whatami,
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            });
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig { whatami, ..config })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             let dropped = Arc::new(AtomicUsize::new(0));
             assert!(
                 declare_subscriber(&engine, "demo/r/a", &dropped).is_ok(),
@@ -1570,10 +1567,7 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
     use wz_session_core::replay_pacing::ReplayPacing;
     let sim = Sim::new(seed);
     let _router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(CoopConfig {
-        whatami,
-        ..sim.config()
-    });
+    let engine = sim.open(sim.config().with(|config| CoopConfig { whatami, ..config }));
     // Paced, with a refused turn tried again and never given up, so a refusal keeps the replay
     // rather than giving it up with the link.
     if ReplayPacing::REACHABLE {
@@ -1618,10 +1612,7 @@ fn refuses_a_key_no_link_could_carry(
     canon: wz_session_core::policy::OutboundKeyCanon,
 ) -> bool {
     let sim = Sim::new(seed);
-    let config = CoopConfig {
-        whatami,
-        ..sim.config()
-    };
+    let config = sim.config().with(|config| CoopConfig { whatami, ..config });
     let mut policy = crate::engine::resolve_policy(&config);
     if policy.select_outbound_key_canon(canon).is_err() {
         return false;

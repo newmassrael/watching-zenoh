@@ -8031,9 +8031,9 @@ mod tests {
 
     /// The largest sample a session hands a program is kept whole: the longest schema, an
     /// attachment and a payload that together fill the largest message are copied with the
-    /// longest key the session holds into one block. The CONTROL, where the process pools hold the
-    /// blocks, is a sample one byte past the largest block, refused. Turned red by a largest block
-    /// sized for the message alone (`crate::process_pool::LARGEST_BLOCK`).
+    /// longest key the session holds into one block. The CONTROL is a sample one byte past the
+    /// payload arena's room, refused. Turned red by a payload memory that holds no block of the
+    /// largest message with its key (`crate::process_pool::LARGEST_BLOCK`).
     #[test]
     fn the_largest_sample_a_session_hands_is_kept_whole() {
         use wz_session_core::caps;
@@ -8061,12 +8061,12 @@ mod tests {
         drop(kept);
 
         {
-            let room = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
+            let room = crate::process_pool::payload_room();
             let past = room + 1 - (key.len() + schema.len() + attachment.len());
             let refused = kept_whole(&alloc::vec![b'p'; past]);
             assert!(
                 matches!(refused, Err(crate::bytes::NoRoom)),
-                "CONTROL: a sample past the largest block is refused"
+                "CONTROL: a sample past the payload arena is refused"
             );
         }
     }
@@ -8677,7 +8677,7 @@ mod tests {
     #[test]
     fn a_clone_refused_room_gives_its_place_back() {
         let key = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
-        let room = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
+        let room = crate::process_pool::payload_room();
         let past = alloc::vec![b'p'; room + 1 - key.len()];
         let large = SampleRef::new(&key, &past, SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `large`.
@@ -8746,10 +8746,10 @@ mod tests {
 
     /// A clone refused room for the bytes it reads is no copy: it answers pico's out-of-memory
     /// code, and the original reads as it did. Turned red by a copy that answers success for
-    /// bytes no block of the pools can hold.
+    /// bytes no block of the payload arena can hold.
     #[test]
     fn a_clone_refused_room_for_its_bytes_takes_nothing() {
-        let room = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
+        let room = crate::process_pool::payload_room();
         let payload = alloc::vec![b'p'; room + 1];
         let sample = SampleRef::new(
             "demo/refused",

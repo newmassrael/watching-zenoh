@@ -471,6 +471,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/short_writes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sim.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/snapshot.rs` | S7 | |
+| `crates/wz-capi-coop/src/tests/stated.rs` | excluded: test | Test-only module under `tests/`: what the tests open a session from. |
 | `crates/wz-capi-coop/src/tests/step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/step_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sync_timeout.rs` | excluded: test | Test-only file by its name. |
@@ -786,7 +787,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/chunks/shared.rs` | S3 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
-| `crates/wz-heap/src/pool.rs` | S9 | |
+| `crates/wz-heap/src/tlsf.rs` | S3 | |
+| `crates/wz-heap/src/tlsf/replay.rs` | excluded: test | The measurement of replacement PA's first step, compiled only in the crate's tests (`#[cfg(test)] mod replay;`): zenoh-pico's test programs' allocation patterns replayed through the allocator's shapes and a buddy baseline. |
+| `crates/wz-heap/src/tlsf/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-host-file/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |

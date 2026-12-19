@@ -26,117 +26,36 @@
 //! any of them did not link. That is the census question, and it is not the
 //! corpus question.
 //!
-//! ## An encoding can now be HEAP-OWNED, and that changes drop
+//! ## An encoding is its hint, and only a constant is not a box
 //!
-//! [`z_encoding_from_str`] builds a label the caller supplied, so the "every
-//! label is `'static`, drop frees nothing" invariant this module used to rest
-//! on is gone. `EncodingState::heap` carries the distinction and the three
-//! places that care — [`z_encoding_clone`], [`z_encoding_drop`] and
-//! `take_moved_encoding` — all read it, so a constant is still never freed
-//! and a caller's string is still never leaked.
+//! A handle points at the [`EncodingHint`] it is: a constant's `'static`, a
+//! marshal's own field, or a `Box` an owned encoding holds. An owned encoding
+//! holds nothing but its box, as [`z_encoding_clone`] copies every encoding by
+//! value, as upstream clones it, so the free path frees whatever an owned one
+//! holds: a constant or a marshal's encoding is never freed and a caller's is
+//! never leaked.
 
-use std::borrow::Cow;
 use std::ffi::{c_char, c_void};
 
+use wz_session_core::encoding_hint::EncodingDialect;
 use wz_session_core::sample::EncodingHint;
 
 use crate::abi::{z_loaned_encoding_t, z_moved_encoding_t, z_owned_encoding_t, Handle};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{Z_EINVAL, Z_ENULL, Z_OK};
 
-/// The label behind an encoding handle.
-///
-/// `Cow` rather than `&'static str`: the 53 constants below are `'static` and
-/// must never be freed, while [`z_encoding_from_str`] owns a caller-supplied
-/// string that must be. `heap` is the discriminant the free path reads — it is
-/// not derivable from the `Cow` variant, because a heap state may legitimately
-/// hold a `Borrowed` label after a schema-free clone.
-pub(crate) struct EncodingState {
-    pub(crate) label: Cow<'static, str>,
-    /// `false` for the 53 constant statics; `true` for a `Box`ed state.
-    heap: bool,
+/// The DEFAULT encoding, which is what an absent wire E-flag means: `zenoh/bytes`, table index
+/// [`ENCODING_ID_DEFAULT`](wz_codecs::encoding_ids::ENCODING_ID_DEFAULT).
+pub(crate) fn default_encoding() -> EncodingHint {
+    EncodingHint {
+        packed_id: u32::from(wz_codecs::encoding_ids::ENCODING_ID_DEFAULT) << 1,
+        schema: None,
+    }
 }
 
-impl EncodingState {
-    /// The `'static` state for table entry `id`.
-    const fn constant(id: usize) -> Self {
-        Self {
-            label: Cow::Borrowed(wz_codecs::encoding_ids::ENCODING_ID_TO_STR[id]),
-            heap: false,
-        }
-    }
-
-    /// A heap state carrying a caller-supplied label.
-    fn owned(label: String) -> Self {
-        Self {
-            label: Cow::Owned(label),
-            heap: true,
-        }
-    }
-
-    /// R311y568 — the state for a delivered [`EncodingHint`], for a marshal that
-    /// must answer `z_sample_encoding` / `z_reply_err_encoding`.
-    ///
-    /// `heap: false` even though the label may be `Owned`, and that is not a
-    /// contradiction: `heap` means "the STATE is a `Box::into_raw` the free path
-    /// must reclaim", and this one is a marshal FIELD whose storage the marshal
-    /// owns. Freeing it would be a double free — which is exactly why the flag
-    /// is a separate discriminant from the `Cow` variant, as this type's own doc
-    /// comment says.
-    pub(crate) fn from_hint(hint: &EncodingHint) -> Self {
-        Self::from_parts(hint.packed_id, hint.schema.as_deref())
-    }
-
-    /// [`Self::from_hint`] of an encoding read where it lies, its packed id and its schema's
-    /// bytes, with no hint made for them.
-    pub(crate) fn from_parts(packed_id: u32, schema: Option<&[u8]>) -> Self {
-        let rendered = wz_session_core::encoding_hint::parts_to_bytes_in(
-            packed_id,
-            schema,
-            wz_session_core::encoding_hint::EncodingDialect::ZenohC,
-        );
-        Self {
-            label: Cow::Owned(match String::from_utf8(rendered) {
-                Ok(text) => text,
-                Err(bytes) => String::from_utf8_lossy(bytes.as_bytes()).into_owned(),
-            }),
-            heap: false,
-        }
-    }
-
-    /// R311y568 — the DEFAULT encoding, which is what an absent wire E-flag
-    /// means. `zenoh/bytes`, table index
-    /// [`ENCODING_ID_DEFAULT`](wz_codecs::encoding_ids::ENCODING_ID_DEFAULT).
-    pub(crate) fn default_encoding() -> Self {
-        Self::constant(wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as usize)
-    }
-
-    /// Whether this is the state [`Self::default_encoding`] makes: the table's own `'static`
-    /// label, not a heap state and not a label that merely reads the same.
-    pub(crate) fn is_default(&self) -> bool {
-        match &self.label {
-            Cow::Borrowed(label) => {
-                !self.heap
-                    && std::ptr::eq(
-                        *label,
-                        wz_codecs::encoding_ids::ENCODING_ID_TO_STR
-                            [wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as usize],
-                    )
-            }
-            Cow::Owned(_) => false,
-        }
-    }
-
-    /// R311y568 — an INDEPENDENT copy for a marshal that outlives its callback.
-    ///
-    /// Never `heap`, for the same reason [`Self::from_hint`] is not: the copy is
-    /// a field of the cloned marshal, not a leaked box.
-    pub(crate) fn deep_copy(&self) -> Self {
-        Self {
-            label: Cow::Owned(self.label.to_string()),
-            heap: false,
-        }
-    }
+/// The encoding a label names, in the dialect zenoh-c parses it in.
+fn parsed(label: &str) -> EncodingHint {
+    wz_session_core::encoding_hint::hint_from_str_in(label, EncodingDialect::ZenohC)
 }
 
 /// A loaned encoding view that lives for the whole program.
@@ -144,7 +63,7 @@ impl EncodingState {
 /// `z_loaned_encoding_t` holds a raw pointer, so it is not `Sync` and cannot be a
 /// `static` on its own. This newtype carries the argument that makes it safe:
 /// the value is written ONCE at compile time, never mutated, and its handle
-/// points at a `'static` [`EncodingState`] — so every thread reads the same
+/// points at a `'static` [`EncodingHint`] — so every thread reads the same
 /// immutable bytes pointing at the same immutable state.
 ///
 /// The alternative — minting a view per call — would hand the C side a pointer
@@ -158,9 +77,9 @@ struct StaticLoanedEncoding(z_loaned_encoding_t);
 unsafe impl Sync for StaticLoanedEncoding {}
 
 /// Build the `'static` loaned view for a `'static` state.
-const fn static_view(state: &'static EncodingState) -> StaticLoanedEncoding {
+const fn static_view(state: &'static EncodingHint) -> StaticLoanedEncoding {
     StaticLoanedEncoding(z_loaned_encoding_t {
-        handle: state as *const EncodingState as *mut c_void,
+        handle: state as *const EncodingHint as *mut c_void,
         // Sized from the SAME constant `define_opaque!` uses, not a repeated
         // literal: `z_owned_encoding_t` moves with `Z_FEATURE_SHARED_MEMORY`
         // (40 -> 48), and a second copy of the number here compiled fine on the
@@ -185,7 +104,10 @@ macro_rules! encoding_constants {
             )]
             #[no_mangle]
             pub extern "C" fn $name() -> *const z_loaned_encoding_t {
-                static STATE: EncodingState = EncodingState::constant($id);
+                static STATE: EncodingHint = EncodingHint {
+                    packed_id: $id << 1,
+                    schema: None,
+                };
                 static VIEW: StaticLoanedEncoding = static_view(&STATE);
                 &VIEW.0 as *const z_loaned_encoding_t
             }
@@ -256,44 +178,33 @@ encoding_constants! {
     z_encoding_video_vp9 => 52,
 }
 
-/// Read the label behind a loaned encoding.
+/// The encoding behind a loaned one, or `None` when the loan is null or a gravestone.
 ///
 /// # Safety
 /// `this_` must be null, or a valid loaned encoding whose handle slot holds a
-/// live `EncodingState` pointer.
-pub(crate) unsafe fn encoding_label<'a>(this_: *const z_loaned_encoding_t) -> Option<&'a str> {
+/// live `EncodingHint` pointer.
+pub(crate) unsafe fn loaned_hint<'a>(
+    this_: *const z_loaned_encoding_t,
+) -> Option<&'a EncodingHint> {
     if this_.is_null() {
         return None;
     }
     // SAFETY: the caller's contract.
     let handle = unsafe { (*this_).handle };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: as above.
-    Some(&unsafe { &*(handle as *const EncodingState) }.label)
+    // SAFETY: as above: a non-null handle points at a live hint.
+    unsafe { handle.cast::<EncodingHint>().cast_const().as_ref() }
 }
 
-/// The WIRE projection of a loaned encoding, or `None` when the handle is a
-/// gravestone.
-///
-/// R311y545 — the bridge between this crate's labels and
-/// `PublishOptions::with_encoding`.
-/// The lookup runs per call rather than being baked into the statics because
-/// [`EncodingHint`] owns an `Option<String>` schema, which no `const` can
-/// build; the table walk is 53 prefix compares against a label the caller
-/// already had to allocate an options struct for.
+/// The label of a loaned encoding as zenoh-c renders it, for a test that reads one.
 ///
 /// # Safety
-/// `this_` must be null, or a valid loaned encoding whose handle slot holds a
-/// live [`EncodingState`] pointer.
-pub(crate) unsafe fn encoding_hint(this_: *const z_loaned_encoding_t) -> Option<EncodingHint> {
-    // SAFETY: the caller's contract.
-    let label = unsafe { encoding_label(this_) }?;
-    Some(wz_session_core::encoding_hint::hint_from_str_in(
-        label,
-        wz_session_core::encoding_hint::EncodingDialect::ZenohC,
-    ))
+/// As [`loaned_hint`].
+#[cfg(test)]
+pub(crate) unsafe fn encoding_label(this_: *const z_loaned_encoding_t) -> Option<String> {
+    // SAFETY: the caller's.
+    unsafe { loaned_hint(this_) }.map(|hint| {
+        wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC)
+    })
 }
 
 /// CONSUME a moved encoding: read its wire projection, gravestone the caller's
@@ -308,62 +219,27 @@ pub(crate) unsafe fn encoding_hint(this_: *const z_loaned_encoding_t) -> Option<
 /// # Safety
 /// `moved` must be null, or a valid, writable moved encoding.
 pub(crate) unsafe fn take_moved_encoding(moved: *mut z_moved_encoding_t) -> Option<EncodingHint> {
-    // SAFETY: the caller's contract; a live handle points at a live `EncodingState`, which is a
-    // `Box::into_raw` when `heap` is set (only `EncodingState::owned` sets it).
-    unsafe {
-        crate::abi::retire(moved, |v| {
-            let state = &*(v.handle as *const EncodingState);
-            let hint = wz_session_core::encoding_hint::hint_from_str_in(
-                &state.label,
-                wz_session_core::encoding_hint::EncodingDialect::ZenohC,
-            );
-            if state.heap {
-                drop(Box::from_raw(v.handle as *mut EncodingState));
-            }
-            hint
-        })
-    }
+    // SAFETY: the caller's contract; a live handle of an owned encoding is a `Box::into_raw` of
+    // its own hint.
+    unsafe { crate::abi::retire(moved, |v| *Box::from_raw(v.handle.cast::<EncodingHint>())) }
 }
 
 /// Install a fresh heap state into an owned encoding slot, freeing whatever was
 /// there.
 ///
 /// # Safety
-/// `slot` must be valid and writable, and its current handle must be null or a
-/// live `EncodingState`.
-unsafe fn replace_state(slot: *mut z_owned_encoding_t, label: String) {
+/// `slot` must be valid and writable, and its current handle must be null or the
+/// box of its own an owned encoding holds.
+unsafe fn replace_state(slot: *mut z_owned_encoding_t, hint: EncodingHint) {
     // SAFETY: the caller's contract.
-    let old = unsafe { (*slot).handle };
+    let old = unsafe { (*slot).handle }.cast::<EncodingHint>();
     if !old.is_null() {
-        // SAFETY: a non-null handle always points at a live `EncodingState`.
-        let state = unsafe { &*(old as *const EncodingState) };
-        if state.heap {
-            // SAFETY: as in `take_moved_encoding`.
-            drop(unsafe { Box::from_raw(old as *mut EncodingState) });
-        }
+        // SAFETY: as in `take_moved_encoding`.
+        drop(unsafe { Box::from_raw(old) });
     }
-    let boxed = Box::into_raw(Box::new(EncodingState::owned(label))) as Handle;
+    let boxed = Box::into_raw(Box::new(hint)) as Handle;
     // SAFETY: the caller's contract.
     unsafe { *slot = z_owned_encoding_t::from_handle(boxed) };
-}
-
-/// Borrow `len` bytes at `s` as UTF-8, lossily, or `None` when `s` is null.
-///
-/// Lossy, for `zc_internal_encoding_from_data` alone: upstream builds that
-/// encoding from the bytes without a check, and this ABI's state holds a label,
-/// so a schema that is not UTF-8 cannot be held as it came. The label and
-/// schema SETTERS refuse such input instead, as zenoh-c does
-/// ([`substr_to_text`]).
-///
-/// # Safety
-/// `s` must be null, or point at `len` readable bytes.
-unsafe fn substr_to_string(s: *const c_char, len: usize) -> Option<String> {
-    if s.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let bytes = unsafe { std::slice::from_raw_parts(s.cast::<u8>(), len) };
-    Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// A label or schema argument as text: `None` when `s` is null, `Some(Err)`
@@ -444,7 +320,7 @@ pub unsafe extern "C" fn z_encoding_from_str(
             Some(Ok(label)) => label,
         };
         // SAFETY: the slot was just gravestoned, so there is nothing to free.
-        unsafe { replace_state(this_, label) };
+        unsafe { replace_state(this_, parsed(&label)) };
         Z_OK
     })
 }
@@ -474,7 +350,7 @@ pub unsafe extern "C" fn z_encoding_from_substr(
             Some(Ok(label)) => label,
         };
         // SAFETY: the slot was just gravestoned.
-        unsafe { replace_state(this_, label) };
+        unsafe { replace_state(this_, parsed(&label)) };
         Z_OK
     })
 }
@@ -495,7 +371,7 @@ pub unsafe extern "C" fn z_encoding_equals(
 ) -> bool {
     guard_val(false, || {
         // SAFETY: the caller's contract.
-        unsafe { encoding_hint(this_) == encoding_hint(other) }
+        unsafe { loaned_hint(this_) == loaned_hint(other) }
     })
 }
 
@@ -564,8 +440,11 @@ unsafe fn set_schema(this_: *mut z_loaned_encoding_t, schema: String) -> crate::
         // SAFETY: the caller's contract. A gravestone encoding IS the default one in zenoh-c
         // (`Encoding::default()`, `zenoh/bytes`), so a schema set on it extends that label:
         // `zenoh/bytes;my_schema`, not a bare `;my_schema`.
-        let prefix = unsafe { encoding_label(this_) }
-            .unwrap_or(DEFAULT_ENCODING_LABEL)
+        let rendered = unsafe { loaned_hint(this_) }.map_or_else(
+            || DEFAULT_ENCODING_LABEL.to_owned(),
+            |hint| wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC),
+        );
+        let prefix = rendered
             .split(wz_codecs::encoding_ids::SCHEMA_SEPARATOR)
             .next()
             .unwrap_or("")
@@ -580,7 +459,7 @@ unsafe fn set_schema(this_: *mut z_loaned_encoding_t, schema: String) -> crate::
         };
         // SAFETY: the two types share a footprint, so the loan aliases the owned
         // value's slot; `replace_state` frees whatever heap state was there.
-        unsafe { replace_state(this_ as *mut z_owned_encoding_t, label) };
+        unsafe { replace_state(this_ as *mut z_owned_encoding_t, parsed(&label)) };
         Z_OK
     })
 }
@@ -605,10 +484,10 @@ pub struct zc_internal_encoding_data_t {
 /// Read an encoding's `(id, schema)` pair (zenoh-c
 /// `zc_internal_encoding_get_data`).
 ///
-/// The returned schema pointer aliases the label behind `this_` — a SUFFIX of
-/// it, so no allocation is made and nothing has to be freed. A null or
-/// gravestoned input reads as the default id with no schema, which is what an
-/// unset encoding means.
+/// The returned schema pointer borrows the schema the encoding behind `this_`
+/// holds, as upstream's does, so no allocation is made and nothing has to be
+/// freed. A null or gravestoned input reads as the default id with no schema,
+/// which is what an unset encoding means.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned encoding.
@@ -623,24 +502,14 @@ pub unsafe extern "C" fn zc_internal_encoding_get_data(
     };
     guard_val(empty, || {
         // SAFETY: the caller's contract.
-        let Some(label) = (unsafe { encoding_label(this_) }) else {
+        let Some(hint) = (unsafe { loaned_hint(this_) }) else {
             return zc_internal_encoding_data_t {
                 id: wz_codecs::encoding_ids::ENCODING_ID_DEFAULT,
                 schema_ptr: std::ptr::null(),
                 schema_len: 0,
             };
         };
-        let hint = wz_session_core::encoding_hint::hint_from_str_in(
-            label,
-            wz_session_core::encoding_hint::EncodingDialect::ZenohC,
-        );
-        // The schema is a SUFFIX of the label the state already owns, so it is
-        // located rather than copied — a copy would need an owner this signature
-        // has nowhere to put.
-        let (schema_ptr, schema_len) = match label
-            .find(wz_codecs::encoding_ids::SCHEMA_SEPARATOR)
-            .map(|pos| &label[pos + wz_codecs::encoding_ids::SCHEMA_SEPARATOR.len_utf8()..])
-        {
+        let (schema_ptr, schema_len) = match hint.schema.as_deref() {
             Some(schema) if !schema.is_empty() => (schema.as_ptr(), schema.len()),
             _ => (std::ptr::null(), 0),
         };
@@ -669,34 +538,25 @@ pub unsafe extern "C" fn zc_internal_encoding_from_data(
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_encoding_t::null_value() };
-        // A sentinel id carries the whole label in its schema, so there is no
-        // table prefix to prepend — that is the shape `get_data` produced for
-        // an unrecognised label and the round trip has to preserve it.
-        let prefix = wz_codecs::encoding_ids::ENCODING_ID_TO_STR
-            .get(usize::from(data.id))
-            .copied()
-            .unwrap_or("");
-        let known = data.id != wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN;
-        // SAFETY: the caller's contract.
-        let schema = unsafe { substr_to_string(data.schema_ptr.cast(), data.schema_len) };
-        let label = match schema {
-            Some(schema) if !schema.is_empty() && known => format!(
-                "{prefix}{}{schema}",
-                wz_codecs::encoding_ids::SCHEMA_SEPARATOR
-            ),
-            Some(schema) if !schema.is_empty() => schema,
-            _ => prefix.to_owned(),
+        // The id and the schema's bytes as they are, the schema only when there is one, as
+        // upstream builds it (`src/encoding.rs` @ `.write(Encoding::new(data.id, schema));`).
+        let schema: &[u8] = if data.schema_ptr.is_null() {
+            &[]
+        } else {
+            // SAFETY: the caller's contract.
+            unsafe { std::slice::from_raw_parts(data.schema_ptr, data.schema_len) }
         };
+        let hint = wz_session_core::encoding_hint::hint_from_schema_bytes(data.id, schema);
         // SAFETY: the slot was just gravestoned.
-        unsafe { replace_state(this_, label) };
+        unsafe { replace_state(this_, hint) };
     });
 }
 
 /// Construct an owned copy of an encoding (zenoh-c `z_encoding_clone`).
 ///
-/// A constant is copied by HANDLE — its state is `'static`, so two owned values
-/// pointing at it are both correct and neither will free it. A heap-owned label
-/// is copied by VALUE, because the source may be dropped first.
+/// Every encoding is copied by VALUE, as upstream clones it: an owned one's, a
+/// sample's, a reply's or a query's may go first, and a constant's is one
+/// without a schema, so its copy is the box of a word.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a valid loaned
@@ -719,15 +579,8 @@ pub unsafe extern "C" fn z_encoding_clone(
         if handle.is_null() {
             return Z_ENULL;
         }
-        // SAFETY: a non-null handle always points at a live `EncodingState`.
-        let state = unsafe { &*(handle as *const EncodingState) };
-        if state.heap {
-            let label = state.label.clone().into_owned();
-            // SAFETY: `dst` was just gravestoned.
-            unsafe { replace_state(dst, label) };
-        } else {
-            unsafe { *dst = z_owned_encoding_t::from_handle(handle) };
-        }
+        // SAFETY: a non-null handle points at a live hint; `dst` was just gravestoned.
+        unsafe { replace_state(dst, (*handle.cast::<EncodingHint>()).clone()) };
         Z_OK
     });
 }
@@ -757,14 +610,10 @@ pub unsafe extern "C" fn z_encoding_to_string(
         }
         // SAFETY: the caller's contract.
         // A gravestone renders as the default encoding it stands for, as zenoh-c's does.
-        let rendered = unsafe { encoding_hint(this_) }
-            .map(|hint| {
-                wz_session_core::encoding_hint::hint_to_string_in(
-                    &hint,
-                    wz_session_core::encoding_hint::EncodingDialect::ZenohC,
-                )
-            })
-            .unwrap_or_else(|| DEFAULT_ENCODING_LABEL.to_owned());
+        let rendered = unsafe { loaned_hint(this_) }.map_or_else(
+            || DEFAULT_ENCODING_LABEL.to_owned(),
+            |hint| wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC),
+        );
         unsafe { *out_str = crate::string::owned_string_from(rendered.as_bytes()) };
     });
 }
@@ -844,38 +693,6 @@ pub unsafe extern "C" fn z_internal_encoding_null(this_: *mut z_owned_encoding_t
 mod tests {
     use super::*;
 
-    /// An encoding read as its parts renders as the hint of the same parts does: a table id with
-    /// and without a schema, the sentinel id whose schema renders alone, and a schema that is not
-    /// UTF-8.
-    #[test]
-    fn an_encoding_read_as_parts_renders_as_its_hint() {
-        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
-            .map(|id| (id as u32) << 1)
-            .expect("text/plain is in the table");
-        let unknown = (u32::from(wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN) << 1) | 1;
-        let cases: [(u32, Option<&[u8]>); 4] = [
-            (text_plain, None),
-            (text_plain | 1, Some(&b"utf8"[..])),
-            (unknown, Some(&b"my/own"[..])),
-            (text_plain | 1, Some(&[0xff, 0xfe][..])),
-        ];
-        for (packed_id, schema) in cases {
-            let hint = EncodingHint {
-                packed_id,
-                schema: schema.map(<[u8]>::to_vec),
-            };
-            assert_eq!(
-                EncodingState::from_parts(packed_id, schema).label,
-                EncodingState::from_hint(&hint).label,
-                "packed id {packed_id:#x}"
-            );
-        }
-        assert_eq!(
-            EncodingState::from_parts(text_plain | 1, Some(&b"utf8"[..])).label,
-            "text/plain;utf8"
-        );
-    }
-
     /// Each constant is a STABLE pointer — a program may hold one indefinitely,
     /// and two calls must agree or a C-side comparison would be meaningless.
     #[test]
@@ -894,7 +711,7 @@ mod tests {
             // SAFETY: the constants are live `'static` values.
             let label = unsafe { encoding_label(ctor()) };
             assert_eq!(
-                label,
+                label.as_deref(),
                 Some(wz_codecs::encoding_ids::ENCODING_ID_TO_STR[*id]),
                 "{name} claims table index {id}"
             );
@@ -916,7 +733,10 @@ mod tests {
         unsafe {
             z_encoding_clone(&mut owned, z_encoding_text_plain());
             assert!(z_internal_encoding_check(&owned));
-            assert_eq!(encoding_label(z_encoding_loan(&owned)), Some("text/plain"));
+            assert_eq!(
+                encoding_label(z_encoding_loan(&owned)).as_deref(),
+                Some("text/plain")
+            );
 
             z_encoding_clone(&mut owned, std::ptr::null());
             assert!(!z_internal_encoding_check(&owned));
@@ -964,7 +784,7 @@ mod tests {
             z_encoding_drop(&mut *(&mut src as *mut _ as *mut z_moved_encoding_t));
 
             assert_eq!(
-                encoding_label(z_encoding_loan(&copy)),
+                encoding_label(z_encoding_loan(&copy)).as_deref(),
                 Some("application/json;v1")
             );
             z_encoding_drop(&mut *(&mut copy as *mut _ as *mut z_moved_encoding_t));
@@ -985,11 +805,14 @@ mod tests {
                 Z_OK
             );
             assert_eq!(
-                encoding_label(z_encoding_loan(&owned)),
+                encoding_label(z_encoding_loan(&owned)).as_deref(),
                 Some("text/plain;utf8")
             );
             // The constant itself is untouched.
-            assert_eq!(encoding_label(z_encoding_text_plain()), Some("text/plain"));
+            assert_eq!(
+                encoding_label(z_encoding_text_plain()).as_deref(),
+                Some("text/plain")
+            );
             z_encoding_drop(&mut *(&mut owned as *mut _ as *mut z_moved_encoding_t));
         }
     }
@@ -1013,7 +836,10 @@ mod tests {
                 ),
                 Z_EINVAL
             );
-            assert_eq!(encoding_label(z_encoding_loan(&owned)), Some("text/plain"));
+            assert_eq!(
+                encoding_label(z_encoding_loan(&owned)).as_deref(),
+                Some("text/plain")
+            );
             z_encoding_drop(&mut *(&mut owned as *mut _ as *mut z_moved_encoding_t));
 
             let mut parsed = z_owned_encoding_t::null_value();
@@ -1023,12 +849,15 @@ mod tests {
             );
             z_encoding_drop(&mut *(&mut parsed as *mut _ as *mut z_moved_encoding_t));
         }
-        // What arrives is read by the session's receive.
+        // What arrives is read by the session's receive, and a marshal lends it as it holds it.
         {
             let arrived = wz_session_core::encoding_hint::hint_from_schema_bytes(4, raw);
+            let loaned =
+                z_loaned_encoding_t::from_handle(&arrived as *const EncodingHint as *mut c_void);
+            // SAFETY: `loaned` points at `arrived`, live for the call.
             assert_eq!(
-                EncodingState::from_hint(&arrived).label,
-                "text/plain;unknown(non-utf8)"
+                unsafe { encoding_label(&loaned) }.as_deref(),
+                Some("text/plain;unknown(non-utf8)")
             );
         }
     }
@@ -1066,6 +895,36 @@ mod tests {
         }
     }
 
+    /// An encoding of an id the table does not name holds the whole label as its schema, and the
+    /// internal accessor hands that schema out as upstream's does (`src/encoding.rs` @
+    /// `schema_ptr: s.as_ptr(),`), so the round trip through `from_data` reproduces it. Turned
+    /// red by an accessor that reads the schema off a rendering of the label.
+    #[test]
+    fn the_internal_data_pair_of_an_unknown_label_is_its_whole_label() {
+        // SAFETY: local values, valid for the calls.
+        unsafe {
+            let mut owned = z_owned_encoding_t::null_value();
+            let label = std::ffi::CString::new("my/own;x").unwrap();
+            assert_eq!(z_encoding_from_str(&mut owned, label.as_ptr()), Z_OK);
+
+            let data = zc_internal_encoding_get_data(z_encoding_loan(&owned));
+            assert_eq!(data.id, wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN);
+            assert_eq!(
+                std::slice::from_raw_parts(data.schema_ptr, data.schema_len),
+                b"my/own;x"
+            );
+
+            let mut rebuilt = z_owned_encoding_t::null_value();
+            zc_internal_encoding_from_data(&mut rebuilt, data);
+            assert_eq!(
+                encoding_label(z_encoding_loan(&rebuilt)).as_deref(),
+                Some("my/own;x")
+            );
+            z_encoding_drop(&mut *(&mut rebuilt as *mut _ as *mut z_moved_encoding_t));
+            z_encoding_drop(&mut *(&mut owned as *mut _ as *mut z_moved_encoding_t));
+        }
+    }
+
     /// The internal `(id, schema)` accessor agrees with the label, and the
     /// round trip through `from_data` reproduces it.
     #[test]
@@ -1087,7 +946,7 @@ mod tests {
             let mut rebuilt = z_owned_encoding_t::null_value();
             zc_internal_encoding_from_data(&mut rebuilt, data);
             assert_eq!(
-                encoding_label(z_encoding_loan(&rebuilt)),
+                encoding_label(z_encoding_loan(&rebuilt)).as_deref(),
                 Some("application/cbor;v2")
             );
             z_encoding_drop(&mut *(&mut rebuilt as *mut _ as *mut z_moved_encoding_t));

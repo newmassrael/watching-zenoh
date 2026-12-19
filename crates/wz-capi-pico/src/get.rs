@@ -314,14 +314,13 @@ impl Holders {
 }
 
 impl ReplyMarshal {
-    /// The sample `view` carries, read with its byte strings in `parts`: a Put's value, a Del's
-    /// with no payload, and an error's payload and encoding.
-    fn sample_of<'a, 'v: 'a>(view: &ReplyRef<'v>, parts: &ReplyParts<'a>) -> SampleRef<'a> {
-        let ReplyParts {
-            payload,
-            attachment,
-            schema,
-        } = *parts;
+    /// The sample `view` carries, read with its byte strings (`lend_parts`): a Put's value, a
+    /// Del's with no payload, and an error's payload and encoding.
+    fn sample_of<'a, 'v: 'a>(
+        view: &ReplyRef<'v>,
+        payload: &'a ByteBuf,
+        [attachment, schema, _]: [&'a [u8]; 3],
+    ) -> SampleRef<'a> {
         // A chain of pieces is lent by the marshal's payload view (`Self::lent`).
         let payload = payload.flat().unwrap_or_default();
         let (payload, kind) = match view.kind {
@@ -757,13 +756,13 @@ unsafe fn hand_reply(
     // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
     // drops a reply its heap cannot hold.
     let pieces = crate::session::opening_policy().held_payload_pieces();
-    lend_parts(view, pieces, &mut |parts| {
+    lend_parts(view, pieces, &mut |payload, parts| {
         // SAFETY: the caller's.
-        unsafe { hand_whole(call, context, view, parts, shows_timestamp) }
+        unsafe { hand_whole(call, context, view, payload, parts, shows_timestamp) }
     });
 }
 
-/// [`hand_reply`] of `view` read with its byte strings in `parts`.
+/// [`hand_reply`] of `view` read with its payload and its other byte strings in `parts`.
 ///
 /// # Safety
 /// [`marshal_reply`]'s.
@@ -771,10 +770,11 @@ unsafe fn hand_whole(
     call: wz_capi_port::CCall,
     context: *mut c_void,
     view: &ReplyRef<'_>,
-    parts: &ReplyParts<'_>,
+    payload: &ByteBuf,
+    parts: [&[u8]; 3],
     shows_timestamp: bool,
 ) {
-    let sample = ReplyMarshal::sample_of(view, parts);
+    let sample = ReplyMarshal::sample_of(view, payload, parts);
     // Never dropped: every part of a lent marshal is lent, so its drop would let go of nothing.
     let mut marshal = core::mem::MaybeUninit::<ReplyMarshal>::uninit();
     // SAFETY: the place is this frame's and stays where it is for the call; the marshal is read no
@@ -784,7 +784,7 @@ unsafe fn hand_whole(
             marshal.as_mut_ptr(),
             view,
             &sample,
-            parts.payload,
+            payload,
             shows_timestamp,
         )
     };
@@ -797,23 +797,16 @@ unsafe fn hand_whole(
     unsafe { crate::ffi::InCallback::call(call, reply, context) };
 }
 
-/// A reply's byte strings as its marshal reads them: its payload, of one piece or a chain of the
-/// pieces it lies in, and its attachment and its encoding's schema, each in one slice. A part the
-/// reply lacks is of no byte.
-struct ReplyParts<'a> {
-    payload: &'a ByteBuf,
-    attachment: &'a [u8],
-    schema: &'a [u8],
-}
-
-/// Lend `then` the byte strings of `view` as its marshal reads them (`bytes::lend_runs`): a
-/// payload its answerer lent across its memory (a cache of this session answering the session's
-/// own get out of its chunks) as a chain of its pieces where `pieces` is `fragments`, laid whole
-/// otherwise. `false`, and `then` not called, when the pools have no room for the block.
+/// Lend `then` the byte strings of `view` as its marshal reads them (`bytes::lend_runs`): its
+/// payload, of one piece or a chain of the pieces it lies in, and its attachment, its encoding's
+/// schema and an empty third, each in one slice, a part the reply lacks of no byte. A payload its
+/// answerer lent across its memory (a cache of this session answering the session's own get out
+/// of its chunks) is a chain of its pieces where `pieces` is `fragments`, laid whole otherwise.
+/// `false`, and `then` not called, when the pools have no room for the block.
 fn lend_parts(
     view: &ReplyRef<'_>,
     pieces: HeldPayloadPieces,
-    then: &mut dyn FnMut(&ReplyParts<'_>),
+    then: &mut dyn FnMut(&ByteBuf, [&[u8]; 3]),
 ) -> bool {
     let attachment = view.attachment.unwrap_or(ReplyRun::EMPTY);
     let schema = view
@@ -824,13 +817,7 @@ fn lend_parts(
         &view.payload,
         [&attachment, &schema, &ReplyRun::EMPTY],
         wz_session_core::policy_binding::in_build(pieces) == HeldPayloadPieces::Whole,
-        &mut |payload, [attachment, schema, _]| {
-            then(&ReplyParts {
-                payload,
-                attachment,
-                schema,
-            })
-        },
+        then,
     )
 }
 
@@ -1917,25 +1904,28 @@ mod tests {
     /// slice.
     fn lent_reply<R>(view: &ReplyRef<'_>, then: impl FnOnce(&ReplyMarshal) -> R) -> R {
         let (mut then, mut answer) = (Some(then), None);
-        let lent = lend_parts(view, HeldPayloadPieces::Whole, &mut |parts| {
-            answer = then.take().map(|then| lent_over(view, parts, then));
+        let lent = lend_parts(view, HeldPayloadPieces::Whole, &mut |payload, parts| {
+            answer = then
+                .take()
+                .map(|then| lent_over(view, payload, parts, then));
         });
         assert!(lent, "a reply that lies whole is lent");
         answer.expect("lent once")
     }
 
-    /// `then` of the marshal a callback is lent for `view` read with its byte strings in `parts`,
-    /// as [`hand_whole`] lends it.
+    /// `then` of the marshal a callback is lent for `view` read with its payload and its other
+    /// byte strings in `parts`, as [`hand_whole`] lends it.
     fn lent_over<R>(
         view: &ReplyRef<'_>,
-        parts: &ReplyParts<'_>,
+        payload: &ByteBuf,
+        parts: [&[u8]; 3],
         then: impl FnOnce(&ReplyMarshal) -> R,
     ) -> R {
-        let sample = ReplyMarshal::sample_of(view, parts);
+        let sample = ReplyMarshal::sample_of(view, payload, parts);
         let mut at = core::mem::MaybeUninit::<ReplyMarshal>::uninit();
         // SAFETY: the place is this frame's and stays where it is; the marshal is let go before
         // `sample`, `view` and `parts`.
-        unsafe { ReplyMarshal::write_lent(at.as_mut_ptr(), view, &sample, parts.payload, true) };
+        unsafe { ReplyMarshal::write_lent(at.as_mut_ptr(), view, &sample, payload, true) };
         // SAFETY: written just above.
         then(unsafe { &*at.as_ptr() })
     }
@@ -2136,8 +2126,8 @@ mod tests {
             ..stamped(Some(42))
         };
         let mut read = None;
-        let lent = lend_parts(&view, HeldPayloadPieces::Whole, &mut |parts| {
-            lent_over(&view, parts, |marshal| {
+        let lent = lend_parts(&view, HeldPayloadPieces::Whole, &mut |payload, parts| {
+            lent_over(&view, payload, parts, |marshal| {
                 let sample = marshal.sample_loan();
                 // SAFETY: the sample is the marshal's, alive and bound while it is read.
                 read = Some(unsafe {
@@ -2174,8 +2164,8 @@ mod tests {
             ..ReplyRef::new(1, "demo/err", ReplyKind::Err, &[])
         };
         let mut error_read = None;
-        lend_parts(&error, HeldPayloadPieces::Whole, &mut |parts| {
-            lent_over(&error, parts, |marshal| {
+        lend_parts(&error, HeldPayloadPieces::Whole, &mut |payload, parts| {
+            lent_over(&error, payload, parts, |marshal| {
                 let cell = crate::abi::Cell::lending(marshal);
                 // SAFETY: the error of a marshal alive while it is read.
                 error_read = unsafe {
@@ -2188,8 +2178,8 @@ mod tests {
 
         let flat = stamped(Some(42));
         let mut at = None;
-        lend_parts(&flat, HeldPayloadPieces::Whole, &mut |parts| {
-            at = parts.payload.flat().map(<[u8]>::as_ptr);
+        lend_parts(&flat, HeldPayloadPieces::Whole, &mut |payload, _| {
+            at = payload.flat().map(<[u8]>::as_ptr);
         });
         assert_eq!(
             at,
@@ -2212,7 +2202,8 @@ mod tests {
         };
         let mut called = false;
         assert!(
-            !lend_parts(&too_long, HeldPayloadPieces::Whole, &mut |_| called = true),
+            !lend_parts(&too_long, HeldPayloadPieces::Whole, &mut |_, _| called =
+                true),
             "no room for the copy, nothing is lent"
         );
         assert!(!called);
@@ -2241,33 +2232,38 @@ mod tests {
         payload.run().each(&mut |_| slices = slices.wrapping_add(1));
         assert!(slices > 1, "CONTROL: the payload lies in several chunks");
         let mut read = None;
-        let lent = lend_parts(&view, HeldPayloadPieces::Fragments, &mut |parts| {
-            lent_over(&view, parts, |marshal| {
-                let sample = marshal.sample_loan();
-                // SAFETY: the sample is the marshal's, alive and bound while it is read.
-                let (pieces, flat, bytes, attachment) = unsafe {
-                    let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
-                        .expect("a payload");
-                    let attachment =
-                        crate::bytes::bytes_ref(crate::pubsub::z_sample_attachment(sample))
-                            .expect("an attachment");
-                    (
-                        payload.pieces(),
-                        payload.flat().is_some(),
-                        payload.copied().expect("room").as_slice().to_vec(),
-                        attachment.flat().map(<[u8]>::to_vec),
-                    )
-                };
-                let kept = kept_reply(marshal, |kept| {
-                    let sample = kept.sample_loan();
-                    // SAFETY: the copy is bound and alive while it is read.
-                    unsafe { crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample)) }
-                        .and_then(crate::bytes::ByteBuf::flat)
-                        .map(<[u8]>::to_vec)
+        let lent = lend_parts(
+            &view,
+            HeldPayloadPieces::Fragments,
+            &mut |payload, parts| {
+                lent_over(&view, payload, parts, |marshal| {
+                    let sample = marshal.sample_loan();
+                    // SAFETY: the sample is the marshal's, alive and bound while it is read.
+                    let (pieces, flat, bytes, attachment) = unsafe {
+                        let payload =
+                            crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
+                                .expect("a payload");
+                        let attachment =
+                            crate::bytes::bytes_ref(crate::pubsub::z_sample_attachment(sample))
+                                .expect("an attachment");
+                        (
+                            payload.pieces(),
+                            payload.flat().is_some(),
+                            payload.copied().expect("room").as_slice().to_vec(),
+                            attachment.flat().map(<[u8]>::to_vec),
+                        )
+                    };
+                    let kept = kept_reply(marshal, |kept| {
+                        let sample = kept.sample_loan();
+                        // SAFETY: the copy is bound and alive while it is read.
+                        unsafe { crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample)) }
+                            .and_then(crate::bytes::ByteBuf::flat)
+                            .map(<[u8]>::to_vec)
+                    });
+                    read = Some((pieces, flat, bytes, attachment, kept));
                 });
-                read = Some((pieces, flat, bytes, attachment, kept));
-            });
-        });
+            },
+        );
         assert!(lent);
         // A build whose domain leaves `fragments` out lays the payload whole, as it reads `whole`.
         let fragments = wz_session_core::policy_binding::in_build(HeldPayloadPieces::Fragments)
@@ -2301,9 +2297,13 @@ mod tests {
             ..stamped(None)
         };
         let mut len = None;
-        let lent = lend_parts(&too_long, HeldPayloadPieces::Fragments, &mut |parts| {
-            len = Some(parts.payload.len());
-        });
+        let lent = lend_parts(
+            &too_long,
+            HeldPayloadPieces::Fragments,
+            &mut |payload, _| {
+                len = Some(payload.len());
+            },
+        );
         if fragments {
             assert!(lent);
             assert_eq!(len, Some(1 << 40), "lent where it lies, not copied");

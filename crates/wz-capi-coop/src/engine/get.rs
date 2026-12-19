@@ -188,12 +188,13 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>) {
     if !hands_ended(taken) {
         return;
     }
+    let rid = wz_session_core::session_tables::request_of(taken.handle);
     // SAFETY: the tables stand and keep their rows apart from themselves (`ROWS_STAY_APART`),
     // and the rows of the chain are lent to this walk alone.
     unsafe {
         taken
             .held
-            .each(|reply| hand_taken::<Abi>(taken, &reply.record()))
+            .each(|reply| hand_taken::<Abi>(taken, &reply.record(rid)))
     };
     if let Some(reply) = &taken.timeout {
         hand_taken::<Abi>(taken, reply);

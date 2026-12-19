@@ -45,11 +45,13 @@ fn path_lease_turn_sends_the_keep_alives_of_its_paths_link_alone() {
                 .state_path(name, &[endpoint], LinkSettings::default(), lease)
                 .expect("a path of one endpoint");
         }
-        let config = CoopConfig {
-            lease_ms: LEASE_MS,
-            endpoints: vec![dialled.clone(), UNDIALLED.to_owned()],
-            ..sim.config()
-        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                lease_ms: LEASE_MS,
+                ..config
+            })
+            .dial(vec![dialled.clone(), UNDIALLED.to_owned()]);
         let engine = sim.open_stating(config, statements);
         let door = |name: &CStr| {
             (0..engine.path_task_count())

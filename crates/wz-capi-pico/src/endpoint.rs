@@ -146,12 +146,15 @@ fn link_built(scheme: Scheme) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The texts past the bound are written by the tests of a `tcp/` endpoint alone.
+    #[cfg(feature = "link-tcp")]
     use crate::prelude::*;
     #[cfg(feature = "link-tls-psk")]
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+    #[cfg(feature = "link-tcp")]
+    use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     use crate::result::{
         ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        Z_ERR_SYSTEM_OUT_OF_MEMORY,
     };
     use wz_session_core::locator_grammar::split_once_byte as cut;
     use wz_session_core::locator_grammar::{LinkKey, PairRule, UnknownKey};

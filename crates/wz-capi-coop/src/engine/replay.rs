@@ -977,13 +977,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     fn exclude_refused_now(&mut self, at: usize) {
         #[cfg(feature = "declaration-refusal-excludes")]
-        if let Some((face, row)) = self
-            .engine
-            .transport
-            .links
-            .face_with_row_mut(&mut self.faces, at)
-        {
-            if let Some(wire) = face.link.wire(row) {
+        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+            if let Some(wire) = face.link.wire() {
                 exclude_refusing(&mut face.replay, &wire);
             }
         }
@@ -1114,9 +1109,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::tables_mut(&mut self.app).tell_again(declared);
         let links = super::tables(&self.app).links_of(declared);
         self.faces
-            .placed_rows()
-            .filter(|(_, place, row)| {
-                super::FaceRec::up_wire(place, row).is_some()
+            .placed()
+            .filter(|(_, place)| {
+                super::FaceRec::up_wire(place).is_some()
                     && links.admits(link_sets::face_link(&place.row))
             })
             .count()
@@ -1307,15 +1302,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
-        let Some((face, row)) = self
-            .engine
-            .transport
-            .links
-            .face_with_row_mut(&mut self.faces, at)
-        else {
+        let Some(held) = self.engine.transport.links.face_mut(&mut self.faces, at) else {
             return out;
         };
-        let Some(wire) = face.link.wire(row) else {
+        let face = held;
+        let Some(wire) = face.link.wire() else {
             return out;
         };
         let link = link_sets::face_link(&face.row);
@@ -1471,8 +1462,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let wire = self
                 .faces
-                .face_with_row(at)
-                .and_then(|(place, row)| super::FaceRec::up_wire(place, row));
+                .face(at)
+                .and_then(|place| super::FaceRec::up_wire(place));
             if let Some(wire) = wire {
                 let _ = legs.own(at, &wire, &mut None);
             }
@@ -1495,7 +1486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // nothing more, and a change made now is the next link's to tell.
         place.life.phase() == LinkPhase::Up
             && super::FaceRec::facts(place).is_some()
-            && place.link.placed().is_some()
+            && place.link.wire().is_some()
             && replay.admits_changes()
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }

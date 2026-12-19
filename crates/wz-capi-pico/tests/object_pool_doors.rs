@@ -339,30 +339,36 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             .expect("the door answers the pools' bytes at least");
         assert!(head > 0 && head.is_multiple_of(16), "{head}");
 
-        // ARM 4: four payloads fit, each a block; the fifth is refused, counted, and left null.
-        let (mut first, code) = payload(c"first");
-        assert_eq!(code, Z_OK);
-        let (mut second, code) = payload(c"second");
-        assert_eq!(code, Z_OK);
-        let (mut third, code) = payload(c"third");
-        assert_eq!(code, Z_OK);
-        let (mut fourth, code) = payload(c"fourth");
-        assert_eq!(code, Z_OK);
-        let (fifth, code) = payload(c"fifth");
+        // ARM 4: the four small blocks are one arena of their bytes, less the control the arena
+        // carves from them (its shape, `Tlsf<2, 1>`, is docs/size/steps/payload-arena.md 5.1):
+        // payloads of a least block each fit until its area is spent, and the next is refused,
+        // counted, and left null.
+        let arena = 4 * kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK).slot_bytes;
+        let fit = (arena - wz_heap::tlsf::Tlsf::<2, 1>::control_bytes(arena))
+            / wz_heap::tlsf::LEAST_BLOCK;
+        assert!(fit > 0, "{arena} bytes hold a least block past the control");
+        let mut held: Vec<z_owned_bytes_t> = (0..fit)
+            .map(|at| {
+                let text = CString::new(format!("held {at}")).expect("no nul");
+                let (bytes, code) = payload(&text);
+                assert_eq!(code, Z_OK, "payload {at} of {fit}");
+                bytes
+            })
+            .collect();
+        let (refused_one, code) = payload(c"one more");
         assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(!z_internal_bytes_check(&fifth));
-        assert_eq!((in_use(), refused()), (4, 1));
+        assert!(!z_internal_bytes_check(&refused_one));
+        assert_eq!((in_use(), refused()), (fit, 1));
         // The small blocks' pool alone counts them, and no kind of the same slot size does.
         let small = kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK);
         assert_eq!(
             (small.slots, small.in_use, small.high_water, small.refused),
-            (4, 4, 4, 1)
+            (4, fit, fit, 1)
         );
-        assert_eq!(small.bytes, 4 * small.slot_bytes);
+        assert_eq!(small.bytes, arena);
 
-        // ARM 4b: a payload no pool of payload blocks has a block for (the small blocks are too
-        // small, and the counts state no larger ones) is refused before it takes a place, the
-        // refusal counted, and left null; the program's buffer is its own still.
+        // ARM 4b: a payload no free block of the arena holds is refused before it takes a place,
+        // the refusal counted, and left null; the program's buffer is its own still.
         let source = [0x5Au8; 200];
         let mut large: z_owned_bytes_t = std::mem::zeroed();
         assert_eq!(
@@ -370,9 +376,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         );
         assert!(!z_internal_bytes_check(&large));
-        assert_eq!((in_use(), refused()), (4, 2), "no place was taken for it");
-        // Its refusal is counted against the smallest pool whose blocks would hold it, which
-        // has none, and not against the small blocks'.
+        assert_eq!((in_use(), refused()), (fit, 2), "no place was taken for it");
+        // Its refusal is counted against the smallest pool whose blocks would hold it, which the
+        // counts state none of, and not against the small blocks'.
         assert_eq!(kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK).refused, 1);
         assert_eq!(
             kind(ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK).refused
@@ -386,11 +392,11 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), reported);
 
         // ARM 6: a pooled payload let go makes room for the next.
-        z_bytes_drop(z_bytes_move(&mut second));
-        assert_eq!(in_use(), 3);
+        z_bytes_drop(z_bytes_move(&mut held[0]));
+        assert_eq!(in_use(), fit - 1);
         let (mut again, code) = payload(c"again");
         assert_eq!(code, Z_OK);
-        assert_eq!(in_use(), 4);
+        assert_eq!(in_use(), fit);
 
         // ARM 6b: an open whose config states one more small payload block than the program's
         // pools hold is refused before it dials, as out of memory, and the refusal is counted in
@@ -398,7 +404,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // streams take no place of the pools.
         let world = World::new();
         let streams = Streams::new();
-        assert_eq!(in_use(), 4, "CONTROL: the world takes no place");
+        assert_eq!(in_use(), fit, "CONTROL: the world takes no place");
         if wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks {
             let past = zext_object_pool_counts_t {
                 small_payload_blocks: counts.small_payload_blocks + 1,
@@ -409,15 +415,19 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
                 world.open(&mut past_cfg).err(),
                 Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
             );
-            assert_eq!((in_use(), refused()), (4, 3), "counted, and nothing taken");
+            assert_eq!(
+                (in_use(), refused()),
+                (fit, 3),
+                "counted, and nothing taken"
+            );
         }
 
         // ARM 7: the one session the counts state is open; a second open is refused before it
         // dials, and consumes its config, for want of a row of its engine's table, which the
         // reservation held to one. Each config states the held values the reservation holds, so the
-        // second is refused for the session and not for a held value. Open, the pools hold the four
+        // second is refused for the session and not for a held value. Open, the pools hold the
         // payloads' blocks: the config's slot went back as the open read it.
-        let open_in_use = 4;
+        let open_in_use = fit;
         let mut cfg = config(&streams, Z_CONFIG_LISTEN_KEY, Streams::LOCATOR, &counts);
         let session = world
             .open(&mut cfg)
@@ -466,13 +476,13 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
 
         // ARM 9: with every object let go but the session, the pools are kept while it is open: it
         // holds a row of its engine's table and no slot. Everything let go, the pools are given up, and the next
-        // object reserves the build's pools again: five payloads fit where the program's held four.
+        // object reserves the build's pools again: five payloads fit in the build's arena.
         for publisher in &mut declared {
             z_publisher_drop(z_publisher_move(publisher));
         }
-        z_bytes_drop(z_bytes_move(&mut first));
-        z_bytes_drop(z_bytes_move(&mut third));
-        z_bytes_drop(z_bytes_move(&mut fourth));
+        for bytes in &mut held {
+            z_bytes_drop(z_bytes_move(bytes));
+        }
         z_bytes_drop(z_bytes_move(&mut again));
         assert_eq!(in_use(), 0, "a session takes no slot");
         assert_eq!(
@@ -491,10 +501,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let mut after: Vec<z_owned_bytes_t> = (0..5)
             .map(|_| {
                 let (bytes, code) = payload(c"after");
-                assert_eq!(
-                    code, Z_OK,
-                    "the build's pools, past the four the program's held"
-                );
+                assert_eq!(code, Z_OK, "the build's pools");
                 bytes
             })
             .collect();

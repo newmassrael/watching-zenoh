@@ -1296,3 +1296,286 @@ its inline tables and its interests' table took about 688, and its set lends no 
 that listens at the preset reserves its 10 faces and one handshake, about 57,000 bytes of arena and
 about 480 of registry heads on a 32-bit core, where before the pools it reserved about 87,000 and 21,000,
 and states fewer where its memory is smaller. Estimates the speed matrix is to measure.
+
+## 10. The core with no allocator: the cooperative engine's heap lines and their owners at open
+
+The owner's ruling of 2026-12-19 states the ultimate structure: one engine (the cooperative one), every
+place reserved when a session opens and none allocated after it, the core crates `no_std` with no
+`alloc`, the process pools (`crates/wz-capi-pico/src/process_pool.rs`) the one owner of what no
+session holds, and a platform only the implementation of its ports. This section is step 1 of that
+replacement, a design note with no code: it reads every line of `wz-capi-coop` that names a heap
+type, gives each its owner in the ultimate structure, sets zenoh-pico's body for the same work
+beside it with its bytes, and names the wz bodies the replacement deletes and the target of each
+case. Line numbers are of origin/main at 8f09edc596.
+
+### 10.1 The count
+
+A line is counted when it names `Box`, `Vec`, `String`, `Rc` or `Arc` as a word
+(`rg -n '\b(Box|Vec|String|Rc|Arc)\b' crates/wz-capi-coop/src`), or, with none of the five,
+one of the heap's other doors (`to_string`, `format!`, `collect`, `vec!`, `BTreeMap`,
+`to_vec`, `to_owned`). A library line is one of a file that is no test file (`tests/`,
+`tests.rs`), outside an in-file `#[cfg(test)]` module, and no comment.
+
+| lines | count |
+|-------|------:|
+| naming one of the five, anywhere under `src` | 3,699 |
+| of them in test files and in-file test modules | 3,259 |
+| of them in comments | 15 |
+| **library lines naming one of the five** | **440** |
+| library lines with another door of the heap only | 79 |
+| **library lines read below** | **519** |
+
+The figure of 2,035 lines the brief of this step gave is reproduced by no count tried (3,699
+every line, 3,259 the tests', 922 and 872 with the in-file modules and without, 1,155, 3,780 and
+5,863 with other patterns); the table below reads the 519 lines a library build can compile.
+
+Each line's form is the `cfg` of its item, of the statement it stands in and of the modules
+that hold it, read against the features each image turns on in `wz-capi-coop`
+(`cargo tree -e features -i wz-capi-coop -p wz-capi-pico` of each image's feature set):
+
+| image | lines it compiles |
+|-------|------------------:|
+| client (`pico-client-coop-nostd`) | 15 |
+| pdef (`pico-default`) | 23 |
+| api (`pico-api-coop-nostd`) | 29 |
+| ship (`pico-ship-dll`) | 63 |
+| none of the four | 456 |
+
+None of the four turns on `std`, `router`, `open-plan`, `admin-space`, `transport-shm`,
+`gossip`, `read-team`, `lease-beside-read`, `driven-reader`, `interceptors`, `link-tasks`
+or `tls-rustls`; `wz_owners` (`build.rs`) needs `read-team` and is off in all four.
+
+### 10.2 The classes
+
+| class | what the line becomes |
+|-------|-----------------------|
+| P | a place reserved at the open: a row of the session's arena, or a slot of the process pools for an object no session holds |
+| F | a fixed form: by value, a borrowed view, an array of a build bound, a walk with a callback in place of a list |
+| A | the work of an adapter outside the core (a host's std family, a TLS provider, the router role, a host's configuration reader), which hands the core views and places |
+| D | deleted: the second path beside a body that already does the work |
+| I | an import, gone with the last use in its file |
+| T | a test seam in a library file under `cfg(test)`, which moves into the tests |
+
+| class | lines | of them in one of the four images |
+|-------|------:|---------------------------------:|
+| P | 105 | 14 |
+| F | 44 | 14 |
+| A | 261 | 9 |
+| D | 12 | 12 |
+| I | 55 | 14 |
+| T | 42 | 0 |
+
+### 10.3 Every line
+
+Lines of one file, one class and one form share a row.
+
+| file under `crates/wz-capi-coop/src` | lines | count | images | class | owner in the ultimate structure |
+|---|---|---:|---|---|---|
+| `engine.rs` | 822, 1203, 1254, 1272, 1316 | 5 | all four | D | `CoopConfig<Counted>` is the one config form; the host form and its count are the second path |
+| `engine.rs` | 906 | 1 | all four | P | the groups rows of the arena, each endpoint's text written as a dial's is (`EndpointTexts`) |
+| `engine/push/put.rs` | 695 | 1 | all four | F | the Push by value (the session core's `NetworkMessage`), as zenoh-pico's `_z_network_message_t` on the stack; dead where no lent publication declines |
+| `lib.rs` | 93, 95, 97 | 3 | all four | I | an import, removed with the last use in its file |
+| `open_source.rs` | 18, 19 | 2 | all four | I | an import, removed with the last use in its file |
+| `open_source.rs` | 56 | 1 | all four | D | `CoopConfig<Counted>` is the one config form; the host form and its count are the second path |
+| `open_source.rs` | 112, 127 | 2 | all four | D | the views are the one form of an endpoint text list; the strings are the second path |
+| `engine.rs` | 12361 | 1 | pdef, api, ship | P | the groups rows of the arena, each endpoint's text written as a dial's is (`EndpointTexts`) |
+| `engine.rs` | 17036, 17037, 17043, 17044 | 4 | pdef, api, ship | D | test helpers' listing; the session reads its ports where its links hold them (`listening()` of the links) |
+| `host_group.rs` | 176 | 1 | pdef, api, ship | P | the group's receive buffer a row of the arena, as a unicast link's buffers are (`link_cells`) |
+| `look_up.rs` | 29 | 1 | pdef, api, ship | I | an import, removed with the last use in its file |
+| `look_up.rs` | 97 | 1 | pdef, api, ship | F | a view of the config's text, borrowed for the open's lookup |
+| `engine.rs` | 25385, 25387, 26427 | 3 | api, ship | F | the port walks the faces with a callback, as zenoh-pico's `z_info_transports` calls one per transport |
+| `engine/told.rs` | 339, 680, 683 | 3 | api, ship | F | the port walks the faces with a callback, as zenoh-pico's `z_info_transports` calls one per transport |
+| `engine.rs` | 33 | 1 | ship | I | an import, removed with the last use in its file |
+| `engine.rs` | 1669 | 1 | ship | F | a reference to the program's time base object (a slot of the process pools), no count |
+| `engine.rs` | 2034 | 1 | ship | F | a reference to the program's object, which lies in a slot of the process pools |
+| `engine.rs` | 2925 | 1 | ship | P | the shared key ids' link rows in the arena, counted at the open |
+| `engine/push/atomic.rs` | 14 | 1 | ship | I | an import, removed with the last use in its file |
+| `engine/push/atomic.rs` | 49, 56 | 2 | ship | F | the owned Push by value in its promise's row |
+| `program_port.rs` | 15 | 1 | ship | I | an import, removed with the last use in its file |
+| `program_port.rs` | 78, 85, 92 | 3 | ship | P | the program port's lock and table in a slot of the process pools; the port itself the program's |
+| `time_base.rs` | 9 | 1 | ship | I | an import, removed with the last use in its file |
+| `time_base.rs` | 90, 130 | 2 | ship | F | a reference to the program's time base object (a slot of the process pools), no count |
+| `tls.rs` | 24, 25 | 2 | ship | I | an import, removed with the last use in its file |
+| `tls.rs` | 209, 212, 247, 368, 369, 402, 403 | 7 | ship | P | one row of the arena for each TLS endpoint, as the endpoints' texts are rows (`EndpointTexts`) |
+| `tls/mbedtls.rs` | 25, 28 | 2 | ship | I | an import, removed with the last use in its file |
+| `tls/mbedtls.rs` | 237, 320, 321, 327, 328, 334, 335, 341, 342 | 9 | ship | A | the TLS provider's material (`wz-tls-rustls`, `wz-tls-mbedtls`), held in the provider's own fixed arena |
+| `admin_space.rs` | 34, 35 | 2 | none | I | an import, removed with the last use in its file |
+| `admin_space.rs` | 77, 79, 81, 82, 91, 93, 94, 107, 240, 242 | 10 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
+| `admin_space.rs` | 227, 229 | 2 | none | A | the router role's host family (`wz-router-core`), built for a host only |
+| `admin_space/config.rs` | 20, 21, 22 | 3 | none | I | an import, removed with the last use in its file |
+| `admin_space/config.rs` | 46, 55, 64, 68, 80, 81, 120, 125, 168, 169, 175, 181, 184, 189, 207, 215, 220, 234, 243, 246, 252, 257, 258, 263, 279 | 25 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `admin_space/entities.rs` | 21, 22, 23 | 3 | none | I | an import, removed with the last use in its file |
+| `admin_space/entities.rs` | 34, 35, 36, 37, 38, 89, 98, 99, 111, 133, 141, 144, 147, 160, 169, 181, 183, 196, 203, 204 | 20 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
+| `advertised.rs` | 9, 11 | 2 | none | I | an import, removed with the last use in its file |
+| `advertised.rs` | 21, 23, 31, 38, 47, 78, 80, 84, 85 | 9 | none | F | each locator written into the Hello's or the reply's slot as it is walked, no list |
+| `arena.rs` | 5230 | 1 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
+| `endpoint_tails.rs` | 20 | 1 | none | I | an import, removed with the last use in its file |
+| `endpoint_tails.rs` | 213 | 1 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `engine.rs` | 1961, 1974, 1984, 1989, 1999, 2000, 9978, 10439, 10532 | 9 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
+| `engine.rs` | 2066, 2070, 2082, 2097, 2104 | 5 | none | F | a waker is a reference to its task's cell in the runtime's table, no count |
+| `engine.rs` | 4220, 4225, 4226, 16840, 16847, 16850, 16983, 16984, 16993, 17217, 17218, 17227, 17789, 17797, 17800, 17806 | 16 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
+| `engine.rs` | 6811, 6827, 6831, 19783, 23996, 24015 | 6 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `engine.rs` | 7260, 7261, 17716, 17722, 17723, 25364, 25365, 25367, 25373, 25375, 25379, 26421 | 12 | none | A | a host-only listing or thread, the host adapter's (`wz-zenoh`, `wz-capi-c`) |
+| `engine.rs` | 7770, 7822, 7826 | 3 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine.rs` | 17054, 17056, 17064, 17065, 17075, 18534, 18543, 18545, 18551 | 9 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
+| `engine.rs` | 19775, 20076, 23971, 23980, 23982, 24109, 25423, 25430, 26433 | 9 | none | A | the router role's host family (`wz-router-core`), built for a host only |
+| `engine.rs` | 25396, 25397, 25401 | 3 | none | F | the port walks the faces with a callback, no list |
+| `engine/aggregation.rs` | 19, 20 | 2 | none | I | an import, removed with the last use in its file |
+| `engine/aggregation.rs` | 40, 42, 50, 121, 123 | 5 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `engine/aggregation.rs` | 54, 164 | 2 | none | A | the router role's host family (`wz-router-core`), built for a host only |
+| `engine/decl_watch.rs` | 850 | 1 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
+| `engine/direct.rs` | 331 | 1 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
+| `engine/direct.rs` | 7629 | 1 | none | F | the pace word a reference to the engine's own wake (`kept`), no count of its own |
+| `engine/direct.rs` | 9188 | 1 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/direct.rs` | 9309, 9322, 16652, 16656, 16668, 16669, 16676, 16846, 16854, 16869, 16875, 16890, 16902, 16994, 17000, 17033, 17037, 17051, 17067, 17546, 17884, 17888 | 22 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
+| `engine/driven.rs` | 18, 19 | 2 | none | I | an import, removed with the last use in its file |
+| `engine/driven.rs` | 113, 179, 209, 228 | 4 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/egress.rs` | 24, 25 | 2 | none | I | an import, removed with the last use in its file |
+| `engine/egress.rs` | 42, 98 | 2 | none | F | views of the face's credential and key rows; the gate by value |
+| `engine/face_stats.rs` | 22 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/face_stats.rs` | 32, 35, 44, 46 | 4 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
+| `engine/gossip.rs` | 184, 185, 341, 346 | 4 | none | A | the router role's host family (`wz-router-core`), built for a host only |
+| `engine/gossip/grown.rs` | 10 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/gossip/grown.rs` | 20, 28, 66 | 3 | none | A | the router role's host family (`wz-router-core`), built for a host only |
+| `engine/group.rs` | 1199 | 1 | none | F | views of the face's credential and key rows; the gate by value |
+| `engine/group.rs` | 2375, 2376 | 2 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
+| `engine/group.rs` | 2857 | 1 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
+| `engine/ingress.rs` | 29 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/ingress.rs` | 127, 148, 170, 179, 187 | 5 | none | F | views of the face's credential and key rows; the gate by value |
+| `engine/lease_task.rs` | 24 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/lease_task.rs` | 48, 79, 85, 105, 126, 154, 155, 156, 168, 186, 189 | 11 | none | A | a host-only listing or thread, the host adapter's (`wz-zenoh`, `wz-capi-c`) |
+| `engine/lease_turn.rs` | 40 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/lease_turn.rs` | 84, 101, 200, 215 | 4 | none | F | the pace word a reference to the engine's own wake (`kept`), no count of its own |
+| `engine/owners.rs` | 51, 52, 53 | 3 | none | I | an import, removed with the last use in its file |
+| `engine/owners.rs` | 319, 360, 387, 396, 403, 426, 427, 434, 442, 445, 454, 464, 479, 506, 572, 636, 637, 667, 676, 697, 863, 963, 1119, 1143, 1160, 1321, 1485, 1592, 1598, 1628, 1635, 1637, 1706 | 33 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/path_tasks.rs` | 30, 32, 33 | 3 | none | I | an import, removed with the last use in its file |
+| `engine/path_tasks.rs` | 94, 102, 169, 230, 231, 233, 234, 253, 261 | 9 | none | P | the path tasks' table and lanes, rows of the arena counted from the open's link statements |
+| `engine/path_tasks/dispatch.rs` | 27 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/path_tasks/dispatch.rs` | 82, 89, 247, 281 | 4 | none | P | the path tasks' table and lanes, rows of the arena counted from the open's link statements |
+| `engine/path_tasks/reads.rs` | 17, 18 | 2 | none | I | an import, removed with the last use in its file |
+| `engine/path_tasks/reads.rs` | 43, 46, 48, 87, 89 | 5 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/push/atomic.rs` | 80, 87 | 2 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
+| `engine/push/put.rs` | 963 | 1 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
+| `engine/query.rs` | 286, 288 | 2 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
+| `engine/registry.rs` | 719, 720, 771, 775, 778, 781 | 6 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
+| `engine/router_role.rs` | 34 | 1 | none | I | an import, removed with the last use in its file |
+| `engine/router_role.rs` | 125, 126, 130, 131, 143, 151, 166, 170, 171, 179, 182, 291, 346, 348, 352, 358, 359, 362, 369, 370, 421, 506, 534, 589, 694, 695, 730, 831, 832, 844, 854, 861, 950, 1057, 1108, 1113, 1119, 1123, 1124, 1163, 1217, 1218, 1221, 1232, 1233, 1243, 1410, 1447, 1448, 1472, 1627, 1640, 1649, 1788, 2048, 2263, 2265, 2268, 2324, 2328 | 60 | none | A | the router role's host family (`wz-router-core`), built for a host only |
+| `engine/told.rs` | 355, 738, 775, 809 | 4 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
+| `open_plan.rs` | 616, 617, 644 | 3 | none | A | the credential reader of the host's document (`wz-auth`, `wz-open-plan`) |
+| `open_plan.rs` | 761, 786, 790 | 3 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `scout_answer.rs` | 21, 23 | 2 | none | I | an import, removed with the last use in its file |
+| `scout_answer.rs` | 53, 84, 86, 90, 94, 108, 116, 117, 123, 145, 147, 263 | 12 | none | P | the scout window's rows, `MAX_SCOUT_INTERFACES` of them, and one datagram slot, reserved at the open |
+| `scout.rs` | 18 | 1 | none | I | an import, removed with the last use in its file |
+| `scout.rs` | 262, 277, 278 | 3 | none | P | the scout window's rows, `MAX_SCOUT_INTERFACES` of them, and one datagram slot, reserved at the open |
+| `scout/autoconnect.rs` | 16 | 1 | none | I | an import, removed with the last use in its file |
+| `scout/autoconnect.rs` | 44, 54, 56, 87, 88, 89, 90, 96 | 8 | none | P | the scout window's rows, `MAX_SCOUT_INTERFACES` of them, and one datagram slot, reserved at the open |
+| `secure_material.rs` | 85, 98, 141, 200, 202, 221, 222, 226, 227, 267, 282, 285, 287, 288, 289, 294, 296, 303 | 18 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `start_window.rs` | 29, 56 | 2 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
+| `tls.rs` | 289, 299 | 2 | none | P | one row of the arena for each TLS endpoint, as the endpoints' texts are rows (`EndpointTexts`) |
+| `tls/dtls.rs` | 20, 21, 22 | 3 | none | I | an import, removed with the last use in its file |
+| `tls/dtls.rs` | 46, 84, 95, 96, 115, 116, 189 | 7 | none | P | a DTLS port's memory a row of the arena; its endpoint the endpoint row's text |
+| `tls/mbedtls.rs` | 369, 370, 375, 376 | 4 | none | A | the TLS provider's material (`wz-tls-rustls`, `wz-tls-mbedtls`), held in the provider's own fixed arena |
+| `tls/rustls.rs` | 13, 14 | 2 | none | I | an import, removed with the last use in its file |
+| `tls/rustls.rs` | 42, 43, 48, 51, 58, 59, 64, 67, 77, 78, 83, 86, 99 | 13 | none | A | the TLS provider's material (`wz-tls-rustls`, `wz-tls-mbedtls`), held in the provider's own fixed arena |
+
+### 10.4 zenoh-pico's body for the same work, with its bytes
+
+Bytes are of the explain reports of measured commit c93831f2fc (2026-12-19, zenoh-pico pin
+6a881c21dad1, gcc 13.3.0): api, and client where it differs. wz's bytes are of the body each line
+stands in: none of the lines in the four images links a symbol of its own heap work (10.6).
+
+| work | wz lines | wz body, api bytes | zenoh-pico body | zenoh-pico, api bytes |
+|------|----------|--------------------|-----------------|-----------------------|
+| the endpoints of the config | `engine.rs` 822-1316, `open_source.rs` 56-127 | the open's walk of the views (`open_source`), 995 (client 809); the host form links nothing | a map of strings, parsed at the open: `include/zenoh-pico/utils/config.h` @ `typedef _z_str_intmap_t _z_config_t;`, `src/net/session.c` @ `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {` | `_z_open` 505 (308), `_z_open_connect_locator` 1,102, `_z_open_locators_peer` 423, `_z_open_locators` 402, `_z_open_bind_listener` 275, `_z_open_locators_client` 150, `_zp_config_insert` 79 + 123, `_zp_config_insert_string` 73 + 73, `_z_str_intmap_from_strn` 94 (421), `_z_config_client` 183 |
+| an endpoint's text to a locator | the same | the same | `src/link/endpoint.c` @ `z_result_t _z_endpoint_from_string(_z_endpoint_t *ep, const _z_string_t *str) {` | `_z_endpoint_from_string` 89, `_z_locator_from_string` 423, `_z_endpoint_config_from_string` 294, `_z_locator_metadata_from_string` 184, `_z_endpoint_parse_port` 245, `_z_endpoint_parse_host` 181, `_z_locator_clear` 80, `_z_endpoint_clear` 14 |
+| a group's endpoint and its receive buffer | `engine.rs` 906, 12361, `host_group.rs` 176 | the group's transport state (`host_group`), 439 | the batch buffer made on the heap at the transport's creation: `src/transport/multicast/transport.c` @ `ztm->_common._zbuf = _z_zbuf_make(Z_BATCH_MULTICAST_SIZE);` | `_z_multicast_transport_create` 540 (6), `_z_multicast_open_peer` 409, `_z_zbuf_make` 166, `_z_wbuf_make` 164 |
+| the lookup's interface | `look_up.rs` 97 | the lookup (`look_up`), 783 | the interface's name cloned into the endpoint's map: `src/session/scout.c` @ `char *iface_name = _z_str_clone(iface);` | `_z_scout_inner` 1,930, `_z_scout_process_hello` 228, `_z_str_clone` 53, `_z_svec_expand` 229, `_z_svec_append` 84, `_z_svec_make` 60 |
+| the faces a program lists | `engine.rs` 25385-26427, `engine/told.rs` 339-683 | the standing faces (`standing`), 657; `face_snapshots` links no symbol of its name | a callback for each transport and link: `src/api/api.c` @ `z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_transport_t *callback) {` | `z_info_transports` 274 + 67, `z_info_links` 754 + 133, `_z_info_link_make` 202, `_z_info_link_move` 264 |
+| a put's network message | `engine/push/put.rs` 695 | `owned_push` links no symbol (`LENT_PUBLICATION_MAY_DECLINE` is false, its early return at `put.rs` 672) | the message on the caller's stack: `src/net/primitives.c` @ `_z_n_msg_make_push_put(&msg, &wireexpr, payload, encoding, qos, timestamp, attachment, reliability,` | `_z_n_msg_make_push_put` 426, `_z_n_msg_make_push_del` 181 |
+| the ports a session listens on | `engine.rs` 17036-17044 | links nothing outside the tests | none: zenoh-pico lists no ports | 0 |
+| TLS, the time base, the program port, promises | `tls.rs`, `tls/mbedtls.rs`, `time_base.rs`, `program_port.rs`, `engine/push/atomic.rs` | ship only: no explain report of the ship image is measured | none at this pin: `src/link/transport` holds `bt`, `common`, `serial`, `tcp`, `udp` and `upper`, no TLS | not measured |
+
+zenoh-pico does each of these jobs with its heap (`malloc` 371, `__malloc_grow_chunk` 283,
+`realloc.c` 393, `free.c` 235 of picolibc in api, 1,521 bytes of the heap area); wz does them in
+places it reserved at the open, and the lines above are what the replacement takes off the
+library so that no `alloc` is left to link.
+
+### 10.5 The wz bodies the replacement deletes
+
+- `CoopConfig`'s host form: the default argument `E = Vec<String>` (`engine.rs` 822),
+  `impl EndpointList for Vec<String>` (`open_source.rs` 56), `CoopConfig::counted`
+  (`engine.rs` 1203-1272), the strings' arm of `CoopConfig::endpoint_text` (`engine.rs` 1316),
+  `EndpointTextList::strings` (`open_source.rs` 112, 127) and
+  `impl<F: FnOnce() -> CoopConfig> OpenSource for F` (`open_source.rs` 381). `CoopConfig<Counted>`
+  with its views (`OpenInput`, `OpenEndpoints`) is the one form; the host programs
+  (`wz-zenoh`, `wz-capi-c`, the fuzz target `coop_read.rs`) hand views of their own strings.
+- `Session::listening` (`engine.rs` 17036): its callers are test worlds
+  (`wz-capi-pico/src/sim_world_surface.rs`), which read the links' `listening()`.
+- `Session::face_snapshots` and `Telling::standing_faces` returning a `Vec` (`engine.rs` 25385,
+  26427; `engine/told.rs` 339, 680): one walk with a callback, which the host ports
+  (`wz-capi-c`'s `events.rs`, `wz-zenoh`, `wz-capi-core`'s `engine_port.rs`) call through `SessionApi`.
+- The `Box` of `owned_push` (`engine/push/put.rs` 695) and of `Promised::Owned`
+  (`engine/push/atomic.rs` 49, 56): the `Push` by value.
+- `GroupJoin::endpoint: String` (`wz-capi-port/src/group.rs`) and its clearing in `plan_group`
+  (`engine.rs` 12361); `LookSockets::interface: Option<String>` (`look_up.rs` 97);
+  `GroupRx<Vec<u8>, L>` (`host_group.rs` 176).
+- `program_port`'s `Box<dyn AppPort>` and `Box<PortLock>` (`program_port.rs` 78-92);
+  `ClockMovesWord`'s and the link clock's `Arc` (`engine.rs` 1669, `time_base.rs` 90, 130);
+  `SessionSampleJudge`'s `Arc` (`engine.rs` 2034); `HostTls`'s `Vec`s and
+  `EndpointDial::endpoint: String` (`tls.rs` 209-403); `OpenKeyIds::links` (`engine.rs` 2925).
+- The test seams of the T rows: into the tests that call them.
+- Last, `extern crate alloc` of `lib.rs` and the prelude's `Box`, `String`, `ToString`
+  and `Vec` (`lib.rs` 93-97).
+
+The A rows are not rewritten in the core: their families (`router`, `admin-space`,
+`open-plan`, `transport-shm`, `tls-rustls`, the host's `std` tasks) move into the adapter
+crates that already hold the rest of that work (`wz-router-core`, `wz-admin`,
+`wz-open-plan`, `wz-shm-host`, `wz-tls-rustls`, `wz-tls-mbedtls`, `wz-capi-c`), and the
+core keeps only the port each calls. The heap of the three stores (`chunks`, `byte_cells`,
+`link_cells`) stays as the ruling of 2026-12-17 accepted it (`docs/size/steps/per-session-bound.md`).
+
+### 10.6 The target of each case
+
+What the measured images link of the allocator, from the same explain reports:
+
+| case | allocator bodies linked | bytes | where they come from |
+|------|-------------------------|------:|----------------------|
+| client | `RawVecInner::finish_grow` | 131 | callers not named by the report |
+| client | `CHeap`'s `alloc` and `alloc_zeroed` (`wz-cdylib-runtime`) | 36 | the C heap the global allocator calls |
+| api | `RawVec`'s `finish_grow`, `do_reserve_and_handle`, `capacity_overflow`, `handle_error` | 319 | callers not named by the report |
+| api | `Arc<dyn Fn(&QueryRef, ..)>`'s drop | 92 | `wz-session-core`'s `query_sink` |
+| api | `Arc<Answerer>`'s drop | 84 | `wz-capi-pico`'s `admin_space` |
+| api | `Arc<AtomicBool>`'s drop | 14 | not named by the report |
+| api | `OwnBatch<Box<[u8]>>` | 99 | `wz-session-mcu`'s `group_drive` |
+| api | `CHeap`'s `alloc`, `alloc_zeroed`, `realloc` | 86 | the C heap the global allocator calls |
+| pdef, ship | | not measured | no explain report of these images is taken |
+
+So `wz-capi-coop`'s own lines link no allocator body in client and api: deleting them moves those
+images by about 0, and the allocator bodies above (167 bytes in client, 694 in api) go only when
+every core crate has no `alloc` (`wz-session-core`, `wz-session-mcu`, `wz-capi-pico`), the
+steps after this replacement's. The targets:
+
+| case | bytes | allocations after the open | RAM (data, bss and the heap's peak) |
+|------|-------|---------------------------|-------------------------------------|
+| client | at most 0 over each step of `wz-capi-coop`; -167 when no core crate links `alloc` | 0 | not measured: needs a size-verdict receipt of data and bss and the count of allocations after the open; target no growth |
+| pdef | at most 0 | 0 | not measured, the same; target no growth |
+| api | at most 0 over each step; -694 when no core crate links `alloc` | 0 | not measured, the same; target no growth |
+| ship | at most 0; the TLS provider's caches move to its own fixed arena | 0 | not measured, the same; target no growth |
+
+zenoh-pico's heap in the speed matrix's cells peaks at 8,360 to 9,960 bytes (9.2); a wz session's
+reservation at the open is what holds the same work there, and its peak after the open is its
+reservation, with nothing allocated beside it.
+
+### 10.7 The steps
+
+1. This note and its register row (`deploy/size-steps/register/NH-coop.toml`).
+2. D: the host form of `CoopConfig`, `Session::listening`, the T seams into the tests.
+3. F: the faces' walk, the `Push` by value, the views of the group's endpoint and the lookup's
+   interface.
+4. P: the group's receive buffer, the program port, the promises' rows, the TLS endpoints' rows, the
+   clocks by reference.
+5. A: the host families into their adapters, then `extern crate alloc` off `wz-capi-coop`.
+
+Each step measures the four images (`scripts/size-verdict.sh`), records its deltas in the
+register row and lands as it is ready; the replacement is judged when step 5 lands: no `alloc` in
+`wz-capi-coop`, no old path beside the new one and no growth of RAM.

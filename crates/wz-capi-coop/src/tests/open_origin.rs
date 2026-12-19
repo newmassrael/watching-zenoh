@@ -72,12 +72,13 @@ fn link(sim: &Sim, whatami: WhatAmI, value: OpenInitialSn) {
     let (listener, at) =
         world_listener_under(sim, SESSION_HOST, |_| {}, |config| under(config, value));
     let _listener = sim.hand(listener);
-    let config = CoopConfig {
-        endpoints: vec![at],
-        zid: config_zid(0xc1),
-        whatami,
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            whatami,
+            ..config
+        })
+        .dial(vec![at]);
     let policy = under(&config, value);
     let session = sim.open_handed_under(host(3), config, policy);
     sim.turns_to_rest();
@@ -102,10 +103,7 @@ fn origins(seed: u64, value: OpenInitialSn) -> ([(u64, u64); 2], u64) {
     }
     let to_router = opens_from(seed, SESSION_HOST, |sim| {
         let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let config = CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
+        let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let policy = under(&config, value);
         let engine = sim
             .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())

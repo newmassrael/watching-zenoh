@@ -92,7 +92,7 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
 /// keys their members hash under, and the runtime's tables over the session's clock.
 pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with.
-    pub(in crate::engine) config: &'a CoopConfig<Counted>,
+    pub(in crate::engine) config: &'a CoopConfig,
     /// The texts of the endpoints, written into the rows the plan laid out for them.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// The policy the faces' and the dial role's Routers are made under.
@@ -306,7 +306,7 @@ impl<'h> OpenFrom<'h> {
     /// where it lies and never handed back by value.
     fn plan<'p>(
         &self,
-        #[cfg(any(feature = "runtime-plan", test))] config: &CoopConfig<Counted>,
+        #[cfg(any(feature = "runtime-plan", test))] config: &CoopConfig,
         #[cfg(any(feature = "runtime-plan", test))] laid_out: &'p mut core::mem::MaybeUninit<
             RegionPlan,
         >,
@@ -334,7 +334,7 @@ impl<'h> OpenFrom<'h> {
 /// (`crate::look_up::admit`); none for a session that does not.
 #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
 fn admitted_lookup(
-    config: &CoopConfig<Counted>,
+    config: &CoopConfig,
     room: Option<crate::look_up::LookupRoom>,
 ) -> Option<crate::look_up::Lookup> {
     let ask = config.look_ask()?;
@@ -348,7 +348,7 @@ fn admitted_lookup(
 /// one, is no memory for a look, and the open is refused before anything is written.
 #[cfg(all(feature = "lookup-walk", wz_on_use))]
 fn look_up(
-    config: &CoopConfig<Counted>,
+    config: &CoopConfig,
     room: Option<crate::look_up::LookupRoom>,
 ) -> Result<Option<crate::look_up::Lookup>, ArenaRefused> {
     match config.look_ask() {
@@ -405,7 +405,7 @@ unsafe fn state_parts<
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    config: &CoopConfig<Counted>,
+    config: &CoopConfig,
     #[cfg(any(
         feature = "queryable",
         feature = "remote-declaration-watch",

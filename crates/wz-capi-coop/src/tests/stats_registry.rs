@@ -94,13 +94,13 @@ fn put(engine: &SimEngine, key: &str) {
 fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::Held);
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         lease_ms: 600,
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         stats: counted(),
-        ..sim.config()
-    });
+        ..config
+    }));
     sim.steps_until(&engine, 10, "the link's transport to open", || {
         engine
             .stats_registry()
@@ -167,13 +167,13 @@ fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
 fn a_session_that_keeps_no_registry_reads_none() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::Held);
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         stats: Some(SessionStats {
             registry: false,
             ..counted().expect("counted")
         }),
-        ..sim.config()
-    });
+        ..config
+    }));
     put(&engine, "demo/b");
     sim.steps_until(&engine, 10, "the stand-in to receive the put", || {
         router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/b"))
@@ -210,10 +210,10 @@ fn a_link_that_joins_a_face_is_a_link_of_its_transport() {
     let sim = Sim::new(SEED);
     let (listener, endpoint) = listener(
         &sim,
-        CoopConfig {
+        holding(2).with(|config| CoopConfig {
             stats: counted(),
-            ..holding(2)
-        },
+            ..config
+        }),
     );
     let client = dialler(&sim, &listener, &endpoint, holding(2));
     sim.turns_until("the client to hold the listener's face", || {

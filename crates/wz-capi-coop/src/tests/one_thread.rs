@@ -176,7 +176,7 @@ mod listen {
     use std::time::Duration;
 
     #[cfg(feature = "link-admission")]
-    use super::super::{admitting, open_with_policy};
+    use super::super::{admitting, open_with_under};
     use super::super::{client_config, config_zid, open_with, Engine};
     use super::{eventually, hearing, payload, put, OwnThread};
     use crate::CoopConfig;
@@ -186,19 +186,24 @@ mod listen {
     /// with the endpoint it is bound to. `tune` states what a test changes.
     fn listening(
         zid: u8,
-        tune: impl FnOnce(&mut CoopConfig) + Send + 'static,
+        tune: impl FnOnce(&mut crate::tests::Stated) + Send + 'static,
     ) -> (OwnThread<Engine>, String) {
         let session = OwnThread::open(move || {
-            let mut config = CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(zid),
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                ..client_config()
-            };
+            let mut config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(zid),
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]);
             tune(&mut config);
             open_with(config)
         });
-        let endpoint = session.call(|engine| engine.listening().pop().expect("one port is bound"));
+        let endpoint = session.call(|engine| {
+            crate::tests::listened(&engine)
+                .pop()
+                .expect("one port is bound")
+        });
         (session, endpoint)
     }
 
@@ -209,17 +214,22 @@ mod listen {
         policy: wz_session_core::policy::SessionPolicy,
     ) -> (OwnThread<Engine>, String) {
         let session = OwnThread::open(move || {
-            open_with_policy(
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(zid),
-                    listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                    ..client_config()
-                },
+            open_with_under(
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(zid),
+                        ..config
+                    })
+                    .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
                 policy,
             )
         });
-        let endpoint = session.call(|engine| engine.listening().pop().expect("one port is bound"));
+        let endpoint = session.call(|engine| {
+            crate::tests::listened(&engine)
+                .pop()
+                .expect("one port is bound")
+        });
         (session, endpoint)
     }
 
@@ -232,12 +242,13 @@ mod listen {
     ) -> OwnThread<Engine> {
         let endpoint = endpoint.to_owned();
         OwnThread::open(move || {
-            open_with_policy(
-                CoopConfig {
-                    endpoints: vec![endpoint],
-                    zid: config_zid(zid),
-                    ..client_config()
-                },
+            open_with_under(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(zid),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
                 policy,
             )
         })
@@ -247,11 +258,14 @@ mod listen {
     fn client(endpoint: &str, zid: u8) -> OwnThread<Engine> {
         let endpoint = endpoint.to_owned();
         OwnThread::open(move || {
-            open_with(CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(zid),
-                ..client_config()
-            })
+            open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(zid),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
+            )
         })
     }
 
@@ -631,7 +645,7 @@ mod shared_key_ids {
 
     /// A session of `config` holding a dictionary of a key and a key below it, which names keys
     /// by their ids on the wire.
-    fn keyed(config: CoopConfig) -> EngineHold<Engine> {
+    fn keyed(config: crate::tests::Stated) -> EngineHold<Engine> {
         let ids = Arc::new(
             KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"),
         );
@@ -639,13 +653,17 @@ mod shared_key_ids {
         policy
             .select_key_wire_form(KeyWireForm::Shared)
             .expect("a host build allows every value of the key-wire form");
-        Engine::open_with_key_ids(
+        Engine::open_made_in(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
             config,
             policy,
             OpenKeyIds::shared(ids),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .expect("the session opens")
     }
@@ -661,21 +679,31 @@ mod shared_key_ids {
     #[test]
     fn a_put_by_a_shared_id_reaches_a_listener_of_one_thread() {
         let listener = OwnThread::open(|| {
-            keyed(CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                ..client_config()
-            })
+            keyed(
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        ..config
+                    })
+                    .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+            )
         });
-        let endpoint = listener.call(|engine| engine.listening().pop().expect("one port is bound"));
+        let endpoint = listener.call(|engine| {
+            crate::tests::listened(&engine)
+                .pop()
+                .expect("one port is bound")
+        });
         let heard = hearing(&listener, "lab/**", key);
         let client = OwnThread::open(move || {
-            keyed(CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(0xc1),
-                ..client_config()
-            })
+            keyed(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
+            )
         });
         eventually("the listener to hold the client's face", || {
             listener.call(|engine| engine.faces_up()) == 1
@@ -979,10 +1007,10 @@ mod group {
         let member = |id: u8| {
             let network = Arc::clone(&network);
             OwnThread::open(move || {
-                let config = CoopConfig {
+                let config = member_config(id, GROUP).with(|config| CoopConfig {
                     limits: crate::tests::rejoined_after(100),
-                    ..member_config(id, GROUP)
-                };
+                    ..config
+                });
                 open_member(&network, id, config).expect("the member joins")
             })
         };
@@ -1042,7 +1070,7 @@ mod group {
         });
         assert_eq!(network.joins_of(1), 1, "CONTROL: the group alone is joined");
         drop(held);
-        let beside = |tune: fn(&mut CoopConfig)| {
+        let beside = |tune: fn(&mut crate::tests::Stated)| {
             let mut config = member_config(2, GROUP);
             tune(&mut config);
             open_member(&network, 2, config).err()
@@ -1052,12 +1080,12 @@ mod group {
             Refusal::GroupBesideLinks,
         )));
         assert_eq!(
-            beside(|config| config.endpoints = vec!["tcp/127.0.0.1:7447".to_owned()]),
+            beside(|config| config.set_dial(vec!["tcp/127.0.0.1:7447".to_owned()])),
             refused,
             "a group beside an endpoint to dial"
         );
         assert_eq!(
-            beside(|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]),
+            beside(|config| config.set_listen(vec!["tcp/127.0.0.1:0".to_owned()])),
             refused,
             "a group beside an endpoint to listen on"
         );
@@ -1133,10 +1161,10 @@ mod group {
         let member = |id: u8| {
             let network = Arc::clone(&network);
             OwnThread::open(move || {
-                let config = CoopConfig {
+                let config = member_config(id, GROUP).with(|config| CoopConfig {
                     limits: crate::tests::rejoined_after(100),
-                    ..member_config(id, GROUP)
-                };
+                    ..config
+                });
                 open_member(&network, id, config).expect("the member joins")
             })
         };

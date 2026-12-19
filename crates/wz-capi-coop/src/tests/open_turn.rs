@@ -26,10 +26,10 @@ fn an_open_returns_with_its_link_up_and_waits_for_nothing_after_it() {
         let _router = sim.stand_in(CatchAll::None);
         sim.spend_idle_waits();
         let start = sim.clock().now_us();
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             idle_wait_ms: 10_000,
-            ..sim.config()
-        });
+            ..config
+        }));
         assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
         assert_eq!(
             sim.clock().now_us() - start,
@@ -83,7 +83,7 @@ fn an_open_no_one_answers_ends_with_the_refusal_of_its_endpoint() {
         sim.spend_idle_waits();
         let config = sim.config();
         let policy = crate::engine::resolve_policy(&config);
-        let refused = crate::Session::<_, _>::open_with_policy(
+        let refused = crate::Session::<_, _>::open_stated_under(
             sim.links(),
             sim.clock(),
             sim.entropy(),
@@ -165,13 +165,14 @@ mod port_during_open {
         );
         let engine = sim.open_ip_on(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                endpoints: vec![format!("tcp/{router_at}")],
-                listen: vec![format!("tcp/{listen_at}")],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{router_at}")])
+                .listen(vec![format!("tcp/{listen_at}")]),
         );
         let client = client
             .borrow_mut()

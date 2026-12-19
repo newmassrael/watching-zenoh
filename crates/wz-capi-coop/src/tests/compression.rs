@@ -30,11 +30,11 @@ use super::transport_mode::{holds, tapped_exchange, two_sessions_exchange_puts};
 use crate::{CoopConfig, OpenError, SessionCompression};
 
 /// The client's config, offering compression.
-fn compressing() -> CoopConfig {
-    CoopConfig {
+fn compressing() -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         compression: Some(SessionCompression::Lz4),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// A build that sends from the heap where it must admits a session that offers compression: an

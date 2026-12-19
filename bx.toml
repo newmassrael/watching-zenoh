@@ -1010,6 +1010,58 @@ uses = ["perf-base-arms", "perf-head-arms"]
 cache = false
 local = "never"
 
+# THE ROUTER'S ENGINE SWAP, READ AS A PAIR OF TREES (docs/design/tokio-engine-exit.md, A5 and section 3.9 row 2): the
+# cells of the router swap of deploy/engine_swap_perf.json, arm U the zenoh-c ABI's router node of the last commit that
+# has the tokio engine and arm W the same node of the commit judged on the cooperative engine, in one run on one
+# measurement machine, the arms alternating by repetition. `bx --checks router-engines --source coop=<commit>`: each
+# arm's library is a product action of its commit (`git = "self"`), built by that tree's own size case and layout
+# (`ap_matrix.py engine-arm`), made once outside the measurement machine and kept by its key; the unit, which
+# `perf_landings.py --pair-units router-engines` prints, compiles router_node.c and upstream's programs here and
+# links each arm, so the library alone differs. A source the call does not give is the commit
+# deploy/router-engines.json holds. The unit writes engine_swap.json, which `engine_swap_perf_gate.py --fill` puts
+# in the table. No board reads it and no layer of the CI runs it: it runs only when a call asks for it, and goes,
+# with its two actions and deploy/router-engines.json, when the tokio engine's exit closes. A cargo build that links
+# the host's C library is not byte-reproducible, so one traced run of each arm is kept.
+[actions.router-arm-tokio]
+run = "python3 -I scripts/host-bench/ap_matrix.py engine-arm products/tokio-src products/router-tokio --commit \"$BX_SOURCE_TOKIO_COMMIT\""
+sources = [{ name = "tokio", git = "self", commit_file = "deploy/router-engines.json", commit_field = "tokio", at = "products/tokio-src", submodules = true }]
+inputs = [
+    "deploy/router-engines.json",
+    "scripts/host-bench/**",
+    "scripts/lib/**",
+    "scripts/install-zenoh-c.sh",
+    "scripts/install-zenoh-c-arm.sh",
+    "scripts/toolchain/cc/pin.json",
+]
+products = ["products/router-tokio"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib", "cc"]
+
+[actions.router-arm-coop]
+run = "python3 -I scripts/host-bench/ap_matrix.py engine-arm products/coop-src products/router-coop --commit \"$BX_SOURCE_COOP_COMMIT\""
+sources = [{ name = "coop", git = "self", commit_file = "deploy/router-engines.json", commit_field = "coop", at = "products/coop-src", submodules = true }]
+inputs = [
+    "deploy/router-engines.json",
+    "scripts/host-bench/**",
+    "scripts/lib/**",
+    "scripts/install-zenoh-c.sh",
+    "scripts/install-zenoh-c-arm.sh",
+    "scripts/toolchain/cc/pin.json",
+]
+products = ["products/router-coop"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib", "cc"]
+
+[checks.router-engines]
+plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "router-engines"]
+uses = ["router-arm-tokio", "router-arm-coop"]
+cache = false
+local = "never"
+
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
 artifacts = ["target/pico-compare/last/perf", "target/pico-compare/perf/trace-*/run/**",

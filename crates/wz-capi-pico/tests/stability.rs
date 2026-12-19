@@ -1910,8 +1910,8 @@ impl OpCounts {
 
 /// The most a worker's put carries: its message within the largest one a session of the build
 /// rejoins (pico's `FRAG_MAX_SIZE`, `PICO_FRAG_MAX_BYTES`), which the receiver would drop past
-/// it as pico does, and so within the largest block of a build that keeps payloads in its pools
-/// (sized for that message, its key and its head), where a copy past every block is refused as
+/// it as pico does, and so within a payload block of a build that keeps payloads in its arena
+/// (which holds that message, its key and its head), where a copy past the arena is refused as
 /// out of memory. The headroom is the message's key and headers beside its payload.
 const LARGEST_PUT: usize = caps::PICO_FRAG_MAX_BYTES - 256;
 

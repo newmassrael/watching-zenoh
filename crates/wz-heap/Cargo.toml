@@ -26,12 +26,9 @@ path = "src/lib.rs"
 
 [features]
 default = ["heap"]
-# Take every block of the global heap (`alloc`). Off, and `block-pool` off, the build holds no heap
-# and every take is refused; the tables of chunks need neither.
+# Take every block of the global heap (`alloc`). Off, the build holds no heap and every take is
+# refused; the tables of chunks need none.
 heap = []
-# Take every block of a pool of fixed blocks the program lays out (`wz_heap::pool::POOL`) and
-# none of a heap: a build that holds no heap, its blocks of the classes its plan states.
-block-pool = []
 # A block reserved whole whose pages are committed as its tables first reach them
 # (`late_commit`), and a table of chunks committed so (`ChunkTable::commit`). Off, nothing of it
 # is built and a take asks nothing.

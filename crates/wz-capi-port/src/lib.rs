@@ -2144,6 +2144,19 @@ impl WireKey {
         self
     }
 
+    /// `keyexpr` as the caller's declaration `held` names it, its id and the rest of the key at
+    /// its row, as pico names a subscriber's key on the wire by the caller's declaration
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_subscriber`); the literal where
+    /// the caller holds none, or one longer than the key.
+    pub fn on_held(keyexpr: &str, held: Option<HeldDeclaration>) -> Self {
+        match held.and_then(|held| Some((held, keyexpr.len().checked_sub(held.prefix_len)?))) {
+            Some((held, rest)) => {
+                Self::aliased_tail(held.declaration.id, rest).at_row(held.declaration.row)
+            }
+            None => Self::literal(),
+        }
+    }
+
     /// The declaration the wire names, with the row the holder found it at ([`Self::at_row`]).
     pub fn declared(&self) -> wz_session_core::session_tables::KeyexprRef {
         wz_session_core::session_tables::KeyexprRef {
