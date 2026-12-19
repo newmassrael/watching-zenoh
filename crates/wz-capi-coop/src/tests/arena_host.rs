@@ -291,14 +291,6 @@ mod resident {
     /// that takes it writes (`CountedByteCells::claim`).
     const LINK_PARTS: [&str; 2] = ["link transmit slots", "link receive buffers"];
 
-    /// The rows the open lends before every other, in the order it lends them.
-    const LENT_FIRST: [&str; 4] = [
-        "link receive buffers",
-        "link receive heads",
-        "link transmit record",
-        "link transmit slots",
-    ];
-
     /// A peer that listens with the faces and handshakes `limits` admit, on the largest batch
     /// they admit, so the tables of buffers span many pages.
     fn listening_under(limits: SessionLimits) -> crate::tests::Stated {
@@ -320,8 +312,8 @@ mod resident {
     /// The bytes of the whole pages of each of the rows `parts` names and the bytes of them that
     /// are resident, a pair for each in the order named, once [`listening`] is opened over
     /// `memory`. The arena is the block's last bytes, after the session's image
-    /// (`image::take_block`), and starts with the tables of the links' buffers, which the open
-    /// lends first (`TransportRows::links_from`).
+    /// (`image::take_block`), each row at the offset the plan lays it out at, in the plan's order
+    /// (`Laid`): every row ahead of a table counts, the endpoint texts the open writes among them.
     fn pages_once_opened(memory: &'static Recorded, parts: &[&str]) -> Vec<(usize, usize)> {
         let plan = host_plan(&listening()).expect("the build's limits lay an arena out");
         let reserved = plan.reserved_bytes().expect("within the address space");
@@ -348,7 +340,7 @@ mod resident {
         let page = pages::page_bytes();
         let mut at = base + block - reserved;
         let mut read = std::vec![None; parts.len()];
-        for row in plan.rows().filter(|row| LENT_FIRST.contains(&row.part())) {
+        for row in plan.rows() {
             let span = row.span().expect("within the address space");
             if let Some(named) = parts.iter().position(|part| *part == row.part()) {
                 let bytes = row.bytes().expect("within the address space");
