@@ -982,7 +982,7 @@ back little (group-declare-writer, section 3).
 | where a join stands, in the life and beside it | in the life | -220 |
 | `HostGroupTransport`'s receive half, held by a transport used whole | the halves alone: `HostGroupTransport` sends, `HostGroupReceive` reads (`SplitGroup`) | -392 |
 | the egress and the hop limit of a link's joined socket, and the hop limit in its plan | set on the socket that sends; a scouting socket answers by the one it hears with and keeps both | -784 |
-| the dialect a group is told in (`GroupDeclarations`), in a build that states one | `GroupDeclarations::in_build`, the others behind `group-dialects` | -1,480 |
+| the dialect a group is told in (`GroupDeclarations`), in a build that states one | a constant there, the others behind `group-dialects` | -1,480 |
 
 The second line takes back part of walk 3 (section 2.4): the parameters were read at the open so
 that the join made none, and a copy of them waited in the plan for it. The rest of walk 3, the
@@ -991,6 +991,24 @@ plan read once, stands.
 zenoh-pico sets the egress on the socket it sends on (`_z_open_udp_multicast`) and none on the one
 it joins (`_z_listen_udp_multicast`), as a link's two sockets are here. The joined socket keeps
 `IP_MULTICAST_LOOP`, which Windows reads on the receiver for IPv4.
+
+### 2.11 G0-n: what a group is told named by the link's declaration
+
+`GroupDeclare` and `DeclarationReply` named, variant by variant, what `LentDeclaration` names for a
+link, and `GroupDeclare::parts` made one of the other at each send; `MulticastReply::Token` was a
+third naming of a token's reply. A group's send and a member's answer now state a
+`LentDeclaration`, made by `DeclaredKind::declared` and `retracted`, which a link's sends use too.
+`tell_group` makes one and sends it at its end. `multicast_tx_declaration` hands it to one body,
+`lend_declaration`, so a caller's closure is no longer copied beside a writer of its own.
+
+Without `group-dialects`, `GroupDeclarations` names one value, so what holds it (the join's facts, a
+group's plan, the open's config) keeps no byte of it.
+
+`api` -492 on 2.10's tip: `GroupDeclare::parts` -335, `tell_group` -223, `lend_declaration` +124,
+`tell_group`'s closure +46, the rest in the bodies that held the values. `nostd` 0.
+
+This is not group-declare-writer (section 3): that step put one writer over the group's own arms;
+this one takes the group's own naming out.
 
 ## 3. The withdrawn steps, judged again under G0
 
