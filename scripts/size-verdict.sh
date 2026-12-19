@@ -59,7 +59,8 @@
 # the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, beside the
 # receipts read, $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>.
 # Exit: 0 no image grew; 1 an image grew, or the DLL has a capability turned on whose value is not
-# stated; 2 a measurement could not be made, or its pair was built by different tools.
+# stated; 2 a measurement could not be made, or its pair was built by different tools, or HEAD has
+# more than one merge base with origin main.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -91,7 +92,16 @@ git fetch -q --refmap= origin main || die "could not fetch origin main"
 main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" || die "the fetch of origin main left no FETCH_HEAD"
 driver="$(git rev-parse --verify 'HEAD^{commit}')" || die "HEAD is no commit"
 head="$driver"
-base="$(git merge-base "$head" "$main_tip")" || die "HEAD has no merge base with origin main ($main_tip)"
+# One merge base or none measured: a head that merged main after main took some of its commits has
+# two or more (a criss-cross), and against any one of them the diff counts what main already holds
+# as this head's, so no one of them is the head's share.
+bases="$(git merge-base --all "$head" "$main_tip")" || die "HEAD has no merge base with origin main ($main_tip)"
+read -r -a base_list <<<"$(printf '%s' "$bases" | tr '\n' ' ')"
+if [ "${#base_list[@]}" -ne 1 ]; then
+    named="$(for b in "${base_list[@]}"; do git rev-parse --short=10 "$b"; done | tr '\n' ' ')"
+    die "HEAD has ${#base_list[@]} merge bases with origin main ($(git rev-parse --short=10 "$main_tip")): ${named% }; against any one the diff counts what main already holds as this branch's, so nothing is measured: merge origin/main into HEAD to make the base one"
+fi
+base="${base_list[0]}"
 base_tree="$(git rev-parse "$base^{tree}")"
 head_tree="$(git rev-parse "$head^{tree}")"
 
