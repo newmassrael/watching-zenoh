@@ -195,6 +195,9 @@ trait Arena {
 
 struct TlsfArena<const SLI: u32, const SHIFT: u32> {
     _memory: Vec<u128>,
+    // A place handed back is made from this pointer, which carries the span's provenance: one made
+    // from an address alone points into nothing.
+    base: NonNull<u8>,
     tlsf: Tlsf<SLI, SHIFT>,
     control: usize,
 }
@@ -206,6 +209,7 @@ impl<const SLI: u32, const SHIFT: u32> TlsfArena<SLI, SHIFT> {
         let tlsf = unsafe { Tlsf::<SLI, SHIFT>::new(at, bytes) }?;
         Some(Self {
             _memory: memory,
+            base: at,
             tlsf,
             control: Tlsf::<SLI, SHIFT>::control_bytes(bytes),
         })
@@ -219,7 +223,9 @@ impl<const SLI: u32, const SHIFT: u32> Arena for TlsfArena<SLI, SHIFT> {
     }
 
     fn give(&mut self, at: usize) {
-        let place = NonNull::new((self.tlsf.area_start() + at) as *mut u8).expect("a place");
+        let place = core::num::NonZeroUsize::new(self.tlsf.area_start() + at)
+            .map(|address| self.base.with_addr(address))
+            .expect("a place");
         // SAFETY: a block this arena handed out, given once.
         assert!(unsafe { self.tlsf.give(place) }.is_some());
     }
@@ -574,7 +580,13 @@ fn needed(shape: Shape, pattern: &Pattern, peak: usize) -> usize {
 /// a TLSF refusal exact, a run the same twice. The figures are read, not judged.
 #[test]
 fn replay_the_programs_patterns_through_each_shape() {
-    let patterns = [client(), multi(), sweep(), ring(), adversary()];
+    // The interpreter replays the smallest pattern: what it reads is each shape's bodies, which
+    // every pattern runs; the table is the native run's.
+    let patterns = if cfg!(miri) {
+        std::vec![multi()]
+    } else {
+        std::vec![client(), multi(), sweep(), ring(), adversary()]
+    };
     std::println!(
         "| pattern | allocator | control B | peak live B | span needed B | needed / peak | refused in {DEFAULT_SPAN} B (of them with the bytes free) | worst ext. frag. per mille | rounding at peak B | worst take steps | worst give steps | worst take ns | worst give ns |"
     );

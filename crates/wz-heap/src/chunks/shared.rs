@@ -1087,7 +1087,10 @@ mod tests {
     #[test]
     fn a_narrow_heads_tag_goes_round_its_half_alone() {
         let (_span, class) = class_of::<AtomicU32>(8, 2);
-        for _ in 0..70_000 {
+        // The interpreter reads the take and the give, which are the same at every turn; the tag's
+        // way round its half is the native run's.
+        let turns = if cfg!(miri) { 1_000 } else { 70_000 };
+        for _ in 0..turns {
             let id = class.take().expect("two chunks");
             assert_eq!(id, ChunkId::FIRST);
             assert!(class.give(id));
