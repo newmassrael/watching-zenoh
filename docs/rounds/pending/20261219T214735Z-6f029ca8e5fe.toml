@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A leg of the one-thread form runs its tests on one thread because of its form, not because its row remembers to say so.
+'''
+changes = '''
+scripts/lib/nondefault_legs.py gives --test-threads=1 to every leg whose row asks for single-thread, through cargo, the built binary and the doc tests alike; no row changes.
+'''
+verification = '''
+The selftest passes, and is red with the argument taken out. The two wz-capi-pico legs of that form had no such argument. A filtered run of that form's tests on 16 threads ended the process 300 times of 300, and on one thread never in 100: the form's lock stops a debug build when a second thread takes it.
+'''
+carry = '''
+The legs themselves were not run.
+'''
