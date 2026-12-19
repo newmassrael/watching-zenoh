@@ -468,8 +468,10 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
 /// A get whose door read its key out of canon form is asked under the key's canon form, named
 /// whole; one the door read in canon form is asked as the door wrote it. The CONTROL is the second.
 /// Turned red by `Session::issue_get` asking an order's key as given where the order states a form
-/// (`in_canon_form` passed over), or by a rewritten key named by the order's wire.
+/// (`in_canon_form` passed over), or by a rewritten key named by the order's wire. A build without
+/// the outbound key gate reads no form (`carried_form`).
 #[test]
+#[cfg(feature = "outbound-key-canon")]
 fn an_order_is_asked_in_the_form_its_door_read() {
     use wz_session_core::keyexpr_canon::KeyexprDialect;
     each_seed(|seed| {
@@ -517,6 +519,7 @@ fn an_order_is_asked_in_the_form_its_door_read() {
 /// whose form fits, asked in it and ended. Turned red by an issue that answers such a key as asked,
 /// or that keeps or lets go twice the callback of a get it refused.
 #[test]
+#[cfg(feature = "outbound-key-canon")]
 fn an_order_with_no_form_within_the_bound_is_refused_and_let_go() {
     use wz_session_core::keyexpr_canon::KeyexprDialect;
     /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
