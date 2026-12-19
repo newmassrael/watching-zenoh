@@ -10,3 +10,5 @@ owner = "fold-codec"
 estimate = [0, 800]
 deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words", "Session::prepared_body", "Session::send_prepared", "put_options", "SendParts::fold"]
 after = ["S3-6-2"]
+# Step 1, against S3-6-1d at d4f3f51e9e.
+measured = ["nostd=+0", "pdef=-48", "api=-48", "ship=+0"]
