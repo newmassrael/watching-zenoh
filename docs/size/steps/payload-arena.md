@@ -177,7 +177,8 @@ it, a bitmap of non-empty lists at each level, so a take and a give are a consta
 blocks joined by boundary tags (D. E. Knuth, The Art of Computer Programming, vol. 1, 2.5, the
 boundary-tag method). It is written once, `wz_heap::tlsf::Tlsf<SLI, SHIFT>` (PA-1), with no heap
 and no `alloc`, over a span it is handed. Below the first level's floor, 2^(SLI + SHIFT) granules,
-the classes are linear, 2^SHIFT granules wide; PA-1's replay picks SLI and SHIFT (5.1).
+the classes are linear, 2^SHIFT granules wide. PA-1's replay picked SLI 2 with a floor of 128 bytes
+(SHIFT 1), the control of 240 bytes in a default build (5.1).
 
 ### 3.2 The block
 
@@ -213,7 +214,8 @@ constant size per build; `Tlsf::control_bytes` computes it, and its test holds t
 | `deploy/zephyr-mcu-speed/arm_w_preset.conf` | 33,984 | 10 / 368 | 9 / 336 | 11 / 224 | 10 / 208 |
 | `deploy/zephyr-capi-pico/prj.conf` (no payload blocks) | 0 | - | 0 | - | 0 |
 
-Every field is a `u32`, so the control is the same on 32-bit. It is carved from the arena's own
+Every field is a `u32`, so the control is the same on 32-bit. The shape chosen (5.1) is SLI 2, floor
+128 B: 240 bytes in a default build, 352 in ship, 112 in `arm_w.conf`, 208 in `arm_w_preset.conf`. It is carved from the arena's own
 bytes (owner, 2026-12-19), so the region does not grow; it replaces the three `ChunkPool` records
 of the payload pools and their counts in the `object-pool` build.
 
@@ -225,7 +227,8 @@ of the payload pools and their counts in the `object-pool` build.
 | `z_bytes_copy_from_buf`, `ByteBuf::copy_of` / `_parts` | one block, from the free arena (pico's one slice, so its contiguous view is the same) | three allocations, contiguous bytes |
 | a writer's piece | pico's cut, unclamped: exactly the first write, then twice the last | `_z_slice_make` of the cut |
 | a chain's table | grown by doubling, as `_z_svec_expand`: 16 + 8 + 24k bytes for k pieces, no bound but the memory | the vector, doubled |
-| a sample, query or reply the session keeps for an entity (a channel's element, a cache's or a recovery's sample) | a slot of the entity's reservation (3.10), never the free arena; its payload is a chain where it is a share of received memory, laid in the slot (`Block::laid`) otherwise | one `z_malloc` per element on the data path |
+| a sample, query or reply a zext entity keeps (a zext channel's element, a cache's or a recovery's sample) | a slot of the entity's reservation (3.10), never the free arena; its payload is a chain where it is a share of received memory, laid in the slot (`Block::laid`) otherwise | one `z_malloc` per element on the data path |
+| an element of a zenoh-pico channel | one block from the free arena when it arrives; refused: dropped and counted (3.10) | the same, dropped and logged |
 
 ### 3.5 The refusal rule
 
@@ -238,12 +241,12 @@ of the payload pools and their counts in the `object-pool` build.
 - There is no fallback (owner, 2026-12-19): a payload copy or a writer's piece is not cut into the
   largest free blocks when no free block holds it; it is refused as zenoh-pico's single
   allocation is.
-- What the session keeps is never refused on the data path: it lies in a reservation taken when
-  its entity was made, and a refusal is that entity's constructor's, declaration's or open's
-  return value (3.10).
-- With nothing taken or reserved, the default arena holds one value of 137,024 - 432 (the control
-  of SLI 3, floor 128 B) - 16 = 136,576 bytes of room (136,575 for a string); the shape PA-1 picks
-  moves this by at most 192.
+- What a zext entity keeps is never refused on the data path: it lies in a reservation taken when
+  the entity was made, and a refusal is that entity's constructor's, declaration's or open's
+  return value (3.10). A zenoh-pico channel's element is taken when it arrives, as zenoh-pico's
+  is, and dropped and counted when the free arena refuses it.
+- With nothing taken or reserved, the default arena holds one value of 137,024 - 240 (the control
+  of SLI 2, floor 128 B) - 16 = 136,768 bytes of room (136,767 for a string).
 - Fragmentation is the residue no non-moving allocator removes (J. M. Robson, "Bounds for some
   functions concerning dynamic storage allocation", J. ACM 21(3), 1974): a contiguous value can be
   refused while the free bytes, scattered, would hold it. zenoh-pico's heap has the same residue;
@@ -259,7 +262,7 @@ of the payload pools and their counts in the `object-pool` build.
 | chain link (one piece in the table) | 24 / 12 + a counted cell of 40 / 20 | 24 / 12 | 24 / 12 |
 | table of k pieces | 24 x capacity, doubled | 1,040 for 2 to 42 | round16(24 + 24k): 80 for 2, 416 for 16 |
 | allocator metadata per used block | glibc's head | 0 past the head | 0 past the head |
-| allocator control | glibc's arena | 3 pool records | 432 (SLI 3, floor 128 B) to 240 (SLI 2, floor 128 B), carved from the arena, and a record of 40 |
+| allocator control | glibc's arena | 3 pool records | 240 (SLI 2, floor 128 B), carved from the arena, and a record of 40 |
 | `z_bytes_copy_from_buf`, n = 1 | 112 | 64 | 32 |
 | n = 63 | 160 | 1,040 | 80 |
 | n = 1,024 | 1,120 | 1,040 | 1,040 |
@@ -268,21 +271,22 @@ of the payload pools and their counts in the `object-pool` build.
 | n = 4,353 | 4,448 | refused | 4,384 |
 | n = 65,536 | 65,632 | refused | 65,552 |
 | `z_string_copy_from_str` of 65,536 bytes | 65,552 | refused | 65,568 (the terminator kept) |
-| `z_slice_copy_from_buf`, n = 136,576 | 136,576 and glibc's head | refused | 136,592: the whole default arena |
+| `z_slice_copy_from_buf`, n = 136,768 | 136,768 and glibc's head | refused | 136,784: the whole default arena |
 | a writer of 100,000 bytes in 1,000-byte writes | 100,000 in slices of 1,000, 2,000, ... and their cells | refused past 69,632 | 100,000 in pieces of pico's cuts, heads 16 each |
-| a FIFO channel of capacity c (`z_fifo_channel_sample_new`) | the ring of c element pointers; each element `z_malloc`ed when it arrives | the channel's own slots | the slots and c x E reserved at construction, E the largest element (3.10) |
+| a FIFO channel of capacity c (`z_fifo_channel_sample_new`) | the ring of c element pointers; each element `z_malloc`ed when it arrives | the channel's own slots | as zenoh-pico: each element taken from the free arena when it arrives (3.10) |
+| a channel of depth d and element bytes e (the zext constructor, 3.10) | - | - | d x round16(16 + e), reserved at construction |
 
 ### 3.7 RAM by configuration
 
 The arena is the bytes the three pools have today, so no build's region moves:
 
-| build | payload memory today | arena | control (SLI 3, floor 128 B) | region delta |
+| build | payload memory today | arena | control (SLI 2, floor 128 B) | region delta |
 |---|---:|---:|---:|---:|
-| default limits (nostd, pdef, api: host pages, not in their data or bss) | 137,024 | 137,024 | 432 | 0 |
-| host programs, `scripts/lib/pico_upstream_programs.py` | 188,224 | 188,224 | 432 | 0 |
-| ship (host pages, resident only where touched) | 6,106,304 | 6,106,304 | 624 | 0 |
-| `arm_w.conf` (static `REGION_BLOCK`) | 1,040 | 1,040 | 192 | 0 |
-| `arm_w_preset.conf` | 33,984 | 33,984 | 368 | 0 |
+| default limits (nostd, pdef, api: host pages, not in their data or bss) | 137,024 | 137,024 | 240 | 0 |
+| host programs, `scripts/lib/pico_upstream_programs.py` | 188,224 | 188,224 | 240 | 0 |
+| ship (host pages, resident only where touched) | 6,106,304 | 6,106,304 | 352 | 0 |
+| `arm_w.conf` (static `REGION_BLOCK`) | 1,040 | 1,040 | 112 | 0 |
+| `arm_w_preset.conf` | 33,984 | 33,984 | 208 | 0 |
 | `deploy/zephyr-capi-pico/prj.conf` | 0 | 0 | 0 | 0 |
 
 Static data outside the region: the three `ChunkPool` records of the payload pools out (24 bytes
@@ -333,54 +337,56 @@ class's code is shared by every value, so no image that leaves a door off pays f
 
 The owner's rule (2026-12-19): an entity that will keep data the session delivers takes its worst
 case out of the arena when it is made, so the data path never allocates and never fails; a
-refusal is the made entity's return value and nothing else.
+refusal is the made entity's return value and nothing else. The worst case is the entity's own,
+declared with it (coordinator, 2026-12-19): its **depth** d, how many elements it keeps at once,
+and its **element bytes** e, the most one element holds (its key and its payload); it reserves
+d x round16(16 + e). Growing the arena to a host's scale is not the answer to a large reservation;
+a smaller e is. What zenoh-pico does not have is spelt with a `zext` name, and the zenoh-pico
+names keep zenoh-pico's behaviour.
 
-**What reserves, and how much.** PA-4 opens with an inventory of every block the session's own
-thread takes today (every caller of `Block::with_room` and `Block::laid` not on a program's
-call); each is assigned to the entity that keeps it, and one taken for no entity is a defect that
-step closes. The entities known now:
+**Who reserves.**
 
-| entity | made by | reserved |
+| entity | made by | reserves |
 |---|---|---|
-| a pico handler channel (FIFO or ring) of capacity c, of samples, queries or replies | `z_fifo_channel_*_new`, `z_ring_channel_*_new` | c slots of E |
-| a placed channel | `zext_channel_*_new_in` | c slots of E, or `max_bytes` where the options state it (`crates/wz-capi-pico/src/placed_channel.rs:72`) |
-| an advanced publisher's cache of h samples | its declaration | h slots of E |
-| an advanced subscriber's recovery | its declaration | its stated depth in slots of E |
+| a zext channel of samples, queries or replies | `zext_channel_*_new_in`, its options' `capacity` (d) and a new field `element_bytes` (e) of `zext_channel_options_t`, read by its `struct_size` as the fields after `max_bytes` are (`crates/wz-capi-pico/src/placed_channel.rs:72`) | d slots of e |
+| an advanced publisher's cache, an advanced subscriber's recovery | its declaration, the zext options' depth and a new `element_bytes` | depth slots of e |
 | the admin space's texts | the session's open, with the admin space on | its texts' bytes |
+| a zenoh-pico channel (`z_fifo_channel_*_new`, `z_ring_channel_*_new`) | its constructor | nothing: as zenoh-pico, each element is taken from the free arena when it arrives (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `elem_owned_type *internal_elem = (elem_owned_type *)z_malloc(sizeof(elem_owned_type));`, line 71), and one the arena refuses is dropped, as zenoh-pico drops it at lines 73-74, and counted |
 
-E is the largest element the session can deliver: `LARGEST_BLOCK` (the largest message, the
-largest key and the head; 4,368 by default, 300,272 in ship). A reservation is taken as its slots,
-each a block of E, all or none, so fragmentation cannot fail the data path either.
+e left 0 is the default: today's largest element, `LARGEST_BLOCK` less the head (the largest
+message and the largest key; 4,352 by default). An element larger than its entity's e is not
+kept, and counted where the channel's counts are (`zext_channel_counts_t::refused`, as an element
+past `max_bytes` is today). The slots are taken all or none, each a block of round16(16 + e), so
+fragmentation cannot fail the data path either.
 
 **When it is released.** At the entity's drop or undeclaration, once its last kept element is
 gone: an element a program has received keeps its slot until the program drops it (the slot is
-lent, not copied), so the channel's capacity counts the elements the program holds as well as
-the ones queued.
+lent, not copied), so a zext channel's depth counts the elements the program holds as well as the
+ones queued.
 
-**The refusal.** A reservation the free arena cannot hold, its slots or the bytes, is refused with
+**The refusal.** A reservation the free arena cannot hold is refused with
 `Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) at the constructor, declaration or open, the entity left
-gravestoned and nothing taken. On the data path a full channel behaves as its kind says (a FIFO
-blocks or drops by its policy, a ring evicts its oldest), never by a refusal of memory.
+gravestoned and nothing taken. On the data path a full channel behaves as its options say
+(`ZEXT_CHANNEL_FULL_REFUSE` or `ZEXT_CHANNEL_FULL_DROP_OLDEST`), never by a refusal of memory.
 
 **Where it differs.**
 
-- zenoh-pico allocates each element on the data path and drops it silently when the heap refuses
-  (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `elem_owned_type *internal_elem = (elem_owned_type *)z_malloc(sizeof(elem_owned_type));`,
-  line 71, then `_Z_ERROR("Out of memory"); return;` at 73-74); its constructor refuses with
-  `_Z_ERR_SYSTEM_OUT_OF_MEMORY` only when the ring of pointers itself is refused (lines 95, 100).
-  wz refuses with the same value at the same call, for the elements' bytes too, and drops nothing
-  for want of memory.
-- zenoh-pico's capacity counts queued elements only; wz's counts the ones the program holds too.
+- zenoh-pico's channels and wz's channels of the zenoh-pico names behave alike: the element is
+  allocated on the data path and dropped when memory refuses it. A program of the zenoh-pico
+  preset sees zenoh-pico's behaviour by default; wz counts the drop where zenoh-pico only logs it.
+- A zext channel refuses at its constructor what zenoh-pico would drop later, with the value
+  zenoh-pico's constructor gives when its own allocation is refused
+  (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, handlers.h lines 95, 100), and drops nothing for want of memory.
+- A zext channel's depth counts the elements the program holds; zenoh-pico's capacity counts the
+  queued ones only.
 - Upstream zenoh (Rust) takes every buffer from the process's global allocator, where a refused
-  allocation is the runtime's allocation-failure handling, not a value an API returns; there is
-  no admission.
+  allocation is the runtime's allocation-failure handling, not a value an API returns; it has no
+  admission.
 
-**What it costs.** The worst case is reserved whole: on the default arena (136,592 bytes after
-the control) channels hold at most 31 elements of E = 4,368 in all, where the same memory held
-any mix of the pools' blocks before; four channels of 8 (139,776 bytes) are refused at the fourth
-constructor. In ship, E = 300,272: a program of ten subscribers with channels of 80 asks
-240,217,600 bytes, which only a host-scale `HELD_PAYLOAD_BYTES` (host pages, committed where
-touched) holds. Both are the question of 7.1.
+**What it costs.** d x round16(16 + e) while the entity lives. A default arena (136,784 bytes after
+the control) holds 31 elements of the default e (4,352) in all, or 1,068 of e = 112 (a key of
+64 and a payload of 32); ship, e left at its default (300,256), holds 20, so a ship program that
+keeps many elements states its e.
 
 ## 4. Every wz body the replacement deletes
 
@@ -448,24 +454,26 @@ The run that decides the shape is the release one:
 
     bx -- cargo test -p wz-heap --release tlsf::replay -- --nocapture --test-threads=1
 
-The deterministic columns of the first run (debug, on the build machine; times omitted, a debug
-build's are not the measure):
+The release run (`target/bx-logs/20261219T004622Z-cargo-test--p-wz-heap---release-tlsf--re.log`
+of the lane, on the build machine), the span needed over the peak of live bytes for each pattern:
 
-| pattern | SLI 3, floor 128 B | SLI 3, floor 256 B | SLI 2, floor 64 B | SLI 2, floor 128 B | buddy |
-|---|---:|---:|---:|---:|---:|
-| control bytes (default span) | 432 | 400 | 272 | 240 | 192 |
-| span needed / peak: client | 1.003 | 1.003 | 1.002 | 1.002 | 1.312 |
-| multi | 1.053 | 1.052 | 1.049 | 1.049 | 1.396 |
-| sweep | 1.000 | 1.000 | 1.000 | 1.000 | 2.000 |
-| ring | 1.500 | 1.413 | 1.502 | 1.478 | 1.681 |
-| adversary | 1.957 | 1.957 | 1.956 | 1.956 | 1.976 |
-| refusals in 137,024 B with the bytes free: sweep / adversary | 0 / 48 | 0 / 48 | 0 / 48 | 0 / 48 | 20 / 42 |
-| worst take / give steps, any pattern | 4 / 3 | 4 / 3 | 4 / 3 | 4 / 3 | 13 / 26 |
+| allocator | control B | client | multi | sweep | ring | adversary | refused with the bytes free (sweep / adversary) | worst take / give steps | decision |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| SLI 2, floor 64 B | 272 | 1.002 | 1.049 | 1.000 | 1.502 | 1.956 | 0 / 48 | 4 / 3 |  |
+| SLI 2, floor 128 B | 240 | 1.002 | 1.049 | 1.000 | 1.478 | 1.956 | 0 / 48 | 4 / 3 | **chosen** |
+| SLI 2, floor 256 B | 224 | 1.002 | 1.117 | 1.000 | 1.500 | 1.955 | 0 / 48 | 4 / 3 |  |
+| SLI 3, floor 128 B | 432 | 1.003 | 1.053 | 1.000 | 1.500 | 1.957 | 0 / 48 | 4 / 3 |  |
+| SLI 3, floor 256 B | 400 | 1.003 | 1.052 | 1.000 | 1.413 | 1.957 | 0 / 48 | 4 / 3 |  |
+| SLI 3, floor 512 B | 368 | 1.003 | 1.120 | 1.000 | 1.443 | 1.957 | 0 / 48 | 4 / 3 |  |
+| buddy | 192 | 1.312 | 1.396 | 2.000 | 1.681 | 1.976 | 20 / 42 | 13 / 26 | baseline only |
 
-The floor of 512 B (SLI 3) and 256 B (SLI 2) lose on multi (1.12). Read so far: the shapes of SLI
-2 and 3 are within a few hundredths on the programs' patterns but for the ring, where SLI 3 with a
-floor of 256 B needs the least; SLI 2 with a floor of 128 B costs 160 bytes less control. The shape
-is fixed from the release run's times as well, in the commit of PA-2.
+Decision (coordinator, 2026-12-19): **TLSF, SLI 2, floor 128 B** (`Tlsf<2, 1>`). Its control is
+240 bytes of a default arena where SLI 3's is 368 to 432, and an MCU's RAM comes first; on client,
+multi, sweep and the adversary it needs the same span as SLI 3 or less, and on the ring 1.478
+against SLI 3's best 1.413; the worst steps are the same (3 to 4). The times (one run each, tens of
+nanoseconds, the outliers of 2 microseconds a shared machine's preemption) decide nothing. The
+buddy needs 1.31 to 2.00 times the peak and refuses 20 requests of the sweep with the bytes free.
+PA-2 fixes the shape.
 
 ### 5.2 PA-2: the three pools become the arena
 
@@ -476,7 +484,7 @@ contiguous value is refused only when no free block holds it: `z_string_copy_fro
 bytes is `Z_OK` on the default limits. The writer's clamp and piece limit are untouched (PA-3);
 the session's blocks still come from the free arena (PA-4). A trace of the arena's takes and gives
 is recorded from a real image in this step, in the replay's format, and replayed by PA-1's test.
-Tests: the doors at 4,352, 4,353, 65,536 and 136,576 bytes (slice, string, payload copy) Z_OK, and
+Tests: the doors at 4,352, 4,353, 65,536 and 136,768 bytes (slice, string, payload copy) Z_OK, and
 one past refused with -78 and the gravestone; an arena filled by small payloads refuses a large
 string, and the same string is taken once one of them is dropped; a block given back is taken
 again; a receive cell's head is still read as a block's (the layout assertion). Estimate +700 to
@@ -494,14 +502,19 @@ was; an append of 40 payloads (past the old 16). Estimate -700 to -1,200 in each
 
 ### 5.4 PA-4: the reservations
 
-The inventory of 3.10, then each entity's reservation taken at its constructor, declaration or
-open, its kept elements laid in its slots, released at its drop; the session's thread takes no
-block of the free arena after this step. Tests: a channel of capacity c takes c x E at its
-constructor, and the free bytes come back at its drop; a channel the free arena cannot hold is
-refused with -78 at its constructor and takes nothing; a full channel drops or evicts by its kind
-with the free arena untouched; an element the program holds keeps its slot, so a channel of 1
-whose element the program holds drops the next; the advanced cache and recovery the same at their
-declarations. Estimate -300 to -700 in each image (growth); RAM 0.
+The inventory: every block the session's own thread takes (every caller of `Block::with_room` and
+`Block::laid` not on a program's call), each assigned to the entity that keeps it, one taken for
+no entity a defect this step closes. Then `element_bytes` in `zext_channel_options_t` and in the
+advanced entities' zext options (the ABI register moved with the header), each zext entity's
+reservation taken at its constructor, declaration or open, its kept elements laid in its slots,
+released at its drop; a zenoh-pico channel's element taken from the free arena when it arrives,
+dropped and counted when refused. Tests: a zext channel of depth d and element bytes e takes
+d x round16(16 + e) at its constructor and gives it back at its drop; one the free arena cannot hold
+is refused with -78 at its constructor and takes nothing; e left 0 reserves the default; an element
+past e is refused and counted; a full channel drops or refuses by its options with the free arena
+untouched; an element the program holds keeps its slot; the advanced cache and recovery the same at
+their declarations; a zenoh-pico channel's element the arena refuses is dropped and counted, the
+constructor `Z_OK` as zenoh-pico's. Estimate -300 to -700 in each image (growth); RAM 0.
 
 ### 5.5 PA-5: one limit
 
@@ -536,10 +549,11 @@ a clean error and no leak, in the sanitizer arm (10). No cell is in
 | cell | zenoh-pico | wz today | wz at PA-2 | wz at PA-3 to PA-5 |
 |---|---|---|---|---|
 | `z_string_copy_from_str`, `z_slice_copy_from_buf`, `z_bytes_copy_from_buf` below and at `FRAG_MAX_SIZE` | Z_OK | Z_OK | equal | equal |
-| the same, from 4,353 bytes to the arena's largest free block (default 136,576) | Z_OK | -78: **differs** | equal | equal |
+| the same, from 4,353 bytes to the arena's largest free block (default 136,768) | Z_OK | -78: **differs** | equal | equal |
 | a writer, `z_bytes_writer_write_all` past 69,632 bytes in total, an append past 16 payloads | Z_OK | -78: **differs** | -78: differs | equal |
 | any of them past the arena's bytes | Z_OK on a host heap | -78 | -78 | -78: a property cell (clean -78, gravestone, no leak), the arena's bytes read from the arm's `config.h` as `HELD_PAYLOAD_BYTES`, a role limit like `FRAG_MAX_SIZE` |
-| a channel constructor whose elements the arena cannot hold | Z_OK, elements dropped later | Z_OK | Z_OK | -78 at the constructor: a property cell, the reservation's bytes read from the arm's `config.h` |
+| a zenoh-pico channel whose elements the arena cannot hold | Z_OK, elements dropped | Z_OK | Z_OK | Z_OK, elements dropped and counted: equal |
+| a zext channel whose reservation the arena cannot hold | - | - | - | -78 at the constructor: a wz property cell |
 
 The class "longer than the arm's limit" then names a limit both libraries have in kind: the heap's
 size for zenoh-pico, the arena's for wz; past it neither is equal by value, both are held to the
@@ -548,15 +562,12 @@ its control) are equal.
 
 ## 7. Questions
 
-Decided by the owner (2026-12-19): one arena; TLSF, its SLI and floor from PA-1's replay, the
-buddy a baseline only; `PAYLOAD_CHAIN_PIECES` retired; one limit `HELD_PAYLOAD_BYTES`, block
-counts accepted as bytes and the report given a kind in bytes; the control carved from the arena;
-a kept sample a chain where its payload is a share of received memory; no fallback to the largest
-free block, reservations at declaration instead (3.10); a default build's RAM unchanged. Open:
-
-1. **The reservation's size.** E is the largest message, so a default build's channels hold 31
-   elements in all and ship's need a host-scale arena (3.10). Is E per entity to be stated (a
-   channel's `max_bytes`, a declaration's largest payload) with the largest message the default,
-   and is ship's `HELD_PAYLOAD_BYTES` to be host-scale (host pages, committed where touched)?
-2. **The shape.** SLI and the floor, from the release run of 5.1, fixed in PA-2's commit: the
-   coordinator's reading of the times, or the owner's?
+Decided by the owner (2026-12-19): one arena; TLSF, its shape from PA-1's replay, the buddy a
+baseline only; `PAYLOAD_CHAIN_PIECES` retired; one limit `HELD_PAYLOAD_BYTES`, block counts
+accepted as bytes and the report given a kind in bytes; the control carved from the arena; a kept
+sample a chain where its payload is a share of received memory; no fallback to the largest free
+block, reservations at declaration instead (3.10); a default build's RAM unchanged. Decided by the
+coordinator (2026-12-19): the shape SLI 2, floor 128 B (5.1); each entity declares its depth and
+element bytes, the default today's largest element, the arena not grown to a host's scale; the
+differences from zenoh-pico spelt with zext names, the zenoh-pico names keeping zenoh-pico's
+behaviour (3.10). No question is open.
