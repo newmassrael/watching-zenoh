@@ -5566,17 +5566,25 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
     )
 
 
-def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict]) -> tuple[str, ...] | None:
+def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict], *,
+                        interpreter: bool | None = None,
+                        required: bool | None = None) -> tuple[str, ...] | None:
     """The features `form` is built with, None for its package's default. A profile's are resolved
     by the pinned Kconfig interpreter; where none is provisioned and no job requires one
     (`KCONFIG_REQUIRED`), they are the ones `standing`, the rows of `IMAGE_FORMS` as it stands,
     gives the form under the same profile, so the rest of the file is still derived and held.
+    `interpreter` and `required` stand for whether this machine has the interpreter and whether
+    the job requires it, read from the machine and the environment when None.
     Raises `PresetError` when neither is there or the profile does not resolve."""
     if form.profile is None:
         return form.features
-    if kconfiglib_module() is None:
+    if interpreter is None:
+        interpreter = kconfiglib_module() is not None
+    if required is None:
+        required = KCONFIG_REQUIRED
+    if not interpreter:
         row = standing.get(form.name, {})
-        if KCONFIG_REQUIRED or row.get("profile") != form.profile or "features" not in row:
+        if required or row.get("profile") != form.profile or "features" not in row:
             raise PresetError(f"image form {form.name}: kconfiglib is absent, so profile {form.profile} "
                               "cannot be resolved (scripts/provision-kconfiglib.sh)")
         return tuple(row["features"])
@@ -16785,26 +16793,18 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            and written[like.name]["default_features"] is False and bool(written[like.name]["features"]))
     # The arm without the interpreter is read under both requirements, whatever the run's own
     # WZ_KCONFIG_REQUIRE says: a job that provisions the interpreter arms the requirement.
-    held_interpreter, held_required = globals()["kconfiglib_module"], globals()["KCONFIG_REQUIRED"]
-    globals()["kconfiglib_module"] = lambda: None
-    try:
-        globals()["KCONFIG_REQUIRED"] = False
-        taken = image_form_features(decl, like, image_form_rows(standing))
-        refused = []
-        for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
-            try:
-                image_form_features(decl, like, rows)
-            except PresetError:
-                refused.append(rows)
-        globals()["KCONFIG_REQUIRED"] = True
+    taken = image_form_features(decl, like, image_form_rows(standing), interpreter=False, required=False)
+    refused = []
+    for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
         try:
-            image_form_features(decl, like, image_form_rows(standing))
-            required_refused = False
+            image_form_features(decl, like, rows, interpreter=False, required=False)
         except PresetError:
-            required_refused = True
-    finally:
-        globals()["kconfiglib_module"] = held_interpreter
-        globals()["KCONFIG_REQUIRED"] = held_required
+            refused.append(rows)
+    try:
+        image_form_features(decl, like, image_form_rows(standing), interpreter=False, required=True)
+        required_refused = False
+    except PresetError:
+        required_refused = True
     expect("without the interpreter a profile's form keeps the features the file stands with under "
            "the same profile, and is refused with no row or a row of another profile",
            taken == ("os-host",) and len(refused) == 2)
