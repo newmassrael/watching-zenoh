@@ -85,8 +85,9 @@ pub trait ReplyHold {
         whole: bool,
         tie: ConsolidationTie,
     ) -> Result<Offered, HoldRefused>;
-    /// Hand every whole reply held to `each`, and hold nothing after.
-    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>));
+    /// Hand every whole reply held to `each`, and hold nothing after: under `rid`, the request id
+    /// of the get they answer, where the hold keeps none of its own.
+    fn drain(&mut self, rid: crate::wire_id::RequestId, each: &mut dyn FnMut(&ReplyRef<'_>));
 }
 
 /// What a session's policies say of the replies its consolidating gets hold: what a get's
@@ -217,10 +218,11 @@ pub fn consolidate<H: ReplyHold + ?Sized>(
 pub fn flush_latest<H: ReplyHold + ?Sized>(
     mode: ConsolidationMode,
     hold: &mut H,
+    rid: crate::wire_id::RequestId,
     forward: &mut dyn FnMut(&ReplyRef<'_>),
 ) {
     if mode == ConsolidationMode::Latest {
-        hold.drain(forward);
+        hold.drain(rid, forward);
     }
 }
 
@@ -653,12 +655,8 @@ where
         self.lend(Default::default()).is_empty()
     }
 
-    pub(crate) fn of<'h>(
-        &'h mut self,
-        chain: &'h mut HeldChain,
-        rid: crate::wire_id::RequestId,
-    ) -> HeldFor<'h, P> {
-        self.lend(Default::default()).of(chain, rid)
+    pub(crate) fn of<'h>(&'h mut self, chain: &'h mut HeldChain) -> HeldFor<'h, P> {
+        self.lend(Default::default()).of(chain)
     }
 
     pub(crate) fn let_go(&mut self, chain: &mut HeldChain) {
@@ -700,14 +698,9 @@ impl<'h, P: Storage> HeldView<'h, P> {
         self.len() == 0
     }
 
-    /// The hold of the replies `chain` names, as the rule reads it, for the get whose request id
-    /// is `rid`.
-    pub fn of(self, chain: &'h mut HeldChain, rid: crate::wire_id::RequestId) -> HeldFor<'h, P> {
-        HeldFor {
-            hold: self,
-            chain,
-            rid,
-        }
+    /// The hold of the replies `chain` names, as the rule reads it.
+    pub fn of(self, chain: &'h mut HeldChain) -> HeldFor<'h, P> {
+        HeldFor { hold: self, chain }
     }
 
     /// Let go of every reply `chain` holds: a get that ended without delivering them. Its rows go
@@ -892,7 +885,6 @@ impl<'h, P: Storage> HeldView<'h, P> {
 pub struct HeldFor<'h, P: Storage> {
     hold: HeldView<'h, P>,
     chain: &'h mut HeldChain,
-    rid: crate::wire_id::RequestId,
 }
 
 impl<P: Storage> ReplyHold for HeldFor<'_, P> {
@@ -905,8 +897,8 @@ impl<P: Storage> ReplyHold for HeldFor<'_, P> {
         self.hold.offer(self.chain, reply, whole, tie)
     }
 
-    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
-        self.hold.drain(self.chain, self.rid, each);
+    fn drain(&mut self, rid: crate::wire_id::RequestId, each: &mut dyn FnMut(&ReplyRef<'_>)) {
+        self.hold.drain(self.chain, rid, each);
     }
 }
 
@@ -958,7 +950,7 @@ mod tests {
         reply: &ReplyRef<'_>,
     ) -> (Consolidated, Vec<Vec<u8>>) {
         let mut forwarded = Vec::new();
-        let done = consolidate(mode, TIE, &mut hold.of(chain, 9), reply, &mut |reply| {
+        let done = consolidate(mode, TIE, &mut hold.of(chain), reply, &mut |reply| {
             let mut bytes = Vec::with_capacity(reply.payload.len());
             reply
                 .payload
@@ -1260,7 +1252,7 @@ mod tests {
         );
         assert_eq!(hold.refused(), 1, "neither was refused");
         let mut held = Vec::new();
-        hold.of(&mut get, 4).drain(&mut |reply| {
+        hold.of(&mut get).drain(4, &mut |reply| {
             assert_eq!(reply.rid, 4, "a reply drained under its get's request id");
             if reply.keyexpr == "k/0" {
                 let mut bytes = Vec::new();
@@ -1380,7 +1372,7 @@ mod tests {
         let done = consolidate(
             latest,
             TIE,
-            &mut hold.lend(lend).of(&mut one, 9),
+            &mut hold.lend(lend).of(&mut one),
             &put("a", b"one", 1),
             &mut |_| forwarded += 1,
         );
@@ -1397,7 +1389,7 @@ mod tests {
         let done = consolidate(
             latest,
             TIE,
-            &mut hold.lend(lend).of(&mut two, 9),
+            &mut hold.lend(lend).of(&mut two),
             &put("bb", b"two", 2),
             &mut |_| forwarded += 1,
         );
@@ -1415,7 +1407,7 @@ mod tests {
         let done = consolidate(
             latest,
             TIE,
-            &mut hold.lend(lend).of(&mut two, 9),
+            &mut hold.lend(lend).of(&mut two),
             &put("bb", b"two", 2),
             &mut |_| forwarded += 1,
         );
@@ -1537,7 +1529,7 @@ mod tests {
                 let done = consolidate(
                     mode,
                     tie,
-                    &mut hold.of(get, 9),
+                    &mut hold.of(get),
                     &unstamped(payload),
                     &mut |_| forwarded += 1,
                 );
@@ -1550,7 +1542,7 @@ mod tests {
             );
             let again = offer(&mut hold, &mut get, latest, b"two").0;
             let mut kept = Vec::new();
-            hold.of(&mut get, 9).drain(&mut |reply| {
+            hold.of(&mut get).drain(9, &mut |reply| {
                 let mut bytes = Vec::new();
                 reply
                     .payload
@@ -1624,7 +1616,7 @@ mod link_peer_tests {
         };
         let mut hold = HeldReplies::<Static>::default();
         let mut get = HeldChain::default();
-        let offered = hold.of(&mut get, 7).offer(&linked, true, TIE);
+        let offered = hold.of(&mut get).offer(&linked, true, TIE);
         assert_eq!(offered, Ok(Offered::Held));
         let lent = hold.lend_chain(&mut get);
         let mut read = 0;
@@ -1695,7 +1687,7 @@ mod shared_memory_tests {
         let done = consolidate(
             ConsolidationMode::Latest,
             TIE,
-            &mut hold.of(get, 7),
+            &mut hold.of(get),
             reply,
             &mut |_| panic!("a held reply is not forwarded"),
         );

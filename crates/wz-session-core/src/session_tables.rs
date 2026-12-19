@@ -7898,7 +7898,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
-            &mut self.held.lend(held).of(&mut row.held, request_of(handle)),
+            &mut self.held.lend(held).of(&mut row.held),
             reply,
             &mut |_| {},
         );
