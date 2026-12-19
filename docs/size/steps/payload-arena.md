@@ -492,6 +492,17 @@ again; a receive cell's head is still read as a block's (the layout assertion). 
 search and a split where it was a list's pop: the put's instruction count is read on the
 performance matrix as a cost, not a verdict.
 
+As built: the three kinds of payload blocks (numbers 24 to 26) stay as classes of no slot, their
+sizes kept, and each reports the arena's blocks whose bytes its size is the smallest to hold (the
+largest's past them all), so the kinds, the door's numbers and the reports are unchanged until
+PA-5. A block's room word (`BlockHead::room`) is the arena's size word: the arena writes it when
+it hands the block out and marks the free block before it in its low four bits while the block is
+held, so the word is atomic, `with_room` writes only the holders' word, flags are set with
+`fetch_or` and `room` reads the word past those four bits (a receive cell's, which no arena
+marks, whole). With `commit-rows` the arena lies in the span the region commits whole. The trace
+from a real image is not recorded here: recording it runs an image, which is the measurement
+lane's; PA-3 carries it.
+
 ### 5.3 PA-3: chains bounded by the memory alone
 
 The writer's cut is pico's, unclamped, refused when no free block holds it; a table grows by
