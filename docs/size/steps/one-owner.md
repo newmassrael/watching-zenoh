@@ -620,7 +620,15 @@ folded rows' low estimates leave of the gap (5.2).
   The two lay their bytes through one body already (`Block::laid`). What is left apart is the
   lending of the parts before it, which the nostd image has one caller of, and the reading of them
   after it: a sample's payload may lie in a shared receive buffer and its timestamp is a part, a
-  query has its parameters.
+  query has its parameters. The parts of a reply lent for its call are laid by the same body, so a
+  kept sample and a lent reply have no laying left to share either: choosing which parts to lay
+  moves into `Block::laid` and comes back as its bytes. A step here has to take work off one
+  of the callers, not join them.
+
+  Left for the advanced subscriber's own step, as zenoh-pico's api comparison is judged on the
+  rest first: `read_head` 431, `write_head` 412, `WalkedSample::view_over` 345, `of_reply` 285 and
+  `of` 235 write one sample in three forms, 1,708 B against the 793 B of `_z_sample_copy`,
+  `_z_sample_move` and `_z_sample_duplicate`.
 
 A type in a list (`DirectFace`, `LinkSupervisor`, `FacePlace`) is the holder deleted with every
 body that is its own; its bytes are those of its named bodies, and the bodies inlined into its
