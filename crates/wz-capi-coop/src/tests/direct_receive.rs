@@ -2634,14 +2634,6 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
     });
 }
 
-/// Whether the session keeps its own entries of a read's wait in the reader's seat, which a read
-/// gathers with nothing of the session held while they stand (`direct::Session::seat_wait`): a
-/// build with threads that takes faces, for a session that joins no group.
-const WAITS_ON_THE_SEAT: bool = cfg!(all(
-    feature = "threads",
-    any(feature = "listen", feature = "group")
-));
-
 /// Whether a read steps a face with no look at its life, which it looks at only where its life's
 /// entry comes (`direct::Session::row_turn`): a build with threads that takes faces. Elsewhere
 /// each read looks at the face it turns.
@@ -2650,27 +2642,11 @@ const STEPS_WITH_NO_LOOK: bool = cfg!(all(
     any(feature = "listen", feature = "group")
 ));
 
-/// The waits gathered on the reader's seat with nothing of the session held
-/// (`Takes::seat_waits`): none where the session keeps no entry there.
-fn seat_waits(takes: &crate::engine::Takes) -> usize {
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    {
-        takes.seat_waits.load(Ordering::SeqCst)
-    }
-    #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-    {
-        let _ = takes;
-        0
-    }
-}
-
 /// A read takes the read slot of the face it turns once, in the reader's seat: across its wait
 /// where its table is the dial role's one row and no group is joined, and for the face's turn
-/// elsewhere, no read on another thread ever holding it. Every pass walks every row, a read whose
-/// wait stood on the seat as well. CONTROL: the last read waited on the seat exactly where the
-/// session keeps its entries there. Turned red by a read that takes the slot before its wait and
-/// again for its turn (two takes a read), as a read did while another could read beside it, or by
-/// a pass that turns no row (`Session::turn_rows`).
+/// elsewhere, no read on another thread ever holding it. Turned red by a read that takes the slot
+/// before its wait and again for its turn (two takes a read), as a read did while another could
+/// read beside it.
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     each_seed(|seed| {
@@ -2683,31 +2659,22 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
             1,
             "CONTROL: the dial role's face is the one face a read turns"
         );
-        let mut last_on_seat = false;
         for read in 1..=3 {
-            let (before, seat) = (
-                engine.takes.read_slot_takes.load(Ordering::SeqCst),
-                seat_waits(&engine.takes),
-            );
+            let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
             let _ = SessionDrive::read(&*engine, false);
-            last_on_seat = seat_waits(&engine.takes) != seat;
             assert_eq!(
                 engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
                 1,
                 "read {read} takes the slot once"
             );
         }
-        assert_eq!(
-            last_on_seat, WAITS_ON_THE_SEAT,
-            "CONTROL: the last read waited on the seat exactly where the session keeps it"
-        );
     });
 }
 
 /// A wait gathered while the session's link owes its stream a write asks the stream for room too,
-/// and only while it does: once the rest is written, the reads wait on the seat for input alone,
-/// so a session at rest after a full stream sleeps. The CONTROLs are the write owed across the
-/// reads that gather such a wait, and the waits on the seat after it. Turned red by a face's entry
+/// and only while it does: once the rest is written, the reads wait for input alone, so a session
+/// at rest after a full stream sleeps. The CONTROLs are the write owed across the reads that
+/// gather such a wait, and the waits gathered after it. Turned red by a face's entry
 /// that asks for room whatever its link owes (`look_of` answering `OwesWrite` past the write),
 /// whose every wait the stream's room ends at once.
 #[cfg(all(
@@ -2746,21 +2713,21 @@ fn a_wait_for_room_is_not_asked_past_the_write_owed() {
         sim.reads_until(&engine, "the rest of the put written", || {
             !engine.owes_write()
         });
-        let (seat, room) = (
-            engine.takes.seat_waits.load(Ordering::SeqCst),
-            engine.takes.seat_room_waits.load(Ordering::SeqCst),
+        let (gathers, room) = (
+            engine.takes.pass_gathers.load(Ordering::SeqCst),
+            engine.takes.room_asking_waits.load(Ordering::SeqCst),
         );
         for _ in 0..READS {
             let _ = SessionDrive::read(&*engine, false);
         }
         assert!(
-            engine.takes.seat_waits.load(Ordering::SeqCst) > seat,
-            "CONTROL: a read waited on the seat"
+            engine.takes.pass_gathers.load(Ordering::SeqCst) > gathers,
+            "CONTROL: a read gathered a wait"
         );
         assert_eq!(
-            engine.takes.seat_room_waits.load(Ordering::SeqCst),
+            engine.takes.room_asking_waits.load(Ordering::SeqCst),
             room,
-            "a wait on the seat asked for room the link no longer owes"
+            "a wait asked for room the link no longer owes"
         );
     });
 }
@@ -2913,9 +2880,8 @@ fn a_message_reads_no_clock() {
 /// turns, the session is taken once, for that look, where a read that waits takes it for the wait
 /// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
 /// nothing of the session at all, where a read that waits takes it for its wait and to hand the
-/// buffer back at its pass's end; a read whose wait stands on the reader's seat takes nothing
-/// either way. The CONTROLs are the count of the reads that found input held, the read that waits
-/// on the seat exactly where the session keeps its entries there, and the takes of that read. The one-lock form
+/// buffer back at its pass's end. The CONTROLs are the count of the reads that found input held
+/// and the takes of the read that waits. The one-lock form
 /// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
 /// atomic word, read with nothing held. Turned red
 /// by a wait that takes the session's lock before it reads the faces' facts
@@ -2930,13 +2896,11 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
             engine.declarations_synced()
         });
         sim.rest(&engine);
-        // A read that settles how the next is served: where the session keeps its entries in the
-        // reader's seat, the first read writes them.
         let _ = SessionDrive::read(&*engine, false);
         let takes = || engine.takes.core.load(Ordering::SeqCst);
-        let (before, seat) = (takes(), seat_waits(&engine.takes));
+        let before = takes();
         let _ = SessionDrive::read(&*engine, false);
-        let (waiting, waited_on_seat) = (takes() - before, seat_waits(&engine.takes) != seat);
+        let waiting = takes() - before;
         engine.takes.input_held.store(true, Ordering::SeqCst);
         let (before, held_before) = (
             takes(),
@@ -2947,14 +2911,9 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
         let held = engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before;
         engine.takes.input_held.store(false, Ordering::SeqCst);
         assert_eq!(held, 1, "CONTROL: the read found the input held");
-        assert_eq!(
-            waited_on_seat, WAITS_ON_THE_SEAT,
-            "CONTROL: the read waited on the seat exactly where the session keeps it"
-        );
         if STEPS_WITH_NO_LOOK {
             assert_eq!(
-                waiting,
-                if waited_on_seat { 0 } else { 2 },
+                waiting, 2,
                 "CONTROL: a read that waits takes the session for its wait and its pass's end alone"
             );
             assert_eq!(on_held, 0, "the read on held input took the session");

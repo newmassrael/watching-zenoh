@@ -904,7 +904,15 @@ new one, no RAM grown.
    row's entry and the session's own into `WaitRows` and waits once. Deletes the multi-row
    form's wait (`pump_wait`'s lines), `seat_wait`, `gather`, `finish_wait`, `IdleWait::wait`,
    `put_session_waits`, `SeatMonitor::wait`, `SiteFacts::wait`. Images: api and peer move; the
-   client already reads so (0).
+   client already reads so (0). In two parts. 1a: the kept seat goes, so every wait over the rows
+   is written anew under one take of the session's lock, as the one-face wait reads its session's
+   half under one take (`Timing::own_waits`) and as a session that joins groups already waited:
+   `SeatWaits`, `faces::seat_wait`, `LinkSupervisor::seat_waits`, `entries_moves`, `hold_owed`,
+   the seat's reservation at the open (`seat_wait_room`), `Timing::seat_moved` and the due's
+   count of the seat, `SeatTarget`, and `gather` and `finish_wait` folded into `head_wait`, their
+   one caller. A steady round trip then takes the lock three times a side (the wait, the dispatch,
+   the put's decision), as zenoh-pico takes its peer's mutex, its session's and its transmit
+   mutex. 1b: the rows' entries put in `WaitRows` in place, as `one_face_wait` puts its one face's.
 2. **One turn.** `one_face_turn` walks every row the wait found, each by `row_turn`, and the
    session's port is a row of the walk (accept), its jobs and ledger `pass_books`. Deletes
    `turn_rows`, `walk_rows`, `mark_found`, `pass_reading`, `end_pass`, `session_came`,
@@ -974,6 +982,14 @@ open, 2 the lwIP port, 3 the board re-verdict, 4 the second engine deleted (`Ses
   its `flow_state` and `flow_buff` in place.
 
 ## 8. What the coordinator decides
+
+Decided 2026-12-19: `Session::pump`'s one-face form is the body that stays; ONE-link's row drops
+`Session::pump`, `StreamFlow::receive`, `SessionState::look`,
+`SessionLinkActions::dispatch_network_message_in` and `Session::seat_wait`, the last with the
+multi-row form now this row's; RD-1, G0-f and G0-s2 are folded into this row, with ONE-group's
+`group_life`, `issue_order` and `lookup_turn`; `one-drive-1218` is abandoned; the leading reader
+reads by the one wait. The declarations' engine bodies go to the declarations' lane and the
+link-life bodies to the link lane. The questions as they were asked:
 
 - **The kept body against ONE-link.** `docs/size/steps/one-owner.md` 6.3 (ONE-link-1) plans a new
   read body on the peer row, and ONE-link's row deletes `Session::pump`, `StreamFlow::receive`,

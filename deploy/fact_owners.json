@@ -283,7 +283,6 @@
         "wz-runtime-coop::faces::wait::IdleWait",
         "wz-runtime-coop::faces::wait::WaitRoom",
         "wz-runtime-coop::faces::wait::FacesWaited",
-        "wz-runtime-coop::faces::wait::SeatWaits",
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
