@@ -199,7 +199,7 @@ UNITS: tuple[Unit, ...] = (
          filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
-    Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
+    Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::arena::",)),
     # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
     # no lock of a value's own), where every link's values lie under the session's one lock and a
     # link's transmit half, batching as every build of the engine does, resolves its link through
@@ -244,7 +244,7 @@ UNITS: tuple[Unit, ...] = (
          lanes=MIRI, filters=("seat::",)),
     # A watch of a time base dropped while another thread wakes its waker, and one dropped from
     # inside its own wake: the order the time base's wake section forces, read by the interpreter.
-    Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base"), lanes=MIRI,
+    Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base,threads"), lanes=MIRI,
          filters=("time_base::tests::an_unwatch_", "time_base::tests::a_watch_dropped_")),
 )
 

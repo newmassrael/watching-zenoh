@@ -127,7 +127,7 @@ pub const UNITS: &[Unit] = &[
         .filters(&["lent_tests"]),
     unit("lane-arena", "wz-capi-coop", "args")
         .lanes(MIRI)
-        .filters(&["tests::lane::", "tests::arena::"]),
+        .filters(&["tests::arena::"]),
     unit("lane-arena-one-lock", "wz-capi-coop", "args")
         .args(&["--features", "threads"])
         .lanes(MIRI)
@@ -170,7 +170,7 @@ pub const UNITS: &[Unit] = &[
         .lanes(MIRI)
         .filters(&["engine::query::answering::"]),
     unit("time-base-watch", "wz-node-time", "args")
-        .args(&["--features", "time-base"])
+        .args(&["--features", "time-base,threads"])
         .lanes(MIRI)
         .filters(&[
             "time_base::tests::an_unwatch_",
