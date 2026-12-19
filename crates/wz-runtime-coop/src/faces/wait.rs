@@ -503,16 +503,13 @@ impl<
             any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
             not(feature = "session-slot")
         ))]
-        let mut stack_left_us: Option<u64> = None;
-        #[cfg(all(
-            wz_link_steps,
-            not(all(
-                feature = "listen",
-                any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
-                not(feature = "session-slot")
-            ))
-        ))]
-        let stack_left_us: Option<u64> = None;
+        let mut stack_us = u64::MAX;
+        #[cfg(not(all(
+            feature = "listen",
+            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+            not(feature = "session-slot")
+        )))]
+        let stack_us = u64::MAX;
         #[cfg(not(all(feature = "listen", any(feature = "quic", feature = "serial"))))]
         let _ = wakes;
         self.dial_answers(dials, |on| look_again |= !waits.put(on));
@@ -554,8 +551,7 @@ impl<
                     not(feature = "session-slot")
                 ))]
                 if let Some(left_ms) = listener.step_due_ms() {
-                    let left_us = left_ms.saturating_mul(1_000);
-                    stack_left_us = Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
+                    stack_us = stack_us.min(left_ms.saturating_mul(1_000));
                 }
                 let on = listener.input_wait();
                 // A port whose own work waits for room on what it names is waited on for that too.
@@ -604,10 +600,6 @@ impl<
         for other in others {
             look_again |= !waits.put(other);
         }
-        #[cfg(wz_link_steps)]
-        let stack_us = stack_left_us.unwrap_or(u64::MAX);
-        #[cfg(not(wz_link_steps))]
-        let stack_us = u64::MAX;
         (look_again, stack_us)
     }
 
