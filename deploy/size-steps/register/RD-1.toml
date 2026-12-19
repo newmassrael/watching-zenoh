@@ -1,7 +1,8 @@
 title = "the read as zenoh-pico's tasks: a link's input a line of the pass, the session's work timed entries"
 design = "docs/design/read-life-by-events.md"
 section = "8.4.1"
-status = "not-started"
+status = "folded"
+into = ["one-drive"]
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 # A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its

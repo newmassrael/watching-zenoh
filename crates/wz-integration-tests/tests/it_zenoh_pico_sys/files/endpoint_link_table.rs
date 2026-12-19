@@ -259,6 +259,8 @@ fn group_address(endpoint: &str) -> bool {
 /// as a group, by an interface read off the metadata span or past a key the link does not know, by
 /// a config or a metadata span pico refuses read as one it takes, and by a listened unicast address
 /// naming an interface read as a unicast listener.
+// wz-proves: locator-udp codec-parity partial
+// wz-proves: locator-tcp codec-parity partial
 #[test]
 fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
     let mut past = Vec::new();
@@ -309,6 +311,8 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
 /// one, and a group's `join` list, of which pico keeps the last value. Turned red by a reading that
 /// keeps a key past one the link does not know, a key's first value, the pairs in the order
 /// written, or the metadata.
+// wz-proves: locator-udp codec-parity partial
+// wz-proves: locator-tcp codec-parity partial
 #[test]
 fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
     for endpoint in endpoints() {
@@ -333,6 +337,8 @@ fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). The two codes
 /// are pico's own, read off a CONTROL row of each, and must differ. Turned red by a reading that
 /// takes a config pico's parser refuses, or refuses one it reads.
+// wz-proves: locator-udp codec-parity partial
+// wz-proves: locator-tcp codec-parity partial
 #[test]
 fn every_endpoint_zenoh_pico_refuses_unread_is_one_wz_reads_as_unread() {
     let unread = pico_refusal_code("tcp/127.0.0.1:7447#tout", OpenSide::Connect);
@@ -429,6 +435,7 @@ fn wz_tls_kept(endpoint: &str) -> Option<String> {
 /// does not know before and after the link's keys, an empty pair before a key, a value holding an
 /// `=`, a pair with no `=`, metadata, and no config. Turned red by a key of the list misspelt or
 /// out of the link's order, or a reading that goes past a key the link does not know.
+// wz-proves: locator-tls codec-parity partial
 #[test]
 fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
     let every_key = TLS_MATERIAL

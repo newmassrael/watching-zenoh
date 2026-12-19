@@ -135,7 +135,7 @@ const _: () = assert!(
 /// whether its face rests (a face the read passes over: no pump, no dial, no life to look at, no
 /// chain staged), in one word written under the session's lock, which every change of a row's face
 /// or rest is made under, so its writers come one at a time. A read sets the send lock's tell beside
-/// them with no lock held ([`SEND_TELL_BIT`]), so they write the bits they change by
+/// them with no lock held (`SEND_TELL_BIT`), so they write the bits they change by
 /// read-modify-write and never store the word whole. When a face that does not rest is looked at is
 /// its life's entry of the session's timers, not a mark.
 pub struct FaceMarks<W> {
@@ -200,7 +200,7 @@ impl<W: WordCell> FaceMarks<W> {
     }
 
     /// Whether a row of the table owes the parts of a link it lost to another row's send place,
-    /// read off the table's first row ([`OWES_PARTS_BIT`]).
+    /// read off the table's first row (`OWES_PARTS_BIT`).
     #[inline(always)]
     pub fn owes_parts(&self) -> bool {
         self.marks.load(Ordering::Acquire) & OWES_PARTS_BIT != 0
@@ -288,7 +288,7 @@ impl<W: WordCell> FaceMarks<W> {
         self.set_bit(RESTS_BIT, rests);
     }
 
-    /// Whether the row the word lies in was made whole ([`MADE_BIT`]): with acquire, so a reader
+    /// Whether the row the word lies in was made whole (`MADE_BIT`): with acquire, so a reader
     /// that sees it reads every part its maker wrote before [`Self::set_made`].
     #[inline(always)]
     pub fn made(&self) -> bool {

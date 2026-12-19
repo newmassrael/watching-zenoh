@@ -12090,8 +12090,8 @@ def cmd_selftest() -> int:
     alone_coop = {f for f in good if f != "default"
                   and crate_refused([BASE_ENGINE_FEATURE, f], good, [BASE_ENGINE_FEATURE])}
     expect("the engine is refused what the pico crate's source refuses it, and no more",
-           alone_coop == {"transport-link-quic", "link-tls", "os-zephyr", "pinning-lock",
-                          "tls-material-at-link", "tls-empty-roots-refused"})
+           alone_coop == {"transport-link-quic", "link-tls", "os-zephyr", "os-lwip",
+                          "pinning-lock", "tls-material-at-link", "tls-empty-roots-refused"})
     expect("a feature the crate refuses on the cooperative engine is refused by name there, and "
            "built with what it asks for",
            "transport-link-quic"
@@ -16763,7 +16763,9 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     # profile's features, or from features the file stands with under another profile.
     declared = {form.name: form for form in image_forms_declared()}
     like = next(form for form in declared.values() if form.profile is not None)
-    standing = f'[[form]]\nname = "{like.name}"\nprofile = "{like.profile}"\nfeatures = ["os-host"]\n'
+    # A row for each form of a profile, so the file is written where no interpreter resolves them.
+    standing = "".join(f'[[form]]\nname = "{form.name}"\nprofile = "{form.profile}"\nfeatures = ["os-host"]\n'
+                       for form in declared.values() if form.profile is not None)
     written = image_form_rows(emit_image_forms(decl, standing))
     expect("each image form is written as declared: its stated features over none of the default, "
            "the default with none stated, a profile's form with its profile and features",
@@ -16777,9 +16779,12 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    for name, row in written.items()
                    if declared[name].features is None and declared[name].profile is None)
            and written[like.name]["default_features"] is False and bool(written[like.name]["features"]))
-    held_interpreter = globals()["kconfiglib_module"]
+    # The arm without the interpreter is read under both requirements, whatever the run's own
+    # WZ_KCONFIG_REQUIRE says: a job that provisions the interpreter arms the requirement.
+    held_interpreter, held_required = globals()["kconfiglib_module"], globals()["KCONFIG_REQUIRED"]
     globals()["kconfiglib_module"] = lambda: None
     try:
+        globals()["KCONFIG_REQUIRED"] = False
         taken = image_form_features(decl, like, image_form_rows(standing))
         refused = []
         for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
@@ -16787,11 +16792,21 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 image_form_features(decl, like, rows)
             except PresetError:
                 refused.append(rows)
+        globals()["KCONFIG_REQUIRED"] = True
+        try:
+            image_form_features(decl, like, image_form_rows(standing))
+            required_refused = False
+        except PresetError:
+            required_refused = True
     finally:
         globals()["kconfiglib_module"] = held_interpreter
+        globals()["KCONFIG_REQUIRED"] = held_required
     expect("without the interpreter a profile's form keeps the features the file stands with under "
            "the same profile, and is refused with no row or a row of another profile",
            taken == ("os-host",) and len(refused) == 2)
+    expect("without the interpreter where a job requires it, a profile's form is refused even with "
+           "the row the file stands with",
+           required_refused)
     # Red if the check does not see a package fixture that drifted from the declaration, or the
     # write does not make the corpus current.
     import tempfile

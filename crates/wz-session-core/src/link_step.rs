@@ -33,7 +33,7 @@
 //!   `"Received a close message (reason {}) in response to an InitSyn on: {}",`).
 //! - **Open.** zenoh's receive takes a Frame, a Fragment, a Close and a KeepAlive and passes over any
 //!   other message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-//!   `"Transport: {}. Message handling not implemented: {:?}",`); zenoh-pico's clears a late Init or
+//!   `"Transport: {}. Message handling`); zenoh-pico's clears a late Init or
 //!   Open and goes on (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 //!   `// Do nothing, zenoh clients are not expected to handle accept messages on established sessions`).
 //!   A message dropped here is still read for its length, so one that does not decode, an id no

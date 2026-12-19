@@ -5465,7 +5465,8 @@ fn pico_zsubtls_source_on_wz_capi_serves_a_zenohd_that_dials_it_over_tls_and_hea
 ///    exclusion saw. But pico does not solve that with refcounting either — its
 ///    `_z_svec_t` carries an `_aliased` flag and its clear() skips the free when
 ///    the flag is set. wz now carries the same flag in the handle's padding
-///    slot, and `take_moved_bytes` copies instead of reclaiming when it is set.
+///    slot, and a door that takes a moved payload reads a borrow where it lies
+///    instead of reclaiming it when it is set.
 ///
 /// So the shape of the correction is: an exclusion whose OBSERVATION was
 /// measured and whose CONSEQUENCE was assumed. The observation cost nothing to

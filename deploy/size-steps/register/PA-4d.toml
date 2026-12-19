@@ -1,0 +1,12 @@
+title = "a zenoh-pico channel's refused element dropped and counted; every session block an entity's"
+design = "docs/size/steps/payload-arena.md"
+section = "5.4"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 4 of 5, its last part: z_fifo and z_ring channels take each element from the
+# free arena and drop and count a refused one as zenoh-pico drops it; the inventory of the blocks
+# the session's thread takes, each assigned to an entity, one taken for none a defect closed here.
+estimate = [-50, 0]
+after = ["PA-4c"]

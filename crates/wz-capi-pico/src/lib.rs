@@ -912,7 +912,7 @@ pub mod session;
 mod callbacks;
 mod session_ext;
 // The value of this ABI's a session keeps, which an entity reaches through its engine.
-#[cfg(feature = "publisher-settings")]
+#[cfg(wz_session_value)]
 mod session_value;
 // One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
 // surface.

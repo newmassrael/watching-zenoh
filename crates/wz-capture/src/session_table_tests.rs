@@ -4881,14 +4881,15 @@ fn the_repositorys_captures_read_as_what_they_are() {
         "../../../captures/compressed-session-refused-body.pcap"
     ));
     let flow = compressed.first().expect("one flow");
-    // Whether the batch is read depends on the reader's `compression` feature: off, the two
-    // compressed units are refused and read `undecoded`, which the verdict does not weigh
-    // (`wz_session_core::passive::OPENS_LZ4_BATCHES`); on, one of them reads and its bytes are
+    // Whether the batch is read depends on whether the decoder opens lz4
+    // (`wz_session_core::passive::OPENS_LZ4_BATCHES`), which a build of several crates can turn on
+    // while this crate's `compression` is off: where it cannot, the two compressed units are
+    // refused and read `undecoded`, which the verdict does not weigh; where it can, one of them reads and its bytes are
     // the decompressed ones, and the one that is really broken is weighed as a unit that did
     // not decode. Either way the flow is `undecided` under model 3: its handshake holds no
     // cookie echo and it steps no SN, and a run of plain units weighs what its first does.
     assert_eq!(flow.0, ZenohVerdict::Undecided);
-    if cfg!(feature = "compression") {
+    if wz_session_core::passive::OPENS_LZ4_BATCHES {
         assert_eq!(flow.1.explained, tally(5, 289));
         assert_eq!(flow.1.undecoded, tally(1, 37));
     } else {

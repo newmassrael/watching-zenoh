@@ -1,0 +1,11 @@
+title = "the admin space's texts reserved at the session's open"
+design = "docs/size/steps/payload-arena.md"
+section = "5.4"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 4 of 5, its third part: the texts the admin space lends taken at open, -78
+# there, never from the free arena on the session's thread.
+estimate = [-100, -50]
+after = ["PA-4b"]

@@ -53,7 +53,7 @@ pub enum RetractAs {
 /// What the session's policies rule of its own declarations, stated once at its open
 /// ([`SessionTables::rule`]). Each policy is held as the session's policy holds it ([`Bound`]), so
 /// one the build fixes to a value is held in no byte and read as a constant, and the branches of
-/// its other values are not built.
+/// its other values are compiled out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeclareRules {
     /// `write-filter-scope`: `off` asks a write filter's Interest of no peer.
@@ -805,7 +805,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Declare the entity `order` names, whose row keeps what `row` asks, in one take: its key
-    /// step ([`Self::name_key`]), then its row, its key named and owned as the step left it and
+    /// step (`Self::name_key`), then its row, its key named and owned as the step left it and
     /// retracted as its kind names. An entity's row callback is made of its order by `make` once,
     /// where the row is written ([`Self::declare_listener_on`]). Made, the declarations its key is
     /// named by are moved to the wire with it ([`KeyTold::rows`]), nothing of it told yet: the

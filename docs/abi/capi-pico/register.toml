@@ -2178,6 +2178,41 @@ zenoh-pico's own build writes it. The payload memory is one arena now, so the on
 the one zenoh-pico has: the memory.
 '''
 
+[[revision]]
+revision = 125
+major = 1
+records = ["channel-default-capacity-admitted", "channel-element-bytes", "channel-slots-reserved-at-new-in"]
+summary = '''
+The capacity zext_channel_options_default writes is the number of largest-size payloads the
+build's limits hold at once (HELD_LARGE_PAYLOAD_BLOCKS), or fewer where the library's payload
+memory admits fewer elements of the default size at zext_channel_K_new_in while it holds nothing
+else, and at least 1, worked out for each build from its limits; it was 256 in every build. A
+channel of the default options takes the largest blocks' share of the payload memory and leaves
+the small and middle blocks' share to the payloads a program owns.
+A change of meaning, approved by the owner, 2026-12-19: Slots are taken when a channel is made, so 256 elements of the largest size were past the payload
+memory of every shipped profile and a channel of the default options was refused at new_in. The
+limits already state how many largest-size payloads a program holds at once; a default of that
+count is admitted and leaves the rest of the payload memory to what else the program holds.
+
+The bytes of a placed channel's element (the placed-channels capability): `zext_channel_options_t`
+appends `element_bytes`, the most bytes one element's copy holds (its key, its payload, its
+attachment, its encoding's schema and its source's id); 0 is the largest element a session
+delivers. A program sized before the member has that default.
+
+A placed channel takes the memory of its elements when it is made: zext_channel_K_new_in takes
+capacity slots of element_bytes each from the library's payload memory, all or none, and answers
+ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, taking and writing nothing, when that memory has no room for them.
+Each element the callback keeps is copied into a free slot and into no other payload memory; one
+whose copy is past element_bytes is refused and counted in refused. An element the program
+received keeps its slot until the program drops it, so a channel is full when the elements it
+holds and the ones the program holds fill its slots. The slots go back once the channel is
+dropped and the last element it kept has been dropped.
+A change of meaning, approved by the owner, 2026-12-19: A copy taken from the shared payload memory as each element arrived could be refused at any time
+by what other parts of the program held, and the element was lost. Taking the channel's worst case
+when it is made moves that refusal to the constructor, where the program can act on it, and the
+path that delivers data never asks the memory.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

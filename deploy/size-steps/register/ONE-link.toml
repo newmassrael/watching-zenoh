@@ -18,4 +18,4 @@ estimate = [3782, 32390]
 # unpacked 30, read_ends 28, WaitRows rows 26, faces.rs owes_write 19, faces.rs read 14, faces.rs
 # of_word 11. The session's lock is taken twice per read (live() 48 B and 56 B): the fold's one
 # row reads its link's state with no second take.
-deletes = ["DirectFace", "DirectRows", "RowSession", "RowRead", "RowSite", "FaceRecord", "PlacedWire", "FaceWire", "FacePlace", "FaceUp", "FaceRow", "TransportState", "LinkPlace::link", "SessionLinks::begin_initiator_for", "SessionState::look", "Session::accept_links", "Session::open_links", "Session::begin_handshake", "Session::seat_wait", "Session::pump", "Session::engine_of", "StreamFlow::receive", "SessionLinkActions::dispatch_network_message_in"]
+deletes = ["DirectFace", "DirectRows", "RowSession", "RowRead", "RowSite", "FaceRecord", "PlacedWire", "FaceWire", "FacePlace", "FaceUp", "FaceRow", "TransportState", "LinkPlace::link", "SessionLinks::begin_initiator_for", "Session::accept_links", "Session::open_links", "Session::begin_handshake", "Session::engine_of"]

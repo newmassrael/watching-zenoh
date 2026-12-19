@@ -99,7 +99,7 @@ impl Server {
             return;
         }
         self.passes.set(self.passes.get().saturating_add(1));
-        match self.listener.accept() {
+        match self.listener.accepted() {
             Ok(Some(stream)) => *self.accepted.borrow_mut() = Some(stream),
             Ok(None) => {}
             Err(e) => self.failure.set(Some(e)),
@@ -362,7 +362,7 @@ fn restart_takes_the_port() -> bool {
     };
     let mut taken = None;
     for _ in 0..PASSES {
-        if let Ok(Some(stream)) = first.accept() {
+        if let Ok(Some(stream)) = first.accepted() {
             taken = Some(stream);
             break;
         }

@@ -122,6 +122,7 @@ fn wz_reads(text: &str) -> Option<Kept> {
     })
 }
 
+// wz-proves: locator-udp codec-parity partial
 #[test]
 fn layer3_udp_group_endpoint_keeps_what_pico_keeps() {
     let differ: Vec<_> = TEXTS

@@ -38,37 +38,17 @@
 //! delivered, as the copying path delivers it, where the build has that path; a build that
 //! lends only (`rx-lent-only`) counts it and drops it.
 
-// The view's own timestamp and encoding: they hold their lists inline, where the lent record's
-// (`wz_codecs::lent`) are sized for the deployment's node.
-use wz_codecs::encoding::Encoding;
-use wz_codecs::timestamp::Timestamp;
-
 use super::{InPlaceFallbacks, LocalSubscribers, PeerDelivery, PeerNaming, SubscriberPeer};
 use crate::bounded::Storage;
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
-use crate::network_message::{Publication, PublicationBody};
+use crate::network_message::{LentBody, Publication};
 use crate::reliability::Reliability;
 use crate::sample::{QosLevel, SourceInfo};
-use crate::sample_kind::SampleKind;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
     resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, ComposeRoom, KeyAt,
     KeyexprPastBound, KeyexprRow, ViewedParts,
 };
-
-/// The body-level fields of a Put or a Del read in place, before the keyexpr is
-/// known: what `dispatch_push`'s body match projects, on the lent form.
-///
-/// `'s` is the delivery's borrow of the decoded record; `'f` is the frame's, in
-/// which the codec's lent timestamp and encoding are invariant.
-struct LentBody<'s, 'f> {
-    kind: SampleKind,
-    payload: &'s [u8],
-    timestamp: Option<&'s Timestamp<'f>>,
-    encoding: Option<&'s Encoding<'f>>,
-    attachment: Option<&'s [u8]>,
-    source_info: Option<SourceInfo>,
-}
 
 /// Why a Push read in place is delivered through its owned projection instead.
 enum Fallback {
@@ -249,81 +229,19 @@ impl KeptNaming {
     }
 }
 
-/// The body of `push` as a lent sample delivers it, `Ok(None)` for a body the
-/// owned path drops too (an unknown body tag, or a kind this build does not
-/// deliver), and the fallback for a Put whose payload is sliced.
+/// The body of `push` as a lent sample delivers it ([`PublicationBody::lent`]), `Ok(None)` for a
+/// body the owned path drops too (an unknown body tag, or a kind this build does not deliver), and
+/// the fallback for a Put whose payload is sliced.
 ///
-/// The body's chain is not walked: its attachment and source info are the entries the body's view
-/// kept as its read decoded the chain, which lie in the frame, so the bytes those fields hand out
-/// stay there.
+/// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
 fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
-    match push.body() {
+    match push.body().lent() {
+        Ok(body) => Ok(body),
         #[cfg(feature = "pubsub-put")]
-        PublicationBody::Put(put) => {
-            let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
-                &put.extensions_has_0x12
-            else {
-                return Err(Fallback::Sliced);
-            };
-            Ok(Some(LentBody {
-                kind: SampleKind::Put,
-                payload: payload.into_inner().as_slice(),
-                #[cfg(feature = "pubsub-timestamp")]
-                timestamp: put.timestamp.as_option(),
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                timestamp: None,
-                #[cfg(feature = "pubsub-encoding")]
-                encoding: put.encoding.as_option(),
-                #[cfg(not(feature = "pubsub-encoding"))]
-                encoding: None,
-                #[cfg(feature = "pubsub-attachment")]
-                attachment: crate::attachment::decode_attachment_ext_in(
-                    put.attachment.as_option(),
-                    crate::attachment::ATTACHMENT_EXT_ID_PUSH,
-                ),
-                #[cfg(not(feature = "pubsub-attachment"))]
-                attachment: None,
-                #[cfg(feature = "pubsub-source-info")]
-                source_info: crate::sample::extract_source_info_in(put.source_info.as_option()),
-                #[cfg(not(feature = "pubsub-source-info"))]
-                source_info: None,
-            }))
-        }
-        #[cfg(feature = "pubsub-delete")]
-        PublicationBody::Del(del) => {
-            // A build that reads none of the Del's own fields reads only its kind.
-            #[cfg(not(any(
-                feature = "pubsub-timestamp",
-                feature = "pubsub-attachment",
-                feature = "pubsub-source-info"
-            )))]
-            let _ = del;
-            Ok(Some(LentBody {
-                kind: SampleKind::Del,
-                payload: &[],
-                #[cfg(feature = "pubsub-timestamp")]
-                timestamp: del.timestamp.as_option(),
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                timestamp: None,
-                // Encoding is Put-only on the wire.
-                encoding: None,
-                #[cfg(feature = "pubsub-attachment")]
-                attachment: crate::attachment::decode_attachment_ext_in(
-                    del.attachment.as_option(),
-                    crate::attachment::ATTACHMENT_EXT_ID_DEL,
-                ),
-                #[cfg(not(feature = "pubsub-attachment"))]
-                attachment: None,
-                #[cfg(feature = "pubsub-source-info")]
-                source_info: crate::sample::extract_source_info_in(del.source_info.as_option()),
-                #[cfg(not(feature = "pubsub-source-info"))]
-                source_info: None,
-            }))
-        }
-        // An unknown body tag is neither a confirmed Put nor a confirmed Del,
-        // and a kind this build does not deliver is dropped, as the owned path
-        // drops both.
-        _ => Ok(None),
+        Err(()) => Err(Fallback::Sliced),
+        // Only a Put is sliced, and a Push of this build reads none.
+        #[cfg(not(feature = "pubsub-put"))]
+        Err(()) => Ok(None),
     }
 }
 
@@ -367,7 +285,15 @@ fn sample_of<'s>(
         let _ = push;
         None
     };
-    *source_info = body.source_info;
+    #[cfg(feature = "pubsub-source-info")]
+    {
+        *source_info = crate::sample::extract_source_info_in(body.source_info);
+    }
+    #[cfg(not(feature = "pubsub-source-info"))]
+    {
+        let _ = body.source_info;
+        *source_info = None;
+    }
     let source_info: &'s Option<SourceInfo> = source_info;
     // Every field a range of the frame or a value read off it, valid for the delivery call. The
     // timestamp and the encoding are their parts: a keeper makes the owned hints of them. The
@@ -877,6 +803,7 @@ mod tests {
     use crate::network_message::PushRead;
     use crate::pubsub::InPlaceFallbacks;
     use crate::sample::{EncodingHint, TimestampHint};
+    use crate::sample_kind::SampleKind;
     use crate::sink::BoxedSink;
     use crate::sink::SampleRef;
     use alloc::boxed::Box;

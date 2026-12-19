@@ -106,7 +106,7 @@ impl Stated {
         let text = match at {
             crate::EndpointAt::Dial(row) => self.dials().get(row),
             crate::EndpointAt::Listen(row) => self.listens().get(row),
-            #[cfg(feature = "group")]
+            // A build without groups refuses a group by its row too, read through the same text.
             crate::EndpointAt::Group(row) => {
                 self.config.groups.get(row).map(|group| &group.endpoint)
             }

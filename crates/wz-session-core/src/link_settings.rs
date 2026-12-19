@@ -630,7 +630,7 @@ impl LinkSettings {
         self.sn_resolution().unwrap_or(session)
     }
 
-    /// The statement, judged on its own ([`Self::judge`]).
+    /// The statement, judged on its own (`Self::judge`).
     pub fn judged(self) -> Result<Self, LinkSettingsRefused> {
         self.judge().map(|()| self)
     }

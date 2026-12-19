@@ -422,7 +422,7 @@ impl<F: CellFlag> TxRegion<F> {
         Some(room)
     }
 
-    /// Whether what the ring has published was left for a later write ([`Self::park`]) and no
+    /// Whether what the ring has published was left for a later write (`Self::park`) and no
     /// write of it has begun since ([`Self::unpark`]). Never in a build whose rings leave nothing
     /// for later (`wz_link_parks`).
     pub fn parked(&self) -> bool {
@@ -436,7 +436,7 @@ impl<F: CellFlag> TxRegion<F> {
         }
     }
 
-    /// The link writes what the ring holds: nothing published is left for later any more.
+    /// The link writes what the ring holds: nothing published is parked any more.
     pub fn unpark(&self) {
         #[cfg(any(test, feature = "test-doors", wz_link_parks))]
         self.parked
@@ -1344,7 +1344,7 @@ mod tests {
             .is_some()
     }
 
-    /// A frame left for later is published and not written while the ring has room behind it for
+    /// A parked frame is published and not written while the ring has room behind it for
     /// a frame of the longest, and the frame that fills the ring is answered with no such room;
     /// one write of what is published then takes them all, in order. Turned red by a park that
     /// writes, or by one that answers room where the ring has none.

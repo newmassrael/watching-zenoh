@@ -1185,3 +1185,19 @@ change = "I0d3a05c97afbafb40524922f32c11819890cb443"
 [[landed]]
 step = "ONE-scout-4"
 change = "Ia879447e9014ffa1aa51b8140295693a06240554"
+
+[[landed]]
+step = "PA-4"
+change = "I2dd581e2536adba0596ac3ddad590b802e2bcd00"
+
+[[landed]]
+step = "ONE-query-door-1"
+change = "I62d959c9f5114d3c4a167fc9579afde83539f162"
+
+[[landed]]
+step = "one-drive"
+change = "I64866ad9848f27a64778b46cd4dd842cdbfeb764"
+
+[[landed]]
+step = "AX-7"
+change = "I97c331900ea6052cd7d071315c5a5d918a1287b4"

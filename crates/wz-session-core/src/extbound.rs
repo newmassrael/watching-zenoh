@@ -469,7 +469,7 @@ pub enum WireVerdict {
 ///   its declarations north unasked (`zenoh/src/net/routing/hat/client/pubsub.rs` @
 ///   `fn propagate_subscriber(`, and zenoh-pico's `vendor/zenoh-pico/src/net/primitives.c`
 ///   @ `z_result_t _z_send_declare(_z_session_t *zn, const _z_network_message_t *n_msg) {`).
-/// - A node north of the sender takes either, but for an Interest asking only for now for
+/// - A node north of the sender takes either, but for an Interest asking only for the current for
 ///   anything but tokens (`zenoh/src/net/routing/dispatcher/interests.rs` @
 ///   `"Current interests may only refer to tokens (illegal)"`).
 /// - A peer beside the sender is one of the original its policies name. zenoh's north-bound peer
@@ -503,7 +503,7 @@ pub fn wire_legality(
             ..
         } if beside_peer && entities => match in_build(asks.entities) {
             PeerAsksPeersEntities::WhenARouter => WireVerdict::Legal,
-            // zenoh's dispatcher drops an Interest asking only for now before its hat reads it.
+            // zenoh's dispatcher drops an Interest asking only for the current before its hat reads it.
             PeerAsksPeersEntities::Never if current && !future => WireVerdict::Dropped,
             PeerAsksPeersEntities::Never if current => WireVerdict::DebugAbort,
             PeerAsksPeersEntities::Never => WireVerdict::Legal,
@@ -545,7 +545,7 @@ pub fn wire_legality(
 /// say; any other pair carries all but an Interest for what stands now that asks for more than
 /// tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
 /// things a link may be sent ([`InterestSent::place`]), worked out when the crate is built
-/// ([`carried_by`]).
+/// (`carried_by`).
 pub const fn carries_interest(
     own: WhatAmI,
     peer: Option<WhatAmI>,

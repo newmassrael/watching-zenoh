@@ -3,8 +3,8 @@
 
 //! The read task's wait over a session's links and ports: what a read waits for before it steps
 //! the session ([`IdleWait`], gathered in the reader's [`WaitRoom`] with the session's
-//! half kept in the seat, [`LinkSupervisor::seat_waits`], or put after the faces' half,
-//! [`LinkSupervisor::seat_into`]), each port's entry named by its row ([`LinkWait::port_row`]).
+//! half put after the faces' half at each wait, [`LinkSupervisor::seat_into`]), each port's
+//! entry named by its row ([`LinkWait::port_row`]).
 //!
 //! A module of its own so the size ledger reads it as the read task's work (the `tasks` job of
 //! `deploy/size_ledger.json`), as zenoh-pico's read task waits over its peers' sockets
@@ -166,7 +166,7 @@ impl PortsFound {
     }
 }
 
-/// The rows of a session's face table a read's wait passes over ([`seat_wait`], [`head_wait`]):
+/// The rows of a session's face table a read's wait passes over ([`head_wait`]):
 /// each lent to a step of its face under way on another thread, which gives the row back once its
 /// step is done. A wait on such a face's input, or a look at what its link holds, finds what that
 /// step is reading, and ends at once for nothing the waiting thread may read. A session with one
@@ -329,8 +329,7 @@ impl FaceEntry {
 }
 
 /// The faces' half of a read's wait, gathered in the reader's buffer ([`face_waits`]) before the
-/// supervisor adds the dials, the ports and the others to it ([`LinkSupervisor::seat_into`]), or the
-/// seat's entries are read after it ([`seat_wait`]).
+/// supervisor adds the dials, the ports and the others to it ([`LinkSupervisor::seat_into`]).
 pub struct FacesWaited<'r> {
     room: &'r mut WaitRoom,
     /// The buffer out of the room; `None` where a wait gathered in it was not put back.
@@ -428,8 +427,7 @@ struct SessionLooks {
 /// What the session's own half of a read's wait adds beside its entries: whether it bounds the wait
 /// at a look, the timer a port's stack keeps of its own, the session's wake waited on beside the
 /// entries, and the most a wait lasts for the session's sake. Written with the entries
-/// ([`LinkSupervisor::seat_waits`], [`LinkSupervisor::seat_into`]) and read as the wait is made
-/// ([`seat_wait`], [`head_wait`]).
+/// ([`LinkSupervisor::seat_into`]) and read as the wait is made ([`head_wait`]).
 pub struct SeatHead {
     /// Whether an entry was left out for want of room, or a port gives no wait: the wait is
     /// bounded at a look.
@@ -482,58 +480,6 @@ impl Default for SeatHead {
     }
 }
 
-/// The session's own half of a read's wait, kept in the reader's seat across reads: the entries of
-/// its ports, its dials' answers and its other inputs (a scouting socket), and its head
-/// ([`SeatHead`]), written by the session's turn under its lock ([`LinkSupervisor::seat_waits`])
-/// and gathered by every pass with the faces' half, nothing of the session held ([`seat_wait`]).
-/// It lies in the seat, which one reader holds at a time and hands to the next whole: its reader
-/// and its writer are the seat's holder, so no read of it races a write. Reserved at the open, as
-/// the reader's buffer is, and never grown. A session whose half is written anew at each wait
-/// keeps none: its entries go straight into the wait's buffer ([`LinkSupervisor::seat_into`]).
-pub struct SeatWaits {
-    /// The entries, each naming its face's row where it has one (a dial's answer).
-    waits: WaitRows,
-    /// The block of the heap the entries lie in, held as long as the seat.
-    _rows: wz_heap::Block<[LinkWait]>,
-    /// What the entries add beside them.
-    head: SeatHead,
-    /// Whether a session's turn wrote the entries since the seat was made.
-    written: bool,
-}
-
-impl SeatWaits {
-    /// A seat for `waits` entries, reserved now; `None` when the heap refuses it.
-    pub fn reserved(waits: usize) -> Option<Self> {
-        let mut rows = wz_heap::Block::try_from_fn(waits, |_| LinkWait::input(WaitOn::Socket(0)))?;
-        let at = core::ptr::NonNull::from(&mut *rows).cast::<LinkWait>();
-        Some(Self {
-            // SAFETY: the rows are the block's, `waits` of them, which moves none of them as it
-            // moves and which the seat holds beside them for as long as they are read.
-            waits: unsafe { WaitRows::over(at, waits) },
-            _rows: rows,
-            head: SeatHead::new(),
-            written: false,
-        })
-    }
-
-    /// Whether a session's turn wrote the entries ([`LinkSupervisor::seat_waits`]): a seat never
-    /// written leaves the pass to look and the session's turn to write it.
-    pub fn written(&self) -> bool {
-        self.written
-    }
-
-    /// The entries as the session's turn last wrote them.
-    pub fn entries(&self) -> &[LinkWait] {
-        &self.waits
-    }
-
-    /// The most a wait lasts for the session's sake, as its turn last wrote it
-    /// ([`SeatHead::most_us`]).
-    pub fn most_us(&self) -> u64 {
-        self.head.most_us
-    }
-}
-
 /// What a read waits for once the buffer it gathers in was not put back (`face_waits`): a look
 /// after a tick, or none for a read bounded at nothing.
 fn lost_buffer(most_us: u64) -> IdleWait {
@@ -544,77 +490,18 @@ fn lost_buffer(most_us: u64) -> IdleWait {
     }
 }
 
-/// The wait a read makes on `waits`, the buffer out of `room` with both halves in it, for at
-/// most `most_us` microseconds, a look at most where `look` (a link waits in its own loop, an
-/// entry was left out, a port gives no wait): `beside`, the session's wake, waited on beside a
-/// wait with time left. Bounded at nothing, a look of no time at the entries, made all the same:
-/// a port it finds ready is asked as any wait's is ([`LinkWait::port_row`]); with nothing to look
-/// at, no wait. A read with time left waits for it even where nothing gives an entry (a peer whose
-/// last link went), as zenoh-pico's read task sleeps where its list of peers is empty. A wait
-/// that takes no buffer leaves it in the room.
-fn finish_wait(
-    room: &mut WaitRoom,
-    mut waits: WaitRows,
-    look: bool,
-    most_us: u64,
-    beside: Option<LinkWait>,
-) -> IdleWait {
-    let us = if most_us > 0 {
-        Some(if look { most_us.min(LOOK_US) } else { most_us })
-    } else {
-        (!waits.is_empty()).then_some(0)
-    };
-    // A sleep a wake beside it ends is a wait on the wake. Refused, the wait still ends at its
-    // bound, which is no longer than the sleep.
-    if let (Some(_), Some(wake)) = (us, beside) {
-        waits.put(wake);
-    }
-    match us {
-        Some(us) if !waits.is_empty() => IdleWait::on(waits, us),
-        us => {
-            waits.clear();
-            room.waits = Some(waits);
-            us.map_or(IdleWait::None, IdleWait::Sleep)
-        }
-    }
-}
-
-/// The wait of a read whose session keeps its own entries in the reader's seat (`seat`), gathered
-/// with nothing of the session held: the faces' half (`faces`, [`face_waits`]) and the seat's
-/// entries after it, an entry whose face's row is `lent` to another read's step passed over, for
-/// at most `most_us` microseconds of the session's clock, read at `now_us`, and no longer than a
-/// port's stack timer the seat holds. `lent` rows, where any are, have the session's wake waited
-/// on whatever the wait: their give-back ends it. The caller reads whether the seat stands
-/// (`LinkSupervisor::entries_moves`, the session's due) before it gathers.
-pub fn seat_wait(
-    faces: FacesWaited<'_>,
-    seat: &SeatWaits,
-    lent: impl RowsLent,
-    most_us: u64,
-    now_us: u64,
-) -> IdleWait {
-    gather(faces, &seat.waits, &seat.head, lent, most_us, now_us)
-}
-
 /// The wait of a read whose session's half was put in the wait's buffer after the faces' half
 /// ([`LinkSupervisor::seat_into`]), with `head` what that half adds beside its entries, for at
 /// most `most_us` microseconds of the session's clock, read at `now_us`, the instant `head` was
-/// written at.
+/// written at: a look at most where a link waits in its own loop, an entry was left out or a
+/// port gives no wait, and the session's wake waited on beside a wait with time left. Bounded at
+/// nothing, a look of no time at the entries, made all the same: a port it finds ready is asked
+/// as any wait's is ([`LinkWait::port_row`]); with nothing to look at, no wait. A read with time
+/// left waits for it even where nothing gives an entry (a peer whose last link went), as
+/// zenoh-pico's read task sleeps where its list of peers is empty. A wait that takes no buffer
+/// leaves it in the room.
 pub fn head_wait(
     faces: FacesWaited<'_>,
-    head: &SeatHead,
-    lent: impl RowsLent,
-    most_us: u64,
-    now_us: u64,
-) -> IdleWait {
-    gather(faces, &[], head, lent, most_us, now_us)
-}
-
-/// The wait made of the faces' half (`faces`), the session's `entries` after it, each whose face's
-/// row is `lent` passed over, and `head` (`seat_wait`, `head_wait`).
-fn gather(
-    faces: FacesWaited<'_>,
-    entries: &[LinkWait],
     head: &SeatHead,
     lent: impl RowsLent,
     most_us: u64,
@@ -639,12 +526,6 @@ fn gather(
         room.waits = Some(waits);
         return IdleWait::None;
     }
-    for entry in entries
-        .iter()
-        .filter(|entry| !entry.face_row().is_some_and(|at| lent.holds(at)))
-    {
-        look_again |= !waits.put(*entry);
-    }
     let beside = if lent.none() {
         head.beside
     } else {
@@ -663,13 +544,25 @@ fn gather(
     .into_iter()
     .flatten()
     .fold(most_us, u64::min);
-    finish_wait(
-        room,
-        waits,
-        own_loop || look_again || head.look_again,
-        most_us,
-        beside,
-    )
+    let look = own_loop || look_again || head.look_again;
+    let us = if most_us > 0 {
+        Some(if look { most_us.min(LOOK_US) } else { most_us })
+    } else {
+        (!waits.is_empty()).then_some(0)
+    };
+    // A sleep a wake beside it ends is a wait on the wake. Refused, the wait still ends at its
+    // bound, which is no longer than the sleep.
+    if let (Some(_), Some(wake)) = (us, beside) {
+        waits.put(wake);
+    }
+    match us {
+        Some(us) if !waits.is_empty() => IdleWait::on(waits, us),
+        us => {
+            waits.clear();
+            room.waits = Some(waits);
+            us.map_or(IdleWait::None, IdleWait::Sleep)
+        }
+    }
 }
 
 /// What a read waits for before it steps the session, with nothing of the session held.
@@ -761,7 +654,7 @@ impl IdleWait {
 }
 
 /// The one buffer a read's waits are gathered in, reserved apart from the supervisor and held by
-/// the session's one reader, which hands it to each wait it gathers ([`seat_wait`], [`head_wait`])
+/// the session's one reader, which hands it to each wait it gathers ([`head_wait`])
 /// and takes it back once it has told what the wait found ([`Self::put_back`]). A session's open
 /// makes it before its first link opens, over rows its maker holds for the session's life
 /// ([`Self::over`]): the session's image, or a block of the heap the open took for them.
@@ -835,7 +728,7 @@ impl<
     /// that holds the session's entries apart from the faces' passes over a row lent to another
     /// read's step. A port is asked at each gather: a listener whose own work is under way, or that
     /// takes no connection now, gives no wait on its port until that changes, and each change of
-    /// what a port names is counted (`Self::entries_moves`). `wakes`: the session's wake is
+    /// what a port names is counted (`Self::moves`). `wakes`: the session's wake is
     /// waited on beside the entries. What bounds the wait at a look, and the earliest a port's
     /// stack keeps a timer of its own, are answered.
     fn put_session_waits<P: FacePlaces<K, N>, R: RowsLent>(
@@ -928,7 +821,7 @@ impl<
                     false
                 };
                 if (listening.on.is_none() && was.is_some()) || woke {
-                    count_port(&mut self.moves, &mut self.ports_moves);
+                    self.moves = self.moves.wrapping_add(1);
                 }
                 match on {
                     Some(on) => {
@@ -938,7 +831,7 @@ impl<
                             // No wait can find a port ready that the read has no room to wait on:
                             // it is asked at every look until a read has room for it.
                             if listening.on.take().is_some() {
-                                count_port(&mut self.moves, &mut self.ports_moves);
+                                self.moves = self.moves.wrapping_add(1);
                             }
                             look_again = true;
                         }
@@ -959,36 +852,9 @@ impl<
         }
     }
 
-    /// Write the session's own entries of a read's wait ([`Self::put_session_waits`]) in the
-    /// reader's seat `seat`, for every pass to gather with nothing of the session held
-    /// ([`seat_wait`]), at `now_us`, the session's clock: each dial's answer, whatever row
-    /// holds it, `others`, and `beside`, the session's wake, waited on beside every wait for at
-    /// most `most_us`. Under the session's lock, by the reader that sits in the seat; the count
-    /// it was written at ([`Self::entries_moves`]) is the caller's to keep.
-    pub fn seat_waits<P: FacePlaces<K, N>>(
-        &mut self,
-        seat: &mut SeatWaits,
-        dials: &P,
-        others: impl IntoIterator<Item = LinkWait>,
-        beside: Option<LinkWait>,
-        most_us: u64,
-        now_us: u64,
-    ) {
-        seat.waits.clear();
-        let own = self.put_session_waits(
-            &mut seat.waits,
-            WaitedFaces::beside(dials, NoRowsLent),
-            others,
-            beside.is_some(),
-        );
-        seat.head.write(own, beside, most_us, now_us);
-        seat.written = true;
-    }
-
     /// Put the session's own entries of a read's wait ([`Self::put_session_waits`]) in the wait's
     /// buffer after the faces' half `faces`, and what they add beside them in `head`, for
-    /// [`head_wait`] to make the wait of: a session whose half is written anew at each wait keeps
-    /// no seat. A dial of a place of `dials` whose row is lent is passed over: its answer is the
+    /// [`head_wait`] to make the wait of, written anew at each wait. A dial of a place of `dials` whose row is lent is passed over: its answer is the
     /// step's that holds the row. Nothing is put, and no port asked, where a face holds input or
     /// the buffer was not put back: that wait is none, or a look, whatever the session's half.
     /// Under the session's lock, at `now_us`, the session's clock.
@@ -1013,27 +879,7 @@ impl<
         head.write(own, beside, most_us, now_us);
     }
 
-    /// The count of the changes of what the session's own entries of a read's wait are read off
-    /// ([`Self::put_session_waits`]): a port's, and, where the dials name their answers, every
-    /// reach of a face, whose place holds its dial. Equal at two reads, an entry written in the
-    /// reader's seat at the first still stands ([`Self::seat_waits`]). Wraps; only its change is
-    /// read.
-    pub fn entries_moves(&self) -> u32 {
-        if self.dials_name_answers() {
-            return self.moves;
-        }
-        #[cfg(feature = "listen")]
-        {
-            self.ports_moves
-        }
-        #[cfg(not(feature = "listen"))]
-        {
-            0
-        }
-    }
-
-    /// A read's wait written anew for that read alone, as a session that keeps no seat across
-    /// reads makes it: the session's half put after the faces' half `faces` ([`Self::seat_into`])
+    /// A read's wait as a read makes it: the session's half put after the faces' half `faces` ([`Self::seat_into`])
     /// and the wait made of both ([`head_wait`]), on the session's clock read as 0. What a test
     /// of the supervisor waits with.
     #[cfg(test)]

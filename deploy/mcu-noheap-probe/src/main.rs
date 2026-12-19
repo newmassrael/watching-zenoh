@@ -26,8 +26,8 @@
 //! inbound fire): `declare::local_token::answer_to` writes, from the tokens a
 //! `LocalTokenRegistry` holds that the face it is given may be told of, each
 //! answer into the writer it is handed, and this probe — playing the MCU writer (`DeclareReplySink`) —
-//! encodes each into a stack buffer through SCE's `SliceSink`
-//! (`encode<S: SceSink>`). A clean
+//! writes each into a stack buffer through the session's one writer of
+//! declarations (`LentDeclaration::write_into`). A clean
 //! no-allocator link + a non-zero encode position is the whole-program
 //! proof that outbound wire construction is heap-free, closing the
 //! Decision 2 no-heap-emit extension (R311hm/hn).
@@ -82,21 +82,20 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::ReplyAcceptance;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
+use wz_session_core::sample::QosLevel;
 use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleSink};
 
 // R311ho — declarer-side liveliness-token no-heap EMIT proof. The
-// answer is written into this probe's writer, which encodes each declaration
-// into a stack buffer via SCE's `SliceSink` (no allocator).
+// answer is written into this probe's writer, which writes each declaration
+// into a stack buffer through the one writer of declarations (no allocator).
 use wz_session_core::caps;
-use wz_session_core::declare::local_token::{
-    answer_to, build_final_reply, build_token_reply, LocalTokenRegistry,
-};
+use wz_session_core::declare::local_token::{answer_to, LocalTokenRegistry};
 use wz_session_core::declare_reply_sink::{DeclareReplySink, ReplySent};
+use wz_session_core::lent_control::LentDeclaration;
 use wz_session_core::link_restriction::FaceLink;
+use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::send_wire_error::SendWireError;
-
-use sce_forge_runtime::codec::SliceSink;
 
 // ── (ⓓ) generated switchboard value path ────────────────────────────────
 //
@@ -321,19 +320,9 @@ fn main() -> ! {
         );
         let mut out = NoopReplyOut;
         let query_fired = qs.dispatch_borrowed(
-            // Every field this no-alloc build has: the source info, the QoS and the shared
-            // stores are the storage profile's and the heap's, which this probe leaves out.
-            &QueryRef {
-                rid: 1,
-                keyexpr: "svc/a",
-                parameters: None,
-                payload: None,
-                encoding: None,
-                attachment: None,
-                // A wire query (`is_remote = true` below).
-                is_local: false,
-                requester: None,
-            },
+            // A wire query (`is_remote = true` below) asked at the QoS a query states none at,
+            // carrying nothing else.
+            &QueryRef::new(1, "svc/a", QosLevel::REQUEST),
             &mut out,
             /* is_remote = */ true,
             // R311y334 — the query `target` (zenoh's `(queryable.complete ||
@@ -434,7 +423,7 @@ fn main() -> ! {
         // The registry writes the interest-response (one `DeclToken` per
         // matching held token, then a terminating `DeclFinal`) into the writer
         // it is handed; this probe plays the MCU writer and encodes each
-        // declaration into a stack buffer through SCE's `SliceSink` — the wire
+        // declaration into a stack buffer through the one writer — the wire
         // emit with zero global allocator (B's thesis: outbound emit, not just
         // inbound fire, is heap-free). A clean link + a non-zero encode
         // position proves it.
@@ -444,8 +433,8 @@ fn main() -> ! {
             lt.register(1, "group1/dev").unwrap_or(false),
         );
         // The stack buffer one reply is encoded into: the longest interest
-        // reply this probe writes, read off the wire layout of the borrowed
-        // builders, which put no extension on it. A `Declare` has no size
+        // reply this probe writes, read off the wire layout of the one
+        // writer's token reply, which puts no extension on it. A `Declare` has no size
         // constant to size it by, since its suffix's bound is upstream's u16
         // length: the outer header, the interest id (a VLE of at most ten
         // bytes), the token's header and id, the keyexpr's scope id, the
@@ -455,8 +444,8 @@ fn main() -> ! {
         const REPLY_BUF: usize = 1 + 10 + 1 + 10 + 10 + 3 + caps::MAX_KEYEXPR_BYTES;
         // The full `Declare` envelope is the real emitted unit, so the no-heap
         // proof covers the outer header and the interest id exactly as a
-        // link's writer emits them, built through the single-source reply
-        // builders. A reply the codec refuses is the writer's refusal of its own bytes
+        // link's writer emits them, written by the writer a link's sink
+        // writes them by. A reply the codec refuses is the writer's refusal of its own bytes
         // (`SendWireError::Codec`), as a link's writer reports it; the answer does not read the
         // result, so the `require` in each method is what fails the run.
         struct StackEmit;
@@ -468,26 +457,31 @@ fn main() -> ! {
                 interest_id: u64,
             ) -> ReplySent {
                 let mut buf = [0u8; REPLY_BUF];
-                let mut sink = SliceSink::new(&mut buf);
-                let encoded = build_token_reply(token_id, keyexpr, interest_id)
-                    .and_then(|decl| decl.encode(&mut sink));
+                let encoded = LentDeclaration::TokenReply {
+                    token_id,
+                    keyexpr,
+                    interest_id,
+                }
+                .written_as(DeclareQosExt::default())
+                .write_into(&mut buf);
                 require(
                     "local-token emit token",
-                    encoded.is_ok() && sink.position() > 0,
+                    matches!(encoded, Ok(len) if len > 0),
                 );
                 EMIT_HITS.fetch_add(1, Ordering::SeqCst);
-                encoded.map_err(SendWireError::Codec)
+                encoded.map(|_| ()).map_err(SendWireError::Codec)
             }
             fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
                 let mut buf = [0u8; REPLY_BUF];
-                let mut sink = SliceSink::new(&mut buf);
-                let encoded = build_final_reply(interest_id).encode(&mut sink);
+                let encoded = LentDeclaration::FinalReply { interest_id }
+                    .written_as(DeclareQosExt::default())
+                    .write_into(&mut buf);
                 require(
                     "local-token emit final",
-                    encoded.is_ok() && sink.position() > 0,
+                    matches!(encoded, Ok(len) if len > 0),
                 );
                 EMIT_HITS.fetch_add(1, Ordering::SeqCst);
-                encoded.map_err(SendWireError::Codec)
+                encoded.map(|_| ()).map_err(SendWireError::Codec)
             }
         }
         // The probe's registry keeps no link sets (its token states none), so the unnamed face is
@@ -613,11 +607,11 @@ fn main() -> ! {
     // registry + emit proof (stage 7 gated out for RAM — see above).
     #[cfg(target_has_atomic = "32")]
     hprintln!(
-        "PASS: 7 registry no-heap fire paths + declarer-side SliceSink emit + generated switchboard wire-decode->typed-inject (Engine<ThermostatPolicy>) executed with zero global allocator"
+        "PASS: 7 registry no-heap fire paths + declarer-side emit + generated switchboard wire-decode->typed-inject (Engine<ThermostatPolicy>) executed with zero global allocator"
     );
     #[cfg(not(target_has_atomic = "32"))]
     hprintln!(
-        "PASS: 7 registry no-heap fire paths + declarer-side SliceSink emit executed with zero global allocator (switchboard inject stage gated off: engine working set exceeds this core's 16 KB RAM)"
+        "PASS: 7 registry no-heap fire paths + declarer-side emit executed with zero global allocator (switchboard inject stage gated off: engine working set exceeds this core's 16 KB RAM)"
     );
     debug::exit(debug::EXIT_SUCCESS);
 

@@ -738,7 +738,12 @@ impl SampleParts {
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
         // `Ok` and leaves holding nothing when it does not.
         unsafe {
-            Self::write_kept(parts.as_mut_ptr(), marshal, cell_payload(&cell))?;
+            Self::write_kept(
+                parts.as_mut_ptr(),
+                marshal,
+                cell_payload(&cell),
+                crate::bytes::LayIn::ARENA,
+            )?;
             Ok(parts.assume_init())
         }
     }
@@ -750,7 +755,8 @@ impl SampleParts {
     /// id. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
-    /// (`crate::process_pool`). Refused room, nothing is written or held.
+    /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
+    /// (`crate::bytes::Block::laid`). Refused room, nothing is written or held.
     ///
     /// Written where the parts lie, so a kept sample's parts are not made on the stack and moved
     /// into their place.
@@ -763,6 +769,7 @@ impl SampleParts {
         parts_at: *mut Self,
         marshal: &SampleMarshal,
         payload: &ByteBuf,
+        into: crate::bytes::LayIn<'_>,
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
@@ -789,7 +796,7 @@ impl SampleParts {
             &zid,
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
-        let block = Block::laid(&lent, &mut starts).ok_or(NoRoom)?;
+        let block = Block::laid(&lent, &mut starts, into).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()
@@ -847,8 +854,8 @@ pub(crate) struct KeptSample {
 impl KeptSample {
     /// Write at `at` the sample `src` views with `payload` as its payload, kept: its parts copied
     /// where they lie ([`SampleParts::write_kept`]) and its marshal written once, over them
-    /// ([`SampleMarshal::write_over`]), held by the one cell that will name it. Refused room,
-    /// nothing is written or held.
+    /// ([`SampleMarshal::write_over`]), held by the one cell that will name it, its bytes in the
+    /// slot `into` claimed where there is a claim. Refused room, nothing is written or held.
     ///
     /// # Safety
     /// `at` is the place of a kept sample, valid for writes of one and aligned for it, which holds
@@ -857,10 +864,11 @@ impl KeptSample {
         at: *mut Self,
         src: &SampleMarshal,
         payload: &ByteBuf,
+        into: crate::bytes::LayIn<'_>,
     ) -> Result<(), NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
         // SAFETY: the caller's: the parts' place in a kept sample's, holding nothing.
-        unsafe { SampleParts::write_kept(parts, src, payload)? };
+        unsafe { SampleParts::write_kept(parts, src, payload, into)? };
         let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the marshal's place beside the parts written above, which are let go with it.
         unsafe {
@@ -895,14 +903,14 @@ pub(crate) unsafe fn cell_payload<'a>(cell: *const SampleCell) -> &'a ByteBuf {
 /// # Safety
 /// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
-unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
+unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
     let cell = src.cast::<SampleCell>();
     let marshal = &*(*cell).handle.cast::<SampleMarshal>();
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     // Refused room for the bytes, the place goes back with nothing in it.
-    match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell))) {
+    match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell), into)) {
         Ok(kept) => {
             lay_kept_sample(dst, kept.cast());
             crate::result::Z_OK
@@ -1740,10 +1748,10 @@ mod one_session_time_tests {
         const EACH: usize = 2;
         let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
             let node = Arc::new(node_clock());
-            let time = SessionTime::new();
+            let time = Arc::new(SessionTime::new());
             let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
             let start = |stamp: fn(NodeHlcRef<'_>, &SessionTime, u64) -> u64| {
-                let (node, time) = (Arc::clone(&node), time.clone());
+                let (node, time) = (Arc::clone(&node), Arc::clone(&time));
                 let given = Arc::new(Lock::new(Vec::new()));
                 let kept = Arc::clone(&given);
                 let thread = wz_host_sync::spawn_fn(move || {
@@ -3253,30 +3261,24 @@ impl_handle_ownership7!(
 
 // --- helpers ---------------------------------------------------------------
 
-/// Take a moved payload's bytes, nulling the source: `Ok(None)` for a null one.
-///
-/// Ownership is decided by the value's own borrow tag rather than assumed. An
-/// ORDINARY owned bytes — everything a wz constructor produces — is taken out of
-/// the value's words. A BORROWED one is CLONED and its storage left alone, because
-/// the only way a C program obtains one is by reading `sample->payload` out of a
-/// marshal that still owns it, and that marshal frees it when the callback
-/// returns. Freeing it here is the double free this tag exists to prevent; see
-/// [`crate::abi::HandleOwnership`]. A clone of a payload the marshal reads where it lies is a
-/// copy, which can be refused for want of room (`Err`).
-///
-/// Every arm nulls the source, so pico's consume-on-all-paths contract holds
-/// either way: after this call the caller's `z_owned_bytes_t` is spent.
+/// Take a moved payload for a door that reads it for the call, nulling the source: `Ok(None)` for
+/// a null one. A borrow is read where its marshal holds it, which outlives the call, and a chain
+/// is joined in one piece ([`MovedBytes::joined_for_send`]), refused for want of room for the
+/// join (`Err`). Every arm nulls the source, so pico's consume-on-all-paths contract holds
+/// whatever the call answers.
 ///
 /// # Safety
 /// As [`read_moved_bytes`].
-// A get keeps the value it is moved past the call; the other doors read it where it lies.
 #[cfg(feature = "query")]
-// Out of line: each door that keeps what it is moved inlined the read and the copy to the heap.
+// Out of line: a get takes its payload and its attachment by it, and the read and the join
+// inlined at each held a copy of both.
 #[inline(never)]
 pub(crate) unsafe fn take_moved_bytes(
     payload: *mut z_moved_bytes_t,
-) -> Result<Option<Flat>, NoRoom> {
-    read_moved_bytes(payload).map(MovedBytes::kept).transpose()
+) -> Result<Option<SentBytes>, NoRoom> {
+    read_moved_bytes(payload)
+        .map(MovedBytes::joined_for_send)
+        .transpose()
 }
 
 /// A moved value as a call that only reads it holds it, for the length of that call: a borrow of
@@ -3328,28 +3330,6 @@ impl MovedBytes {
             // once, by the join or by what it is joined into.
             MovedBytes::Owned(buf) => Flat::of(unsafe { core::ptr::read(&**buf) })
                 .map(|flat| Moved::Owned(core::mem::ManuallyDrop::new(flat))),
-        }
-    }
-
-    /// The payload as a holder that keeps it past the call to send it holds it, in one piece
-    /// ([`Self::joined_for_send`], [`SentBytes::kept`]).
-    #[cfg(feature = "query")]
-    pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
-        self.joined_for_send()?.kept()
-    }
-}
-
-impl SentBytes {
-    /// The payload as a holder that keeps it past the call holds it: the caller's, handed over as
-    /// it is; a borrow's, a copy, which can be refused for want of room.
-    #[cfg(feature = "query")]
-    pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
-        let moved = core::mem::ManuallyDrop::new(self);
-        match &*moved {
-            Moved::Lent(flat) => flat.try_clone(),
-            // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
-            // once, by the holder it is handed to.
-            Moved::Owned(flat) => Ok(unsafe { core::ptr::read(&**flat) }),
         }
     }
 }
@@ -4632,7 +4612,7 @@ mod put_options_tests {
 
     /// A moved payload is sent in one piece: a chain of the caller's is joined into a block of its
     /// own, and a payload of one piece, the caller's or a borrow, is sent where it lies, not
-    /// copied; a payload kept to send is joined the same way. Turned red by a send of a chain's
+    /// copied. Turned red by a send of a chain's
     /// first piece alone, or a copy of a payload that lies in one piece.
     #[test]
     fn a_chain_moved_to_a_send_is_joined_and_one_piece_is_not() {
@@ -4669,16 +4649,6 @@ mod put_options_tests {
             let joined = taken.joined_for_send().expect("nothing to join");
             assert!(matches!(joined, Moved::Lent(_)), "a borrow stays one");
             assert_eq!(joined.as_ptr(), lent_bytes.as_ptr(), "not copied");
-
-            #[cfg(feature = "query")]
-            {
-                let mut moved = chain();
-                let kept = read_moved_bytes(&mut moved)
-                    .expect("an owned payload is taken")
-                    .kept()
-                    .expect("room for the join");
-                assert_eq!((kept.as_buf().pieces(), &*kept), (1, &b"abcd"[..]));
-            }
         }
     }
 
@@ -6491,7 +6461,11 @@ mod tests {
     /// `src` is a sample's cell whose handle is not null.
     unsafe fn kept_copy_of(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
         let mut owned = MaybeUninit::<z_owned_sample_t>::zeroed();
-        let code = keep_sample(owned.as_mut_ptr().cast(), src.cast());
+        let code = keep_sample(
+            owned.as_mut_ptr().cast(),
+            src.cast(),
+            crate::bytes::LayIn::ARENA,
+        );
         if code == crate::result::Z_OK {
             Ok((*owned.as_ptr()).handle)
         } else {
