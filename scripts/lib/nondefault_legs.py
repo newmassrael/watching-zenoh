@@ -1408,6 +1408,19 @@ def selftest() -> int:
     assert check_tables(legs_toml, lowered_ceiling(high, legs_toml), "")[0] == []
     low = f"# Legs with no row, at most: 0\n{leg_names[0]} 3\n"
     assert lowered_ceiling(low, legs_toml) == low and unweighed(legs_toml, low) == 1
+    # A refresh takes the times of the legs the table has now and drops the rest, so an older log
+    # writes no row --check refuses: red if a leg or a build of a name no leg has (and no key's id)
+    # is kept, a current one or a key's id is dropped, or a dropped name is not said.
+    kept_legs, kept_builds, dropped = current_times(
+        {leg_names[0]: (3, "l"), "a:gone:1": (2, "g")},
+        {leg_names[1]: (9, "b:0000000c"), "b:0000000d": (4, None), "b:renamed:2": (5, "b:0000000e")},
+        set(leg_names))
+    assert kept_legs == {leg_names[0]: (3, "l")}, kept_legs
+    assert kept_builds == {leg_names[1]: (9, "b:0000000c"), "b:0000000d": (4, None)}, kept_builds
+    assert dropped == ["a:gone:1", "b:renamed:2"], dropped
+    assert check_tables(legs_toml, merged_table("# Legs with no row, at most: 1\n", {
+        k: (s, label) for k, (s, label) in kept_legs.items()}), merged_table("", {
+            k: (s, None) for k, (s, _) in kept_builds.items()}, {k: i for k, (_, i) in kept_builds.items()}))[0] == []
     # Red if a table that states no ceiling, or two, is read as stating one.
     for bad in (f"{leg_names[0]} 3\n", f"# Legs with no row, at most: 1\n# Legs with no row, at most: 1\n"):
         try:
@@ -1627,6 +1640,18 @@ def unweighed(legs_text: str, leg_weights_text: str) -> int:
     return len(names - set(census_shard_plan.read_weights(leg_weights_text)))
 
 
+def current_times(legs_t: dict[str, tuple[int, str]], builds_t: dict[str, tuple[int, str | None]],
+                  names: set[str]) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str | None]], list[str]]:
+    """The times of a log that the tables can take now, and the names dropped: a leg's by a leg of
+    the table, a build's by a leg's name or a key's id, as `check_tables` holds the rows. A log
+    older than the table names legs since renamed or removed, and writing their rows would leave
+    rows `--check` refuses."""
+    legs = {k: v for k, v in legs_t.items() if k in names}
+    builds = {k: v for k, v in builds_t.items() if k in names or KEY_ID.fullmatch(k)}
+    dropped = sorted({*legs_t.keys() - legs.keys(), *builds_t.keys() - builds.keys()})
+    return legs, builds, dropped
+
+
 def lowered_ceiling(leg_weights_text: str, legs_text: str) -> str:
     """The leg weight table with its ceiling lowered to the legs it leaves with no row, as a
     refresh writes it; a ceiling already at or under that count is kept."""
@@ -1760,11 +1785,20 @@ def main(argv: list[str]) -> int:
         if not legs_t and not builds_t:
             print("nondefault-legs: FAIL -- the logs print no leg and no build time", file=sys.stderr)
             return 1
+        try:
+            legs_text = (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")
+            names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
+        except (OSError, ValueError, row_table.Malformed) as err:
+            print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
+            return 1
+        legs_t, builds_t, dropped = current_times(legs_t, builds_t, names)
+        if dropped:
+            print(f"nondefault-legs: {len(dropped)} time(s) dropped, their names no leg of the table "
+                  f"now: {', '.join(dropped)}")
         refreshed = merged_table(args.weights.read_text(encoding="utf-8"),
                                  {k: (s, label) for k, (s, label) in legs_t.items()})
         try:
-            refreshed = lowered_ceiling(
-                refreshed, (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8"))
+            refreshed = lowered_ceiling(refreshed, legs_text)
         except (OSError, ValueError, row_table.Malformed) as err:
             print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
             return 1
