@@ -10915,6 +10915,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // which they are part of.
         #[cfg(feature = "listen")]
         core.hold_ports_while_handshaking();
+        // The session's half is put in the wait's buffer after the faces' before what is due is
+        // read, which reads the ports as that put left them (a port asked, one let sleep). Its
+        // stack's timer is read against the instant it is written at, 0, so no clock is read for
+        // it.
+        let mut head = SeatHead::new();
+        core.seat_waits(&mut faces, &mut head, lent, 0);
         let dues = core.dues(
             faces_due_us,
             #[cfg(feature = "group")]
@@ -10927,11 +10933,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some((faces.none(), u64::MAX));
         }
         let left_us = core.until_due_us(bound_us, dues.due_us);
-        // Written anew for this wait alone: the session's half is put in the wait's buffer after
-        // the faces', under the lock, and its stack's timer is read against the same instant it
-        // is written at, 0, so no clock is read for it.
-        let mut head = SeatHead::new();
-        core.seat_waits(&mut faces, &mut head, lent, 0);
         // Bounded at nothing, the wait is still made where a step reads only what a wait found
         // ready, as a look of no time: a port is asked for a connection once a wait found it
         // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
