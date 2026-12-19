@@ -399,7 +399,8 @@ against its parts' 368, a stream's state of 808 against 440, and 1,136 against a
 
 The interface an endpoint names and the one an unpinned group link takes were each asked by a copy
 of `first_interface_in`: a buffer of one place, the walk, and the answer copied out of it. One body
-asks for both, as a link opens: api 128 B smaller, its RAM the same.
+asks for both, as a link opens: api 128 B smaller, its RAM the same. A build that joins no group
+has the first question alone and keeps the body in its caller, where a call of it cost 160 B.
 
 Not this: one body to read an `int` socket option, as `set_option_bytes` sets one. With it the
 connect's error and the MSS read by one call, api is 16 B larger.
