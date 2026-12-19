@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A payload whose writer took one piece by append alone is sent as that piece; the program no longer dies.
+'''
+changes = '''
+wz-capi-pico: the bytes of a table of one piece are found by one reading that every sending and reading door uses.
+'''
+verification = '''
+Three named tests die by SIGSEGV with the old reading put back and pass at the tip. size-verdict against merge-base 0d886102a7: nostd +192, pdef +400, api +368, ship +144, static RAM +0 in all four; a correctness fix, judged as one. Clippy of the default, no-std and feature forms is clean.
+'''
+carry = '''
+The growth is the one reading and its callers; the step that deletes Flat takes it out. The defect entered main on 2026-12-18 and is not in release 0.1.0.
+'''
