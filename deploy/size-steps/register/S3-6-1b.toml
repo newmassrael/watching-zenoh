@@ -3,12 +3,15 @@ design = "docs/size/steps/s3-6-put-lane.md"
 section = "8.3"
 status = "branch"
 branch = "put-lane-1b-1219"
-change = "Id2ead38b8a6887e013eff682fd9616af0b4f423d"
+change = "Ie27fdd55c2e7451568bcae706d80aced3c55fecb"
 families = ["publish-tx"]
 cases = ["*"]
 owner = "fold-codec"
 estimate = [0, 800]
 deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words", "Session::prepared_body", "Session::send_prepared", "put_options", "SendParts::fold"]
 after = ["S3-6-2"]
-# Step 1, against S3-6-1d at d4f3f51e9e.
-measured = ["nostd=+0", "pdef=-48", "api=-48", "ship=+0"]
+# Gone so far: PutHead::from_words, FaceSlots::of_words and the word slots they read. The others
+# of the list still stand.
+# Both steps, the branch's deltas less S3-6-1d's: the send-lock form -48 in api and pdef, the
+# face places' word slots the whole of ship's.
+measured = ["nostd=+0", "pdef=-48", "api=-48", "ship=-1228"]

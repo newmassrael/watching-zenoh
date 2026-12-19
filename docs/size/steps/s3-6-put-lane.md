@@ -479,7 +479,7 @@ before it built.
 it: the key already named (its declaration's id checked as it is kept), the head, the send's facts
 as the one send reads them (`SendAs` and the QoS of `PushMetadata`), whether it may be dropped,
 and the faces' set. A put reads the slot once, under the lock where every face shares the send lock
-and between the slot's two counts where each face's place is apart, and hands the face's one send
+and under the puts' own lock where each face's place is apart, and hands the face's one send
 the lane by reference with its payload beside it: no `PreparedPut`, no `PutBody` made for a
 put, no copy of the faces' set. The lane is valid while the version it was kept at stands: the
 let-go of a hold that moves what a lane stands on moves the version (`forget_all`), and a put
@@ -495,6 +495,14 @@ the package arm; no RAM grown: the slot keeps what it keeps now, in another orde
 **Lands in two parts**, the send-lock form first (`HeldPuts`, the default arm), then the
 face-places form (`PreparedPuts`), each with its test that a lane kept before a hold that moves
 the version is not sent from.
+
+**What the two parts did** (2026-12-19). The send-lock put decodes its row once. The face-places
+form keeps its puts in the same `HeldPuts`, under a lock of the puts' own held for the copy of one
+slot, so the word slots (`PreparedPuts`), `PutHead::from_words` and `FaceSlots::of_words` are gone
+and one store of prepared puts is left. A put there takes one short lock where it read between two
+counts, so it may wait for another put's copy of a slot; its instructions are not yet counted.
+Still standing: `PreparedPut`, `prepared_body` and `send_prepared`, the copy of the slot among
+them, and `way_of`, which the filters' plain ways read.
 
 ### 8.4 The send-lock form's put from the door to the Push writer (2026-12-19)
 
