@@ -271,6 +271,18 @@ int main(void) {
         z_view_keyexpr_from_str(&left, (char *)"demo/example");
         show_owned("concat",
                    z_keyexpr_concat(&ke, z_view_keyexpr_loan(&left), "/tail", 5), &ke);
+        show_owned("concat.noncanon",
+                   z_keyexpr_concat(&ke, z_view_keyexpr_loan(&left), "/**/*", 5), &ke);
+        show_owned("concat.lone_star",
+                   z_keyexpr_concat(&ke, z_view_keyexpr_loan(&left), "/$*", 3), &ke);
+        show_owned("concat.empty_chunk",
+                   z_keyexpr_concat(&ke, z_view_keyexpr_loan(&left), "//x", 3), &ke);
+        show_owned("concat.not_utf8",
+                   z_keyexpr_concat(&ke, z_view_keyexpr_loan(&left), "/\xff", 2), &ke);
+        z_view_keyexpr_t star;
+        z_view_keyexpr_from_str(&star, (char *)"demo/*");
+        show_owned("concat.star_meets_star",
+                   z_keyexpr_concat(&ke, z_view_keyexpr_loan(&star), "*/x", 3), &ke);
         z_view_keyexpr_t right;
         z_view_keyexpr_from_str(&right, (char *)"tail/**");
         show_owned("join",
