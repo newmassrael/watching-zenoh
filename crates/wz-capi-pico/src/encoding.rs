@@ -704,18 +704,19 @@ static MARKS: [usize; ENCODING_ID_TO_STR.len() + LOANED_WORDS - 1] = {
     let mut id = 0;
     while id < ENCODING_ID_TO_STR.len() {
         // The wire word is `(id << 1) | has_schema`, and a constant never carries a schema.
-        marks[id] = mark_of((id as u32) << 1);
+        if let Some(word) = marks.get_mut(id) {
+            *word = mark_of((id as u32) << 1);
+        }
         id += 1;
     }
     marks
 };
 
 /// The loaned view of the well-known constant of wire id `id`, which lives for the whole program:
-/// a view of an id the id table names lies whole in [`MARKS`], and only those are listed. Always
-/// inlined, so each accessor is the address of its view with no bound left to test.
-#[inline(always)]
+/// a view of an id the id table names lies whole in [`MARKS`], and only those are listed, so the
+/// address is taken with no bound to test.
 fn loaned_constant(id: usize) -> *const z_loaned_encoding_t {
-    MARKS[id..].as_ptr().cast()
+    MARKS.as_ptr().wrapping_add(id).cast()
 }
 
 /// Emit the well-known encodings of pico's `ENCODING_CONSTANT_MACRO` entries
