@@ -3120,12 +3120,7 @@ impl<
 
     /// The member that stands at row `row` of the group's member table.
     pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
-        let member = self.table()?.member_at(row)?;
-        Some(wz_session_core::face_table::PeerFacts {
-            zid: member.peer,
-            addr: member.locator,
-            whatami: member.whatami,
-        })
+        self.table()?.member_at(row)
     }
 
     /// The group's members that stand, each with its row of the group's member table, in the order
@@ -4394,16 +4389,15 @@ impl<
         };
         match event {
             IterationEvent::MulticastPeerArrived(arrived) => {
-                let facts = wz_session_core::face_table::PeerFacts {
-                    zid: arrived.peer,
-                    addr: arrived.locator,
-                    whatami: arrived.whatami,
-                };
                 if let Some((row, changes)) = table
-                    .row_of(arrived.locator)
+                    .row_of(arrived.addr)
                     .and_then(|row| Some((row, table.told_at(row)?)))
                 {
-                    changes.came(facts, reports, super::told::RowAt::Member(at, row).seat());
+                    changes.came(
+                        *arrived,
+                        reports,
+                        super::told::RowAt::Member(at, row).seat(),
+                    );
                 }
             }
             IterationEvent::MulticastPeerLost(lost) => {
@@ -6453,7 +6447,7 @@ mod place_tests {
         );
         arrive(&talking, at_talking, 6_000);
         let left: alloc::vec::Vec<SocketAddr> =
-            table_of(members).members().map(|m| m.locator).collect();
+            table_of(members).members().map(|m| m.addr).collect();
         assert_eq!(
             left,
             [at_talking],

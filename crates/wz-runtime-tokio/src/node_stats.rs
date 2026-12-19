@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn a_group_face_is_one_transport_whose_peers_come_and_go() {
         use crate::multicast_glue::{MulticastStatsRecorder, MulticastTransportStats};
-        use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
+        use wz_session_core::face_table::PeerFacts;
         use wz_session_core::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
         use wz_session_core::session_zid::SessionZid;
 
@@ -495,10 +495,10 @@ mod tests {
         let key = stats.multicast_opened(&face);
         face.datagram_received(30);
         let peer = SessionZid::from_array([0xaa]);
-        face.peer_arrived(&MulticastPeerArrived {
-            peer,
+        face.peer_arrived(&PeerFacts {
+            zid: peer,
+            addr: std::net::SocketAddr::from(([10, 0, 0, 2], 7446)),
             whatami: WhatAmI::Peer,
-            locator: std::net::SocketAddr::from(([10, 0, 0, 2], 7446)),
         });
 
         let all = MetricsQuery {

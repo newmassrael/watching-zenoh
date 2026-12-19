@@ -16826,18 +16826,18 @@ fn group_membership(
     crate::multicast_glue::McastGroupMembership,
     crate::multicast_glue::McastGroupMembershipJoin,
 ) {
-    use wz_session_core::multicast_dispatch::MulticastMember;
+    use wz_session_core::face_table::PeerFacts;
     use wz_session_core::session_zid::SessionZid;
     let membership = crate::multicast_glue::McastGroupMembership::new();
     let join = membership.open(
         "udp/10.0.0.1:7447".to_owned(),
         "udp/224.0.0.224:7447".to_owned(),
     );
-    let list: Vec<MulticastMember> = (1..=members)
-        .map(|i| MulticastMember {
-            peer: SessionZid::from_array([i]),
+    let list: Vec<PeerFacts> = (1..=members)
+        .map(|i| PeerFacts {
+            zid: SessionZid::from_array([i]),
+            addr: std::net::SocketAddr::from(([10, 0, 0, i], 7447)),
             whatami: wz_session_core::WhatAmI::Peer,
-            locator: std::net::SocketAddr::from(([10, 0, 0, i], 7447)),
         })
         .collect();
     membership.set_members(&list);

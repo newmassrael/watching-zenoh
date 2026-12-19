@@ -1592,12 +1592,12 @@ impl<'a> GroupMemberLink<'a> {
     /// is [`Self::udp`]. Every engine labels its members by it.
     pub fn of_group(
         src: &'a str,
-        member: &crate::multicast_dispatch::MulticastMember,
+        member: &crate::face_table::PeerFacts,
         group: &'a str,
         endpoint: &'a str,
     ) -> Self {
         let mut dst = LinkLocator::new();
-        member_end(member.locator, Some(endpoint), &mut dst);
+        member_end(member.addr, Some(endpoint), &mut dst);
         Self {
             src,
             dst,
@@ -1611,12 +1611,12 @@ impl<'a> GroupMemberLink<'a> {
     /// upstream records a member's locator, and the link a UDP one.
     pub fn udp(
         src: &'a str,
-        member: &crate::multicast_dispatch::MulticastMember,
+        member: &crate::face_table::PeerFacts,
         group: &'a str,
         endpoint: &'a str,
     ) -> Self {
         let mut dst = LinkLocator::new();
-        member_end(member.locator, None, &mut dst);
+        member_end(member.addr, None, &mut dst);
         Self {
             src,
             dst,
@@ -1637,12 +1637,12 @@ impl FaceSnapshot {
     /// it. A group with QoS is off by default on both upstreams. The link's MTU is each ABI's to
     /// report by its own table, so it is 0 here.
     pub fn of_group_member(
-        member: &crate::multicast_dispatch::MulticastMember,
+        member: &crate::face_table::PeerFacts,
         link: GroupMemberLink<'_>,
         is_shm: bool,
     ) -> Self {
         let whatami = member.whatami.to_wire();
-        let zid = member.peer.to_padded();
+        let zid = member.zid.to_padded();
         let GroupMemberLink {
             src,
             dst,
@@ -2298,19 +2298,6 @@ mod tests {
         assert_eq!(link.auth_identifier(), None);
     }
 
-    /// `member` as the group's face holds it among its peers: the member table's record of it, as
-    /// the face keeps a member that joins.
-    #[cfg(feature = "session-multicast")]
-    fn peer_of(
-        member: &crate::multicast_dispatch::MulticastMember,
-    ) -> crate::face_table::PeerFacts {
-        crate::face_table::PeerFacts {
-            zid: member.peer,
-            addr: member.locator,
-            whatami: member.whatami,
-        }
-    }
-
     /// A group member's row is the row of its snapshot: it holds the address the member's datagrams
     /// come from, not its locator, and names the group's endpoint by its row of the session's list
     /// of groups, reading as the snapshot's text through that list, its group the snapshot's by its
@@ -2319,12 +2306,12 @@ mod tests {
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_group_members_row_is_the_row_of_its_snapshot() {
-        use crate::multicast_dispatch::MulticastMember;
+        use crate::face_table::PeerFacts;
         use crate::session_zid::SessionZid;
-        let member = MulticastMember {
-            peer: SessionZid::from_array([0x0a, 0x0b]),
+        let member = PeerFacts {
+            zid: SessionZid::from_array([0x0a, 0x0b]),
+            addr: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
             whatami: crate::WhatAmI::Peer,
-            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
         let group = "udp/239.1.2.3:7447";
         let endpoint = "udp/239.1.2.3:7447#iface=lo";
@@ -2337,7 +2324,7 @@ mod tests {
         let endpoints = ["udp/224.0.0.224:7447", endpoint];
         let list = Groups(&endpoints);
         let kind = member_link_kind(endpoint);
-        let row = FaceLinkRow::of_group_peer(&peer_of(&member), EndpointId::new(1), kind, true);
+        let row = FaceLinkRow::of_group_peer(&member, EndpointId::new(1), kind, true);
         assert_eq!(
             (row.zid, row.whatami, row.is_multicast, row.is_shm, row.link),
             (
@@ -2358,7 +2345,7 @@ mod tests {
                 row.ends
             );
         };
-        assert_eq!(at, member.locator, "the member's address, not its text");
+        assert_eq!(at, member.addr, "the member's address, not its text");
         assert_eq!(row.group, Some(EndpointId::new(1)), "the group's row");
         assert_eq!(row.group_endpoint(&list), Some(endpoint));
         assert_eq!(
@@ -2498,12 +2485,12 @@ mod tests {
     #[cfg(all(feature = "session-multicast", feature = "transport-link-raweth"))]
     #[test]
     fn a_raweth_group_member_is_its_mac() {
-        use crate::multicast_dispatch::MulticastMember;
+        use crate::face_table::PeerFacts;
         use crate::session_zid::SessionZid;
-        let member = MulticastMember {
-            peer: SessionZid::from_array([0x0a, 0x0b]),
+        let member = PeerFacts {
+            zid: SessionZid::from_array([0x0a, 0x0b]),
+            addr: crate::raweth_link::member_address([0x30, 0x03, 0x8c, 0xc8, 0, 0xa1]),
             whatami: crate::WhatAmI::Peer,
-            locator: crate::raweth_link::member_address([0x30, 0x03, 0x8c, 0xc8, 0, 0xa1]),
         };
         let group = "reth/30:03:8c:c8:00:a2";
         let endpoint = "reth/30:03:8c:c8:00:a2#iface=lo";
@@ -2515,7 +2502,7 @@ mod tests {
         let endpoints = [endpoint];
         let list = Groups(&endpoints);
         let row = FaceLinkRow::of_group_peer(
-            &peer_of(&member),
+            &member,
             EndpointId::new(0),
             member_link_kind(endpoint),
             false,
@@ -2525,8 +2512,8 @@ mod tests {
             ("reth/30:03:8c:c8:00:a1", None)
         );
 
-        let stranger = MulticastMember {
-            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+        let stranger = PeerFacts {
+            addr: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
             ..member
         };
         assert_eq!(
@@ -2662,12 +2649,12 @@ mod tests {
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_group_member_is_a_multicast_transport_with_one_link_over_the_group() {
-        use crate::multicast_dispatch::MulticastMember;
+        use crate::face_table::PeerFacts;
         use crate::session_zid::SessionZid;
-        let member = MulticastMember {
-            peer: SessionZid::from_array([0x0a, 0x0b]),
+        let member = PeerFacts {
+            zid: SessionZid::from_array([0x0a, 0x0b]),
+            addr: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
             whatami: crate::WhatAmI::Peer,
-            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
         let group = "udp/239.1.2.3:7447";
         let endpoint = "udp/239.1.2.3:7447#iface=lan7";
@@ -2702,12 +2689,12 @@ mod tests {
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_group_members_link_is_on_no_nic_as_upstream_reports_one() {
-        use crate::multicast_dispatch::MulticastMember;
+        use crate::face_table::PeerFacts;
         use crate::session_zid::SessionZid;
-        let member = MulticastMember {
-            peer: SessionZid::from_array([0x0a, 0x0b]),
+        let member = PeerFacts {
+            zid: SessionZid::from_array([0x0a, 0x0b]),
+            addr: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
             whatami: crate::WhatAmI::Peer,
-            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
         let group = "udp/239.1.2.3:7447";
         let endpoint = "udp/239.1.2.3:7447#iface=lo";
@@ -2720,7 +2707,7 @@ mod tests {
 
         let endpoints = [endpoint];
         let row = FaceLinkRow::of_group_peer(
-            &peer_of(&member),
+            &member,
             EndpointId::new(0),
             member_link_kind(endpoint),
             false,

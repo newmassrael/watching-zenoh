@@ -452,10 +452,11 @@ pub enum IterationEvent<'a, 'f> {
     /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
     /// `_z_connectivity_peer_connected(`).
     ///
-    /// Carries an ungated [`MulticastPeerArrived`] so this variant — and every
+    /// Carries the member as the member table lists it, in the ungated
+    /// [`crate::face_table::PeerFacts`], so this variant — and every
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
-    MulticastPeerArrived(MulticastPeerArrived),
+    MulticastPeerArrived(crate::face_table::PeerFacts),
     /// Item 751 — the group member whose data the NEXT [`IterationEvent::Poll`]
     /// carries. Fired by the multicast RX dispatch immediately before each
     /// `Poll` it fans, for a whole Frame and for a reassembled chain alike.
@@ -3471,15 +3472,6 @@ pub enum ReassemblyDropReason {
 /// because [`IterationEvent::MulticastPeerLost`] carries the value and the
 /// alloc-side consumers (wz-runtime-tokio, wz-session-lwip) name it here.
 pub use crate::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
-
-/// R2728 — the multicast ARRIVAL observer surface, re-exported from
-/// [`crate::multicast_peer_arrived`] where it is DEFINED, on the same terms and
-/// for the same reason as the departure re-export above: the type is
-/// allocation-free and its producer compiles on the no-alloc MCU profile, while
-/// this module is `alloc`-gated. The path stays because
-/// [`IterationEvent::MulticastPeerArrived`] carries the value and the alloc-side
-/// consumers name it here.
-pub use crate::multicast_peer_arrived::MulticastPeerArrived;
 
 #[cfg(feature = "reassembly")]
 impl ReassemblyDropReason {

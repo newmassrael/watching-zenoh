@@ -41,6 +41,7 @@
 use core::net::SocketAddr;
 
 use crate::driver_loop::{EventSink, IterationEvent};
+use crate::face_table::PeerFacts;
 use crate::group_hold::Held;
 use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
@@ -54,7 +55,6 @@ use crate::multicast_dispatch::{MulticastDispatcher, TableGrowth, TableRef};
 use crate::multicast_join::join_qos;
 use crate::multicast_join::{join_batch_shared, judge_join, JoinMismatch};
 use crate::multicast_params::{GroupJoinRule, MulticastParams};
-use crate::multicast_peer_arrived::MulticastPeerArrived;
 #[cfg(feature = "reassembly")]
 use crate::multicast_peer_lost::MulticastPeerLostReason;
 use crate::multicast_stats::MulticastStatsRecorder;
@@ -641,13 +641,11 @@ where
                     // NOT re-announce: a consumer that builds per-peer state on arrival
                     // would rebuild it every join interval.
                     if let (JoinOutcome::Admitted, Some(whatami)) = (met.outcome, whatami) {
-                        on_event.event(IterationEvent::MulticastPeerArrived(
-                            MulticastPeerArrived {
-                                peer: zid,
-                                whatami,
-                                locator: src,
-                            },
-                        ));
+                        on_event.event(IterationEvent::MulticastPeerArrived(PeerFacts {
+                            zid,
+                            addr: src,
+                            whatami,
+                        }));
                     }
                 }
             }
@@ -2554,7 +2552,7 @@ mod batch_walk_tests {
         local: &MulticastParams,
         unit: &[u8],
         now_ms: u64,
-    ) -> Vec<crate::multicast_peer_arrived::MulticastPeerArrived> {
+    ) -> Vec<PeerFacts> {
         let mut seen = Vec::new();
         dispatch_multicast_inbound(
             d,
@@ -2598,9 +2596,9 @@ mod batch_walk_tests {
         assert!(d.peer_index_by_src(PEER).is_some(), "the JOIN was admitted");
         assert_eq!(seen.len(), 1, "exactly one arrival for one admission");
         assert_eq!(
-            seen[0].peer.as_slice(),
-            &[0x22; 4],
-            "the arrival names the peer that joined",
+            (seen[0].zid, seen[0].addr),
+            ([0x22; 4].into(), PEER),
+            "the arrival names the peer that joined and where its datagrams come from",
         );
         assert_eq!(
             seen[0].whatami,
@@ -2834,7 +2832,7 @@ mod batch_walk_tests {
 
         let members: Vec<_> = d
             .members()
-            .map(|member| member.peer.as_slice().to_vec())
+            .map(|member| member.zid.as_slice().to_vec())
             .collect();
         assert_eq!(members, [alloc::vec![0x33; 4]]);
         assert_eq!(d.incompatible_joins(), 0, "no JOIN was refused");
@@ -3904,8 +3902,8 @@ mod held_table_tests {
                 if let IterationEvent::MulticastPeerArrived(arrived) = event {
                     // SAFETY: read while the walk hands the arrival out, the table held shared.
                     let table = unsafe { place.read() }.expect("built");
-                    let members: Vec<_> = table.members().map(|m| m.peer).collect();
-                    seen.push((arrived.peer, members));
+                    let members: Vec<_> = table.members().map(|m| m.zid).collect();
+                    seen.push((arrived.zid, members));
                 }
             },
             &(),

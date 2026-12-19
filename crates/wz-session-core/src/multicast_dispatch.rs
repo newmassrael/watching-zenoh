@@ -111,6 +111,7 @@ use crate::multicast_peer::{
 // module is not, so the original import through it was an E0432 on the
 // no-alloc MCU profile (run-ci Layer G.12).
 use crate::duty_outbox::{Duties, DutyOutbox};
+use crate::face_table::PeerFacts;
 use crate::group_hold::Hold;
 use crate::member_row::{MemberColumn, MemberRow, MemberTold};
 use crate::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
@@ -463,22 +464,6 @@ pub struct JoinBaseline {
     /// (`io/zenoh-transport/src/multicast/transport.rs` @ `whatami: p.whatami,`),
     /// and the admin `sessions[]` row it feeds is owed wherever a group is.
     pub whatami: WhatAmI,
-}
-
-/// R2859 — one live member of the group, as [`MulticastDispatcher::members`]
-/// reports it: the three facts upstream's multicast `TransportPeer` gives a
-/// node's adminspace (`io/zenoh-transport/src/multicast/transport.rs` @
-/// `pub(super) fn get_peers(&self) -> Vec<TransportPeer> {`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MulticastMember {
-    /// The zid the member's JOIN announced.
-    pub peer: SessionZid,
-    /// The role its latest JOIN announced.
-    pub whatami: WhatAmI,
-    /// The address its datagrams come from, which is how the table keys it.
-    /// Upstream records the same address as the member's locator and reports
-    /// it as the `dst` of the member's one link.
-    pub locator: SocketAddr,
 }
 
 /// What [`MulticastDispatcher::admit_member_head`] made of the head of a `Frame` or a `Fragment`
@@ -893,11 +878,11 @@ impl<W: MemberRow> PeerSlot<W> {
     }
 
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
-    fn as_member(&self) -> Option<MulticastMember> {
-        Some(MulticastMember {
-            peer: *self.member_zid()?,
+    fn as_member(&self) -> Option<PeerFacts> {
+        Some(PeerFacts {
+            zid: *self.member_zid()?,
+            addr: self.src?,
             whatami: self.rx.whatami()?,
-            locator: self.src?,
         })
     }
 
@@ -1904,7 +1889,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ///
     /// Allocation-free, like the table: a host collects it into whatever it
     /// keeps.
-    pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
+    pub fn members(&self) -> impl Iterator<Item = PeerFacts> + '_ {
         self.peers.iter().filter_map(PeerSlot::as_member)
     }
 
@@ -1919,7 +1904,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The member at row `row` as [`Self::members`] lists it; `None` for a row no member holds
     /// and past the table's last row ([`Self::rows`]).
-    pub fn member_at(&self, row: usize) -> Option<MulticastMember> {
+    pub fn member_at(&self, row: usize) -> Option<PeerFacts> {
         self.peers.get(row).and_then(PeerSlot::as_member)
     }
 
@@ -4014,15 +3999,15 @@ mod tests {
         // Compared as iterators, with no collection: the view is allocation-free
         // and this test runs on the no-alloc build too.
         assert!(d.members().eq([
-            MulticastMember {
-                peer: SessionZid::from_array([0xA1]),
+            PeerFacts {
+                zid: SessionZid::from_array([0xA1]),
+                addr: SRC_A,
                 whatami: WhatAmI::Client,
-                locator: SRC_A,
             },
-            MulticastMember {
-                peer: SessionZid::from_array([0xB2, 0xB3]),
+            PeerFacts {
+                zid: SessionZid::from_array([0xB2, 0xB3]),
+                addr: SRC_B,
                 whatami: WhatAmI::Router,
-                locator: SRC_B,
             },
         ]));
 
@@ -4032,20 +4017,17 @@ mod tests {
             JoinOutcome::Refreshed,
             "a new zid at a known address takes the slot and announces nothing"
         );
-        assert!(d
-            .members()
-            .filter(|m| m.locator == SRC_A)
-            .eq([MulticastMember {
-                peer: SessionZid::from_array([0xC4]),
-                whatami: WhatAmI::Peer,
-                locator: SRC_A,
-            }]));
+        assert!(d.members().filter(|m| m.addr == SRC_A).eq([PeerFacts {
+            zid: SessionZid::from_array([0xC4]),
+            addr: SRC_A,
+            whatami: WhatAmI::Peer,
+        }]));
 
         // B was last heard at 0, A at 1_000; a sweep past B's lease only.
         assert_eq!(d.sweep(5_500), 1);
         assert!(d
             .members()
-            .map(|m| m.peer)
+            .map(|m| m.zid)
             .eq([SessionZid::from_array([0xC4])]));
     }
 
@@ -4071,7 +4053,7 @@ mod tests {
                 .0
                 .iter()
                 .copied()
-                .eq(d.members().map(|member| member.peer))
+                .eq(d.members().map(|member| member.zid))
         };
         assert!(by_row(&d).0.is_empty(), "an empty table lists none");
         let (a, b, c): (SessionZid, SessionZid, SessionZid) =
@@ -4205,8 +4187,7 @@ mod tests {
         );
         assert_eq!(d.row_of(SRC_C), Some(0), "the row let go of is taken");
         let member = d.member_at(0).expect("the third stands");
-        assert_eq!(member.peer.as_slice(), ZID_C.as_slice());
-        assert_eq!(member.locator, SRC_C);
+        assert_eq!((member.zid, member.addr), (ZID_C, SRC_C));
         assert!(d.member_at(2).is_none(), "past the last row");
         assert!(d.told_at(2).is_none(), "past the last row");
     }
@@ -4312,7 +4293,7 @@ mod tests {
         assert_eq!(d.create(), OPEN_LINK);
         assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
         let seat = |row: usize| Seat::new(u32::try_from(row).unwrap());
-        let facts = |zid, addr| crate::face_table::PeerFacts {
+        let facts = |zid, addr| PeerFacts {
             zid,
             addr,
             whatami: WhatAmI::Peer,

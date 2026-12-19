@@ -418,7 +418,7 @@ device-requirements door's facilities, TLS material.
 
 ### 4.14 Multicast group
 
-The group face's state (`Rc<RefCell<Vec<MulticastMember>>>`, the announced declarations, the
+The group face's state (`Rc<RefCell<Vec<PeerFacts>>>`, the announced declarations, the
 keyexpr answers), the group transport, the members' reassembly.
 
 - Bound: NEW MAX_GROUPS, NEW MAX_GROUP_MEMBERS (the tokio engine's `GROUP_FACE_ROWS`, 32, is the
