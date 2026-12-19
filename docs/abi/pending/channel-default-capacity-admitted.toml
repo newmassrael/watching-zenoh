@@ -1,0 +1,19 @@
+# The owner's approval: the rule of 2026-12-19 that docs/size/steps/payload-arena.md records in
+# section 3.10 (the default channel capacity is the largest payloads the build holds at once, as
+# many as its payload memory admits).
+summary = '''
+The capacity zext_channel_options_default writes is the number of largest-size payloads the
+build's limits hold at once (HELD_LARGE_PAYLOAD_BLOCKS), or fewer where the library's payload
+memory admits fewer elements of the default size at zext_channel_K_new_in while it holds nothing
+else, and at least 1, worked out for each build from its limits; it was 256 in every build. A
+channel of the default options takes the largest blocks' share of the payload memory and leaves
+the small and middle blocks' share to the payloads a program owns.
+'''
+change = "meaning"
+reason = '''
+Slots are taken when a channel is made, so 256 elements of the largest size were past the payload
+memory of every shipped profile and a channel of the default options was refused at new_in. The
+limits already state how many largest-size payloads a program holds at once; a default of that
+count is admitted and leaves the rest of the payload memory to what else the program holds.
+'''
+approved_by = "the owner, 2026-12-19"

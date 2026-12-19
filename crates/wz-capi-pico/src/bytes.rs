@@ -36,6 +36,48 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
+#[cfg(feature = "placed-channels")]
+mod reservation;
+#[cfg(feature = "placed-channels")]
+pub(crate) use reservation::{Claim, Reservation};
+
+/// Where a kept copy lays its bytes: in the slot a claim on a reservation names, or in the arena.
+/// Of no size in a build with no entity that reserves, so that its copies pass nothing for it and
+/// carry no branch for a slot.
+pub(crate) struct LayIn<'a> {
+    #[cfg(feature = "placed-channels")]
+    slot: Option<&'a mut Claim>,
+    #[cfg(not(feature = "placed-channels"))]
+    arena: core::marker::PhantomData<&'a mut ()>,
+}
+
+impl<'a> LayIn<'a> {
+    /// In a block of the arena.
+    pub(crate) const ARENA: Self = Self {
+        #[cfg(feature = "placed-channels")]
+        slot: None,
+        #[cfg(not(feature = "placed-channels"))]
+        arena: core::marker::PhantomData,
+    };
+
+    /// In the slot `claim` names.
+    #[cfg(feature = "placed-channels")]
+    pub(crate) fn slot(claim: &'a mut Claim) -> Self {
+        Self { slot: Some(claim) }
+    }
+
+    /// The block of `room` bytes the copy lays its bytes in: `None` when the arena has none free,
+    /// or the slot is too short, which its claim records and keeps; never a block of the arena in
+    /// a slot's place.
+    fn block(self, room: usize) -> Option<Block> {
+        #[cfg(feature = "placed-channels")]
+        if let Some(claim) = self.slot {
+            return claim.fill(room);
+        }
+        Block::with_room(room, 0)
+    }
+}
+
 // --- payloads -------------------------------------------------------------
 
 /// The caller's deleter and the buffer it releases: `deleter(value, context)`
@@ -182,7 +224,7 @@ const ARENA_BITS: usize = wz_heap::tlsf::GRANULE - 1;
 const _: () = assert!(
     HEAD == wz_heap::tlsf::GRANULE
         && core::mem::offset_of!(BlockHead, room) == wz_heap::tlsf::SIZE_WORD_AT
-        && (ALIAS | RECEIVE | TABLE) & (usize::MAX >> wz_heap::tlsf::HOLDER_BITS) == 0
+        && (ALIAS | RECEIVE | TABLE | RESERVED) & (usize::MAX >> wz_heap::tlsf::HOLDER_BITS) == 0
 );
 
 /// Set in [`BlockHead::room`] when the block holds the record of the caller's bytes.
@@ -191,6 +233,10 @@ const ALIAS: usize = 1 << (usize::BITS - 1);
 /// Set in [`BlockHead::room`] when the block is a chain's table ([`Block::table_for`]): its last
 /// holder lets go of the pieces it holds.
 const TABLE: usize = 1 << (usize::BITS - 3);
+
+/// Set in [`BlockHead::room`] when the block is a slot of a reservation ([`Reservation`]): its last
+/// holder gives it back to the reservation its last word names, never to the arena.
+const RESERVED: usize = 1 << (usize::BITS - 4);
 
 /// Set in [`BlockHead::room`] when the block is a receive buffer of a session's pool, laid out
 /// behind the same head (`wz_session_core::byte_cells::CellHead`): a payload a link lent from it
@@ -203,6 +249,7 @@ const _: () = assert!(
         && core::mem::align_of::<BlockHead>() == wz_session_core::byte_cells::CELL_HEAD
         && ALIAS != RECEIVE
         && TABLE & (ALIAS | RECEIVE) == 0
+        && RESERVED & (ALIAS | RECEIVE | TABLE) == 0
 );
 
 /// The CALLER'S bytes, described and not copied, with the caller's promise to
@@ -283,7 +330,7 @@ pub(crate) fn lend_runs<const R: usize>(
     let laid = parts.map(|(run, lays)| if lays { run } else { &unlaid });
     let mut starts = [core::ptr::null::<u8>(); 4];
     let block = if parts.iter().any(|&(_, lays)| lays) {
-        let Some(block) = Block::laid(&laid, &mut starts) else {
+        let Some(block) = Block::laid(&laid, &mut starts, LayIn::ARENA) else {
             return false;
         };
         Some(block)
@@ -365,15 +412,22 @@ impl Block {
     /// One block holding the bytes of each of `parts` one after another, the start of each written
     /// to the entry of `starts` at its index: the one copy a value kept past its callback makes of
     /// what was lent to it, each part one piece or a lent chain, which then reads its parts there.
-    /// `None` when there is no room for all of them.
+    /// The block is the slot `into` claimed where there is a claim, and taken from the arena where
+    /// there is none. `None` when there is no room for all of them: no free block of the arena, or
+    /// a slot too short, which the claim records and keeps; never a block of the arena in a slot's
+    /// place.
     // Out of line where a reply may be lent walked, which only a cache of the session's own lends:
     // a kept sample, a kept query and such a reply lay their parts through this one body.
     #[cfg_attr(feature = "advanced", inline(never))]
-    pub(crate) fn laid(parts: &[&ByteBuf], starts: &mut [*const u8]) -> Option<Self> {
+    pub(crate) fn laid(
+        parts: &[&ByteBuf],
+        starts: &mut [*const u8],
+        into: LayIn<'_>,
+    ) -> Option<Self> {
         let room = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
-        let block = Self::with_room(room, 0)?;
+        let block = into.block(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
             let place = block.contents().wrapping_add(at);
@@ -466,7 +520,13 @@ impl Block {
 
     /// The bytes of the block after its head.
     fn room(&self) -> usize {
-        self.room_word() & !(ALIAS | RECEIVE | TABLE | ARENA_BITS)
+        self.room_word() & !(ALIAS | RECEIVE | TABLE | RESERVED | ARENA_BITS)
+    }
+
+    /// Whether the block is a slot of a reservation ([`RESERVED`]).
+    #[cfg(feature = "placed-channels")]
+    fn is_reserved(&self) -> bool {
+        self.room_word() & RESERVED != 0
     }
 
     /// A chain's table with room for at least `pieces` pieces, holding none, this its one holder;
@@ -584,6 +644,12 @@ impl Drop for Block {
             return;
         }
         fence(Ordering::Acquire);
+        #[cfg(feature = "placed-channels")]
+        if self.is_reserved() {
+            // SAFETY: a slot of a reservation, whose last holder this was.
+            unsafe { reservation::give_back(self) };
+            return;
+        }
         // The room is what the block took past its head, so the sum is the bytes it took.
         let bytes = HEAD.saturating_add(self.room());
         if self.is_alias() {
@@ -3114,7 +3180,7 @@ impl ByteBuf {
 }
 
 #[cfg(test)]
-mod block_tests {
+pub(crate) mod block_tests {
     use super::*;
 
     /// Where this thread's payload blocks come from.
@@ -3165,7 +3231,7 @@ mod block_tests {
     /// of the process's arena's shape, handed the room of the largest block it holds: what `f`
     /// takes and is refused does not hang on what the tests beside it hold of the process's arena.
     /// Every block `f` took is given back when it returns.
-    fn blocks_of_an_arena<R>(bytes: usize, f: impl FnOnce(usize) -> R) -> R {
+    pub(crate) fn blocks_of_an_arena<R>(bytes: usize, f: impl FnOnce(usize) -> R) -> R {
         let layout = std::alloc::Layout::from_size_align(bytes, 16).expect("a span's layout");
         // SAFETY: a layout of some bytes.
         let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the test's heap");
@@ -3212,6 +3278,12 @@ mod block_tests {
         })
     }
 
+    /// The free bytes of this thread's own arena ([`blocks_of_an_arena`]); 0 with none.
+    #[cfg(feature = "placed-channels")]
+    pub(crate) fn arena_free_bytes() -> usize {
+        ARENA.with_borrow(|own| own.as_ref().map_or(0, |own| own.arena.free_bytes()))
+    }
+
     /// The bytes of the largest free block of this thread's own arena ([`blocks_of_an_arena`]).
     fn arena_largest_free() -> usize {
         ARENA.with_borrow_mut(|own| own.as_mut().map_or(0, |own| own.arena.largest_free()))
@@ -3232,7 +3304,7 @@ mod block_tests {
         );
         let parts = [&ab, &cd];
         let mut starts = [core::ptr::null::<u8>(); 2];
-        let block = Block::laid(&parts, &mut starts).expect("room");
+        let block = Block::laid(&parts, &mut starts, LayIn::ARENA).expect("room");
         // SAFETY: `laid` wrote "cd" at `starts[1]` of `block`.
         let part = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         assert_eq!(part.holders(), 2);
@@ -3242,7 +3314,7 @@ mod block_tests {
         writer.write_all(b"ef").expect("room");
         assert_eq!(walk(writer.finish()), [b"cd".to_vec(), b"ef".to_vec()]);
 
-        let block = Block::laid(&parts, &mut starts).expect("room");
+        let block = Block::laid(&parts, &mut starts, LayIn::ARENA).expect("room");
         // SAFETY: as above.
         let kept = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         drop(block);
