@@ -18,22 +18,21 @@
 //! No allocation and no feature gate: the fixed-memory profile keeps the same
 //! sixteen bytes and length in the session's own storage.
 
-use sce_forge_runtime::codec::{ArrayBytes, Bounded, Bytes};
-
 /// The longest zid on the wire, in bytes.
 pub const ZID_MAX: usize = 16;
 
 /// A zid: one to [`ZID_MAX`] bytes, not all zero, as the handshake sends it.
 ///
-/// It reads as the byte slice it holds (`Deref<Target = [u8]>`), so a caller
-/// that passes a zid on as `&[u8]` needs no conversion, and it holds its bytes
-/// within the bounds of the codec's zid field, so a message lends them
-/// ([`Self::as_field`]) with no check. The bytes past the length are always
-/// zero, which is what makes the derived equality and hash the equality and hash
-/// of the zids.
+/// Held as its sixteen bytes, zero-padded, and nothing beside them: its length is
+/// where its last non-zero byte is, read when it is asked for, as zenoh's
+/// `ZenohIdProto::size` and zenoh-pico's `_z_id_len` read it. So bytes that
+/// differ by trailing zeros are one zid, and no zid goes on the wire with one.
+///
+/// It reads as the bytes up to that one (`Deref<Target = [u8]>`), so a caller
+/// that passes a zid on as `&[u8]` needs no conversion.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionZid {
-    bytes: Bounded<ArrayBytes<ZID_MAX>, ZID_MAX, 1>,
+    bytes: [u8; ZID_MAX],
 }
 
 /// Why bytes are not a [`SessionZid`].
@@ -72,11 +71,12 @@ impl SessionZid {
     #[inline(never)]
     pub fn new(src: &[u8]) -> Result<Self, ZidError> {
         let len = src.len();
-        // The buffer holds as many bytes as the bound, so a length outside the
-        // bounds is the one refusal the copy gives.
-        let bytes: Bounded<ArrayBytes<ZID_MAX>, ZID_MAX, 1> =
-            Bounded::from_slice(src).map_err(|_| ZidError::LengthOutOfRange { len })?;
-        if src.iter().all(|&byte| byte == 0) {
+        let mut bytes = [0; ZID_MAX];
+        let Some(held) = bytes.get_mut(..len).filter(|held| !held.is_empty()) else {
+            return Err(ZidError::LengthOutOfRange { len });
+        };
+        held.copy_from_slice(src);
+        if u128::from_le_bytes(bytes) == 0 {
             return Err(ZidError::AllZero { len });
         }
         Ok(Self { bytes })
@@ -90,38 +90,26 @@ impl SessionZid {
     /// A `const fn` for the constants that name a zid; a zid read at run time is
     /// made by [`Self::new`].
     pub const fn from_array<const N: usize>(src: [u8; N]) -> Self {
-        let mut nonzero = false;
-        let mut rest = src.as_slice();
-        while let [byte, tail @ ..] = rest {
-            if *byte != 0 {
-                nonzero = true;
-            }
-            rest = tail;
+        const { assert!(N <= ZID_MAX, "a zid is at most sixteen bytes") };
+        let mut bytes = [0; ZID_MAX];
+        if let Some(held) = bytes.first_chunk_mut::<N>() {
+            *held = src;
         }
-        assert!(nonzero, "a zid is not zero");
-        // The length is judged where the build evaluates this: one to `ZID_MAX`.
-        Self {
-            bytes: Bounded::proven_const(src),
-        }
+        assert!(u128::from_le_bytes(bytes) != 0, "a zid is not zero");
+        Self { bytes }
     }
 
     /// The zid zero-padded to [`ZID_MAX`] bytes: the form a C ABI's `z_id_t` holds.
     pub fn to_padded(&self) -> [u8; ZID_MAX] {
-        let mut padded = [0u8; ZID_MAX];
-        for (slot, byte) in padded.iter_mut().zip(self.as_slice()) {
-            *slot = *byte;
-        }
-        padded
+        self.bytes
     }
 
     /// The bytes the handshake sends.
     pub fn as_slice(&self) -> &[u8] {
-        self.bytes.inner().as_slice()
-    }
-
-    /// The bytes as the codec's zid field holds them, one to [`ZID_MAX`].
-    pub fn as_field(&self) -> Bytes<'_, ZID_MAX, 1> {
-        self.bytes.as_bytes()
+        let zeros = u128::from_le_bytes(self.bytes).leading_zeros() / u8::BITS;
+        self.bytes
+            .get(..ZID_MAX.saturating_sub(zeros as usize))
+            .unwrap_or(&self.bytes)
     }
 }
 
@@ -130,92 +118,6 @@ impl core::ops::Deref for SessionZid {
 
     fn deref(&self) -> &[u8] {
         self.as_slice()
-    }
-}
-
-/// A zid in the form an INIT carries it: a [`SessionZid`] whose last byte is not zero, as zenoh
-/// writes an id up to its last non-zero byte. Made once where the id is made, trimmed
-/// ([`Self::trimmed`]) or taken as it is ([`Self::new`]), so the session announces it with no
-/// trim of its own and the id it says on the wire is the one it was handed.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WireZid(SessionZid);
-
-impl WireZid {
-    /// `src` up to its last non-zero byte, refused as [`SessionZid::new`] refuses the bytes as
-    /// given: when they are not one to [`ZID_MAX`] long, or are all zero.
-    // Out of line: a drawn id, a derived one and one a config's text names are each trimmed by
-    // this one body.
-    #[inline(never)]
-    pub fn trimmed(src: &[u8]) -> Result<Self, ZidError> {
-        let len = src.len();
-        if len > ZID_MAX {
-            return Err(ZidError::LengthOutOfRange { len });
-        }
-        // Bytes with no non-zero one are kept whole, so they are refused with their own length.
-        let kept = src
-            .iter()
-            .rposition(|byte| *byte != 0)
-            .and_then(|last| src.get(..=last))
-            .unwrap_or(src);
-        SessionZid::new(kept).map(Self)
-    }
-
-    /// `src` when it is a zid in its wire form: one to [`ZID_MAX`] bytes, the last not zero.
-    /// `None` otherwise, a zid with trailing zero bytes among them.
-    pub fn new(src: &[u8]) -> Option<Self> {
-        if src.last() == Some(&0) {
-            return None;
-        }
-        SessionZid::new(src).ok().map(Self)
-    }
-
-    /// The wire form of an array whose last byte is checked when the build is made: an array of
-    /// no bytes, or whose last byte is zero, does not compile where the build evaluates it.
-    pub const fn from_array<const N: usize>(src: [u8; N]) -> Self {
-        assert!(
-            matches!(src.as_slice().last(), Some(last) if *last != 0),
-            "a zid's wire form ends at a non-zero byte"
-        );
-        Self(SessionZid::from_array(src))
-    }
-
-    /// The zid.
-    pub fn zid(self) -> SessionZid {
-        self.0
-    }
-}
-
-impl core::ops::Deref for WireZid {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-/// A zid's wire form: its bytes up to the last non-zero one. A zid is one to [`ZID_MAX`] bytes
-/// with a non-zero one, so the trim always keeps a zid.
-impl From<SessionZid> for WireZid {
-    fn from(zid: SessionZid) -> Self {
-        Self::trimmed(&zid).unwrap_or(Self(zid))
-    }
-}
-
-impl<const N: usize> PartialEq<[u8; N]> for WireZid {
-    fn eq(&self, other: &[u8; N]) -> bool {
-        self.0 == *other
-    }
-}
-
-impl From<WireZid> for SessionZid {
-    fn from(wire: WireZid) -> Self {
-        wire.0
-    }
-}
-
-impl core::fmt::Debug for WireZid {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("WireZid").field(&self.0.as_slice()).finish()
     }
 }
 
@@ -272,45 +174,36 @@ impl PartialEq<alloc::vec::Vec<u8>> for SessionZid {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionZid, WireZid, ZidError, ZID_MAX};
+    use super::{SessionZid, ZidError, ZID_MAX};
 
-    /// A trimmed zid ends at its last non-zero byte, whatever comes before it, and bytes that are
-    /// no zid are refused by their length as given or as all zero. Turned red by a trim taken
-    /// before the length is judged, or by one that cuts a zero byte before the last non-zero one.
+    /// A zid ends at its last non-zero byte, whatever comes before it, and bytes that are no zid
+    /// are refused with the length given. Turned red by a length kept as given, or by one that
+    /// ends at a zero byte before the last non-zero one.
     #[test]
-    fn a_trimmed_zid_ends_at_its_last_non_zero_byte() {
-        assert_eq!(&*WireZid::trimmed(&[0x11, 0, 0, 0]).unwrap(), &[0x11]);
+    fn a_zid_ends_at_its_last_non_zero_byte() {
+        let read = |src: &[u8]| SessionZid::new(src).map(|zid| zid.as_slice().to_vec());
+        assert_eq!(read(&[0x11, 0, 0, 0]), Ok([0x11].to_vec()));
         assert_eq!(
-            &*WireZid::trimmed(&[0, 0x22, 0, 0x33, 0]).unwrap(),
-            &[0, 0x22, 0, 0x33]
+            read(&[0, 0x22, 0, 0x33, 0]),
+            Ok([0, 0x22, 0, 0x33].to_vec())
         );
-        assert_eq!(
-            &*WireZid::trimmed(&[0x44; ZID_MAX]).unwrap(),
-            &[0x44; ZID_MAX]
-        );
-        assert_eq!(WireZid::trimmed(&[0; 4]), Err(ZidError::AllZero { len: 4 }));
-        assert_eq!(
-            WireZid::trimmed(&[]),
-            Err(ZidError::LengthOutOfRange { len: 0 })
-        );
+        assert_eq!(read(&[0x44; ZID_MAX]), Ok([0x44; ZID_MAX].to_vec()));
+        assert_eq!(read(&[0; 4]), Err(ZidError::AllZero { len: 4 }));
         let mut long = [0u8; ZID_MAX + 1];
         long[0] = 0x55;
-        assert_eq!(
-            WireZid::trimmed(&long),
-            Err(ZidError::LengthOutOfRange { len: 17 })
-        );
+        assert_eq!(read(&long), Err(ZidError::LengthOutOfRange { len: 17 }));
     }
 
-    /// A zid taken as it is is in its wire form or refused: one whose last byte is zero is not
-    /// the form an INIT carries. Turned red by a wire form that keeps a trailing zero byte.
+    /// Bytes that differ by trailing zeros alone are one zid, as they are one id in zenoh, and
+    /// the value is its sixteen bytes and no more. Turned red by a length held beside them.
     #[test]
-    fn a_zid_with_a_trailing_zero_is_not_in_its_wire_form() {
-        assert_eq!(WireZid::new(&[0x5a, 0x5b, 0, 0]), None);
-        assert_eq!(WireZid::new(&[0; 2]), None);
-        assert_eq!(WireZid::new(&[]), None);
-        let wire = WireZid::new(&[0, 0x5a]).expect("its last byte is not zero");
-        assert_eq!(wire.zid(), SessionZid::from([0, 0x5a]));
-        assert_eq!(WireZid::from_array([0, 0x5a]), wire);
+    fn bytes_that_differ_by_trailing_zeros_are_one_zid() {
+        let short = SessionZid::new(&[0x01]).expect("a zid");
+        let long = SessionZid::new(&[0x01, 0]).expect("a zid");
+        assert_eq!(short, long);
+        assert_eq!(long, SessionZid::from_array([0x01, 0, 0]));
+        assert_eq!(long.len(), 1);
+        assert_eq!(core::mem::size_of::<SessionZid>(), ZID_MAX);
     }
 
     #[test]
@@ -339,9 +232,8 @@ mod tests {
         let mut padded = [0u8; ZID_MAX];
         padded[..4].copy_from_slice(&[0x01, 0x02, 0x03, 0x04]);
         assert_eq!(zid.to_padded(), padded);
-        // The unused tail never takes part: a shorter prefix of the same bytes is another zid.
+        // A shorter prefix of the same bytes is another zid.
         assert_ne!(zid, SessionZid::from([0x01, 0x02, 0x03]));
-        assert_ne!(zid, SessionZid::from([0x01, 0x02, 0x03, 0x04, 0x00]));
     }
 
     /// Zero is no node's id, at any length, and one non-zero byte anywhere makes the bytes a
@@ -367,18 +259,6 @@ mod tests {
         assert_eq!(SessionZid::new(&[0, 0, 0, 0x7f]), Ok(LAST_SET));
         assert_eq!(SessionZid::new(&[0xc3; ZID_MAX]), Ok(FULL));
         assert_eq!(LAST_SET.as_slice(), &[0, 0, 0, 0x7f]);
-    }
-
-    /// The field a zid lends a message is its bytes, at every length it can have.
-    #[test]
-    fn the_field_a_zid_lends_is_its_bytes() {
-        let zid = SessionZid::new(&[0x01, 0x02, 0x03]).expect("three bytes are a zid");
-        assert_eq!(zid.as_field(), [0x01, 0x02, 0x03]);
-        assert_eq!(SessionZid::from_array([0x7f]).as_field(), [0x7f]);
-        assert_eq!(
-            SessionZid::from_array([0xc3; ZID_MAX]).as_field(),
-            [0xc3; ZID_MAX]
-        );
     }
 
     #[test]

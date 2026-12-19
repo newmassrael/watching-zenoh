@@ -60,7 +60,7 @@ use wz_session_core::session_init_params::{
     KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
@@ -2494,8 +2494,8 @@ fn config(router: &Router) -> Stated {
 }
 
 /// The four-byte zid of `byte` a test's config states.
-fn config_zid(byte: u8) -> Option<WireZid> {
-    WireZid::new(&[byte; 4])
+fn config_zid(byte: u8) -> Option<SessionZid> {
+    SessionZid::new(&[byte; 4]).ok()
 }
 
 /// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept

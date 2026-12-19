@@ -24,7 +24,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -66,7 +66,7 @@ fn config() -> CoopConfig {
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
-        zid: Some(WireZid::from_array([0xe2; 4])),
+        zid: Some(SessionZid::from_array([0xe2; 4])),
         owned_address: None,
         batch_size: 1024,
         lease_ms: 10_000,

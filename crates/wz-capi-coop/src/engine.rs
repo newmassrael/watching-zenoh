@@ -248,7 +248,6 @@ use wz_session_core::session_init_params::{
     ZidError, ZID_MAX,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::SharedKeyIds;
 #[cfg(feature = "key-wire-forms")]
@@ -831,7 +830,7 @@ pub struct CoopConfig {
     /// The session's zid as the config states it, in the form the session announces it, made
     /// where the config's text was read; `None` has the open make one as the session's policy
     /// says.
-    pub zid: Option<WireZid>,
+    pub zid: Option<SessionZid>,
     /// The node's own IPv4 address as the config states it (`zext/owned-address`), which heads a
     /// zid `zid-derivation = address-ports` derives in place of the address of a listener, so
     /// that a session that only dials derives one. `None` for a config that states none.
@@ -2864,7 +2863,7 @@ fn session_zid(
     entropy: &mut dyn EntropySource,
 ) -> Result<SessionZid, OpenError> {
     match (&config.zid, policy.zid_derivation()) {
-        (Some(zid), _) => Ok(zid.zid()),
+        (Some(zid), _) => Ok(*zid),
         (None, wz_session_core::policy::ZidDerivation::Random) => fresh_zid(entropy),
         (None, wz_session_core::policy::ZidDerivation::AddressPorts) => derived_zid(
             |each| endpoints.read_listens(each),
@@ -2902,16 +2901,14 @@ fn node_clock_of(
     }
 }
 
-/// Sixteen random bytes in their wire form; sixteen zero bytes, an id that names nothing, are
+/// Sixteen random bytes as a zid; sixteen zero bytes, an id that names nothing, are
 /// the refusal of a source that gave none.
 pub(crate) fn fresh_zid(entropy: &mut dyn EntropySource) -> Result<SessionZid, OpenError> {
     let mut zid = [0u8; ZID_MAX];
     entropy
         .try_fill_bytes(&mut zid)
         .map_err(|_| OpenError::EntropyUnavailable)?;
-    WireZid::trimmed(&zid)
-        .map(WireZid::zid)
-        .map_err(|_| OpenError::EntropyUnavailable)
+    SessionZid::new(&zid).map_err(|_| OpenError::EntropyUnavailable)
 }
 
 /// The zid `zid-derivation = address-ports` derives from `owned`, the node's own address the
@@ -2953,9 +2950,7 @@ pub(crate) fn derived_zid(
     let zid = facts
         .derive(owned, random)
         .map_err(OpenError::ZidDerivation)?;
-    WireZid::trimmed(&zid)
-        .map(WireZid::zid)
-        .map_err(OpenError::InvalidZid)
+    SessionZid::new(&zid).map_err(OpenError::InvalidZid)
 }
 
 /// One session the program steps; see the module doc. Laid out as declared (`repr(C)`), so the

@@ -1754,6 +1754,27 @@ mod codec_oracle {
         params
     }
 
+    /// An Init states a zid by its bytes up to the last non-zero one, and their length, whatever
+    /// zeros the zid was made with after it. Turned red by an Init that carries a zid's padding,
+    /// or whose length counts it.
+    #[test]
+    fn an_init_states_a_zid_by_its_bytes_up_to_the_last_non_zero_one() {
+        let stated = |zid: &[u8]| {
+            let mut params = params(1, 10_000, None);
+            params.zid = crate::session_zid::SessionZid::new(zid).expect("a zid");
+            encode_init(&params, false, &[], None).expect("an Init fits")
+        };
+        let short = stated(&[0x0a, 0x00, 0x0b]);
+        let cbyte = init_cbyte(params(1, 10_000, None).whatami, 3);
+        assert!(
+            short.windows(4).any(|at| at == [cbyte, 0x0a, 0x00, 0x0b]),
+            "the length and the zid's three bytes: {short:02x?}"
+        );
+        let mut padded = [0u8; crate::session_zid::ZID_MAX];
+        padded[..3].copy_from_slice(&[0x0a, 0x00, 0x0b]);
+        assert_eq!(stated(&padded), short);
+    }
+
     /// Every Init the hand writer writes is the codec writer's bytes for the same fields: each
     /// role, cookie, size statement, zid length, region and chain, the held entries' encoding and
     /// continuation bits stated again by where they stand. Turned red by a writer that keeps a held
