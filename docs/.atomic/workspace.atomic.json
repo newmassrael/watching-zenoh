@@ -5285,6 +5285,71 @@
       "carry_forward_bullets": [
         "TableCall's 43 vtables are not RL's: PC-5 deletes that layer. RL-2 turns the remaining dyn closures and one-method traits into thin_fn_mut!/thin_fn! calls."
       ]
+    },
+    "Round 6540": {
+      "decision_summary": "z_bytes_to_string copies its text once, as zenoh-pico does: one allocation of the length and its NUL, one walk of the bytes.",
+      "changes_bullets": [
+        "wz-capi-pico bytes: z_bytes_to_string's joined and store_owned_string path (the second copy) deleted; copy_range writes the NUL when the text is terminated. New test a_string_of_a_chain_is_its_bytes_and_a_nul."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3 (steps 1 and 2): nostd -688, pdef -672, api -672, ship -632, RAM +0 in all four. Named tests: wz-capi-pico bytes:: 48/48. clippy --all-targets -D warnings rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 (one copy body for Block::copy_of and copy_of_parts) follows."
+      ]
+    },
+    "Round 6541": {
+      "decision_summary": "A key's retirement is linked only where a build can retire one: zenoh-pico undeclares a key when its last holder goes, so the pico preset links no Retired stage.",
+      "changes_bullets": [
+        "wz-session-core and wz-capi-coop: the Retired revival in declare_keyexpr_on, the evict-and-redeclare of declare_own and the Retired mark of release_keyexpr compile under one constant (the close-undeclarations feature, on by default in both crates, or an at-close retire domain); wz-capi-pico's open-declared turns close-undeclarations on. evict_retired_keyexpr leaves the api image. The feature model sources/features/wz-session-core.scxml is written again for the new feature."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3: nostd -560, pdef -704, api -560, ship -16, RAM +0 in all four. Named tests: session-core default 31/31 and 4/4, no-default alloc 1/1, wz-capi-pico open_declared_sessions 8/8 in the form that retires keys. clippy -D warnings rc 0 in four forms; upstream_feature_census, feature_public_surface_census, nondefault_feature_legs and no_allocator_link_gate --population rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "declare 4878, undeclare 2565 and admit_listener 1366 are read against zenoh-pico next."
+      ]
+    },
+    "Round 6542": {
+      "decision_summary": "Repay the four undefined behaviours Layer Vmiri reported in the 2026-12-18 nightly (job 155546279625), each a Stacked Borrows violation, and a fifth the branch found in a test helper.",
+      "changes_bullets": [
+        "wz-heap SharedChunks::laid reads a class's size and count off the record's raw place; no reference to the whole record over the read-only static NO_CELLS (since 4c55f217c1).",
+        "wz-capi-coop's group test helper takes a row's cells handle from their cell, so an in-place renew keeps it valid (test only; the product handle was sound).",
+        "zenoh-keyexpr OwnedKeFormat holds its string by pointer and drops the format first, so a move keeps the format's borrows alive (upstream 1.10.2 has the same code).",
+        "zenoh-buffers: the &mut [u8] backtrackable writer and SliceMark are deleted; safe code could reach UB through out-of-order rewinds and wz had no caller (diverges from upstream, noted in slice.rs).",
+        "wz-heap's test span is held by the pointer its box gave up (since 8810dd9419)."
+      ],
+      "verification_bullets": [
+        "Lane, through bx: Miri green on zenoh-keyexpr format 8/8, zenoh-buffers slice 9/9, wz-heap chunks::shared 8/8, session-core a_lender 1/1, capi-port abi_places 6/6, capi-coop group place_tests 24/24; native wz-heap 9/9; clippy -D warnings on the four crates; static gates rc 0.",
+        "size-verdict against b930d4e1e2: +16 text in each of nostd, pdef, api and ship (SharedChunks::take_place), RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer Vmiri's harness (madvise, unsupported calls, unit features, budget split) and wz-driver-tokio's a_descriptor_named_twice_is_waited_on_once are on vmiri-harness-1219."
+      ]
+    },
+    "Round 6543": {
+      "decision_summary": "Every copy of a caller's bytes in the pico C API goes through copy_range: Block::copy_of, ByteBuf::copy_of's body and the string door bodies are deleted.",
+      "changes_bullets": [
+        "wz-capi-pico bytes: Block::copy_of deleted; ByteBuf::copy_of lends then copies with copy_range; slice_from's text_of and copy_of arms become one; z_bytes_from_string and z_bytes_copy_from_string pass to their slice twins, whose owned, loaned and moved forms and release_run are the same. New test a_payload_copied_from_a_string_holds_its_bytes_without_the_terminator."
+      ],
+      "verification_bullets": [
+        "size-verdict against merge-base 31acbd12b3 (steps 1 to 3): nostd -928, pdef -912, api -912, ship -856, RAM +0 in all four (step 3 alone: slice_from -144, ByteBuf::copy_of -96 in api). Named tests: wz-capi-pico bytes:: 48/48 and the new test 1/1. clippy -D warnings rc 0; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 4 (one share_in for the two piece loops) follows."
+      ]
     }
   },
   "inventory_entries": {
