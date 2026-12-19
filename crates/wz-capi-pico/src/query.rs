@@ -157,15 +157,16 @@ impl Route {
 /// priority from it and its express bit from its own options, which replaces the query's, as
 /// zenoh-pico builds every reply's QoS (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
-/// The stamps and the express bit are those the options state (`stated`, [`SendParts::stated`]),
-/// which the answer borrows: one answer is made, and handed once.
+/// The stamps are the options' own (`timestamp`, `source_info`), which the caller reads and the
+/// answer borrows: one answer is made, and handed once.
 fn door_answer<'a>(
     kind: ReplyKind,
     keyexpr: &'a str,
     payload: &'a [u8],
     attachment: Option<&'a [u8]>,
     parts: &'a SendParts,
-    stated: &'a crate::pubsub::Stated,
+    timestamp: Option<&'a wz_session_core::sample::TimestampHint>,
+    source_info: Option<&'a wz_session_core::sample::SourceInfo>,
     query_qos: wz_session_core::sample::QosLevel,
 ) -> QueryAnswer<'a> {
     let encoding = parts.encoding();
@@ -184,10 +185,10 @@ fn door_answer<'a>(
     // in one place with the kind beside it.
     let meta = ReplyMeta::new()
         .with_encoding(encoding)
-        .with_timestamp(stated.timestamp.as_ref())
-        .with_source_info(stated.source_info.as_ref())
+        .with_timestamp(timestamp)
+        .with_source_info(source_info)
         .with_attachment(attachment)
-        .with_qos(Some(query_qos.with_express(stated.is_express)));
+        .with_qos(Some(query_qos.with_express(parts.is_express())));
     if kind == ReplyKind::Put {
         AnswerParts::keyed_meta(keyexpr, payload, meta).into()
     } else {
@@ -1773,14 +1774,15 @@ unsafe fn send_reply(
                 Err(code) => return code,
             }
         };
-        let stated = parts.stated();
+        let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
         marshal.reply(&door_answer(
             kind,
             key.map_or("", CanonKey::as_str),
             payload,
             attachment,
             &parts,
-            &stated,
+            timestamp.as_ref(),
+            source_info.as_ref(),
             marshal.qos,
         ))
     })
@@ -2039,23 +2041,42 @@ mod tests {
                 put.is_express = express;
                 del.is_express = express;
                 let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-                let stated = parts.stated();
-                let answer = door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, &stated, qos);
+                let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+                let answer = door_answer(
+                    ReplyKind::Put,
+                    "a/b",
+                    &[1],
+                    None,
+                    &parts,
+                    timestamp.as_ref(),
+                    source_info.as_ref(),
+                    qos,
+                );
                 assert_eq!(answer.write_to(&mut tap), Ok(()));
                 let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
-                let stated = parts.stated();
-                let answer = door_answer(ReplyKind::Del, "a/b", &[], None, &parts, &stated, qos);
+                let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+                let answer = door_answer(
+                    ReplyKind::Del,
+                    "a/b",
+                    &[],
+                    None,
+                    &parts,
+                    timestamp.as_ref(),
+                    source_info.as_ref(),
+                    qos,
+                );
                 assert_eq!(answer.write_to(&mut tap), Ok(()));
             }
             let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
-            let stated = parts.stated();
+            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
             let answer = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 &[1],
                 None,
                 &parts,
-                &stated,
+                timestamp.as_ref(),
+                source_info.as_ref(),
                 query_qos,
             );
             assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2162,8 +2183,17 @@ mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let stated = parts.stated();
-            let answer = door_answer(ReplyKind::Put, "a/b", &moved, sent, &parts, &stated, qos);
+            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let answer = door_answer(
+                ReplyKind::Put,
+                "a/b",
+                &moved,
+                sent,
+                &parts,
+                timestamp.as_ref(),
+                source_info.as_ref(),
+                qos,
+            );
             assert_eq!(answer.write_to(&mut tap), Ok(()));
             assert!(!crate::bytes::z_internal_bytes_check(&payload));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
