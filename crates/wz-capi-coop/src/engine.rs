@@ -213,7 +213,7 @@ use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
-use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
+use wz_session_core::link_admission::{LinkAdmission, LinkBookRows, LinkRegistry};
 pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
 pub use wz_session_core::link_life::Reconnect;
@@ -10930,7 +10930,16 @@ impl OpenFrom<'_> {
 /// its handshake is a face of its own, as each link is a peer of zenoh-pico's own
 /// (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`).
 #[cfg(feature = "link-admission")]
-pub(crate) type Admission<C> = LinkRegistry<CoopRuntime<C>>;
+pub(crate) type Admission<C> = LinkRegistry<CoopRuntime<C>, AdmissionPolicy>;
+
+/// The policy of the admission's rows: a span of the session's arena where it holds the tables,
+/// laid out beside the admission (`ArenaPlan::lay_admission`), and the heap's, reserved at the
+/// open, where they take their memory on use.
+#[cfg(all(feature = "link-admission", not(wz_on_use)))]
+pub(crate) type AdmissionPolicy = wz_session_core::bounded::Lent;
+/// See the form of a build that lays the session's block out.
+#[cfg(all(feature = "link-admission", wz_on_use))]
+pub(crate) type AdmissionPolicy = wz_session_core::bounded::Heap;
 
 /// The admission as its links' leases ask it.
 #[cfg(feature = "link-admission")]
@@ -15228,17 +15237,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     OpenError::NoWait { code }
                 }
             })?;
-        // The link admission, a row for each link the plan holds buffers for, asked by the lend of the
-        // heap before the image (`admission_rows`): a link the session takes after its open is
-        // admitted in place. A link taken off a port supersedes the ones its node held that the
-        // session's `link-takeover` answers it takes the place of.
+        // The link admission, over a row for each link the plan holds buffers for, which the lend
+        // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
+        // link taken off a port supersedes the ones its node held that the session's
+        // `link-takeover` answers it takes the place of.
         #[cfg(feature = "link-admission")]
-        let admit = |rows| {
-            let admission = Admission::<C>::try_with_order(&wire, policy.link_tie_order(), rows)?
-                .judging(policy.link_admission());
+        let admit = |rows: LinkBookRows<AdmissionPolicy>| {
+            let admission = Admission::<C>::over(&wire, policy.link_tie_order(), rows);
             #[cfg(feature = "link-takeover")]
             let admission = admission.taking_over(takeover_answer(&policy));
-            Some(admission)
+            admission.judging(policy.link_admission())
         };
         // What the open makes of its image, written where the engine keeps it: every refusal of
         // the open after the image is taken is the lend's, asked before it writes a part, or, where

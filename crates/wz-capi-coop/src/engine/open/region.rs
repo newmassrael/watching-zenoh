@@ -93,9 +93,7 @@ pub(in crate::engine) fn lend_session<
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
-    #[cfg(feature = "link-admission")] admit: impl FnOnce(
-        wz_session_core::limit_binding::Quota,
-    ) -> Option<Admission<C>>,
+    #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
 ) -> Result<Lent<L, C, Abi>, OpenError> {
     let LendAsks {
         config,
@@ -144,8 +142,6 @@ pub(in crate::engine) fn lend_session<
     admit_face_rows(plan, face_place)?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
-    #[cfg(feature = "link-admission")]
-    let admission = admission_rows(plan.links(), admit)?;
     #[cfg(wz_leaders)]
     let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
     // The rows of each of the application's tables the open commits, and whether that leaves any of
@@ -243,14 +239,18 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
     // alignment.
     let (runtime, local) = unsafe { tables.laid_runtime(clock.clone(), place) };
-    // The places the open fills once nothing after it refuses: the link admission's
-    // (`ArenaPlan::lay_admission`) and the faces' rooms'.
+    // The places the open fills once nothing after it refuses: the link admission's, made over the
+    // rows laid out beside it (`ArenaPlan::lay_admission`), and the faces' rooms'.
     let places = OpenPlaces {
         rooms_at: laid.vacant::<LinkRooms<L::Waits>>(plan.places().rooms_at()),
         #[cfg(feature = "link-admission")]
         admission_at: laid.vacant::<Admission<C>>(plan.places().admission_at()),
         #[cfg(feature = "link-admission")]
-        admission,
+        admission: admit(LinkBookRows::laid(
+            &laid,
+            plan.places().admission_rows_at(),
+            plan.links(),
+        )),
         #[cfg(feature = "listen")]
         port_rows,
         runtime,

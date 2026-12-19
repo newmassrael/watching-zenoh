@@ -453,6 +453,9 @@ pub enum ArenaPart {
     Lookup,
     RuntimeState,
     LinkAdmissionState,
+    /// The rows of the link admission, one for each link the session may hold at once
+    /// ([`ArenaPlan::lay_admission`]).
+    LinkAdmissionRows,
     /// The queues of the links over a program's transport ([`ArenaPlan::lay_program_queues`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     ProgramLinkQueues,
@@ -538,6 +541,7 @@ impl ArenaPart {
             Self::Lookup => (c"lookup sockets", c""),
             Self::RuntimeState => (c"runtime state", c"MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => (c"link admission", c""),
+            Self::LinkAdmissionRows => (c"link admission rows", LINK_BASIS),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::ProgramLinkQueues => (
                 c"program link rows",
@@ -698,10 +702,11 @@ const GOSSIP_ROWS: usize = 3 * cfg!(all(wz_gossip_rows, not(wz_on_use))) as usiz
 /// tables take their memory on use, which reserves no arena. The count the arena is kept by lies
 /// in the session's image, and so does the engine (`crate::image`).
 const RUNTIME_ROWS: usize = !cfg!(wz_on_use) as usize;
-/// The admission the links of a session that listens ask while their handshakes run
+/// The admission the links of a session that listens ask while their handshakes run, and its rows
 /// (`ArenaPlan::lay_admission`, `link-admission`): a build without it lays none out, nor does a
-/// session whose tables take their memory on use, whose admission lies in an allocation of its own.
-const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use))) as usize;
+/// session whose tables take their memory on use, whose admission lies in an allocation of its own
+/// and its rows in one of the heap.
+const ADMISSION_ROWS: usize = 2 * cfg!(all(feature = "link-admission", not(wz_on_use))) as usize;
 /// The queues of the links over a program's transport (`ArenaPlan::lay_program_queues`): a build
 /// without one lays none out, nor does a session whose tables take their memory on use, whose
 /// links take their queues of the heap as they open.
@@ -2420,6 +2425,9 @@ pub struct PlaceRows {
     /// Where it laid the link admission's place out.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     admission_at: At,
+    /// Where it laid the link admission's rows out, one for each link of the plan.
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    admission_rows_at: At,
 }
 
 impl PlaceRows {
@@ -2440,6 +2448,8 @@ impl PlaceRows {
         runtime_at: At::START,
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
         admission_at: At::START,
+        #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+        admission_rows_at: At::START,
     };
 
     /// Where the plan laid the ABI's places out.
@@ -2486,6 +2496,13 @@ impl PlaceRows {
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn admission_at(&self) -> At {
         self.admission_at
+    }
+
+    /// Where the plan laid the link admission's rows out, one for each link of the plan
+    /// ([`ArenaPlan::links`]).
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    pub(crate) const fn admission_rows_at(&self) -> At {
+        self.admission_rows_at
     }
 
     /// The table each look takes its place from, made in `laid` where the plan laid it out: a
@@ -3598,11 +3615,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
-    /// session's state owns and its links' leases reach by handles that count nothing. Laid out
-    /// once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
+    /// session's state owns and its links' leases reach by handles that count nothing, and its
+    /// rows, one for each link the plan holds buffers for: the admission takes nothing of the heap.
+    /// Laid out once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn lay_admission(&mut self, bytes: usize) {
         self.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
+        self.places.admission_rows_at = self.put(
+            ArenaPart::LinkAdmissionRows,
+            self.transport.links,
+            wz_session_core::link_admission::LinkBook::row_bytes(),
+        );
     }
 
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
@@ -6500,6 +6523,45 @@ mod tests {
         }
         #[cfg(wz_on_use)]
         assert!(rows.is_empty(), "the room is taken of the heap");
+    }
+
+    /// The link admission's rows are a row of the plan beside its place, one for each link the plan
+    /// holds buffers for, of a book's row each: the admission takes nothing of the heap. Turned red
+    /// by rows of another count or size, rows laid out where the place is not, or rows the plan
+    /// does not say where it laid.
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    #[test]
+    fn a_plans_link_admission_rows_are_a_row_for_each_of_its_links() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let shape = PlanShape {
+            max_faces: 3,
+            ..PlanShape::dial_only(1, 2048, &policy)
+        };
+        let mut plan =
+            ArenaPlan::planned(shape, &SessionLimits::defaults()).expect("the build's limits");
+        assert!(plan.links() > 1, "CONTROL: a plan of more than one link");
+        plan.lay_admission(64);
+        assert_eq!(plan.settled(), Ok(()));
+        let rows = plan
+            .rows()
+            .filter(|row| row.name == ArenaPart::LinkAdmissionRows)
+            .collect::<alloc::vec::Vec<_>>();
+        assert_eq!(
+            rows,
+            [ArenaRow {
+                name: ArenaPart::LinkAdmissionRows,
+                count: plan.links(),
+                entry_bytes: wz_session_core::link_admission::LinkBook::row_bytes(),
+            }]
+        );
+        assert_eq!(
+            offset_of(&plan, ArenaPart::LinkAdmissionRows),
+            Some(plan.places().admission_rows_at())
+        );
+        assert_eq!(
+            offset_of(&plan, ArenaPart::LinkAdmissionState),
+            Some(plan.places().admission_at())
+        );
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's
