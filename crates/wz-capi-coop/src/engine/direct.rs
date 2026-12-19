@@ -9904,7 +9904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its receive instead, for as long.
         #[cfg(feature = "group")]
         let mut awaited_us = None;
-        let Some((mut bound, ends_us)) = self.seat_wait(
+        let Some((bound, ends_us)) = self.seat_wait(
             own,
             lent,
             most_us,
@@ -9953,6 +9953,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if on {
                 self.rest_groups_on_their_input();
             }
+            #[cfg(wz_leaders)]
+            let mut bound = bound;
             #[cfg(wz_leaders)]
             if lends {
                 self.begin_lent_wait(&mut bound);
