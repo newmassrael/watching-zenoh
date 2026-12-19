@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land step 4e of structural replacement PA (docs/size/steps/payload-arena.md, owner ruling PA-4c = E): a held payload is handed to the application as its lent pieces, never flattened into one block; the held-payload-pieces policy is retired.
+'''
+changes = '''
+- Samples, replies and advanced samples hand their lent pieces (lent_run, bind_lent); marshal_reply has one path, no whole and lent pair.
+- An encoding's view reads one CHAIN bit (ByteBuf::lent_flat) instead of walking pieces inline at every reader.
+- A schema in pieces is copied into a 255 B room in the reader's frame (the protocol's u8 length bound); to_string, clone, set_metadata and z_encoding_equals read it there, so their join-failure branch is gone.
+- Deleted bodies: bytes::lend_runs, read_part, get::lend_parts, hand_whole, the advanced lend_runs and hand_reply closures, part of PicoReply::hand, the held-payload-pieces policy, encoding::same_in_pieces, ByteBuf::same_bytes, EncodingRead.
+'''
+verification = '''
+- Lane: wz-capi-pico lib tests 67 (advanced) and 63 (default), held_samples_across_chunks_are_handed_in_their_pieces 1; clippy -D warnings in three forms; 14 static gates and four wz-verify gates rc 0.
+- size-verdict at 92b6553768 against 946d475d81: nostd -16, pdef -672, api -432, ship -500, RAM 0.
+'''
+carry = '''
+- PA-5 and the residue in api (write_kept rereading marshal's view, bind_lent only on a chain) follow on the lane.
+'''
