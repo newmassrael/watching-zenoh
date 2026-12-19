@@ -1,5 +1,5 @@
 value = "13619cd1a8229b34998d318cd2ca3e63c23db171"
-at = 1797680310
+at = 1797682035
 
 [[prefixes]]
 items = [3065]
@@ -15,3 +15,8 @@ said = "[gate N] reason before it was recorded."
 items = [3066, 3067]
 verdict = "fail"
 said = "[gate N] reason before it was recorded."
+
+[[prefixes]]
+items = [3067, 3068, 3069, 3070, 3071, 3072]
+verdict = "fail"
+said = "form:mcu-noheap-probe.daf18a43, form:wz-capi-pico.9ea00ba2: [gate N] reason before it was recorded."
