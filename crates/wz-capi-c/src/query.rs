@@ -462,7 +462,7 @@ pub(crate) struct QueryMarshal {
     /// Note the contrast with [`Self::payload`] one field up, which IS an
     /// `Option` because `z_queryable.c` branches on its NULL. The two shapes
     /// differ because upstream's two signatures do.
-    encoding: crate::encoding::EncodingState,
+    encoding: wz_session_core::sample::EncodingHint,
     /// R2261 (open-debt item 593) — the QUERIER's `(zid, eid, sn)`, or `None`
     /// when the query carried no source-info ext.
     ///
@@ -548,12 +548,10 @@ impl QueryMarshal {
                 None => query.payload.map(|p| BytesState::whole(p.to_vec())),
             },
             attachment: query.attachment.map(|a| BytesState::whole(a.to_vec())),
-            encoding: match query.encoding {
-                Some((packed_id, schema)) => {
-                    crate::encoding::EncodingState::from_parts(packed_id, schema)
-                }
-                None => crate::encoding::EncodingState::default_encoding(),
-            },
+            encoding: query.encoding.map_or_else(
+                crate::encoding::default_encoding,
+                wz_session_core::sample::EncodingHint::of,
+            ),
             source_info: query.source_info.cloned(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
@@ -589,7 +587,7 @@ impl QueryMarshal {
             None => z_loaned_bytes_t::null_value(),
         };
         self.loaned_encoding = crate::abi::z_loaned_encoding_t::from_handle(
-            &self.encoding as *const crate::encoding::EncodingState as *mut c_void,
+            &self.encoding as *const wz_session_core::sample::EncodingHint as *mut c_void,
         );
         // R2261 — the same conversion `SampleMarshal::bind` does, at the same
         // moment and for the same reason: the C view is a VALUE living inside
@@ -631,7 +629,7 @@ impl QueryMarshal {
                 .attachment
                 .as_ref()
                 .map(|s| BytesState::of(s.payload.clone())),
-            encoding: self.encoding.deep_copy(),
+            encoding: self.encoding.clone(),
             // R2261 — the ESCAPED copy keeps the querier's identity. A query
             // escaped into a `z_owned_query_t` outlives the callback, and the
             // whole reason a C program escapes one is to answer it later; a
@@ -2483,7 +2481,7 @@ mod tests {
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: `loaned` aims at a live, bound marshal on this frame.
         let label = unsafe { crate::encoding::encoding_label(z_query_encoding(loaned)) };
-        assert_eq!(label, Some("text/plain;utf8"));
+        assert_eq!(label.as_deref(), Some("text/plain;utf8"));
     }
 
     /// An ESCAPED query keeps the querier's identity.

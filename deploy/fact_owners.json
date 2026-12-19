@@ -1533,7 +1533,6 @@
       "identity": [],
       "holders": [
         "wz-capi-c::bytes::BytesState",
-        "wz-capi-c::encoding::EncodingState",
         "wz-capi-pico::bytes::Block",
         "wz-capi-pico::bytes::ByteBuf",
         "wz-capi-pico::bytes::Flat",
@@ -1552,7 +1551,6 @@
     {"kind": "fields", "types": ["wz-session-core::session_slot::SlotCell", "wz-session-mcu::slot_group::GroupState"]},
     {"kind": "name", "types": ["wz-capi-c::advanced::AdvPubState", "wz-capi-pico::advanced::AdvPubState"]},
     {"kind": "name", "types": ["wz-capi-c::drive_mode::DriveThread", "wz-capi-pico::drive_mode::DriveThread"]},
-    {"kind": "name", "types": ["wz-capi-c::encoding::EncodingState", "wz-capi-pico::encoding::EncodingState"]},
     {"kind": "name", "types": ["wz-capi-c::scout::HelloState", "wz-capi-pico::scout::HelloState"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::CoopSession", "wz-zenoh::api::session::coop_engine::CoopSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Face", "wz-capi-coop::engine::owners::Face", "wz-runtime-tokio::accept_loop::Face", "wz-zenoh::api::info::Face"]},
