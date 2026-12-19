@@ -23,7 +23,10 @@
 //! profile every shipped image and the AP run today) each must cost it
 //! something, and that half is the instrument's own control: a count that read
 //! zero on the path that is known to build a vector would prove nothing about
-//! the path that is meant not to.
+//! the path that is meant not to. A KeepAlive and a Close cost the heap nothing
+//! on either profile: the one is a constant byte, and the other is written on
+//! the stack and copied in behind what the link holds
+//! (`SessionLinkActions::send_close_bytes`).
 //!
 //! Either way the bytes that reach the peer are the bytes the heap encoder
 //! writes for the same message (`encode_init_with_role`, `encode_open_with_role`,
@@ -488,16 +491,16 @@ fn every_handshake_message_is_encoded_without_the_heap() {
 /// The Close is sent by both of its senders: the public one a host calls to end
 /// a session, and the FSM's own `Closing` action, which on this link that reached
 /// no session writes one only where `establishment-failure` is
-/// `close-with-reason`. A KeepAlive is a one-byte constant array and costs the
-/// heap nothing in either profile, which this pins as a control of its own: the
-/// lend-only profile did not have to change it.
+/// `close-with-reason`. A KeepAlive is a one-byte constant array, and a Close is
+/// written on the stack and copied in behind what the link holds
+/// (`SessionLinkActions::send_close_bytes`): neither costs the heap anything on
+/// either profile. Turned red by a Close that builds its frame on the heap.
 #[test]
 fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let (acceptor, initiator) = bound_pair(&link, 7612);
     let m = Measurement::new();
-    let mut costs = Costs::default();
 
     // The acceptor's link is bound to the initiator, so it has a peer to
     // answer. A KeepAlive from the initiator first, which is the control.
@@ -514,7 +517,10 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
             .actions
             .send_close_with_reason(CloseReason::Generic)
     });
-    costs.check("Close (host)", n);
+    assert_eq!(
+        n, 0,
+        "a Close is written on the stack and costs no allocation"
+    );
     // The S flag is DERIVED: a session that has not reached Established closes
     // its LINK only (S clear), which is what these two sessions are.
     assert_eq!(
@@ -531,7 +537,10 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
     // allocates nothing on either profile.
     match acceptor.actions.params.policy.establishment_failure() {
         EstablishmentFailure::CloseWithReason => {
-            costs.check("Close (FSM Closing action)", n);
+            assert_eq!(
+                n, 0,
+                "the Closing action's Close is written on the stack and costs no allocation"
+            );
             assert_eq!(
                 initiator.one(),
                 encode_close(staged, false).to_vec(),
@@ -549,7 +558,6 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
             );
         }
     }
-    costs.finish();
 }
 
 const KEY: &str = "tx/put";
