@@ -116,10 +116,11 @@ impl Writer for &mut [u8] {
 ///
 /// The mark holds the slice as a pointer and a length and not as a borrow, because the writer has
 /// the same memory borrowed mutably while it goes on writing; the lifetime ties the mark to the
-/// memory all the same.
+/// memory all the same. The writer goes on as a borrow of the mark's pointer, so a write keeps it
+/// valid: a pointer taken beside the writer would be ended by the writer's next write.
 #[derive(Debug)]
 pub struct SliceMark<'s> {
-    ptr: *const u8,
+    ptr: *mut u8,
     len: usize,
     // Enforce lifetime for the pointer
     _phantom: PhantomData<&'s u8>,
@@ -129,9 +130,12 @@ impl<'s> BacktrackableWriter for &'s mut [u8] {
     type Mark = SliceMark<'s>;
 
     fn mark(&mut self) -> Self::Mark {
+        let (ptr, len) = (self.as_mut_ptr(), self.len());
+        // SAFETY: the writer's own slice, which it is borrowed from again through the pointer.
+        *self = unsafe { slice::from_raw_parts_mut(ptr, len) };
         SliceMark {
-            ptr: self.as_ptr(),
-            len: self.len(),
+            ptr,
+            len,
             _phantom: PhantomData,
         }
     }
@@ -149,7 +153,7 @@ impl<'s> BacktrackableWriter for &'s mut [u8] {
         // and this one begins inside it, so this one was cut from the front of it; the part cut off
         // was only handed out by a write, which is over. The memory from the mark to its end is
         // therefore borrowed by this writer alone, and is valid and initialised for `'s`.
-        *self = unsafe { slice::from_raw_parts_mut(mark.ptr as *mut u8, mark.len) };
+        *self = unsafe { slice::from_raw_parts_mut(mark.ptr, mark.len) };
         true
     }
 }
