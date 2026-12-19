@@ -25,7 +25,7 @@
 use alloc::boxed::Box;
 
 #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-use crate::multicast_tx::DeclarationReply;
+use crate::lent_control::LentDeclaration;
 #[cfg(feature = "codec-response")]
 use crate::network_message::NetworkMessage;
 use crate::owned_send::OwnedSend;
@@ -40,24 +40,12 @@ pub enum MulticastReply<'a> {
     /// A queryable's reply, as the parts its stage lends.
     #[cfg(feature = "codec-response")]
     Parts(crate::reply_stage::ReplyParts<'a>),
-    /// The answer to a member's interest in liveliness tokens for the held token `token_id` on
-    /// `keyexpr`. A keyexpr past the protocol's bound is answered by neither form: the chain's
-    /// `DeclFinal` still ends the interest.
-    #[cfg(feature = "liveliness-token")]
-    Token {
-        /// The token's id.
-        token_id: u64,
-        /// The token's key, literal.
-        keyexpr: &'a str,
-        /// The interest it answers.
-        interest_id: u64,
-        /// The form the group's session writes its Declares in, which reads the reply's QoS.
-        form: crate::policy::DeclareQosExt,
-    },
-    /// A declaration that answers a member's interest, as the arguments of its writer, and the
-    /// form the group's session writes its Declares in.
+    /// A declaration that answers a member's interest, as the one writer of the declarations a link
+    /// and a group send takes it, and the form the group's session writes its Declares in. One
+    /// whose keyexpr is past the protocol's bound is answered by nothing: the chain's final still
+    /// ends the interest.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    Declaration(DeclarationReply<'a>, crate::policy::DeclareQosExt),
+    Declaration(LentDeclaration<'a>, crate::policy::DeclareQosExt),
     /// The final of the replies to `request_id`, with its query's `qos`.
     #[cfg(feature = "codec-response-final")]
     ResponseFinal {
@@ -99,12 +87,10 @@ impl MulticastReply<'_> {
     /// writer, its key the literal it names, as the reply carries it; a queryable's reply off the
     /// owned record its parts build, as a link whose replies are judged builds one
     /// (`SessionLinkActions::dispatch_reply_parts`); the final of a query's replies as the bare
-    /// kind it is. `None` for a queryable's reply whose own bytes cannot be written, with `f` not
-    /// called.
+    /// kind it is. `None`, with `f` not called, for a queryable's reply whose own bytes cannot be
+    /// written, and for a declaration that answers no interest, which no rule is read for here.
     #[cfg(all(wz_egress_gate, feature = "codec-push"))]
     pub fn judged<R>(self, f: impl FnOnce(&crate::judged::JudgedFacts<'_>) -> R) -> Option<R> {
-        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-        use crate::judged::DeclareArm;
         #[cfg(any(
             feature = "codec-response",
             feature = "codec-response-final",
@@ -112,20 +98,6 @@ impl MulticastReply<'_> {
             feature = "declare-subscriber"
         ))]
         use crate::judged::JudgedFacts;
-        /// The facts of an answer to an interest of `arm`, naming `keyexpr` literal where it
-        /// names one.
-        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-        fn answer(arm: DeclareArm, undeclare: bool, keyexpr: Option<&str>) -> JudgedFacts<'_> {
-            JudgedFacts::of_sent(
-                crate::judged::JudgedKind::Declare { arm, undeclare },
-                keyexpr.map(|suffix| crate::judged::JudgedKey::Wire {
-                    id: 0,
-                    suffix: Some(suffix),
-                    senders: true,
-                }),
-                true,
-            )
-        }
         match self {
             #[cfg(feature = "codec-response")]
             Self::Parts(parts) => {
@@ -134,27 +106,19 @@ impl MulticastReply<'_> {
                     .ok()?;
                 Some(f(&JudgedFacts::of_response(&response, true)))
             }
-            #[cfg(feature = "liveliness-token")]
-            Self::Token { keyexpr, .. } => {
-                Some(f(&answer(DeclareArm::Token, false, Some(keyexpr))))
-            }
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(reply, _) => Some(f(&match reply {
-                DeclarationReply::Final { .. } => answer(DeclareArm::Final, false, None),
-                #[cfg(feature = "declare-subscriber")]
-                DeclarationReply::Subscriber { keyexpr, .. } => {
-                    answer(DeclareArm::Subscriber, false, Some(keyexpr))
-                }
-                #[cfg(feature = "declare-queryable")]
-                DeclarationReply::Queryable { keyexpr, .. } => {
-                    answer(DeclareArm::Queryable, false, Some(keyexpr))
-                }
-                #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-                DeclarationReply::UndeclareSubscriber { .. } => {
-                    answer(DeclareArm::Subscriber, true, None)
-                }
-                DeclarationReply::Keyexpr { .. } => answer(DeclareArm::Keyexpr, false, None),
-            })),
+            Self::Declaration(declaration, _) => {
+                let (arm, undeclare, keyexpr) = declaration.answered()?;
+                Some(f(&JudgedFacts::of_sent(
+                    crate::judged::JudgedKind::Declare { arm, undeclare },
+                    keyexpr.map(|suffix| crate::judged::JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some(suffix),
+                        senders: true,
+                    }),
+                    true,
+                )))
+            }
             #[cfg(feature = "codec-response-final")]
             Self::ResponseFinal { .. } => Some(f(&JudgedFacts::of_sent(
                 crate::judged::JudgedKind::ResponseFinal,
@@ -187,22 +151,9 @@ impl MulticastReply<'_> {
         match self {
             #[cfg(feature = "codec-response")]
             Self::Parts(parts) => crate::multicast_tx::multicast_tx_reply_parts(parts, f),
-            #[cfg(feature = "liveliness-token")]
-            Self::Token {
-                token_id,
-                keyexpr,
-                interest_id,
-                form,
-            } => crate::multicast_tx::multicast_tx_token_reply(
-                form,
-                token_id,
-                keyexpr,
-                interest_id,
-                f,
-            ),
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(reply, form) => {
-                crate::multicast_tx::multicast_tx_declaration_reply(form, reply, f)
+            Self::Declaration(declaration, form) => {
+                crate::multicast_tx::multicast_tx_declaration(form, &declaration, f)
             }
             #[cfg(feature = "codec-response-final")]
             Self::ResponseFinal { request_id, qos } => {
@@ -400,19 +351,21 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         keyexpr: &str,
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
-        self.queue.enqueue_reply(MulticastReply::Token {
-            token_id,
-            keyexpr,
-            interest_id,
-            form: self.form.get(),
-        });
+        self.queue.enqueue_reply(MulticastReply::Declaration(
+            LentDeclaration::TokenReply {
+                token_id,
+                keyexpr,
+                interest_id,
+            },
+            self.form.get(),
+        ));
         Ok(())
     }
     // Each answer goes to the backing as the arguments of its writer, so that a backing that writes
     // its replies where they wait builds no owned record of it.
     fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
-            DeclarationReply::Final { interest_id },
+            LentDeclaration::FinalReply { interest_id },
             self.form.get(),
         ));
         Ok(())
@@ -425,7 +378,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
-            DeclarationReply::Subscriber {
+            LentDeclaration::SubscriberReply {
                 interest_id,
                 subscriber_id,
                 keyexpr,
@@ -450,7 +403,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
-            DeclarationReply::Queryable {
+            LentDeclaration::QueryableReply {
                 interest_id,
                 queryable_id,
                 keyexpr,
@@ -467,7 +420,10 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         subscriber_id: u64,
     ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
-            DeclarationReply::UndeclareSubscriber { subscriber_id },
+            LentDeclaration::UndeclareSubscriber {
+                id: subscriber_id,
+                key: None,
+            },
             self.form.get(),
         ));
         Ok(())
@@ -598,7 +554,7 @@ impl<'k> KeyexprAsk<'k> {
     pub fn answer<'d>(
         self,
         declared: impl IntoIterator<Item = (crate::wire_id::ExprId, &'d str)>,
-        each: &mut impl FnMut(DeclarationReply<'_>),
+        each: &mut impl FnMut(LentDeclaration<'_>),
     ) {
         for (mapping_id, keyexpr) in declared {
             if self.restriction.is_some_and(|restriction| {
@@ -609,14 +565,14 @@ impl<'k> KeyexprAsk<'k> {
             let Some(mapping_id) = core::num::NonZero::new(mapping_id) else {
                 continue;
             };
-            each(DeclarationReply::Keyexpr {
+            each(LentDeclaration::KeyexprReply {
                 interest_id: self.interest_id,
                 mapping_id,
                 keyexpr,
             });
         }
         if self.ends {
-            each(DeclarationReply::Final {
+            each(LentDeclaration::FinalReply {
                 interest_id: self.interest_id,
             });
         }
@@ -716,7 +672,7 @@ impl GroupKeyexprAnswers {
     /// their ids, then the final when nothing else ends the interest
     /// ([`KeyexprAsk::answer`]). An engine whose reply backing does not wait puts each on the
     /// group at once (`MulticastReply::Declaration`).
-    pub fn take_declarations(&mut self, mut each: impl FnMut(DeclarationReply<'_>)) {
+    pub fn take_declarations(&mut self, mut each: impl FnMut(LentDeclaration<'_>)) {
         for ask in core::mem::take(&mut self.owed) {
             KeyexprAsk {
                 interest_id: ask.interest_id,
@@ -740,7 +696,7 @@ impl GroupKeyexprAnswers {
     ) {
         self.take_declarations(|reply| {
             if let Some(Ok(send)) =
-                crate::multicast_tx::multicast_tx_declaration_reply(form, reply, OwnedSend::written)
+                crate::multicast_tx::multicast_tx_declaration(form, &reply, OwnedSend::written)
             {
                 each(send);
             }
@@ -1067,8 +1023,6 @@ mod tests {
                 MulticastReply::Parts(_) => {
                     panic!("no query's reply is sent here");
                 }
-                #[cfg(feature = "liveliness-token")]
-                MulticastReply::Token { .. } => panic!("no token is answered here"),
             }
             Enqueued::Taken
         }
@@ -1096,11 +1050,11 @@ mod tests {
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
         let _ = sink.send_undeclare_subscriber_reply(9);
         let expected = Vec::from([
-            alloc::format!("{:?}", DeclarationReply::Final { interest_id: 42 }),
+            alloc::format!("{:?}", LentDeclaration::FinalReply { interest_id: 42 }),
             #[cfg(feature = "declare-subscriber")]
             alloc::format!(
                 "{:?}",
-                DeclarationReply::Subscriber {
+                LentDeclaration::SubscriberReply {
                     interest_id: 42,
                     subscriber_id: 9,
                     keyexpr: "demo/s",
@@ -1109,7 +1063,7 @@ mod tests {
             #[cfg(feature = "declare-queryable")]
             alloc::format!(
                 "{:?}",
-                DeclarationReply::Queryable {
+                LentDeclaration::QueryableReply {
                     interest_id: 42,
                     queryable_id: 8,
                     keyexpr: "demo/q",
@@ -1119,7 +1073,7 @@ mod tests {
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
             alloc::format!(
                 "{:?}",
-                DeclarationReply::UndeclareSubscriber { subscriber_id: 9 }
+                LentDeclaration::UndeclareSubscriber { id: 9, key: None }
             ),
         ]);
         assert_eq!(*parts.declarations.borrow(), expected);
@@ -1221,17 +1175,23 @@ mod tests {
         // Each reply with the form of the session that frames its send.
         let replies = [
             (
-                MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Stamped),
+                MulticastReply::Declaration(
+                    LentDeclaration::FinalReply { interest_id: 42 },
+                    Stamped,
+                ),
                 Stamped,
             ),
             (
-                MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Implied),
+                MulticastReply::Declaration(
+                    LentDeclaration::FinalReply { interest_id: 42 },
+                    Implied,
+                ),
                 Implied,
             ),
             #[cfg(feature = "declare-subscriber")]
             (
                 MulticastReply::Declaration(
-                    DeclarationReply::Subscriber {
+                    LentDeclaration::SubscriberReply {
                         interest_id: 42,
                         subscriber_id: 9,
                         keyexpr: "demo/s",
@@ -1242,22 +1202,26 @@ mod tests {
             ),
             #[cfg(feature = "liveliness-token")]
             (
-                MulticastReply::Token {
-                    token_id: 9,
-                    keyexpr: "demo/token",
-                    interest_id: 42,
-                    form: Stamped,
-                },
+                MulticastReply::Declaration(
+                    LentDeclaration::TokenReply {
+                        token_id: 9,
+                        keyexpr: "demo/token",
+                        interest_id: 42,
+                    },
+                    Stamped,
+                ),
                 Stamped,
             ),
             #[cfg(feature = "liveliness-token")]
             (
-                MulticastReply::Token {
-                    token_id: 9,
-                    keyexpr: "demo/token",
-                    interest_id: 42,
-                    form: Implied,
-                },
+                MulticastReply::Declaration(
+                    LentDeclaration::TokenReply {
+                        token_id: 9,
+                        keyexpr: "demo/token",
+                        interest_id: 42,
+                    },
+                    Implied,
+                ),
                 Implied,
             ),
             #[cfg(feature = "codec-response-final")]
@@ -1293,9 +1257,9 @@ mod tests {
         use crate::policy::DeclareQosExt::Stamped;
         let mapping_id = core::num::NonZero::new(3).expect("a declared id");
         let replies = [
-            MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Stamped),
+            MulticastReply::Declaration(LentDeclaration::FinalReply { interest_id: 42 }, Stamped),
             MulticastReply::Declaration(
-                DeclarationReply::Keyexpr {
+                LentDeclaration::KeyexprReply {
                     interest_id: 42,
                     mapping_id,
                     keyexpr: "demo/k",
@@ -1304,7 +1268,7 @@ mod tests {
             ),
             #[cfg(feature = "declare-subscriber")]
             MulticastReply::Declaration(
-                DeclarationReply::Subscriber {
+                LentDeclaration::SubscriberReply {
                     interest_id: 42,
                     subscriber_id: 9,
                     keyexpr: "demo/s",
@@ -1313,7 +1277,7 @@ mod tests {
             ),
             #[cfg(feature = "declare-queryable")]
             MulticastReply::Declaration(
-                DeclarationReply::Queryable {
+                LentDeclaration::QueryableReply {
                     interest_id: 42,
                     queryable_id: 8,
                     keyexpr: "demo/q",
@@ -1323,16 +1287,18 @@ mod tests {
             ),
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
             MulticastReply::Declaration(
-                DeclarationReply::UndeclareSubscriber { subscriber_id: 9 },
+                LentDeclaration::UndeclareSubscriber { id: 9, key: None },
                 Stamped,
             ),
             #[cfg(feature = "liveliness-token")]
-            MulticastReply::Token {
-                token_id: 9,
-                keyexpr: "demo/token",
-                interest_id: 42,
-                form: Stamped,
-            },
+            MulticastReply::Declaration(
+                LentDeclaration::TokenReply {
+                    token_id: 9,
+                    keyexpr: "demo/token",
+                    interest_id: 42,
+                },
+                Stamped,
+            ),
             #[cfg(feature = "codec-response")]
             MulticastReply::Parts(crate::reply_stage::ReplyParts::new(
                 7,
@@ -1376,6 +1342,13 @@ mod tests {
             judged += 1;
         }
         assert_eq!(judged, replies.len());
+
+        // A declaration that answers no interest is judged by none of these facts.
+        let told = MulticastReply::Declaration(
+            LentDeclaration::UndeclareKeyexpr { mapping_id: 3 },
+            Stamped,
+        );
+        assert_eq!(told.judged(|_| ()), None);
     }
 
     /// A held token's answer to a member's interest reaches a backing that queues its sends as a
@@ -1567,9 +1540,9 @@ mod tests {
         assert!(owed);
         let mut handed = Vec::new();
         answers.take_declarations(|reply| {
-            let written = crate::multicast_tx::multicast_tx_declaration_reply(
+            let written = crate::multicast_tx::multicast_tx_declaration(
                 crate::policy::DeclareQosExt::Stamped,
-                reply,
+                &reply,
                 OwnedSend::written,
             );
             handed.push((
@@ -1590,7 +1563,7 @@ mod tests {
                 (
                     alloc::format!(
                         "{:?}",
-                        DeclarationReply::Keyexpr {
+                        LentDeclaration::KeyexprReply {
                             interest_id: 42,
                             mapping_id: key(3),
                             keyexpr: "k/three",
@@ -1604,7 +1577,7 @@ mod tests {
                 (
                     alloc::format!(
                         "{:?}",
-                        DeclarationReply::Keyexpr {
+                        LentDeclaration::KeyexprReply {
                             interest_id: 42,
                             mapping_id: key(9),
                             keyexpr: "k/nine",
@@ -1616,7 +1589,7 @@ mod tests {
                     ))),
                 ),
                 (
-                    alloc::format!("{:?}", DeclarationReply::Final { interest_id: 42 }),
+                    alloc::format!("{:?}", LentDeclaration::FinalReply { interest_id: 42 }),
                     Some(fx::stamped(fx::answering(
                         fx::declare(fx::decl_final()),
                         42

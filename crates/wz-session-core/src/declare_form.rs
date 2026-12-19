@@ -112,9 +112,7 @@ impl RetractionKey {
 }
 
 /// Open-debt item 913 — the kind of entity a session announces on a multicast group or retracts
-/// there. Every engine that joins groups names the same three, so the declaration each becomes
-/// is written once (`multicast_tx::multicast_tx_group_announcement`,
-/// `multicast_tx_group_retraction`).
+/// there: the three every engine that joins groups names alike.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GroupDeclaration {
     /// A subscriber.

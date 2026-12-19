@@ -47,16 +47,19 @@ pub struct GroupJoin {
 }
 
 /// Open-debt item 913 — what a session tells a group it joined of its own declarations, as the
-/// calling ABI's upstream does.
+/// calling ABI's upstream does. A build without `group-dialects` names [`Self::Entities`] alone, so
+/// a value held there takes no byte and each rule below is decided when the build is compiled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupDeclarations {
     /// Nothing: zenoh's session on Windows, where its announcement is compiled out, and what a
     /// face replays to a group of the entities the session held before the group came up,
     /// which neither upstream announces there.
+    #[cfg(feature = "group-dialects")]
     None,
     /// Each subscriber declared while the group is up, with id 0, and never retracted, as zenoh
     /// announces a session's subscriber on each group it holds (its queryables and tokens it
     /// does not announce there).
+    #[cfg(feature = "group-dialects")]
     Subscribers,
     /// Each subscriber, queryable and liveliness token declared while the group is up, with its
     /// own entity id and literal key, and retracted with both when it is undeclared, as
@@ -71,35 +74,36 @@ pub enum GroupDeclarations {
     /// the group as on a unicast face. zenoh-pico with `Z_FEATURE_MULTICAST_DECLARATIONS`
     /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`,
     /// `vendor/zenoh-pico/src/api/api.c` @ `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`).
+    #[cfg(feature = "group-dialects")]
     Mapped,
 }
 
 impl GroupDeclarations {
-    /// `self` as the build can hold it: [`Self::Entities`] without `group-dialects`, whatever a
-    /// holder kept, so each rule below is decided when the build is compiled
-    /// (`wz_session_core::policy_binding::in_build`, of the value an ABI states). An open of such a
-    /// build states no other.
-    const fn in_build(self) -> Self {
-        if cfg!(feature = "group-dialects") {
-            self
-        } else {
-            debug_assert!(matches!(self, Self::Entities));
-            Self::Entities
-        }
+    /// Whether the group is told each entity by its own id, and asked what a unicast peer is: with
+    /// [`Self::Entities`] and [`Self::Mapped`], zenoh-pico's two.
+    fn tells_entities(self) -> bool {
+        self == Self::Entities || self.declares_keyexprs()
     }
 
     /// Whether a write filter asks the group, and so whether its answer holds a put back there:
     /// only with [`Self::Mapped`]. On any other group zenoh-pico sends whatever the filter says,
     /// and zenoh routes a group's data whatever its members declared.
     pub fn asks_for_filters(self) -> bool {
-        self.in_build() == Self::Mapped
+        self.declares_keyexprs()
     }
 
     /// Whether the group is told the session's keyexprs, and so names a key by its declaration
     /// there as a unicast face does: only with [`Self::Mapped`]. zenoh-pico declares no keyexpr
     /// on a multicast transport at its default.
     pub fn declares_keyexprs(self) -> bool {
-        self.in_build() == Self::Mapped
+        #[cfg(feature = "group-dialects")]
+        {
+            self == Self::Mapped
+        }
+        #[cfg(not(feature = "group-dialects"))]
+        {
+            false
+        }
     }
 
     /// Whether the members of the group may declare keyexprs of their own for the session to hold,
@@ -108,7 +112,7 @@ impl GroupDeclarations {
     /// whatever it announces itself (`zenoh/src/net/routing/gateway.rs` @
     /// `tables.data.hats[region].mcast_groups.push(face);`), so its two keep them.
     pub const fn keeps_members_keyexprs(self) -> bool {
-        !matches!(self.in_build(), Self::Entities)
+        !matches!(self, Self::Entities)
     }
 
     /// Whether a liveliness subscriber asks the group for its members' tokens: with
@@ -118,7 +122,7 @@ impl GroupDeclarations {
     /// `z_result_t _z_declare_liveliness_subscriber(`, which sends through `_z_send_declare`).
     /// Without it the subscriber still hears every token a member announces.
     pub fn asks_for_liveliness(self) -> bool {
-        matches!(self.in_build(), Self::Entities | Self::Mapped)
+        self.tells_entities()
     }
 
     /// Whether a get is asked on the group: with [`Self::Entities`] and [`Self::Mapped`], as
@@ -136,7 +140,7 @@ impl GroupDeclarations {
     /// has not heard this session's JOIN yet and drops the query, while a consolidated get holds
     /// every reply it already has until then.
     pub fn asks_queries(self) -> bool {
-        matches!(self.in_build(), Self::Entities | Self::Mapped)
+        self.tells_entities()
     }
 
     /// Whether a member's Interest in what the session declares now is answered on the group: with
@@ -148,7 +152,7 @@ impl GroupDeclarations {
     /// `Arc::new(DummyPrimitives),`), which drops every declaration handed to it
     /// (`zenoh/src/net/primitives/mod.rs` @ `fn send_declare(&self, _msg: &mut Declare) {}`).
     pub fn answers_interests(self) -> bool {
-        matches!(self.in_build(), Self::Entities | Self::Mapped)
+        self.tells_entities()
     }
 
     /// The id the group is told an entity of kind `what` and id `id` by, or `None` when it is
@@ -165,9 +169,10 @@ impl GroupDeclarations {
         if allowed_origin == Locality::SessionLocal {
             return None;
         }
-        match (self.in_build(), what) {
-            (Self::Subscribers, GroupDeclaration::Subscriber) => Some(0),
-            (Self::Entities | Self::Mapped, _) => Some(u64::from(id)),
+        match what {
+            #[cfg(feature = "group-dialects")]
+            GroupDeclaration::Subscriber if self == Self::Subscribers => Some(0),
+            _ if self.tells_entities() => Some(u64::from(id)),
             _ => None,
         }
     }
@@ -176,7 +181,7 @@ impl GroupDeclarations {
     /// and [`Self::Mapped`]. zenoh retracts nothing on a group, its announcement being a
     /// subscriber the group keeps.
     pub fn retracts(self) -> bool {
-        matches!(self.in_build(), Self::Entities | Self::Mapped)
+        self.tells_entities()
     }
 
     /// How the group is told the key `keyexpr` a link is told as `told`, a declaration's id and
@@ -447,11 +452,13 @@ mod tests {
 
     /// A build without `group-dialects` tells every group as zenoh-pico's default does: its
     /// entities by their ids on their literal keys, retracted, asked queries and liveliness, and no
-    /// keyexpr or write filter. Turned red by a constant that is another dialect's.
+    /// keyexpr or write filter; and no holder keeps a byte of it. Turned red by a second value named
+    /// there, or by a rule that answers for another dialect.
     #[cfg(not(feature = "group-dialects"))]
     #[test]
     fn a_build_of_one_dialect_tells_a_group_as_zenoh_picos_default_does() {
         let told = GroupDeclarations::Entities;
+        assert_eq!(core::mem::size_of_val(&told), 0);
         assert!(told.asks_queries() && told.asks_for_liveliness());
         assert!(told.answers_interests() && told.retracts());
         assert!(!told.declares_keyexprs() && !told.asks_for_filters());

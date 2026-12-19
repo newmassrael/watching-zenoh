@@ -977,7 +977,7 @@ mod tests {
             endpoint: String::from(KEY_GROUP),
             profile,
             is_shm: false,
-            declarations: GroupDeclarations::Mapped,
+            declarations: GroupDeclarations::Entities,
             slot: LinkSlot::group(0),
             loopback: None,
         };
@@ -1000,7 +1000,7 @@ mod tests {
             rows,
             true,
             profile,
-            GroupDeclarations::Mapped,
+            GroupDeclarations::Entities,
         )
         .expect("room for three joins");
         let seen: Vec<_> = joins

@@ -15123,8 +15123,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         complete: bool,
         interest: Option<u64>,
     ) -> Result<(), SendDeclareError> {
-        #[cfg(not(feature = "declare-queryable"))]
-        let _ = complete;
         // A declaration the link's egress gate refuses is consumed, and kept for no replay.
         #[cfg(wz_egress_gate)]
         if self.declaration_refused(kind, key) {
@@ -15132,27 +15130,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         key.check_outbound(self.params.key_gate)?;
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-        let what = match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
-                id: u64::from(id),
-                mapping_id,
-                suffix,
-            },
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => LentDeclaration::Queryable {
-                id: u64::from(id),
-                mapping_id,
-                suffix,
-                info: crate::queryable_info::QueryableInfo::local(complete),
-            },
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => LentDeclaration::Token {
-                id: u64::from(id),
-                mapping_id,
-                suffix,
-            },
-        };
+        let what = kind.declared(u64::from(id), mapping_id, suffix, complete);
         let written = what.written_as(self.declare_form()).in_interest(interest);
         #[cfg(feature = "alloc")]
         {
@@ -15177,47 +15155,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             self.dispatch_written(written)
                 .map_err(SendDeclareError::from)
-        }
-    }
-
-    /// The declaration of the entity `id` of `kind` on `key`, a queryable's completeness with it.
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )
-    ))]
-    fn entity_declaration(
-        kind: DeclaredKind,
-        id: crate::wire_id::EntityId,
-        key: crate::named_key::NamedKey<'_>,
-        complete: bool,
-    ) -> LentDeclaration<'_> {
-        #[cfg(not(feature = "declare-queryable"))]
-        let _ = complete;
-        let (id, mapping_id, suffix) = (u64::from(id), key.wire().id(), key.wire().suffix());
-        match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
-                id,
-                mapping_id,
-                suffix,
-            },
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => LentDeclaration::Queryable {
-                id,
-                mapping_id,
-                suffix,
-                info: crate::queryable_info::QueryableInfo::local(complete),
-            },
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => LentDeclaration::Token {
-                id,
-                mapping_id,
-                suffix,
-            },
         }
     }
 
@@ -15310,15 +15247,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let key = self
             .named_key_body(&mut body, names)
             .map(crate::lent_control::NamedKeyexpr::ext);
-        let what = match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => LentDeclaration::UndeclareQueryable { id, key },
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => LentDeclaration::UndeclareToken { id, key },
-        };
-        self.dispatch_declare_lent(&what)
+        self.dispatch_declare_lent(&kind.retracted(id, key))
     }
 
     /// R121i — encode + dispatch a `Declare(DeclSubscriber)` on the
@@ -15471,11 +15400,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // R300 — same gate shape as `send_declare_subscriber`, on the key's whole text, which
         // the caller holds with the form that names it.
         key.check_outbound(self.params.key_gate)?;
-        Ok(
-            Self::entity_declaration(DeclaredKind::Token, token_id, key, false)
-                .written_as(self.declare_form())
-                .read_back()?,
-        )
+        Ok(DeclaredKind::Token
+            .declared(
+                u64::from(token_id),
+                key.wire().id(),
+                key.wire().suffix(),
+                false,
+            )
+            .written_as(self.declare_form())
+            .read_back()?)
     }
 
     /// R311ou — the BUILD half of [`Self::send_declare_subscriber`], mirroring
@@ -15500,11 +15433,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
-        Ok(
-            Self::entity_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
-                .written_as(self.declare_form())
-                .read_back()?,
-        )
+        Ok(DeclaredKind::Subscriber
+            .declared(
+                u64::from(subscriber_id),
+                key.wire().id(),
+                key.wire().suffix(),
+                false,
+            )
+            .written_as(self.declare_form())
+            .read_back()?)
     }
 
     /// A4 — record a declared key expression for reconnect replay and send its declaration, as one
@@ -15624,11 +15561,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
-        Ok(
-            Self::entity_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
-                .written_as(self.declare_form())
-                .read_back()?,
-        )
+        Ok(DeclaredKind::Queryable
+            .declared(
+                u64::from(queryable_id),
+                key.wire().id(),
+                key.wire().suffix(),
+                complete,
+            )
+            .written_as(self.declare_form())
+            .read_back()?)
     }
 
     /// R311ow — record a declared queryable for reconnect replay and send its declaration, as one

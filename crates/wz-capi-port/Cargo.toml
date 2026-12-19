@@ -50,8 +50,8 @@ push = []
 # time and takes the port without it.
 face-record = ["wz-session-core/link-end-names"]
 # Every way a session tells a group its declarations (`group::GroupDeclarations`): zenoh's, and
-# zenoh-pico's of `Z_FEATURE_MULTICAST_DECLARATIONS`. Without it a build's groups are all told as
-# zenoh-pico's default tells them, and no rule of the others is linked. On by default; an engine
+# zenoh-pico's of `Z_FEATURE_MULTICAST_DECLARATIONS`. Without it the type names zenoh-pico's default
+# alone: a holder of it keeps no byte, and no rule of the others is linked. On by default; an engine
 # that takes the port without its defaults names it where an open may state another way.
 group-dialects = []
 # An in-memory network of multicast groups over the program's transport (`test_groups`), shared by

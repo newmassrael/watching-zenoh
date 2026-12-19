@@ -49,7 +49,9 @@ use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{interest_exact, interest_final};
+use wz_session_core::lent_control::{
+    interest_exact, interest_final, LentDeclaration, NamedKeyexpr,
+};
 #[cfg(any(feature = "group-join-retry", feature = "link-times"))]
 use wz_session_core::link_life::PaceRule;
 #[cfg(feature = "group-join-retry")]
@@ -62,8 +64,7 @@ use wz_session_core::multicast_peer_lost::MulticastPeerId;
 #[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
 use wz_session_core::multicast_tx::{
-    multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
-    multicast_tx_interest, multicast_tx_publication, GroupDeclare,
+    multicast_tx_declaration, multicast_tx_interest, multicast_tx_publication,
 };
 #[cfg(any(
     feature = "transport-shm",
@@ -5230,7 +5231,7 @@ fn ask(
 /// retraction told, when the group is told the session's keyexprs (`declares_keyexprs`). An
 /// entity's declaration is announced by the id the declarations say (`announced_id`) and the
 /// key a link is told, as the group names it (`names`), the `Declare` built by the session
-/// core's builder (`multicast_tx_group_announcement`). A liveliness subscriber's Interest is
+/// core's builder (`DeclaredKind::declared`). A liveliness subscriber's Interest is
 /// asked where the declarations ask liveliness (`asks_for_liveliness`), as zenoh-pico sends the
 /// subscriber's `Interest` over whatever transport it holds (`liveliness`), and a write
 /// filter's ask of the members' declarations where they ask filters (`asks_for_filters`), as
@@ -5249,31 +5250,20 @@ fn ask(
 // writes run this one body.
 #[inline(never)]
 fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>) {
-    let declare_form = push.declare_form();
-    match *change {
-        Delta::Keyexpr(id, keyexpr) => {
-            let Some(declared) = core::num::NonZero::new(id) else {
+    // The body a retraction names its key by, lent by the declaration until it is sent.
+    let mut named = NamedKeyexpr::empty();
+    let declaration = match *change {
+        Delta::Keyexpr(id, keyexpr) if told.declares_keyexprs() => {
+            let Some(mapping_id) = core::num::NonZero::new(id) else {
                 return;
             };
-            if !told.declares_keyexprs() {
-                return;
+            LentDeclaration::Keyexpr {
+                mapping_id,
+                suffix: keyexpr,
             }
-            // One the wire cannot carry is not sent.
-            multicast_tx_declaration(
-                declare_form,
-                GroupDeclare::Keyexpr {
-                    mapping_id: declared,
-                    keyexpr,
-                },
-                |message| push.push(message),
-            );
         }
         Delta::KeyexprGone(id) if told.declares_keyexprs() => {
-            multicast_tx_declaration(
-                declare_form,
-                GroupDeclare::UndeclareKeyexpr { mapping_id: id },
-                |message| push.push(message),
-            );
+            LentDeclaration::UndeclareKeyexpr { mapping_id: id }
         }
         Delta::Entity {
             kind,
@@ -5299,10 +5289,7 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
             }
             let wire = key.wire();
             let key = told.names(key.text(), (wire.id(), wire.suffix()));
-            let _ =
-                multicast_tx_group_announcement(declare_form, what, announced, key, |message| {
-                    push.push(message)
-                });
+            kind.declared(announced, key.mapping_id, key.suffix, complete)
         }
         #[cfg(feature = "liveliness")]
         Delta::Ask {
@@ -5324,7 +5311,7 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
                 return;
             }
             let key = told.names(key, (form.mapping, Some(form.suffix)));
-            ask(
+            return ask(
                 push,
                 u64::from(id),
                 InterestKinds::TOKENS,
@@ -5354,7 +5341,7 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
                 return;
             }
             let key = told.names(filter.keyexpr, filter.names);
-            ask(push, filter.id, kinds, true, false, key);
+            return ask(push, filter.id, kinds, true, false, key);
         }
         Delta::InterestEnds {
             id,
@@ -5374,6 +5361,7 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
                 return;
             }
             multicast_tx_interest(&interest_final(id), |message| push.push(message));
+            return;
         }
         // A member told the retraction of an entity it was not announced (one declared before
         // this join of the group) has nothing to retract, as a zenoh-pico peer that hears an
@@ -5386,7 +5374,7 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
             groups: Some(gone),
             ..
         } if told.retracts() => {
-            // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
+            // A retraction carries no `complete` (`DeclaredKind::retracted`).
             let what = kind.on_group(false);
             let Some(announced) = told.announced_id(what, id, gone.origin) else {
                 return;
@@ -5405,20 +5393,28 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
             }
             // The key a link's retraction names, and the key as it was announced where a link
             // is told the id alone: a group's retraction always names one.
-            let named = match names {
+            let names = match names {
                 Some((mapping, rest)) => (mapping, Some(rest)),
                 None => (
                     gone.wire.mapping,
                     Some(gone.wire.suffix).filter(|rest| !rest.is_empty()),
                 ),
             };
-            let key = told.names(gone.key, named);
-            let _ = multicast_tx_group_retraction(declare_form, what, announced, key, |message| {
-                push.push(message)
-            });
+            let key = told.names(gone.key, names);
+            // A group holds no limits snapshot of its own: its key is bounded by the build's longest.
+            let bound = wz_session_core::limits::MaxKeyexprBytesHeld::default();
+            let suffix = key.suffix.unwrap_or("");
+            if named.name(key.mapping_id, suffix, bound).is_err() {
+                return;
+            }
+            kind.retracted(announced, Some(named.ext()))
         }
-        _ => {}
-    }
+        _ => return,
+    };
+    // One the wire cannot carry is not sent.
+    multicast_tx_declaration(push.declare_form(), &declaration, |message| {
+        push.push(message)
+    });
 }
 
 /// A write filter's ask of each group's members' declarations, its texts borrowed from the

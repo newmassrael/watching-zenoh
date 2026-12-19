@@ -1083,17 +1083,17 @@ mod tests {
     #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
+        use wz_session_core::lent_control::LentDeclaration;
         use wz_session_core::multicast_reply_sink::MulticastReply;
-        use wz_session_core::multicast_tx::DeclarationReply;
         use wz_session_core::network_message::NetworkMessage;
         use wz_session_core::owned_send::OwnedSend;
 
-        let reply = DeclarationReply::Final { interest_id: 3 };
+        let reply = LentDeclaration::FinalReply { interest_id: 3 };
         let lent_wire = wire(8);
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
         let form = lent.declare_form();
-        let owned = wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 3 }
+        let owned = reply
             .written_as(form)
             .read_back()
             .expect("a final reply is written");
