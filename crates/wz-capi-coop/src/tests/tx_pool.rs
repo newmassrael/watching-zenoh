@@ -477,7 +477,7 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
         )
     });
     let endpoint = publisher.call(|engine| {
-        crate::tests::listened(&engine)
+        crate::tests::listened(engine)
             .pop()
             .expect("one port is bound")
     });

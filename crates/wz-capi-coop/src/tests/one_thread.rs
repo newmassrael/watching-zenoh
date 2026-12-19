@@ -200,7 +200,7 @@ mod listen {
             open_with(config)
         });
         let endpoint = session.call(|engine| {
-            crate::tests::listened(&engine)
+            crate::tests::listened(engine)
                 .pop()
                 .expect("one port is bound")
         });
@@ -226,7 +226,7 @@ mod listen {
             )
         });
         let endpoint = session.call(|engine| {
-            crate::tests::listened(&engine)
+            crate::tests::listened(engine)
                 .pop()
                 .expect("one port is bound")
         });
@@ -690,7 +690,7 @@ mod shared_key_ids {
             )
         });
         let endpoint = listener.call(|engine| {
-            crate::tests::listened(&engine)
+            crate::tests::listened(engine)
                 .pop()
                 .expect("one port is bound")
         });

@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A coop test of two sessions that fill each other's stream asked every get to end with the link, which only builds with get legs by face do; since the default build counts a get's finals, a get outlives its lost face to its deadline, and the change that made it so bound the same tests of the get module to that capability but missed this one. The test now stands under get legs by face, a new test pins the default: the link closes within the same bound and every get ends at its deadline. Five needless borrows left by the one-form session open are gone from the coop tests.
+'''
+changes = '''
+- wz-capi-coop tests ends_in_the_call: the fill split into its two arms
+- wz-capi-coop tests one_thread, host_quic, tx_pool: needless borrows
+'''
+verification = '''
+- the failing test in both nightly forms: red before, the new test passes after; the get-legs-by-face form runs the kept test, passing
+- the in-place form's leg, by the names that failed on 12-17: 20 passed, 0 failed
+- clippy -D warnings in three forms; nondefault legs check
+'''
+carry = '''
+- the advanced form's four test failures follow
+'''
