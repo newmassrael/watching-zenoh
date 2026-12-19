@@ -4827,6 +4827,24 @@
       "carry_forward_bullets": [
         "SLOT-coop steps 2 to 6 per the note."
       ]
+    },
+    "Round 6513": {
+      "decision_summary": "Three app-transport listen tests asked for the group join retry, which since the join retry was put behind a switch runs only with group join retry built; without it a join has no deadline and a refusal before up ends the open, as pico does. The three tests now stand under the switch with their assertions, three tests pin the build without it, and a leg builds the form with the switch, weighed from its run, so the retry tests keep a leg.",
+      "changes_bullets": [
+        "wz-capi-coop tests app_listen: the under-way tests split by the join retry switch",
+        "scripts/lib/nondefault_test_legs.toml: the app-listen leg with group join retry",
+        "scripts/lib/c1bnl_leg_weights.tsv: that leg's weight from its run"
+      ],
+      "verification_bullets": [
+        "the app-transport leg: three failed before, twenty pass after; the new leg with the switch passes twenty",
+        "clippy -D warnings in both forms; nondefault legs check and selftest"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "three older failures of the advanced form follow"
+      ]
     }
   },
   "inventory_entries": {
