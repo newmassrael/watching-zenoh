@@ -14868,12 +14868,26 @@ Close early.
     outside = [(v["case"], k, x) for v in statement_vectors(shipped) for k, x in v["env"].items()
                if k in ranges and not ranges[k][0] <= int(x) <= ranges[k][1]]
     expect("every statement vector states a parameter inside its range, as a build can", outside == [])
-    shipped_words = re.findall(r"unsafe impl LimitField<SessionLimits> for (\w+) \{\n    const WORD: usize =\s*"
-                               r"([^;]+);", emit_rust_limit_snapshots(shipped))
+    shipped_snap = emit_rust_limit_snapshots(shipped)
+    shipped_by_type = {camel_limit(lim["id"]): lim for lim in shipped["limits"]}
+    shipped_words = re.findall(r"(#\[cfg\([^\n]*\)\]\n)?unsafe impl LimitField<SessionLimits> for (\w+) \{\n"
+                               r"    const WORD: usize =\s*([^;]+);", shipped_snap)
+    word_ends = {(name, not without): value for without, name, value in re.findall(
+        r"#\[cfg\((not\()?feature = \"[^\"]+\"\)?\)\]\nconst (\w+_WORD_END): usize =\s*([^;]+);", shipped_snap)}
+
+    def follows(before: tuple[str, str, str], word: str) -> bool:
+        # After a limit every build has, the word after its words; after one of a capability, its
+        # end, which is the word after its words where the build has it and its own word where not.
+        cfg, name, own = before
+        if not cfg:
+            return word == f"word_after::<{name}, SessionLimits>()"
+        return (word_ends.get((word, True)) == f"word_after::<{name}, SessionLimits>()"
+                and word_ends.get((word, False)) == own)
+
     expect("each limit's word follows the words of the limit before it, the first at the start",
-           len(shipped_words) > 1 and shipped_words[0][1] == "0"
-           and all(word == f"word_after::<{before}, SessionLimits>()"
-                   for (before, _), (_, word) in zip(shipped_words, shipped_words[1:])))
+           len(shipped_words) > 1 and shipped_words[0][2] == "0" and not shipped_words[0][0]
+           and any(cfg for cfg, _, _ in shipped_words)
+           and all(follows(before, word) for before, (_, _, word) in zip(shipped_words, shipped_words[1:])))
     expect("every limit's domain is evaluated in every build, read or not",
            "}\n\nconst _: LimitDomain = MaxA::DOMAIN;\n" in psnap
            and "}\n\nconst _: LimitDomain = MaxA::DOMAIN;\n" in bsnap)
@@ -14992,9 +15006,10 @@ Close early.
                shipped, {carrier_feature(p): [] for p in shipped["policies"] if "capability" in p},
                {"pico": {"config-policy": [f"wz-session-core/{POLICY_SELECTION_FEATURE}"],
                          "config-document": ["config-policy"]}}) == [])
-    expect("the count of a run of expiries is read where the session core counts the run",
-           '    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "tx-expiry-run");\n'
-           in emit_rust_limit_snapshots(shipped))
+    expect("the count of a run of expiries is a limit only where the session core counts the run",
+           '#[cfg(feature = "tx-expiry-run")]\nimpl LimitSpec for TxExpiryCloseAfter {\n' in shipped_snap
+           and '    cfg!(feature = "tx-expiry-run"),\n' in shipped_snap
+           and 'READ_FROM_SNAPSHOT: bool = cfg!(feature = "tx-expiry-run")' not in shipped_snap)
     expect("a limit read by a capability's machines depends on that capability's symbol in the "
            "Kconfig, so a configuration without it has no value of the limit to state, and a limit "
            "every build reads depends on nothing",
@@ -15014,8 +15029,10 @@ Close early.
     expect("the count of a run of expiries has a value to state only where the run is counted",
            'config WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER\n\tint "TX_EXPIRY_CLOSE_AFTER"\n'
            "\tdepends on WZ_CAP_TX_EXPIRY_RUN\n" in emit_kconfig_limits(shipped)
+           and '#[cfg(feature = "tx-expiry-run")]\npub(super) const TX_EXPIRY_CLOSE_AFTER: usize ='
+           in emit_rust_limits(shipped)
            and '#[cfg(not(feature = "tx-expiry-run"))]\nconst _: () = assert!(\n'
-           "    TX_EXPIRY_CLOSE_AFTER == 0,\n" in emit_rust_limits(shipped))
+           '    option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER").is_none(),\n' in emit_rust_limits(shipped))
 
     # A limit that belongs to a capability (`capability`): only a build with it has the limit.
     def sample_limit(lid: str, default: int, extra: str = "", storage: str = "both") -> str:
@@ -15109,8 +15126,7 @@ Close early.
                for text in (emit_rust_limit_snapshots(plain_decl), emit_rust_limits(plain_decl),
                             emit_rust_limit_bindings(plain_decl)))
            and "pub const SESSION_LIMIT_COUNT: usize = 2;\n" in emit_rust_limit_snapshots(plain_decl)
-           and all("count_set" not in text for text in (emit_rust_limit_snapshots(shipped),
-                                                        emit_rust_limits(shipped))))
+           and all(bool(cfg) == ("capability" in shipped_by_type[name]) for cfg, name, _ in shipped_words))
     expect("an item every reader of which is of a capability is compiled with one of them, and one a "
            "limit of every build reads in every build",
            users_cfg(owned_decl["limits"][1:2]) == ['#[cfg(feature = "a")]']
