@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A face's read facts (its node and wait seqlock) had two tellers: when the read let a link go while a send held the place, the empty was left to that send, which cleared the read facts as it let go, while the read, dialling again, ended its wait on the same facts. In a release build that tears the seqlock. Clearing is now split: the read holder forgets the link on its own thread, and the send's carry-out forgets only its writes; the joined rows of a split build forget through their read beside the pump. The assertion that one teller writes the read facts stands.
+'''
+changes = '''
+- wz-runtime-coop faces: forget_link by the read holder, forget_writes in carry_out, parts let go without the facts
+- wz-capi-coop direct and row_site: the joined rows' read forgets the link
+- a deterministic test and a model search of the let-go beside the read's tells
+'''
+verification = '''
+- the model search fails on the base (17 choices) and passes on the fix; the deterministic test panics on the base
+- the wz-capi-pico form that aborted on the assertion, unfiltered --lib with main merged: 813 passed
+- clippy -D warnings in four forms of the two crates; nondefault legs, prose feature and facade forward gates
+'''
+carry = '''
+- whether a path between 11-30 and 12-05 left the empty to the holder under another name was not traced
+'''
