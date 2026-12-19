@@ -42,7 +42,6 @@ use wz_session_core::session_init_params::OutboundKeyGate;
 use crate::advanced::AdvPubState;
 #[cfg(feature = "advanced-lent-storage")]
 use crate::history_storage::HistoryStorage;
-use crate::last_timestamp::SessionTime;
 use crate::pubsub::{
     z_publisher_options_default, z_publisher_options_t, PicoLevels, PlainPublisher, QosLevels,
 };
@@ -55,6 +54,7 @@ use crate::result::{
 };
 use crate::session::EngineHold;
 use crate::session_ext::NodeClockHold;
+use crate::session_value::TimeHold;
 use crate::write_filter::PicoSession;
 
 /// The `@adv` key of the publisher of id `eid` on `keyexpr` of the session `engine`, its samples
@@ -184,8 +184,8 @@ pub(crate) struct Block {
     /// How the session's node clock is reached, which proposes each sample's time.
     clock: NodeClockHold,
     /// Every time the session gives, which orders each sample's time, as a program's
-    /// `z_timestamp_new` is ordered.
-    time: SessionTime,
+    /// `z_timestamp_new` is ordered: where the session's value keeps them.
+    time: TimeHold,
     /// The counter of sequence numbers, for a publisher that numbers its samples.
     next: Option<KeptCounter>,
     /// The heartbeat's job on the session's table of periodic jobs.
@@ -770,7 +770,7 @@ impl Block {
     pub(crate) fn of(ext: &crate::session_ext::PicoSessionExt) -> Self {
         Self {
             clock: ext.clock.clone(),
-            time: ext.time.clone(),
+            time: ext.time,
             next: None,
             ticker: None,
             cache: None,

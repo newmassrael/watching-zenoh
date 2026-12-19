@@ -1138,7 +1138,7 @@ impl_value_ownership!(
 );
 
 /// Initialise a default config (pico `z_config_default`): one that reads as zenoh-pico's, a
-/// client's that scouts with the defaults ([`default_value`]), and holds no key of its own.
+/// client's that scouts with the defaults (`default_value`), and holds no key of its own.
 #[no_mangle]
 pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZResult {
     guarded(|| {

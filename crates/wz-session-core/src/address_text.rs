@@ -79,7 +79,7 @@ pub fn socket_addr_v4_at(host: &[u8], port: u16) -> Option<SocketAddrV4> {
 }
 
 /// The IPv6 socket address of `inside`, the text between an address's brackets, at `port`: an
-/// IPv6 address (as [`read_ipv6_addr`] reads one) and a scope after a `%` ([`scope_of`]).
+/// IPv6 address (as [`read_ipv6_addr`] reads one) and a scope after a `%` (`scope_of`).
 pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
     let (address, scope) = match inside.iter().position(|&byte| byte == b'%') {
         Some(percent) => {
@@ -152,10 +152,10 @@ pub fn read_socket_addr_v4(text: &[u8]) -> Option<SocketAddrV4> {
 }
 
 /// `[address%scope]:port` read as `SocketAddrV6`'s `FromStr` reads it: an IPv6 address in
-/// brackets (as [`read_ipv6_addr`] reads one), a scope after `%` inside them ([`scope_of`]),
+/// brackets (as [`read_ipv6_addr`] reads one), a scope after `%` inside them (`scope_of`),
 /// then `:` and a port as the IPv4 reader reads one. `None` for anything else. A scope that
 /// names one of the host's interfaces on a link-local address is read into its index, as the
-/// resolver zenoh-pico hands an address to reads it ([`scope_of`]), where `core::net` reads digits
+/// resolver zenoh-pico hands an address to reads it (`scope_of`), where `core::net` reads digits
 /// alone.
 ///
 /// Written here for the reason [`read_socket_addr_v4`] is: `core::net`'s reader of this text brings

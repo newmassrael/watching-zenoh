@@ -687,7 +687,7 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
     ///
     /// # Safety
     /// The record was laid by [`Self::lay`] of any form (the record is one layout in every form,
-    /// [`RECORD`]), or is zero bytes of a record: a class of no chunk, which no call writes or reads
+    /// `RECORD`), or is zero bytes of a record: a class of no chunk, which no call writes or reads
     /// past its shape, so it may lie in memory nothing writes. It lives as long as the class and
     /// its chunks.
     pub const unsafe fn at(record: NonNull<u8>) -> Self {
@@ -702,9 +702,28 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
         self.record
     }
 
-    const fn laid(&self) -> &Record<H> {
-        // SAFETY: the record was laid at the span's start, which outlives every handle.
-        unsafe { self.record.cast::<Record<H>>().as_ref() }
+    /// The size and the count of the class's chunks, read through the record's place: a
+    /// reference to the whole record would reach its list too, whose head is a cell, and so be
+    /// one a write may go through, which the record of a class of no chunk, in memory nothing
+    /// writes (`Self::at`), cannot lend.
+    const fn shape(&self) -> (u32, u32) {
+        let record = self.record.cast::<Record<H>>().as_ptr();
+        // SAFETY: the record was laid at the span's start, which outlives every handle, and its
+        // shape is not written after the lay.
+        unsafe { ((*record).size, (*record).count) }
+    }
+
+    /// The class's free list and the count of its chunks; `None` for a class of no chunk, whose
+    /// list is never reached (`Self::shape`).
+    fn list(&self) -> Option<(&FreeList<H>, u32)> {
+        let (_, count) = self.shape();
+        if count == 0 {
+            return None;
+        }
+        let record = self.record.cast::<Record<H>>().as_ptr();
+        // SAFETY: a class of a chunk or more was laid by `Self::lay` over a span its holders
+        // write, which outlives every handle.
+        Some((unsafe { &*core::ptr::addr_of!((*record).list) }, count))
     }
 
     /// The first link, after the record.
@@ -716,47 +735,45 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
 
     /// The bytes of each chunk.
     pub const fn size(&self) -> usize {
-        self.laid().size as usize
+        self.shape().0 as usize
     }
 
     /// How many chunks the class has.
     pub const fn capacity(&self) -> usize {
-        self.laid().count as usize
+        self.shape().1 as usize
     }
 
     /// How many chunks are held now ([`FreeList::held`]).
     pub fn held(&self) -> usize {
-        if self.laid().count == 0 {
-            return 0;
-        }
-        self.laid().list.held()
+        self.list().map_or(0, |(list, _)| list.held())
     }
 
     /// Whether a chunk is free now, taking nothing.
     pub fn has_free(&self) -> bool {
-        self.laid().list.has_free(self.laid().count)
+        self.list()
+            .is_some_and(|(list, count)| list.has_free(count))
     }
 
     /// The first byte of chunk `at`, below the count.
     fn chunk(&self, at: u32) -> NonNull<u8> {
-        let record = self.laid();
-        let head = Self::head_bytes(record.count as usize).unwrap_or(0);
+        let (size, count) = self.shape();
+        let head = Self::head_bytes(count as usize).unwrap_or(0);
         // SAFETY: the chunks follow the links (`Self::head_bytes`) and `at` is below the count,
         // so the chunk lies in the span.
         unsafe {
             NonNull::new_unchecked(
                 self.record
                     .as_ptr()
-                    .add(head.wrapping_add((at as usize).wrapping_mul(record.size as usize))),
+                    .add(head.wrapping_add((at as usize).wrapping_mul(size as usize))),
             )
         }
     }
 
     /// A free chunk, held until it is given back ([`Self::give`]); `None` when none is free.
     pub fn take(&self) -> Option<ChunkId> {
-        let record = self.laid();
+        let (list, count) = self.list()?;
         // SAFETY: the class's links, laid with its list (`Self::lay`).
-        ChunkId::linked(unsafe { record.list.take::<K>(self.links(), record.count) }?)
+        ChunkId::linked(unsafe { list.take::<K>(self.links(), count) }?)
     }
 
     /// A free chunk's first byte, held until it is given back ([`Self::give_place`]); `None` when
@@ -764,9 +781,9 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
     /// list's step and the chunk's place at every site.
     #[inline(never)]
     pub fn take_place(&self) -> Option<NonNull<u8>> {
-        let record = self.laid();
+        let (list, count) = self.list()?;
         // SAFETY: as `Self::take`.
-        let at = unsafe { record.list.take::<K>(self.links(), record.count) }?;
+        let at = unsafe { list.take::<K>(self.links(), count) }?;
         Some(self.chunk(at))
     }
 
@@ -775,9 +792,10 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
     /// [`Self::give_place`], whose one body every drop of a lent byte cell calls.
     #[inline]
     pub fn give(&self, id: ChunkId) -> bool {
-        let record = self.laid();
-        // SAFETY: as `Self::take`; the holder gives the chunk up (this call's contract).
-        unsafe { record.list.give::<K>(self.links(), record.count, id.at()) }
+        self.list().is_some_and(|(list, count)| {
+            // SAFETY: as `Self::take`; the holder gives the chunk up (this call's contract).
+            unsafe { list.give::<K>(self.links(), count, id.at()) }
+        })
     }
 
     /// Give back the chunk whose first byte is `place`; `false`, changing nothing, for a place
@@ -791,20 +809,20 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
 
     /// The first byte of chunk `id`, of [`Self::size`] bytes; `None` for an index of no chunk.
     pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
-        (id.at() < self.laid().count).then(|| self.chunk(id.at()))
+        (id.at() < self.shape().1).then(|| self.chunk(id.at()))
     }
 
     /// The chunk whose first byte is `place`; `None` for a place that is no chunk's start.
     pub fn id_of(&self, place: NonNull<u8>) -> Option<ChunkId> {
-        let record = self.laid();
+        let (size, count) = self.shape();
         let first = self.chunk(0).as_ptr() as usize;
         let past = (place.as_ptr() as usize).checked_sub(first)?;
-        let size = record.size as usize;
+        let size = size as usize;
         if size == 0 || !past.is_multiple_of(size) {
             return None;
         }
         let at = past / size;
-        if at < record.count as usize {
+        if at < count as usize {
             ChunkId::linked(at as u32)
         } else {
             None
@@ -831,16 +849,32 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Block([u8; 16]);
 
-    /// A span of blocks, aligned for a record and its chunks.
-    struct Span(Box<[Block]>);
+    /// A span of blocks, aligned for a record and its chunks, held by the pointer its box gave
+    /// up: a box is a unique borrow, asserted again at each move, and a span moved beside the
+    /// class laid over it (`class_of`) would end the class's pointer into it.
+    struct Span(NonNull<[Block]>);
 
     impl Span {
         fn of(bytes: usize, fill: u8) -> Self {
-            Self(std::vec![Block([fill; 16]); bytes.div_ceil(16).max(1)].into_boxed_slice())
+            let blocks = std::vec![Block([fill; 16]); bytes.div_ceil(16).max(1)];
+            Self(NonNull::from(Box::leak(blocks.into_boxed_slice())))
         }
 
         fn base(&mut self) -> NonNull<u8> {
-            NonNull::new(self.0.as_mut_ptr().cast::<u8>()).expect("a box")
+            self.0.cast::<u8>()
+        }
+
+        fn blocks(&self) -> &[Block] {
+            // SAFETY: the box's blocks, which live until the span's drop; no class writes them
+            // while the slice is read.
+            unsafe { self.0.as_ref() }
+        }
+    }
+
+    impl Drop for Span {
+        fn drop(&mut self) {
+            // SAFETY: the pointer the box gave up in `Span::of`, given back once.
+            drop(unsafe { Box::from_raw(self.0.as_ptr()) });
         }
     }
 
@@ -1043,9 +1077,38 @@ mod tests {
             (0, 0, false)
         );
         assert!(
-            span.0.iter().all(|block| block.0 == [0; 16]),
+            span.blocks().iter().all(|block| block.0 == [0; 16]),
             "nothing written"
         );
+    }
+
+    /// A class of no chunk over a record in memory nothing writes, a `static` as the table a lender
+    /// that refused hands out, answers every call from its shape, in each form of its head. Turned
+    /// red under Miri by a call that reaches the record as a whole reference, which would lend the
+    /// list's head, a cell, as memory a write may go through (`SharedChunks::shape`).
+    #[test]
+    fn a_class_of_no_chunk_over_memory_nothing_writes_is_read_by_its_shape() {
+        fn read_by_its_shape<H: HeadWord, K: LinkWord>(none: SharedChunks<H, K>) {
+            let place = none.record();
+            assert_eq!((none.take(), none.take_place()), (None, None));
+            assert!(!none.give(ChunkId::FIRST) && !none.give_place(place));
+            assert_eq!(
+                (none.place(ChunkId::FIRST), none.id_of(place)),
+                (None, None)
+            );
+            assert_eq!(
+                (none.size(), none.capacity(), none.held(), none.has_free()),
+                (0, 0, 0, false)
+            );
+        }
+        static NONE: Block = Block([0; 16]);
+        let record = NonNull::from(&NONE).cast::<u8>();
+        // SAFETY: zero bytes of a record, which live as long as the program.
+        read_by_its_shape(unsafe { Local::at(record) });
+        // SAFETY: as above.
+        read_by_its_shape(unsafe { Native::at(record) });
+        // SAFETY: as above.
+        read_by_its_shape(unsafe { Narrow::at(record) });
     }
 
     /// A record is one layout in every form of its head: a span laid by the shape of one task's

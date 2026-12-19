@@ -1718,7 +1718,7 @@ pub enum BatchStep {
     Stop,
 }
 
-/// What a write of a declared entity brings of its own ([`crate::SessionApi::publish_filtered`]).
+/// What a write of a declared entity brings of its own (`crate::SessionApi::publish_filtered`).
 #[derive(Clone, Copy)]
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.

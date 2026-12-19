@@ -40,7 +40,7 @@
 //! again from the first endpoint once the face's departure is told to the session's watchers of
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
 //! departure untold at most, so the arrival of the next link is never held beside the departure
-//! of the last ([`FaceIo::departure`]). An owner that holds no departure answers at once, and a
+//! of the last (`FaceIo::departure`). An owner that holds no departure answers at once, and a
 //! build without `face-departures` holds none: its lost link is dialled again at once, and the
 //! machine, the phase and the input have no departure in it. The cooperative engine keeps one
 //! such link for each face it holds, and carries out its effects with the face's I/O through the
@@ -1341,7 +1341,7 @@ impl UnicastLink {
     }
 
     /// The peer ended the link that is up with a Close: where the session's `peer-close-is-final`
-    /// holds, its endpoint is dialled no more once the end is told ([`Reconnect::after_peer_close`]).
+    /// holds, its endpoint is dialled no more once the end is told (`Reconnect::after_peer_close`).
     /// Told by the owner before the end, as it reads both off the link.
     pub fn closed_by_peer(&mut self) {
         #[cfg(feature = "carries-peer-close-final")]
@@ -1755,6 +1755,8 @@ impl UnicastLink {
     /// wait of the open's retry while it lasts; then a wait counted from `now_us` when the
     /// session dials again, and its end otherwise, or the life's rest where the session goes on
     /// without it. A taken face walks nowhere: it goes; an added one goes once its retry is over.
+    // Out of line: `Self::walk_on` and a dial refused for its task each inlined the walk whole.
+    #[inline(never)]
     fn walk(&mut self, row: usize, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         let role = self.data.role;
         if role == LinkRole::Taken {
@@ -1841,8 +1843,8 @@ impl UnicastLink {
     }
 
     /// The event that takes the walk on past the endpoint dialled now ([`Self::walk`]). Out of
-    /// line: six arms of [`Self::input`] walk on, and each would otherwise carry its own copy
-    /// of the walk, which only a dial, a handshake or a stand-by that ended runs.
+    /// line: six arms of [`Self::input`] walk on, and each would otherwise read the row and
+    /// count it on itself.
     #[inline(never)]
     fn walk_on(&mut self, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         // Only a row below `endpoints`, itself a `usize`, is dialled, so the next one never
@@ -2225,7 +2227,7 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
 
 impl<P: FaceLives> SessionState<P> {
     /// A look at the life of the face at `at`: `input`, what the face brings at `now_us`, told
-    /// to its life, and the effects carried out with the engine's I/O `io` ([`Self::carry`]):
+    /// to its life, and the effects carried out with the engine's I/O `io` (`Self::carry`):
     /// when the life is next to be looked at, `None` for no time of its own or a place no face
     /// holds. [`SessionEndedBy`] the refusal the face's place kept once the life ends the session.
     /// Under the session's lock, which the state is held under, the engine's part among it, which

@@ -520,7 +520,11 @@ impl RawLock {
             .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
             .is_err()
         {
-            self.hand_over();
+            let left = self.release_noted();
+            debug_assert!(
+                left == 0,
+                "a lock with a note left is let go of by `unlock_noted`"
+            );
         }
     }
 
@@ -547,8 +551,10 @@ impl RawLock {
     }
 
     /// A release that found the word other than held alone: take out the notes left to the hold
-    /// and keep it, or, with none, free the word or hand it to a sleeper as [`Self::unlock`] does.
-    /// Out of line, so a release inlines its exchange alone.
+    /// and keep it, or, with none, free the word or, with a sleeper counted, give the lock to the
+    /// sleepers, not to whoever takes it next, and wake one. A word handed on stays taken, so
+    /// neither the releaser nor a thread that comes later takes it before a sleeper does. Out of
+    /// line and the one such body, for a release with notes and one without.
     #[cold]
     #[inline(never)]
     fn release_noted(&self) -> u8 {
@@ -650,32 +656,6 @@ impl RawLock {
     /// The notes left to the lock now ([`NotedRawMutex::noted`]).
     pub fn noted(&self) -> u8 {
         notes_of(self.state.load(Ordering::Acquire))
-    }
-
-    /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
-    /// takes it next, and wake one. The word stays taken, so neither the releaser nor a thread
-    /// that comes later takes it before a sleeper does. Out of line, so a release inlines its
-    /// exchange alone, as a take does.
-    #[cold]
-    #[inline(never)]
-    fn hand_over(&self) {
-        let mut state = self.state.load(Ordering::Relaxed);
-        loop {
-            debug_assert!(
-                state & LOCKED != 0 && state & (HANDED | AWAITED | NOTED) == 0 && state >= SLEEPER,
-                "a lock is handed over only by its holder, with a sleeper counted and no note left"
-            );
-            match self.state.compare_exchange(
-                state,
-                state - LOCKED + HANDED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(now) => state = now,
-            }
-        }
-        sys::wake_one(&self.state);
     }
 }
 

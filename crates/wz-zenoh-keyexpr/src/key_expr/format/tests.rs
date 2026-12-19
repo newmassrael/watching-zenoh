@@ -169,3 +169,21 @@ fn an_owned_format_and_the_iterator_work_as_the_borrowed_ones() {
     assert_eq!(owned.to_string(), "x/${a:*}/${b:**}");
     assert_eq!(*owned, KeFormat::new("x/${a:*}/${b:**}").unwrap());
 }
+
+/// An owned format reads its own string after each move of the value, prints as the derive
+/// printed it, and a string no format is made of is refused and let go of. Turned red under Miri
+/// by an owner held as a box, whose move ends the borrows the format took of it
+/// (`OwnedKeFormat::try_from`).
+#[test]
+fn an_owned_format_reads_its_string_wherever_it_is_moved() {
+    let owned: OwnedKeFormat = "a/${x:*}".parse().unwrap();
+    let moved = alloc::vec![owned];
+    let boxed = alloc::boxed::Box::new(moved.into_iter().next().unwrap());
+    let parsed = boxed.parse(ke("a/1")).unwrap();
+    assert_eq!(parsed.get("x").unwrap(), "1");
+    assert_eq!(
+        alloc::format!("{boxed:?}"),
+        "OwnedKeFormat { _owner: \"a/${x:*}\", format: a/${x:*} }"
+    );
+    assert!("a/${x:*".parse::<OwnedKeFormat>().is_err());
+}
