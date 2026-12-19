@@ -278,7 +278,7 @@ pub(super) unsafe fn give_back(slot: &Block) {
 #[cfg(test)]
 mod tests {
     use super::super::block_tests::{arena_free_bytes, blocks_of_an_arena};
-    use super::super::ByteBuf;
+    use super::super::{ByteBuf, LayIn};
     use super::*;
 
     /// The bytes `slots` slots of `bytes` take from the arena, as the design states them: the
@@ -356,10 +356,11 @@ mod tests {
                 [&b"abcd"[..], b"abcde"].map(|bytes| unsafe { ByteBuf::lent(bytes) });
             let mut starts = [core::ptr::null::<u8>(); 1];
             let mut claim = slots.claim().expect("the slot");
-            assert!(Block::laid(&[&past], &mut starts, Some(&mut claim)).is_none());
+            assert!(Block::laid(&[&past], &mut starts, LayIn::slot(&mut claim)).is_none());
             assert!(claim.past());
             assert_eq!(arena_free_bytes(), free, "nothing taken from the arena");
-            let block = Block::laid(&[&fits], &mut starts, Some(&mut claim)).expect("the slot");
+            let block =
+                Block::laid(&[&fits], &mut starts, LayIn::slot(&mut claim)).expect("the slot");
             assert!(block.is_reserved());
             // SAFETY: `laid` wrote the four bytes at `starts[0]`, held by `block`.
             assert_eq!(
