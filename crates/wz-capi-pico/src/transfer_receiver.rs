@@ -1919,6 +1919,11 @@ mod tests {
     /// door that reads the pointer.
     #[cfg(not(feature = "time-base"))]
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_time_base_in_a_build_without_one_is_refused() {
         let mut storage = vec![0u8; 66];
         let mut judge = protection();

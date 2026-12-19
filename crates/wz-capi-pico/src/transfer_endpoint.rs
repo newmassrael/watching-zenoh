@@ -2802,6 +2802,11 @@ mod tests {
     /// Every door answers a null endpoint and the gravestone without touching either, and a second
     /// drop does nothing. Turned red by a door that reads through a null handle.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_gravestone_is_refused_by_every_door() {
         let mut grave = zext_owned_transfer_endpoint_t {
             handle: core::ptr::null_mut(),

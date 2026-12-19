@@ -1046,6 +1046,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_null_or_dropped_argument_to_new_is_refused_and_the_protection_taken() {
         let text = CString::new(SEGMENTS).expect("no NUL");
         let values = CString::new("{}").expect("no NUL");
