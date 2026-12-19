@@ -1143,6 +1143,15 @@
 "wz-capi-coop:engine::filter_scope::tests:::d050a176" = "wz-capi-coop|hook|engine::filter_scope::tests::|"
 "wz-capi-coop:engine::filter_scope::tests:::d050a176 publish-target" = ""
 
+# The engine with queries and nothing its defaults turn on, the smallest build that holds a get:
+# without threads the event sink of the read states a take of units with no lock to hold, and
+# without `get-legs-by-face` a get's column of Finals takes four bytes where the reading of its
+# row took eight, so the row is judged whole with the padding beside that column
+# (`engine::get::tests::`). A change to either compiled in no form its author built.
+"wz-capi-coop:engine::get::tests:::1696d3ac" = "wz-capi-coop|hook|engine::get::tests::|"
+"wz-capi-coop:engine::get::tests:::1696d3ac -default" = ""
+"wz-capi-coop:engine::get::tests:::1696d3ac query" = ""
+
 # The tests of a group in the form whose read steps each face's link session itself
 # (`direct`), compiled in every build of the tests, the one-lock form's among them: the
 # engine's own module of a group (`engine::group::`: the receive half split out of a group's transport and the read
