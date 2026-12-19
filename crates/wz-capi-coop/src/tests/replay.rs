@@ -1342,7 +1342,7 @@ fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
                 },
                 |session| {
                     assert_eq!(
-                        crate::tests::listened(&session).len(),
+                        crate::tests::listened(session).len(),
                         usize::from(!refused),
                         "CONTROL: {what}: the ports the open listened on"
                     );

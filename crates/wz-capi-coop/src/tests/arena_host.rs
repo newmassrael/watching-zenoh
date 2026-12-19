@@ -335,7 +335,7 @@ mod resident {
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: memory,
+                memory,
                 plan: crate::arena::PlanFrom::config(),
             },
         )
