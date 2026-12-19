@@ -5585,6 +5585,41 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A peer that reads what `sender` sends, standing where an admitted Open leaves it: its
+    /// machine open, its gates seeded at `sender`'s first number and its chains read under the
+    /// start and drop markers. A link's receive reads a unit by the step its machine stands in
+    /// (`crate::link_step`), and gates no Open seeded take no frame.
+    #[cfg(feature = "session-unicast")]
+    fn open_peer(
+        sender: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> (
+        Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        crate::drive::SessionEngine<PlainRuntime, StillClock>,
+    ) {
+        use crate::session_fsm_unicast::{
+            SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+        };
+        let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&peer, super::NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in [
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ] {
+            crate::drive::step_session(&mut engine, event);
+        }
+        assert_eq!(engine.get_current_state(), S::Established, "CONTROL: open");
+        let kernel = peer.kernel_peer();
+        kernel
+            .gates()
+            .seed(crate::sn::from_wire(sender.params.initial_sn));
+        kernel.read_chains_at(crate::extpatch::CURRENT_PATCH);
+        (peer, engine)
+    }
+
     /// A droppable chain its link cuts once its first fragment left does not cost the peer the
     /// next chain, with a frame between the two: the peer's receive judges whether a fragment
     /// follows the partial message it holds against the last `Frame` or `Fragment` its channel's
@@ -5616,22 +5651,12 @@ mod chain_cut_without_a_stop_fragment {
             "the next chain leaves whole"
         );
 
-        // The peer rejoins its fragments in its face's own buffers. Its gates are seeded at the
-        // sender's first number and its chains read under the start and drop markers, as the
-        // admitted Open leaves them: a peer admitted by no Open takes no frame.
-        let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
-        let kernel = peer.kernel_peer();
-        kernel
-            .gates()
-            .seed(crate::sn::from_wire(actions.params.initial_sn));
-        kernel.read_chains_at(crate::extpatch::CURRENT_PATCH);
+        // The peer rejoins its fragments in its face's own buffers.
+        let (peer, mut engine) = open_peer(&actions);
         assert!(
             long < CAP && long <= peer.params.link_rx.max_message_size,
             "CONTROL: a chain fits the peer's buffers and its bound"
         );
-        let mut engine =
-            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&peer, super::NoEntropy);
-        engine.initialize().unwrap_or_else(|never| match never {});
         let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
         let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
             crate::chain_staging::OwnStaging::over(&cells, 2),
@@ -5692,18 +5717,7 @@ mod chain_cut_without_a_stop_fragment {
 
         // Whether the stage was lent as each record was handed, over the units `order` names.
         let read = |order: &[usize], lent: bool| {
-            // Seeded and read as the admitted Open leaves the peer.
-            let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
-            let kernel = peer.kernel_peer();
-            kernel
-                .gates()
-                .seed(crate::sn::from_wire(actions.params.initial_sn));
-            kernel.read_chains_at(crate::extpatch::CURRENT_PATCH);
-            let mut engine = crate::drive::new_session_engine::<PlainRuntime, StillClock>(
-                &peer,
-                super::NoEntropy,
-            );
-            engine.initialize().unwrap_or_else(|never| match never {});
+            let (peer, mut engine) = open_peer(&actions);
             let cells =
                 crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
             let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
