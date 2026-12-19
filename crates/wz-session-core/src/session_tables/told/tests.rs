@@ -914,7 +914,11 @@ fn what_a_face_is_told_is_read_off_the_rows() {
     let key = declare_key(&mut tables, "demo/told");
     let sub = subscribe(&mut tables, "demo/told/a");
     let filter = declare_filter(&mut tables, "demo/told/b");
-    let interest = filter.interest.expect("an Interest").id;
+    let interest = tables
+        .write_filter(filter.interest.expect("an Interest"))
+        .and_then(|row| row.interest())
+        .expect("the filter holds its Interest")
+        .id;
     let pay = |tables: &mut Tables, said: Said<'_>| {
         assert_eq!(said_to(tables, 0), Some(said));
         let owed = owed_to(tables, 0).expect("owed");

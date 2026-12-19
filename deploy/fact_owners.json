@@ -1418,18 +1418,15 @@
       "what": "an interest: what it asks and what it was told",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/session/session.h` @ `} _z_session_interest_t;`",
       "owner": [
-        "wz-session-core::session_tables::SessionTables",
-        "wz-session-core::session_tables::OpenedInterest"
+        "wz-session-core::session_tables::SessionTables"
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
-        "wz-session-core::session_tables::Watching.interest"
+        "wz-capi-core::faces::Inner.tables"
       ],
       "lane": "ONE-interest",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::session_tables::OpenedInterest",
         "wz-session-core::interest_build::InterestAsk"
       ],
       "seeds_from": "entity-holders-1218, read from the interest rows",
@@ -1442,7 +1439,6 @@
         "wz-session-core::reconnect::OwedRetraction",
         "wz-session-core::reconnect::Retraction",
         "wz-session-core::session_slot::SessionSlots",
-        "wz-session-core::session_tables::OpenedInterest",
         "wz-session-core::session_tables::SessionTables"
       ]
     },
