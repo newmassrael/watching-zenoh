@@ -236,7 +236,7 @@ pub enum InboundRefusal {
     /// carries ([`AppLinkTable::state_datagram_facts`]): nothing was taken.
     FactMissing,
     /// The session the link would be accepted for holds a link in every row it lent the table
-    /// ([`AppLinkTable::lend_rows`]), and takes no storage past them: nothing was taken. A row is
+    /// (`AppLinkTable::lend_rows`), and takes no storage past them: nothing was taken. A row is
     /// free again once a link of the session is closed.
     NoRoom,
 }
@@ -1276,9 +1276,9 @@ pub struct LinkInterest {
     pub room: bool,
 }
 
-/// A session's lend of storage for the rows of its links ([`AppLinkTable::lend_rows`]): what its
+/// A session's lend of storage for the rows of its links (`AppLinkTable::lend_rows`): what its
 /// links take those rows by ([`AppLinkTable::reserve_lent`]), and what it gives them back by
-/// ([`AppLinkTable::withdraw`]).
+/// (`AppLinkTable::withdraw`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lender(NonZeroU64);
 
@@ -1787,7 +1787,7 @@ impl AppLinkTable {
         }
     }
 
-    /// The rows the table holds in storage sessions lent it ([`Self::lend_rows`]), free and held
+    /// The rows the table holds in storage sessions lent it (`Self::lend_rows`), free and held
     /// alike: none once every lender has withdrawn its own.
     pub fn lent_rows(&self) -> usize {
         self.rows.lent_len()
@@ -1800,7 +1800,7 @@ impl AppLinkTable {
 
     /// Take now the room for every row a session's `links` links and `ports` ports (each
     /// endpoint it listens on, each group it joins) take, told at its open before its links' rows
-    /// are provisioned ([`Self::provision`]), so no link or port it opens later grows the table
+    /// are provisioned (`Self::provision`), so no link or port it opens later grows the table
     /// and moves every row of it. Free rows count toward the room, so a session opened again over
     /// the transport takes no more.
     pub fn count_rows(&mut self, links: usize, ports: usize) {
@@ -1975,7 +1975,7 @@ impl AppLinkTable {
     }
 
     /// [`Self::reserve`] for a link of the session that lent the table rows as `lender`
-    /// ([`Self::lend_rows`]): the link takes a free row of those and nothing of the heap, and
+    /// (`Self::lend_rows`): the link takes a free row of those and nothing of the heap, and
     /// `None`, with nothing taken, when every one of them holds a link. A listener carries no
     /// bytes and takes a row with no storage of its own, as [`Self::reserve`] does; the links the
     /// program accepts on it take the lender's rows.

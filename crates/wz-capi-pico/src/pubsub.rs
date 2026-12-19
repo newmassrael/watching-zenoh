@@ -1748,10 +1748,10 @@ mod one_session_time_tests {
         const EACH: usize = 2;
         let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
             let node = Arc::new(node_clock());
-            let time = SessionTime::new();
+            let time = Arc::new(SessionTime::new());
             let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
             let start = |stamp: fn(NodeHlcRef<'_>, &SessionTime, u64) -> u64| {
-                let (node, time) = (Arc::clone(&node), time.clone());
+                let (node, time) = (Arc::clone(&node), Arc::clone(&time));
                 let given = Arc::new(Lock::new(Vec::new()));
                 let kept = Arc::clone(&given);
                 let thread = wz_host_sync::spawn_fn(move || {

@@ -1646,7 +1646,7 @@ pub trait SlotColumns<T> {
     const ROWS_AT: usize;
 
     /// Whether the columns keep how far their rows are committed beside the rows' span
-    /// ([`LATE_AFTER_ROWS`]): those whose rows their set lends.
+    /// (`LATE_AFTER_ROWS`): those whose rows their set lends.
     #[cfg(feature = "commit-rows")]
     const LATE: bool = false;
 

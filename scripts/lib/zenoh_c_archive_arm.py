@@ -371,6 +371,22 @@ CAPABILITY_FEATURES = frozenset({
     # zenoh-c's value: what a session does with what it holds, no door and no type, so none moves an
     # axis.
     "zenoh-session-rules",
+    # The behaviours of a group the library carries (`deploy/wz-config.toml`), each turned on by
+    # the engine feature `os-host` and held by its policy where it has one: what a group's sockets
+    # do, no door and no type, so none moves an axis.
+    "multicast-send-hold",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
+    "group-join-retry",
+    # Behaviours of a link and of a get, each on in the default as zenoh-c's session runs it: a
+    # client's open held on the endpoint it retries, a keep-alive paced after the last send, a
+    # key expression told to a node once it asked, a get's legs ended by the face that owed them.
+    # No door and no type of the ABI, so none moves an axis.
+    "connect-holds-endpoint",
+    "keep-alive-after-send",
+    "keyexpr-declare-on-interest",
+    "get-legs-by-face",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
     # door and no type, so neither moves an axis.
@@ -1342,13 +1358,18 @@ def cmd_selftest() -> int:
         case("an unclassified feature is refused",
              rc_bad == 1 and "does not classify" in why)
 
-        # Red if an engine is left out of the classification: an engine selects no arm, so a
-        # manifest that declares both engines, the default naming one, passes.
-        rc_engines, why = lattice(
-            good_manifest.replace("\n[dependencies]",
-                                  'engine-tokio = []\nos-host = []\n\n[dependencies]'),
+        # Red if the engine is left out of the classification: an engine selects no arm, so a
+        # manifest that declares it passes, and one that declares an engine it does not know is
+        # refused.
+        rc_engines, _ = lattice(
+            good_manifest.replace("\n[dependencies]", "os-host = []\n\n[dependencies]"),
             good_runci)
-        case("the two engine features are classified, neither an arm", rc_engines == 0)
+        case("the engine feature is classified, no arm", rc_engines == 0)
+        rc_bad, why = lattice(
+            good_manifest.replace("\n[dependencies]", "engine-tokio = []\n\n[dependencies]"),
+            good_runci)
+        case("an engine the crate does not have is refused",
+             rc_bad == 1 and "`engine-tokio`" in why and "does not classify" in why)
 
         rc_bad, why = lattice(good_manifest, good_runci.replace(
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "

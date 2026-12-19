@@ -22,7 +22,7 @@
 //! Beside them, where a dropped put is handed to the next holder of the session, the plain way
 //! each row keeps (`FilterWays`, with a heap): what a put that brings nothing of its own is sent
 //! by. And where a put is sent with nothing of the session taken once its plan stands, the put
-//! each row's plan prepared ([`HeldPuts`], with a heap and the Push codec), written by the take
+//! each row's plan prepared (`HeldPuts`, with a heap and the Push codec), written by the take
 //! that found the plan standing and forgotten by every hold that writes the words, kept as plain
 //! values under the one lock every keep and read of them takes; a session whose puts go to its
 //! groups alone keeps there the put its take named for them.
