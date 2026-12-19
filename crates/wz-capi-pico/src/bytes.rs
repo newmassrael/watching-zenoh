@@ -3256,6 +3256,7 @@ pub(crate) mod block_tests {
     }
 
     /// The free bytes of this thread's own arena ([`blocks_of_an_arena`]); 0 with none.
+    #[cfg(feature = "placed-channels")]
     pub(crate) fn arena_free_bytes() -> usize {
         ARENA.with_borrow(|own| own.as_ref().map_or(0, |own| own.arena.free_bytes()))
     }

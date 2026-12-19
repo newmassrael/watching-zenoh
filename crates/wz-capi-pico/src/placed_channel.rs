@@ -2372,7 +2372,9 @@ mod tests {
         #[test]
         fn a_channel_the_arena_cannot_hold_is_refused_at_new_in() {
             in_own_arena(|before| {
-                let capacity = before / reserved_bytes(1, DEFAULT_ELEMENT_BYTES) + 1;
+                let slot = reserved_bytes(2, DEFAULT_ELEMENT_BYTES)
+                    - reserved_bytes(1, DEFAULT_ELEMENT_BYTES);
+                let capacity = before / slot + 1;
                 let refused = Channel::of(&sized(capacity, ZEXT_CHANNEL_FULL_REFUSE, 0));
                 assert_eq!(refused.err(), Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
                 assert_eq!(crate::bytes::block_tests::arena_free_bytes(), before);
