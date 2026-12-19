@@ -36,11 +36,11 @@ fn a_lease_turn_sends_the_keep_alive_of_each_silent_tick_with_no_read() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
             lease_beside_read: Some(LeaseBesideRead),
-            ..sim.config()
-        });
+            ..config
+        }));
         let mut turn = engine
             .lease_turn()
             .expect("a session that sends them beside its read");
@@ -86,11 +86,11 @@ fn a_lease_turn_ends_a_get_at_its_deadline_with_no_read() {
         for beside in [true, false] {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(CoopConfig {
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
                 lease_ms: LEASE_MS,
                 lease_beside_read: beside.then_some(LeaseBesideRead),
-                ..sim.config()
-            });
+                ..config
+            }));
             settle(&sim, &router, &engine, Command::Silence);
             let mut opts = remote_get();
             opts.timeout_ms = 40;
@@ -142,10 +142,10 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        });
+            ..config
+        }));
         sim.advance_ms(LEASE_MS);
         let before = sim.addressed_to(STAND_IN_AT);
         assert_eq!(engine.lease_turn(), Err(LeaseTurnRefused::InRead));
@@ -171,11 +171,11 @@ fn a_lease_turn_between_two_reads_reaches_the_declarations_the_read_told_a_face(
         let sim = Sim::new(seed);
         let (listener, endpoint) = listener(
             &sim,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 lease_ms: LEASE_MS,
                 lease_beside_read: Some(LeaseBesideRead),
-                ..client_config()
-            },
+                ..config
+            }),
         );
         let first = hear(&listener, "lab/first/**");
         let client = dialler(&sim, &listener, &endpoint, client_config());
@@ -238,11 +238,11 @@ fn reached(router: &StandIn) -> usize {
 /// A session that sends its keep-alives beside its read and batches its queue, its link to the
 /// stand-in up and the world at rest.
 fn paced_session(sim: &Sim) -> crate::EngineHold<SimEngine> {
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         lease_ms: LEASE_MS,
         lease_beside_read: Some(LeaseBesideRead),
-        ..sim.config()
-    });
+        ..config
+    }));
     sim.rest(&engine);
     engine
 }
@@ -307,11 +307,11 @@ fn a_link_that_comes_up_after_the_pace_is_paced() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::Held);
-        let engine = sim.open_begun(CoopConfig {
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
             lease_beside_read: Some(LeaseBesideRead),
-            ..sim.config()
-        });
+            ..config
+        }));
         assert_eq!(engine.faces_up(), 0, "CONTROL: no face is up yet");
         let woken = Arc::new(AtomicUsize::new(0));
         assert!(engine
@@ -354,10 +354,10 @@ fn a_session_that_cannot_be_paced_refuses_the_pace() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::Held);
         let woken = Arc::new(AtomicUsize::new(0));
-        let in_read = sim.open(CoopConfig {
+        let in_read = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
-            ..sim.config()
-        });
+            ..config
+        }));
         sim.rest(&in_read);
         assert_eq!(
             in_read.pace_batches(counting(&woken)).map(|_| ()),
@@ -370,11 +370,11 @@ fn a_session_that_cannot_be_paced_refuses_the_pace() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::Held);
         let woken = Arc::new(AtomicUsize::new(0));
-        let mut config = CoopConfig {
+        let mut config = sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
             lease_beside_read: Some(LeaseBesideRead),
-            ..sim.config()
-        };
+            ..config
+        });
         config.tx_queue.batching = false;
         let unbatched = sim.open(config);
         sim.rest(&unbatched);
@@ -520,11 +520,11 @@ mod thread_turns {
 
     /// [`paced_session`] whose queue's batching time limit is `limit_us`.
     fn paced_session_limited(sim: &Sim, limit_us: u64) -> crate::EngineHold<SimEngine> {
-        let mut config = CoopConfig {
+        let mut config = sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
             lease_beside_read: Some(LeaseBesideRead),
-            ..sim.config()
-        };
+            ..config
+        });
         config.tx_queue.batching_time_limit_us = limit_us;
         let engine = sim.open(config);
         sim.rest(&engine);
@@ -776,11 +776,11 @@ mod thread_turns {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(CoopConfig {
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
                 lease_ms: LEASE_MS,
                 lease_beside_read: Some(LeaseBesideRead),
-                ..sim.config()
-            });
+                ..config
+            }));
             settle(&sim, &router, &engine, Command::Silence);
             let (owed, rung) = (
                 Arc::new(AtomicBool::new(false)),
@@ -852,11 +852,11 @@ mod thread_turns {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(CoopConfig {
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
                 lease_ms: LEASE_MS,
                 lease_beside_read: Some(LeaseBesideRead),
-                ..sim.config()
-            });
+                ..config
+            }));
             settle(&sim, &router, &engine, Command::Silence);
             let (owed, rung) = (
                 Arc::new(AtomicBool::new(false)),

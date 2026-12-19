@@ -204,7 +204,6 @@ use crate::engine::ChainSource;
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
 use crate::image::ImageTail;
-use crate::open_source::EndpointList;
 use crate::CoopConfig;
 
 /// `?` where a const fn reads a result: the value of an `Ok`, or the `Err` handed back as it is.
@@ -1002,10 +1001,10 @@ impl ArenaRegion {
     /// read a region's rows by, on a host (`std`). An open takes the region with its places
     /// ([`OpenRegion`]).
     #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
-    pub(crate) fn lay_out_on<E: EndpointList, const ROWS: usize>(
+    pub(crate) fn lay_out_on<const ROWS: usize>(
         &self,
         plan: &mut ArenaPlan<ROWS>,
-        config: &CoopConfig<E>,
+        config: &CoopConfig,
     ) -> Result<(), ArenaRefused> {
         self.admit(config)?;
         lay_region_plan(plan, &self.plan);
@@ -1014,10 +1013,10 @@ impl ArenaRegion {
 
     /// See the form of a build that lays its plans out at the open.
     #[cfg(all(test, feature = "std", not(feature = "runtime-plan")))]
-    pub(crate) fn lay_out_on<E: EndpointList>(
+    pub(crate) fn lay_out_on(
         &self,
         plan: &mut ArenaPlan,
-        config: &CoopConfig<E>,
+        config: &CoopConfig,
     ) -> Result<(), ArenaRefused> {
         self.admit(config)?;
         lay_region_plan(plan, &self.plan);
@@ -1027,7 +1026,7 @@ impl ArenaRegion {
     /// Whether a session of `config` opens in this region: its shape (`admit_shape`), then its
     /// limits (`admit_limits`). What an open whose rows are a type's fields asks in place of a
     /// plan: it lays out nothing.
-    pub fn admit<E: EndpointList>(&self, config: &CoopConfig<E>) -> Result<(), ArenaRefused> {
+    pub fn admit(&self, config: &CoopConfig) -> Result<(), ArenaRefused> {
         admit_shape(&self.shape, PlanShape::of(config))?;
         admit_limits(&self.limits, &config.limits)
     }
@@ -1152,7 +1151,7 @@ impl OpenRegion {
     /// Whether a session of `config` opens in this region: its shape, then its limits, as
     /// [`ArenaRegion::admit`] asks them and an open by the region asks them
     /// ([`RegionSet::admitted`]).
-    pub fn admit<E: EndpointList>(&self, config: &CoopConfig<E>) -> Result<(), ArenaRefused> {
+    pub fn admit(&self, config: &CoopConfig) -> Result<(), ArenaRefused> {
         self.admitted(0, config).map(|_| ())
     }
 
@@ -1238,11 +1237,7 @@ pub trait RegionSet {
     ) -> Result<&ShapeRegion, ArenaRefused>;
 
     /// [`Self::region_at`] a session of `config`, its numbers read once ([`PlanShape::of`]).
-    fn admitted<E: EndpointList>(
-        &self,
-        at: usize,
-        config: &CoopConfig<E>,
-    ) -> Result<&ShapeRegion, ArenaRefused> {
+    fn admitted(&self, at: usize, config: &CoopConfig) -> Result<&ShapeRegion, ArenaRefused> {
         self.region_at(at, PlanShape::of(config), &config.limits)
     }
 }
@@ -1317,11 +1312,7 @@ impl RegionSet for NoRegions {
     }
 
     // Its own, so the numbers of the config are not read on the way to a region there is none of.
-    fn admitted<E: EndpointList>(
-        &self,
-        _at: usize,
-        _config: &CoopConfig<E>,
-    ) -> Result<&ShapeRegion, ArenaRefused> {
+    fn admitted(&self, _at: usize, _config: &CoopConfig) -> Result<&ShapeRegion, ArenaRefused> {
         match *self {}
     }
 }
@@ -2564,10 +2555,7 @@ impl ArenaPlan {
 
     /// The rows of a session `config` opens under `limits` (see the module), as a value: a
     /// [`Self::vacant`] plan [`Self::count`] lays out. Refused as `count` refuses it.
-    pub fn of<E: EndpointList>(
-        config: &CoopConfig<E>,
-        limits: &SessionLimits,
-    ) -> Result<Self, ArenaRefused> {
+    pub fn of(config: &CoopConfig, limits: &SessionLimits) -> Result<Self, ArenaRefused> {
         let mut plan = Self::vacant();
         plan.count(config, limits)?;
         Ok(plan)
@@ -2628,9 +2616,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// to open by. The numbers of the config are read once ([`PlanShape::of`]) and laid out as
     /// [`Self::lay_out`] lays out a build's constants.
     #[inline(never)]
-    pub fn count<E: EndpointList>(
+    pub fn count(
         &mut self,
-        config: &CoopConfig<E>,
+        config: &CoopConfig,
         limits: &SessionLimits,
     ) -> Result<(), ArenaRefused> {
         self.lay_out(PlanShape::of(config), limits)
@@ -3911,9 +3899,9 @@ pub const fn links_open_streams<L: crate::CoopLinks + ?Sized>() -> bool {
 /// Whether a session of `config` may open a stream link ([`PlanShape::streams`]): it dials or
 /// listens on an endpoint that is not `udp/`, or learns its locators as it runs, by a lookup of
 /// its node or by gossip, which may name any scheme.
-fn opens_streams<E: EndpointList>(config: &CoopConfig<E>) -> bool {
-    let listed = config.endpoints.udp() < config.endpoints.count()
-        || config.listen.udp() < config.listen.count();
+fn opens_streams(config: &CoopConfig) -> bool {
+    let listed =
+        config.endpoints.udp < config.endpoints.count || config.listen.udp < config.listen.count;
     #[cfg(feature = "lookup-walk")]
     let listed = listed || config.looks_up();
     #[cfg(wz_gossip_rows)]
@@ -3924,7 +3912,7 @@ fn opens_streams<E: EndpointList>(config: &CoopConfig<E>) -> bool {
 /// The most bytes one handshake message of a session of `config` takes: the build's own with the
 /// authentication extension of the methods its config states, counted from its credentials.
 #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-fn handshake_of<E: EndpointList>(config: &CoopConfig<E>) -> usize {
+fn handshake_of(config: &CoopConfig) -> usize {
     let chains = wz_session_core::handshake_bound::AuthChains::NONE;
     #[cfg(feature = "auth-usrpwd")]
     let chains = config
@@ -4315,10 +4303,10 @@ const fn hold_under<const CEILING: usize>(
 /// join, whose open then fails for want of an endpoint (`Session::open_links`, which asks
 /// this). A session that only listens or only joins groups never dials from that face: a face it
 /// attaches later is one of `max_faces`.
-pub(crate) fn dials(config: &CoopConfig<impl EndpointList>) -> bool {
+pub(crate) fn dials(config: &CoopConfig) -> bool {
     dials_of(
         crate::engine::dial_rows(config),
-        config.listen.count(),
+        config.listen.count,
         config.groups.len(),
     )
 }
@@ -4430,11 +4418,11 @@ pub(crate) const fn faces_beside(max_faces: usize, groups: usize) -> usize {
 /// of them: the plan's link rows are sized by it, and an ABI that reports the session's memory
 /// reads it here. A link in its handshake past the faces holds buffers only, to be taken off its
 /// port and closed; the runtime's task cells are reserved for the faces (`engine::RuntimeTables`).
-pub fn links_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
+pub fn links_of(config: &CoopConfig) -> Option<usize> {
     links_for(
         dials(config),
         faces_beside(config.max_faces, config.groups.len()),
-        config.listen.count(),
+        config.listen.count,
         config.accept_pending,
     )
 }
@@ -4443,17 +4431,17 @@ pub fn links_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
 /// (`LinkWaits::hold_links`): each link [`links_of`] counts, each endpoint it listens on, and the
 /// two sockets of each group it joins, the joined receiver and its sender. `None` past the address
 /// space.
-pub fn handles_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
+pub fn handles_of(config: &CoopConfig) -> Option<usize> {
     links_of(config)?
-        .checked_add(config.listen.count())?
+        .checked_add(config.listen.count)?
         .checked_add(config.groups.len().checked_mul(2)?)
 }
 
 /// The ports a session `config` opens over its links: each endpoint it listens on and each group
 /// it joins, each a row of a stack that keeps one for each (`SessionLinks::count_rows`).
 #[cfg(feature = "app-transport")]
-pub fn ports_of(config: &CoopConfig<impl EndpointList>) -> usize {
-    config.listen.count().saturating_add(config.groups.len())
+pub fn ports_of(config: &CoopConfig) -> usize {
+    config.listen.count.saturating_add(config.groups.len())
 }
 
 /// [`links_of`] of a session by its numbers: whether it dials, the faces it admits besides, the
@@ -4563,12 +4551,12 @@ pub struct PlanShape {
 
 impl PlanShape {
     /// The numbers of `config`, under the policy its open resolves.
-    pub fn of<E: EndpointList>(config: &CoopConfig<E>) -> Self {
+    pub fn of(config: &CoopConfig) -> Self {
         Self {
             dials: crate::engine::dial_rows(config),
-            listens: config.listen.count(),
+            listens: config.listen.count,
             #[cfg(feature = "udp-listen")]
-            udp_listens: config.listen.udp(),
+            udp_listens: config.listen.udp,
             groups: config.groups.len(),
             #[cfg(feature = "multicast-declarations")]
             member_keyexprs: config

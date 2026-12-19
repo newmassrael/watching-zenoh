@@ -203,8 +203,8 @@ pub(super) fn profile() -> GroupProfile {
 }
 
 /// A peer's config that dials nothing and joins `endpoint`.
-pub(super) fn member_config(member: u8, endpoint: &str) -> CoopConfig {
-    CoopConfig {
+pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(member),
         groups: vec![GroupJoin {
@@ -215,18 +215,18 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> CoopConfig {
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
         }],
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// Open a session for `member` over a stack of `network`.
 pub(super) fn open_member(
     network: &Arc<Network>,
     member: u8,
-    config: CoopConfig,
+    config: crate::tests::Stated,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = member_links(network, member, &config);
-    Engine::open(links, host::Clock, host::Entropy, config)
+    Engine::open_stated(links, host::Clock, host::Entropy, config)
 }
 
 /// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
@@ -235,11 +235,11 @@ pub(super) fn open_member(
 pub(super) fn open_member_under(
     network: &Arc<Network>,
     member: u8,
-    config: CoopConfig,
+    config: crate::tests::Stated,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = member_links(network, member, &config);
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
 }
 
 /// The links of `member`'s session over a stack of `network`, held to `config`'s limits.
@@ -319,9 +319,9 @@ impl Turns {
     pub(super) fn open_links(
         &self,
         links: AppLinks,
-        config: CoopConfig,
+        config: crate::tests::Stated,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
-        let engine = WorldMember::open(links, self.sim.clock(), self.sim.entropy(), config)?;
+        let engine = WorldMember::open_stated(links, self.sim.clock(), self.sim.entropy(), config)?;
         self.members.borrow_mut().push(engine.clone());
         Ok(engine)
     }
@@ -348,7 +348,7 @@ impl Turns {
     pub(super) fn open_links_begun(
         &self,
         links: AppLinks,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
@@ -357,7 +357,7 @@ impl Turns {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
         };
-        let engine = (move || config)
+        let engine = config
             .open_with(|input| {
                 WorldMember::assemble(
                     links,
@@ -383,7 +383,7 @@ impl Turns {
         &self,
         network: &Arc<Network>,
         member: u8,
-        config: CoopConfig,
+        config: crate::tests::Stated,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         self.open_links(member_links(network, member, &config), config)
     }
@@ -394,11 +394,11 @@ impl Turns {
         &self,
         network: &Arc<Network>,
         member: u8,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let links = member_links(network, member, &config);
-        let engine = WorldMember::open_with_policy(
+        let engine = WorldMember::open_stated_under(
             links,
             self.sim.clock(),
             self.sim.entropy(),

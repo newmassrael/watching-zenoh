@@ -3671,16 +3671,9 @@ fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
-    use wz_capi_coop::open_source::{EndpointTextList, OpenEndpoints};
-    OpenEndpoints {
-        dial: EndpointTextList {
-            views: dial,
-            strings: &[],
-        },
-        listen: EndpointTextList {
-            views: listen.as_slice(),
-            strings: &[],
-        },
+    wz_capi_coop::open_source::OpenEndpoints {
+        dial,
+        listen: listen.as_slice(),
     }
 }
 
@@ -3703,7 +3696,6 @@ fn stated_dials<'v, 'a>(
 #[cfg(test)]
 mod unicast_endpoint_tests {
     use super::{stated_dials, unicast_endpoints, DialViews, REGION_DIALS};
-    use wz_capi_coop::open_source::EndpointTextList;
 
     /// The endpoint the config states to connect to is dialled and the one it states to listen on
     /// is listened on. Turned red by the listen endpoint handed as one to dial.
@@ -3711,20 +3703,8 @@ mod unicast_endpoint_tests {
     fn the_stated_dial_is_dialled_and_the_listen_one_listened_on() {
         let listen = Some("tcp/0.0.0.0:7448");
         let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen);
-        assert_eq!(
-            endpoints.dial,
-            EndpointTextList {
-                views: &["tcp/10.0.0.1:7447"],
-                strings: &[],
-            }
-        );
-        assert_eq!(
-            endpoints.listen,
-            EndpointTextList {
-                views: &["tcp/0.0.0.0:7448"],
-                strings: &[],
-            }
-        );
+        assert_eq!(endpoints.dial, ["tcp/10.0.0.1:7447"]);
+        assert_eq!(endpoints.listen, ["tcp/0.0.0.0:7448"]);
     }
 
     /// Every endpoint the config states to connect to is dialled, in the order the config reads
@@ -3737,8 +3717,8 @@ mod unicast_endpoint_tests {
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
         assert_eq!(counted.count, stated.len(), "every one stated is counted");
         let endpoints = unicast_endpoints(dial, &None);
-        assert_eq!(endpoints.dial.views, dial);
-        assert_eq!(endpoints.listen, EndpointTextList::NONE);
+        assert_eq!(endpoints.dial, dial);
+        assert!(endpoints.listen.is_empty());
     }
 
     /// The views hold as many endpoints as the region dials; the rest are left to the engine's

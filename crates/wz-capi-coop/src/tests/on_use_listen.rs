@@ -31,13 +31,14 @@ fn an_on_use_listener_closes_a_link_past_its_faces_unread() {
     // A listener of `max_faces` faces besides its dial role's, stepped on the test's thread, and
     // a raw connection to its port, which never speaks.
     let listening = |max_faces: usize| {
-        let mut config = crate::CoopConfig {
-            whatami: wz_session_core::WhatAmI::Peer,
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            max_faces,
-            accept_pending: 2,
-            ..super::client_config()
-        };
+        let mut config = super::client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                max_faces,
+                accept_pending: 2,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]);
         // Past the test: a connection that never speaks is not let go of for its silence here.
         config.timeouts.accepting_inactivity_ms = 10_000;
         // Closed unread, as zenoh-pico's accept task closes one past its count.
@@ -46,7 +47,9 @@ fn an_on_use_listener_closes_a_link_past_its_faces_unread() {
             .select_link_refusal(wz_session_core::policy::LinkRefusal::Fin)
             .expect("policy-selection keeps every value in the test build's domain");
         let engine = super::open_with_policy(config, policy);
-        let endpoint = engine.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound");
         let port = endpoint
             .rsplit(':')
             .next()

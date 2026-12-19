@@ -89,10 +89,10 @@ fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
 
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let peer = sim.open(CoopConfig {
+        let peer = sim.open(sim.config().with(|config| CoopConfig {
             whatami: wz_session_core::WhatAmI::Peer,
-            ..sim.config()
-        });
+            ..config
+        }));
         assert_eq!(peer.faces_up(), 1, "CONTROL: the peer's link is up");
         router.send(Command::Close);
         drop(router);
@@ -125,9 +125,11 @@ fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
 #[test]
 fn a_peer_keeps_its_transport_past_the_loss_of_its_only_link() {
     each_seed(|seed| {
-        let peer_config = |sim: &Sim| CoopConfig {
-            whatami: wz_session_core::WhatAmI::Peer,
-            ..sim.config()
+        let peer_config = |sim: &Sim| {
+            sim.config().with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                ..config
+            })
         };
 
         let sim = Sim::new(seed);
@@ -198,10 +200,10 @@ fn a_start_refused_before_the_first_link_leaves_that_link_unbatched() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::Held);
-        let driven = sim.open_begun(CoopConfig {
+        let driven = sim.open_begun(sim.config().with(|config| CoopConfig {
             whatami: wz_session_core::WhatAmI::Peer,
-            ..sim.config()
-        });
+            ..config
+        }));
         assert_eq!(
             driven.batch_door(wz_capi_port::BatchStep::Start),
             None,

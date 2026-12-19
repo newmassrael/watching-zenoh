@@ -52,20 +52,21 @@ fn open_answering(
     (group, port): (IpAddr, u16),
     interface: &str,
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(ANSWERING),
-        listen: vec![String::from("tcp/127.0.0.1:0")],
-        scout_answer: Some(ScoutAnswerAsk {
-            group,
-            port,
-            interface: Some(String::from(interface)),
-            ttl: None,
-        }),
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(ANSWERING),
+            scout_answer: Some(ScoutAnswerAsk {
+                group,
+                port,
+                interface: Some(String::from(interface)),
+                ttl: None,
+            }),
+            ..config
+        })
+        .listen(vec![String::from("tcp/127.0.0.1:0")]);
     let policy = crate::engine::resolve_policy(&config);
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -152,7 +153,7 @@ fn until_counted(session: &Stepped, what: &str, done: impl Fn(ScoutAnswerCounts)
 fn a_peer_that_answers_is_found_with_the_port_it_listens_on() {
     let group = group();
     let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
-    let listening = session.0.listening();
+    let listening = crate::tests::listened(&session.0);
     assert_eq!(listening.len(), 1, "{listening:?}");
     assert!(!listening[0].ends_with(":0"), "{listening:?}");
 
@@ -175,12 +176,9 @@ const ROUNDS: usize = 5;
 /// A client on the host's loopback that dials `endpoint`.
 #[cfg(feature = "listen")]
 fn open_dialling(endpoint: &str) -> EngineHold<Engine> {
-    let config = CoopConfig {
-        endpoints: vec![String::from(endpoint)],
-        ..client_config()
-    };
+    let config = client_config().dial(vec![String::from(endpoint)]);
     let policy = crate::engine::resolve_policy(&config);
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -232,7 +230,7 @@ fn a_scout_asked_once_is_answered_with_a_clients_face_up() {
     let group = group();
     let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
     each_once_heard(&session, group, "CONTROL: alone");
-    let listening = session.0.listening();
+    let listening = crate::tests::listened(&session.0);
     let client = Stepped::new(open_dialling(&listening[0]));
     each_once_heard(&session, group, "with a client's face");
     drop(client);
@@ -293,14 +291,15 @@ fn a_group_the_host_cannot_answer_on_refuses_the_open() {
 /// the group whatever the config says.
 #[test]
 fn a_session_not_asked_to_answer_holds_no_answering() {
-    let config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(ANSWERING),
-        listen: vec![String::from("tcp/127.0.0.1:0")],
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(ANSWERING),
+            ..config
+        })
+        .listen(vec![String::from("tcp/127.0.0.1:0")]);
     let policy = crate::engine::resolve_policy(&config);
-    let engine = Engine::open_with_policy(
+    let engine = Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,

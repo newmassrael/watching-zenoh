@@ -19,13 +19,14 @@ use super::{client_config, config_zid, open_with};
 use crate::CoopConfig;
 
 /// A peer's config that listens on `endpoint` and dials nothing.
-fn listening_on(endpoint: String) -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0x6c),
-        listen: vec![endpoint],
-        ..client_config()
-    }
+fn listening_on(endpoint: String) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0x6c),
+            ..config
+        })
+        .listen(vec![endpoint])
 }
 
 /// The socket address a `tcp/` locator names.
@@ -45,7 +46,7 @@ fn a_port_named_as_zero_is_listed_as_the_one_the_host_chose() {
         let sim = Sim::new(seed);
         let engine = sim.open_ip(listening_on(format!("tcp/{SESSION_HOST}:0")));
         let listed = SessionApi::listen_locators(&*engine);
-        assert_eq!(listed, engine.listening());
+        assert_eq!(listed, crate::tests::listened(&engine));
         assert_eq!(listed.len(), 1, "{listed:?}");
         let bound = at(&listed[0]);
         assert_eq!(bound.ip(), SESSION_HOST, "{listed:?}");
@@ -61,7 +62,7 @@ fn a_port_named_as_zero_is_listed_as_the_one_the_host_chose() {
 #[test]
 fn a_port_bound_to_every_address_is_listed_at_the_hosts_addresses_but_loopback() {
     let engine = open_with(listening_on("tcp/0.0.0.0:0".to_owned()));
-    let bound = engine.listening();
+    let bound = crate::tests::listened(&engine);
     assert_eq!(bound.len(), 1, "{bound:?}");
     let port = at(&bound[0]).port();
     assert_ne!(port, 0, "{bound:?}");

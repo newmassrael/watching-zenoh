@@ -366,10 +366,10 @@ fn a_face_attached_later_is_told_the_aggregate_once() {
             let sim = Sim::new(seed);
             let _router = sim.stand_in(CatchAll::None);
             let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
-            let engine = sim.open(crate::CoopConfig {
+            let engine = sim.open(sim.config().with(|config| crate::CoopConfig {
                 max_faces: 2,
-                ..sim.config()
-            });
+                ..config
+            }));
             assert!(engine.set_declaration_aggregation(aggregation.clone()));
             let (first, _) = subscribe(&engine, "demo/a");
             subscribe(&engine, "demo/b");

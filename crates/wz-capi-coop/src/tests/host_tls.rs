@@ -43,7 +43,7 @@ const BOUND_MS: u32 = 2_000;
 
 /// The open of a session over the host's links and their `tls/` links, under `config` and the
 /// TLS of `material`.
-fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
+fn open_on(config: crate::tests::Stated, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let tls = HostTls::from_config(host::TcpDial::DEFAULT, material, 10_000, &host::Clock)
         .unwrap_or_else(|_| panic!("the config's TLS"));
@@ -52,7 +52,7 @@ fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
         .with_tls(tls)
         .closed()
         .waited_by_owner();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 
@@ -128,25 +128,29 @@ fn put_until_heard(
 /// bound, a client that dialled it, and what the listener hears on `lab/**`, a first put heard.
 fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, Heard) {
     let listener = Stepped::new(open_on(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec!["tls/127.0.0.1:0".to_owned()],
-            idle_wait_ms: BOUND_MS,
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                idle_wait_ms: BOUND_MS,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tls/127.0.0.1:0".to_owned()]),
         material,
     ));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let at_lab = hear(&listener, "lab/**");
     let client = Stepped::new(open_on(
-        CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc1),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
         material,
     ));
     put_until_heard(&client, "lab/first", b"first", &at_lab);
@@ -266,25 +270,29 @@ fn a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_doe
         ..material.clone()
     };
     let listener = Stepped::new(open_on(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec!["tls/127.0.0.1:0".to_owned()],
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tls/127.0.0.1:0".to_owned()]),
         &material,
     ));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let at_lab = hear(&listener, "lab/**");
     let dial = |zid: u8, material: &CapiTlsConfig| {
         Stepped::new(open_on(
-            CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(zid),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(zid),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
             material,
         ))
     };
@@ -353,16 +361,19 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
 
     let own = psk_material(b"0123456789abcdef0123456789abcdef");
     let listener = Stepped::new(open_on(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa2),
-            listen: vec!["tls/127.0.0.1:0".to_owned()],
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa2),
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tls/127.0.0.1:0".to_owned()]),
         &own,
     ));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let at: std::net::SocketAddr = endpoint
         .strip_prefix("tls/")
         .and_then(|at| at.split(['?', '#']).next())

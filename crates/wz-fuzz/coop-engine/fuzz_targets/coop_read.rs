@@ -169,7 +169,7 @@ const FAR_END: &str = "udp/127.0.0.1:7447";
 
 /// A client that dials the far end ([`FAR_END`], handed with the config) and waits for nothing:
 /// no listener, no redial, no idle wait, so a read returns as soon as its link has nothing more.
-fn config() -> CoopConfig<Counted> {
+fn config() -> CoopConfig {
     CoopConfig {
         endpoints: Counted::default(),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,

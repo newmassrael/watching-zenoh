@@ -143,10 +143,10 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
         ] {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip(CoopConfig {
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
                 reply_keys: dialect,
-                ..sim.config()
-            });
+                ..config
+            }));
             // Both tokens are held before the ask, whose Interest the stand-in reads as the world turns.
             router.send(Command::StrayToken(11, "other/stray"));
             router.send(Command::HoldToken(10, "demo/snap/a"));
@@ -174,10 +174,10 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
         for to_self in [true, false] {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip(CoopConfig {
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
                 liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
-                ..sim.config()
-            });
+                ..config
+            }));
             let declare = |key: &str| {
                 engine
                     .declare_entity_on_wire(
@@ -275,10 +275,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
             l.select_max_pending_liveliness_gets(Quota::at_most(1))
         });
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
-            limits,
-            ..sim.config()
-        });
+        let engine = sim.open(sim.config().with(|config| CoopConfig { limits, ..config }));
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
         let (issued, _first) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None);
@@ -584,10 +581,10 @@ mod under_a_document {
     ) -> (u64, Vec<Vec<u8>>) {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             interest_timeout: bound,
-            ..sim.config()
-        });
+            ..config
+        }));
         if silent {
             settle(&sim, &router, &engine, Command::MuteInterests);
         }

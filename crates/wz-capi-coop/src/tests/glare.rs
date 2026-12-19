@@ -21,7 +21,6 @@ use wz_session_core::policy::{CrossingLinks, SessionPolicy};
 use super::config_zid;
 use super::listen::{host, world_listener_under};
 use super::sim::{each_seed, HandedSession, Sim};
-use crate::CoopConfig;
 
 /// How long the dial role waits between two rounds of its endpoints once its link was lost.
 const REDIAL_MS: u64 = 500;
@@ -72,11 +71,11 @@ fn node(sim: &Sim, last: u8, id: u8, holds: Holds, dials: Option<u8>) -> HandedS
     let (engine, _) = world_listener_under(
         sim,
         host(last),
-        |config: &mut CoopConfig| {
+        |config: &mut crate::tests::Stated| {
             config.zid = config_zid(id);
-            config.listen = vec![format!("tcp/{}", port_of(last))];
+            config.set_listen(vec![format!("tcp/{}", port_of(last))]);
             if let Some(to) = dials {
-                config.endpoints = vec![format!("tcp/{}", port_of(to))];
+                config.set_dial(vec![format!("tcp/{}", port_of(to))]);
                 config.redial_ms = core::num::NonZeroU64::new(REDIAL_MS);
             }
         },

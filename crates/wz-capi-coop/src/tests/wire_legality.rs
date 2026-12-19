@@ -55,13 +55,14 @@ const PICOS: Asks = (
 /// A peer session listening at [`LISTENER_AT`] under the values `asks` of its policies, holding a
 /// subscriber on [`CONTROL_KEY`].
 fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
-    let config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{LISTENER_AT}")],
-        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+            ..config
+        })
+        .listen(vec![format!("tcp/{LISTENER_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_peer_asks_peers_entities(entities)
@@ -82,15 +83,18 @@ fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
 /// router (`open_plan`), which tells its faces what it declares as a peer does.
 #[cfg(feature = "liveliness")]
 fn a_router_listener(sim: &Sim) -> HandedSession {
-    holding_the_control(sim.open_handed(
-        SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Router,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{LISTENER_AT}")],
-            ..client_config()
-        },
-    ))
+    holding_the_control(
+        sim.open_handed(
+            SESSION_HOST,
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Router,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]),
+        ),
+    )
 }
 
 /// `listener`, once it holds a subscriber on [`CONTROL_KEY`].

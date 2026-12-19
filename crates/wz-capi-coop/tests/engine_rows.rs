@@ -61,7 +61,7 @@ impl ArenaMemory for Counting {
 }
 
 /// A client's config that dials [`NOTHING_ANSWERS`], given a tenth of a second to.
-fn config() -> CoopConfig<Counted> {
+fn config() -> CoopConfig {
     let limits = SessionLimits::defaults();
     CoopConfig {
         endpoints: Counted::of([NOTHING_ANSWERS]),

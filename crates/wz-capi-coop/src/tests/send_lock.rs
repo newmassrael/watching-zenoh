@@ -232,13 +232,18 @@ mod listener {
     #[test]
     fn a_listener_takes_and_answers_a_peer_while_its_program_puts() {
         within("a listener taking a peer while its program puts", || {
-            let listener = open_with(CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xb1),
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                ..client_config()
-            });
-            let endpoint = listener.listening().pop().expect("one port is bound");
+            let listener = open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xb1),
+                        ..config
+                    })
+                    .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+            );
+            let endpoint = crate::tests::listened(&listener)
+                .pop()
+                .expect("one port is bound");
             let heard_by_listener = counting(&listener, "demo/up/**");
             SessionDrive::start_read_task(&*listener).expect("the listener's read task");
             let stop = AtomicBool::new(false);
@@ -249,11 +254,14 @@ mod listener {
                         std::thread::yield_now();
                     }
                 });
-                let client = open_with(CoopConfig {
-                    endpoints: vec![endpoint],
-                    zid: config_zid(0xb2),
-                    ..client_config()
-                });
+                let client = open_with(
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xb2),
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
                 let heard_by_client = counting(&client, "demo/down/**");
                 SessionDrive::start_read_task(&*client).expect("the client's read task");
                 eventually("the listener's puts to reach the client", || {
@@ -415,20 +423,28 @@ mod prepared {
     /// what its receiver's socket has no room for (`tests::udp_loss`), which no count of the
     /// session's could tell from a put the session lost.
     fn over_tcp() -> (EngineHold<Engine>, Arc<AtomicUsize>, EngineHold<Engine>) {
-        let listener = open_with(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xc1),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            ..client_config()
-        });
-        let endpoint = listener.listening().pop().expect("one port is bound");
+        let listener = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        );
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
         let heard = counting(&listener, "demo/**");
         SessionDrive::start_read_task(&*listener).expect("the listener's read task");
-        let engine = open_with(CoopConfig {
-            endpoints: vec![endpoint],
-            zid: config_zid(0xc2),
-            ..client_config()
-        });
+        let engine = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    ..config
+                })
+                .dial(vec![endpoint]),
+        );
         (listener, heard, engine)
     }
 
@@ -493,13 +509,18 @@ mod prepared {
     fn chains_cut_on_a_full_link_go_on_under_their_name() {
         within("chains cut on a full link", || {
             let gate = Arc::new(AtomicBool::new(true));
-            let listener = open_with(CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xc3),
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                ..client_config()
-            });
-            let endpoint = listener.listening().pop().expect("one port is bound");
+            let listener = open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xc3),
+                        ..config
+                    })
+                    .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+            );
+            let endpoint = crate::tests::listened(&listener)
+                .pop()
+                .expect("one port is bound");
             let heard = Arc::new(AtomicUsize::new(0));
             let (into, held) = (heard.clone(), gate.clone());
             listener
@@ -520,11 +541,14 @@ mod prepared {
                 )
                 .expect("the peer declares the subscriber");
             SessionDrive::start_read_task(&*listener).expect("the peer's read task");
-            let engine = open_with(CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(0xc4),
-                ..client_config()
-            });
+            let engine = open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc4),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
+            );
             // The wait a put that blocks spends before it expires (`blocking_wait_us`, within the
             // lease, which is longer).
             let wait_before_close =
@@ -709,22 +733,25 @@ mod request_room {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let asker = sim.open_ip(CoopConfig {
-                zid: config_zid(0xba),
-                tx_queue: TxQueueConf {
-                    sizes: [2; wz_session_core::qos::Priority::NUM],
-                    batching: false,
-                    wait_before_close_us: CLOSE_WAIT_US,
-                    no_progress_us: Some(NO_PROGRESS_US),
-                    expiry_keeps_session: true,
-                    ..TxQueueConf::pico_of_snapshot(
-                        &SessionPolicy::defaults(),
-                        &wz_session_core::limits::SessionLimits::BUILD,
-                    )
-                },
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            });
+            let asker = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xba),
+                        tx_queue: TxQueueConf {
+                            sizes: [2; wz_session_core::qos::Priority::NUM],
+                            batching: false,
+                            wait_before_close_us: CLOSE_WAIT_US,
+                            no_progress_us: Some(NO_PROGRESS_US),
+                            expiry_keeps_session: true,
+                            ..TxQueueConf::pico_of_snapshot(
+                                &SessionPolicy::defaults(),
+                                &wz_session_core::limits::SessionLimits::BUILD,
+                            )
+                        },
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             sim.rest(&asker);
             sim.withhold_room(STAND_IN_AT);
             let clock = sim.clock();
@@ -814,25 +841,33 @@ mod runs {
 
     /// A peer that listens on TCP loopback, its read task not yet started.
     fn listener() -> EngineHold<Engine> {
-        open_with(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xd1),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            ..client_config()
-        })
+        open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xd1),
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        )
     }
 
     /// A client that dials `listener`, both read by their read tasks, once a put of the client's
     /// reached the listener: the declarations the listener made before are the client's by then.
     fn client_of(listener: &Engine) -> EngineHold<Engine> {
-        let endpoint = listener.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
         let ready = counting(listener, "demo/ready");
         SessionDrive::start_read_task(listener).expect("the listener's read task");
-        let client = open_with(CoopConfig {
-            endpoints: vec![endpoint],
-            zid: config_zid(0xd2),
-            ..client_config()
-        });
+        let client = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xd2),
+                    ..config
+                })
+                .dial(vec![endpoint]),
+        );
         SessionDrive::start_read_task(&*client).expect("the client's read task");
         eventually(
             "CONTROL: a put of the client's to reach the listener",

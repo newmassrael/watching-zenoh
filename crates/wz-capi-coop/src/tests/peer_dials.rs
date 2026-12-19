@@ -19,7 +19,7 @@ use wz_session_core::policy::{CrossingLinks, SessionPolicy};
 use super::config_zid;
 use super::listen::{host, world_listener_under};
 use super::sim::{each_seed, DialCount, HandedSession, Sim};
-use crate::{CoopConfig, DialSet, OpenPersistence, OpenRetry};
+use crate::{DialSet, OpenPersistence, OpenRetry};
 
 /// The hosts of the three nodes, `10.0.0.{last}`.
 const HOSTS: [u8; 3] = [3, 4, 5];
@@ -69,13 +69,10 @@ fn node_dialling(
     let (engine, _) = world_listener_under(
         sim,
         host(last),
-        |config: &mut CoopConfig| {
+        |config: &mut crate::tests::Stated| {
             config.zid = config_zid(id);
-            config.listen = vec![format!("tcp/{}", port_of(last))];
-            config.endpoints = dials
-                .iter()
-                .map(|other| format!("tcp/{}", port_of(*other)))
-                .collect();
+            config.set_listen(vec![format!("tcp/{}", port_of(last))]);
+            config.set_dial(dials.iter().map(|other| format!("tcp/{}", port_of(*other))));
             config.dial_set = DialSet::Every;
             config.persistence = OpenPersistence {
                 connect,

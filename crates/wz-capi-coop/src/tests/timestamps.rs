@@ -162,15 +162,15 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip_under(
-                crate::CoopConfig {
+                sim.config().with(|config| crate::CoopConfig {
                     node_clock: Some(crate::NodeClockAsk {
                         enabled,
                         limits: NodeClockLimits::BUILD,
                         max_delta_ms: None,
                         drop_future_timestamp: false,
                     }),
-                    ..sim.config()
-                },
+                    ..config
+                }),
                 policy,
             );
             let seen = Arc::new(Mutex::new(Vec::<Option<TimestampHint>>::new()));

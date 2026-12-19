@@ -1442,12 +1442,15 @@ mod stalled_link {
     /// A client publisher of `seed`'s world whose queue is `tx_queue`, dialling a stand-in that
     /// listens on TCP at [`STAND_IN_AT`] and holds the router's catch-all subscriber.
     fn stalling_publisher(sim: &Sim, zid: u8, tx_queue: TxQueueConf) -> EngineHold<IpEngine> {
-        sim.open_ip(CoopConfig {
-            zid: config_zid(zid),
-            tx_queue: stalling(tx_queue),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        })
+        sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(zid),
+                    tx_queue: stalling(tx_queue),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        )
     }
 
     /// Make blocking publishes on `publisher`, whose link to [`STAND_IN_AT`] takes nothing more,
@@ -1581,12 +1584,14 @@ mod stalled_link {
             retry: PublisherAdmissionRetry,
             tx_queue: TxQueueConf,
         ) -> EngineHold<IpEngine> {
-            let config = CoopConfig {
-                zid: config_zid(0xb8),
-                tx_queue: stalling(tx_queue),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            };
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xb8),
+                    tx_queue: stalling(tx_queue),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let mut policy = crate::engine::resolve_policy(&config);
             policy
                 .select_publisher_admission_retry(retry)
@@ -1731,12 +1736,14 @@ mod stalled_link {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-                let config = CoopConfig {
-                    zid: config_zid(0xb8),
-                    tx_queue: stalling(zenohs()),
-                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                    ..sim.config()
-                };
+                let config = sim
+                    .config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xb8),
+                        tx_queue: stalling(zenohs()),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]);
                 let mut policy = crate::engine::resolve_policy(&config);
                 policy
                     .select_publisher_admission_retry(PublisherAdmissionRetry::On)
@@ -1873,22 +1880,24 @@ mod stalled_link {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-                let config = CoopConfig {
-                    zid: config_zid(0xb8),
-                    tx_queue: stalling(zenohs()),
-                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                    traffic_policy: Some(InterceptorConfig::default().with_downsampling(vec![
-                        DownsamplingRule {
-                            key_exprs: vec!["demo/limited".to_owned()],
-                            min_interval: Duration::from_secs(3600),
-                            messages: vec![DownsamplingMessage::Put],
-                            flows: vec![InterceptorFlow::Egress],
-                            link_protocols: Vec::new(),
-                            interfaces: Vec::new(),
-                        },
-                    ])),
-                    ..sim.config()
-                };
+                let config = sim
+                    .config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xb8),
+                        tx_queue: stalling(zenohs()),
+                        traffic_policy: Some(InterceptorConfig::default().with_downsampling(vec![
+                            DownsamplingRule {
+                                key_exprs: vec!["demo/limited".to_owned()],
+                                min_interval: Duration::from_secs(3600),
+                                messages: vec![DownsamplingMessage::Put],
+                                flows: vec![InterceptorFlow::Egress],
+                                link_protocols: Vec::new(),
+                                interfaces: Vec::new(),
+                            },
+                        ])),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]);
                 let mut policy = crate::engine::resolve_policy(&config);
                 policy
                     .select_publisher_admission_retry(PublisherAdmissionRetry::On)
@@ -2074,12 +2083,14 @@ mod stalled_link {
             sim: &Sim,
             select: impl FnOnce(&mut wz_session_core::policy::SessionPolicy),
         ) -> EngineHold<IpEngine> {
-            let config = CoopConfig {
-                zid: config_zid(0xb9),
-                tx_queue: stalling(zenohs()),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            };
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xb9),
+                    tx_queue: stalling(zenohs()),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let mut policy = crate::engine::resolve_policy(&config);
             policy
                 .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)
@@ -2236,12 +2247,15 @@ mod stalled_link {
     fn beside_a_later_send(seed: u64, later: Later, close: bool, room_after: bool) -> Overtaken {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let publisher = sim.open_ip(CoopConfig {
-            zid: config_zid(0xbc),
-            tx_queue: keeping(zenohs()),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let publisher = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xbc),
+                    tx_queue: keeping(zenohs()),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         sim.rest(&publisher);
         sim.withhold_room(STAND_IN_AT);
         let ran = Rc::new(std::cell::Cell::new(false));
@@ -2418,12 +2432,15 @@ mod stalled_link {
     /// A session of a client that sends each message as it is made, its link to the stand-in
     /// rested.
     fn opened_on_a_stalling_link(sim: &Sim, zid: u8) -> EngineHold<IpEngine> {
-        let sender = sim.open_ip(CoopConfig {
-            zid: config_zid(zid),
-            tx_queue: keeping(zenohs()),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let sender = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(zid),
+                    tx_queue: keeping(zenohs()),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         sim.rest(&sender);
         sender
     }
@@ -2442,15 +2459,18 @@ mod stalled_link {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-                let sender = sim.open_ip(CoopConfig {
-                    zid: config_zid(0xbe),
-                    tx_queue: TxQueueConf {
-                        sizes: [batches; Priority::NUM],
-                        ..keeping(zenohs())
-                    },
-                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                    ..sim.config()
-                });
+                let sender = sim.open_ip(
+                    sim.config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xbe),
+                            tx_queue: TxQueueConf {
+                                sizes: [batches; Priority::NUM],
+                                ..keeping(zenohs())
+                            },
+                            ..config
+                        })
+                        .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+                );
                 sim.rest(&sender);
                 sim.withhold_room(STAND_IN_AT);
                 let waited = Rc::new(std::cell::Cell::new(false));
@@ -3205,12 +3225,15 @@ mod stalled_link {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let publisher = sim.open_ip(CoopConfig {
-                zid: config_zid(0xbe),
-                tx_queue: keeping(zenohs()),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            });
+            let publisher = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xbe),
+                        tx_queue: keeping(zenohs()),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             sim.rest(&publisher);
             let passes = || {
                 publisher
@@ -3293,12 +3316,14 @@ mod stalled_link {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let config = CoopConfig {
-                zid: config_zid(0xbe),
-                tx_queue: keeping(zenohs()),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            };
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xbe),
+                    tx_queue: keeping(zenohs()),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let wait_us = CLOSE_WAIT_US.min(config.lease_ms.saturating_mul(1_000));
             let publisher = sim.open_ip(config);
             sim.rest(&publisher);
@@ -3401,12 +3426,15 @@ mod stalled_link {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let publisher = sim.open_ip(CoopConfig {
-                zid: config_zid(0xbf),
-                tx_queue: keeping(zenohs()),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            });
+            let publisher = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xbf),
+                        tx_queue: keeping(zenohs()),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             sim.rest(&publisher);
             let ahead = publisher.waits_in_line(0);
             let behind = publisher.waits_in_line(0);
@@ -3763,12 +3791,14 @@ mod stalled_link {
         scope: WriteFilterScope,
         own_subscribers: bool,
     ) -> EngineHold<IpEngine> {
-        let config = CoopConfig {
-            zid: config_zid(zid),
-            tx_queue: stalling(tx_queue),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(zid),
+                tx_queue: stalling(tx_queue),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_write_filter_scope(scope)
@@ -4277,12 +4307,14 @@ mod stalled_link {
         tx_queue: TxQueueConf,
         held: HeldPublishDrop,
     ) -> EngineHold<IpEngine> {
-        let config = CoopConfig {
-            zid: config_zid(zid),
-            tx_queue: stalling(tx_queue),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(zid),
+                tx_queue: stalling(tx_queue),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_held_publish_drop(held)
@@ -4541,12 +4573,14 @@ mod stalled_link {
         let sim = Sim::new(seed);
         let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::None);
-        let config = CoopConfig {
-            zid: config_zid(0xba),
-            tx_queue: stalling(picos()),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xba),
+                tx_queue: stalling(picos()),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_write_filter_scope(WriteFilterScope::Link)

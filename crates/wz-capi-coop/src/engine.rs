@@ -42,8 +42,6 @@ use crate::atomic::portable::AtomicU64;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-#[cfg(any(feature = "runtime-plan", test))]
-use crate::arena::AllocatorMemory;
 #[cfg(wz_face_sets)]
 use crate::arena::DroppedOn;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -231,7 +229,7 @@ use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
 pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
-use crate::open_source::{Counted, EndpointList, OpenEndpoints, OpenInput, OpenSource};
+use crate::open_source::{Counted, OpenEndpoints, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
@@ -816,16 +814,16 @@ impl OpenPersistence {
 }
 
 /// How a session is opened: what the ABI's config says, which the engine turns into the
-/// session's parameters. Its lists of endpoints (`E`) hold their texts in the host's form, or only
-/// how many there are in a source's ([`crate::open_source::Counted`]), which writes the texts into
-/// the session's rows itself ([`crate::open_source::OpenSource`]).
-pub struct CoopConfig<E = Vec<String>> {
+/// session's parameters. Its lists of endpoints hold only how many there are
+/// ([`crate::open_source::Counted`]): their texts are where the ABI keeps them, which the open
+/// writes into the session's rows itself ([`crate::open_source::OpenInput`]).
+pub struct CoopConfig {
     /// The endpoints to dial (`tcp/a.b.c.d:port` or `udp/a.b.c.d:port`), in order: the session
     /// is opened to the first that answers, as zenoh-pico's client opens to the first of its
     /// `connect` locators that does. At most the build's `MAX_STATIC_CONNECT`, each at most
     /// `MAX_LOCATOR_LEN` bytes: the open writes each into a row of the session's arena and keeps
     /// no copy of the list.
-    pub endpoints: E,
+    pub endpoints: Counted,
     /// How the session holds the endpoints it dials: as alternatives, or each as a peer of its own
     /// ([`DialSet`]).
     pub dial_set: DialSet,
@@ -883,7 +881,7 @@ pub struct CoopConfig<E = Vec<String>> {
     /// listener, and is open as soon as it is bound (`listen`). At most the build's
     /// `MAX_ADMIN_LOCATORS`, each at most `MAX_LOCATOR_LEN` bytes, written into rows as the
     /// endpoints are.
-    pub listen: E,
+    pub listen: Counted,
     /// How many inbound links may be in their handshake at once; one that arrives past it waits on
     /// its port, untaken, until a handshake ends, as zenoh-pico's accept task takes one link at a
     /// time and leaves the next queued. At most the session's `MAX_ACCEPT_PENDING` (zenoh's
@@ -1085,7 +1083,7 @@ pub struct CoopConfig<E = Vec<String>> {
     pub stats: Option<SessionStats>,
 }
 
-impl<E> CoopConfig<E> {
+impl CoopConfig {
     /// The policy a link of the session judges its own sends by (`egress::gate`): none on a node,
     /// whose router judges what it sends on each face by the same policy's egress rules, as it
     /// judges what each face reads by its ingress rules (`FaceRouter::set_interceptors`), so a
@@ -1148,15 +1146,15 @@ impl DialFrom {
 
 /// The rows of endpoints to dial a session of `config` holds: those its config lists, or, for one
 /// whose node is looked up, those its look asks for (`look_up::LookAsk::dials`).
-pub(crate) fn dial_rows<E: EndpointList>(config: &CoopConfig<E>) -> usize {
+pub(crate) fn dial_rows(config: &CoopConfig) -> usize {
     #[cfg(feature = "lookup-walk")]
     if let Some(ask) = config.look_ask() {
         return ask.dials;
     }
-    config.endpoints.count()
+    config.endpoints.count
 }
 
-impl<E> CoopConfig<E> {
+impl CoopConfig {
     /// The look the dial role's walk makes for its node, `None` where it dials the endpoints its
     /// config lists.
     #[cfg(feature = "lookup-walk")]
@@ -1197,123 +1195,6 @@ impl CoopConfig {
             tx_queue: self.tx_queue.spoken_in(dialect),
             ..self
         }
-    }
-
-    /// The config in a source's form, its lists counted, and the lists, the host's texts.
-    pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
-        let Self {
-            endpoints,
-            dial_set,
-            persistence,
-            whatami,
-            zid,
-            owned_address,
-            batch_size,
-            lease_ms,
-            keep_alive,
-            sn_resolution,
-            link_rx,
-            tx_queue,
-            timeouts,
-            open_timeout_ms,
-            redial_ms,
-            reconnect,
-            dial_from,
-            idle_wait_ms,
-            listen,
-            accept_pending,
-            max_faces,
-            groups,
-            clock_moves,
-            node_clock,
-            limits,
-            process_rows,
-            initial_final,
-            reply_keys,
-            wire_dialect,
-            liveliness_to_self,
-            interest_timeout,
-            namespace,
-            gossip,
-            node,
-            transport_mode,
-            compression,
-            usrpwd,
-            lease_beside_read,
-            pubkey,
-            region,
-            handshake_offer,
-            max_links,
-            traffic_policy,
-            shared_memory,
-            scout_answer,
-            sample_judge,
-            stats,
-        } = self;
-        let config = CoopConfig {
-            endpoints: Counted::of(endpoints.iter().map(String::as_str)),
-            dial_set,
-            persistence,
-            whatami,
-            zid,
-            owned_address,
-            batch_size,
-            lease_ms,
-            keep_alive,
-            sn_resolution,
-            link_rx,
-            tx_queue,
-            timeouts,
-            open_timeout_ms,
-            redial_ms,
-            reconnect,
-            dial_from,
-            idle_wait_ms,
-            listen: Counted::of(listen.iter().map(String::as_str)),
-            accept_pending,
-            max_faces,
-            groups,
-            clock_moves,
-            node_clock,
-            limits,
-            process_rows,
-            initial_final,
-            reply_keys,
-            wire_dialect,
-            liveliness_to_self,
-            interest_timeout,
-            namespace,
-            gossip,
-            node,
-            transport_mode,
-            compression,
-            usrpwd,
-            lease_beside_read,
-            pubkey,
-            region,
-            handshake_offer,
-            max_links,
-            traffic_policy,
-            shared_memory,
-            scout_answer,
-            sample_judge,
-            stats,
-        };
-        (config, endpoints, listen)
-    }
-
-    /// The text of the endpoint `at` names in this config: what a refusal of a session opened
-    /// from it reads its endpoint as ([`EndpointRefusal::reads_as`]). Empty for a refusal that
-    /// names no endpoint, one named apart from the config (its text is the program's that named
-    /// it), or a row past the last.
-    pub fn endpoint_text(&self, at: EndpointAt) -> &str {
-        let text = match at {
-            EndpointAt::Dial(row) => self.endpoints.get(row),
-            EndpointAt::Listen(row) => self.listen.get(row),
-            EndpointAt::Group(row) => self.groups.get(row).map(|group| &group.endpoint),
-            EndpointAt::Unnamed | EndpointAt::Named => None,
-        };
-        text.map_or("", String::as_str)
     }
 }
 
@@ -1797,7 +1678,7 @@ pub enum InterestTimeout {}
 pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
 
 #[cfg(wz_gossip_rows)]
-impl<E> CoopConfig<E> {
+impl CoopConfig {
     /// Whether a session opened with this config gossips: one whose role is not a client's, a leaf
     /// no node is introduced to, and whose config states a policy, as the session's gossip reads
     /// them (`gossip::SessionGossip::of`).
@@ -2165,12 +2046,8 @@ fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 /// ABI's door for one is a key of its own. Read by an open laid out from its config
 /// (`runtime-plan`) and by the shape of a session that takes faces in the one-lock form
 /// (`arena::PlanShape::of`).
-#[cfg(any(
-    feature = "runtime-plan",
-    test,
-    all(wz_one_lock, any(feature = "listen", feature = "group"))
-))]
-pub(crate) fn resolve_policy<E>(_config: &CoopConfig<E>) -> SessionPolicy {
+#[cfg(any(test, all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+pub(crate) fn resolve_policy(_config: &CoopConfig) -> SessionPolicy {
     SessionPolicy::defaults()
 }
 
@@ -2178,8 +2055,8 @@ pub(crate) fn resolve_policy<E>(_config: &CoopConfig<E>) -> SessionPolicy {
 /// decision the tokio engine prints (`group_policy_notice`): a line where the session joins a group
 /// its `govern-multicast` policy leaves outside the rules, which upstream does without a word.
 #[cfg(all(feature = "interceptors", feature = "group"))]
-pub(crate) fn group_policy_notice<E>(
-    config: &CoopConfig<E>,
+pub(crate) fn group_policy_notice(
+    config: &CoopConfig,
     policy: &SessionPolicy,
 ) -> Option<&'static str> {
     wz_router_core::interceptor::group_policy_notice(
@@ -2195,8 +2072,8 @@ pub(crate) fn group_policy_notice<E>(
 /// by `endpoint`, or else the session's links, which a node's statement is judged against too
 /// (`None`).
 #[cfg(feature = "link-settings")]
-fn outer_layer_of<E>(
-    config: &CoopConfig<E>,
+fn outer_layer_of(
+    config: &CoopConfig,
     endpoint: Option<&str>,
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
@@ -2461,7 +2338,7 @@ mod path_task_admission {
 /// Whether a session may run the widths of sequence numbers `config` states, its own and each
 /// group's: each is held to the build's `sn-resolution` domain
 /// (`wz_session_core::sn::sn_resolution_admitted`), the first one refused is the open's refusal.
-fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
+fn admit_sn_widths(config: &CoopConfig) -> Result<(), OpenError> {
     sn_resolution_admitted(config.sn_resolution).map_err(OpenError::SnResolution)?;
     config.groups.iter().try_for_each(|group| {
         sn_resolution_admitted(group.profile.seq_num_res).map_err(OpenError::SnResolution)
@@ -2503,7 +2380,7 @@ fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError>
     feature = "transport-compression",
     feature = "transport-shm"
 ))]
-fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
+fn session_offer(config: &CoopConfig) -> SessionOffer {
     SessionOffer {
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         mode: config.transport_mode.unwrap_or_default(),
@@ -2526,7 +2403,7 @@ fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
 /// second group is refused by its row, and a group beside an endpoint to dial or to listen on by
 /// the group's, before anything is reserved, bound, joined or dialled.
 #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
+fn admit_carrier(config: &CoopConfig) -> Result<(), OpenError> {
     let refused = |row, why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why));
     if config.groups.len() > 1 {
         return Err(refused(1, Refusal::SecondGroup));
@@ -2546,7 +2423,7 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     feature = "group",
     feature = "multicast-beside-unicast"
 ))]
-fn admit_node_groups(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
+fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
     if config.node.is_some() && config.groups.len() > 1 {
         return Err(OpenError::Group(EndpointRefusal::new(
             EndpointAt::Group(1),
@@ -2578,7 +2455,7 @@ pub(crate) struct SessionPlan {
 /// a copy of the plan and of a refusal at the call while it spares the open's frame nothing.
 #[inline(always)]
 pub(crate) fn plan_session(
-    config: &CoopConfig<Counted>,
+    config: &CoopConfig,
     policy: &SessionPolicy,
     key_ids: &OpenKeyIds,
     #[cfg(feature = "link-settings")]
@@ -2633,7 +2510,7 @@ pub(crate) fn plan_session(
 /// snapshot the ABI resolved and states in the config ([`CoopConfig::limits`]), as it is, read
 /// where the config holds it: only a value that owns limits of its own (a link's parameters, a
 /// group's) takes a copy.
-pub(crate) fn resolve_limits<E>(config: &CoopConfig<E>) -> &SessionLimits {
+pub(crate) fn resolve_limits(config: &CoopConfig) -> &SessionLimits {
     &config.limits
 }
 
@@ -2641,10 +2518,7 @@ pub(crate) fn resolve_limits<E>(config: &CoopConfig<E>) -> &SessionLimits {
 /// keeps (`LinkKeys::on_interest`): its `MAX_INBOUND_KEY_INTERESTS` under the `south-on-interest`
 /// value of `key-declaration-demand`, `None` under `every-link`, which keeps none.
 #[cfg(feature = "keyexpr-declare-on-interest")]
-pub(crate) fn key_interests_kept<E>(
-    policy: &SessionPolicy,
-    config: &CoopConfig<E>,
-) -> Option<usize> {
+pub(crate) fn key_interests_kept(policy: &SessionPolicy, config: &CoopConfig) -> Option<usize> {
     (policy.key_declaration_demand()
         == wz_session_core::policy::KeyDeclarationDemand::SouthOnInterest)
         .then(|| {
@@ -2662,7 +2536,7 @@ pub enum OpenError {
     NoEndpoint,
     /// An endpoint to listen on could not be listened on: it does not parse, the network opens no
     /// listener for its protocol, or the port is taken. The endpoint, by its row of the config
-    /// ([`CoopConfig::endpoint_text`] reads its text), and the reason; a build without `listen`
+    /// (the row of the text the ABI handed the open), and the reason; a build without `listen`
     /// answers every listen endpoint this way.
     Listen(EndpointRefusal),
     /// A group to join could not be: the network joins no group for its endpoint, or the group's
@@ -2901,7 +2775,7 @@ pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
 
 /// The key ids every node of a deployment shares that an open hands the session, and the
 /// endpoints whose key-wire form is stated apart from the session's
-/// (`Session::open_with_key_ids`). A build without `key-wire-forms` hands none, one without
+/// (`Session::assemble`). A build without `key-wire-forms` hands none, one without
 /// `shared-key-ids` hands no dictionary, and an ABI that opens in either build says so with
 /// [`Self::none`].
 #[derive(Clone, Default)]
@@ -2992,7 +2866,7 @@ impl OpenKeyIds {
 /// session's image is taken. Out of line and generic over nothing, as [`lend_session`] is.
 #[inline(never)]
 fn session_zid(
-    config: &CoopConfig<Counted>,
+    config: &CoopConfig,
     policy: &SessionPolicy,
     endpoints: &OpenEndpoints<'_>,
     entropy: &mut dyn EntropySource,
@@ -3014,7 +2888,7 @@ fn session_zid(
 /// as the tokio engine refuses its open.
 #[cfg(feature = "node-clock")]
 fn node_clock_of(
-    config: &CoopConfig<Counted>,
+    config: &CoopConfig,
     zid: &SessionZid,
     policy: &SessionPolicy,
 ) -> Result<wz_node_time::node_clock::PlacedNodeHlc, OpenError> {
@@ -8056,7 +7930,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     ended_by: Option<OpenError>,
     /// The config the session opened with, which counts its endpoints: their texts are the
     /// session's rows (`endpoints`).
-    config: CoopConfig<Counted>,
+    config: CoopConfig,
     /// How long a group lost once joined waits to be joined again, read of the config's
     /// `multicast-reopen-interval-ms` once at the open, as the unicast redial is
     /// (`CoopConfig::redial_ms`): each join reads it here, not the limits.
@@ -8937,7 +8811,7 @@ fn group_at_mut<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 
 /// The times the life of each link of a session opened with `config` is counted in: a dial and
 /// its handshake by the open's timeout, an accepted link's handshake by the acceptor's.
-fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
+fn link_times(config: &CoopConfig) -> LinkTimes {
     LinkTimes {
         open_timeout_ms: config.open_timeout_ms,
         redial_ms: config.redial_ms,
@@ -8958,8 +8832,8 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
 /// off its `plan`, states a bound of a join, a bound of a join again or the waits between its
 /// tries, those are its own.
 #[cfg(feature = "group")]
-fn group_join_times<E>(
-    config: &CoopConfig<E>,
+fn group_join_times(
+    config: &CoopConfig,
     redial_ms: Option<NonZeroU64>,
     #[cfg(feature = "link-settings")] plan: Option<&wz_runtime_coop::transport::GroupPlan>,
 ) -> group::JoinTimes {
@@ -11124,7 +10998,7 @@ pub(crate) enum SeatTarget<'s, 'r> {
 /// answers (`names_answer`), the dial of each face the session may hold. None for a session that
 /// joins a group, whose wait is gathered under its lock (`Session::seat_wait`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-pub(crate) fn seat_wait_room(config: &CoopConfig<impl EndpointList>, names_answer: bool) -> usize {
+pub(crate) fn seat_wait_room(config: &CoopConfig, names_answer: bool) -> usize {
     if !config.groups.is_empty() {
         return 0;
     }
@@ -11134,7 +11008,7 @@ pub(crate) fn seat_wait_room(config: &CoopConfig<impl EndpointList>, names_answe
         0
     };
     1usize
-        .saturating_add(config.listen.count())
+        .saturating_add(config.listen.count)
         .saturating_add(usize::from(config.scout_answer.is_some()))
         .saturating_add(dials)
 }
@@ -14841,104 +14715,6 @@ type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Open a session over `links` to the first endpoint of `config` that completes the
-    /// handshake, stepping it on this thread until it does. `entropy` mints the zid the config
-    /// does not state and each attempt's cookie key, for this open and every redial after it.
-    /// An open that no endpoint answers fails: the session redials only a link it had.
-    ///
-    /// The session runs under the snapshot this open resolves from `config` (`resolve_policy`);
-    /// an ABI that has resolved its own opens with [`Self::open_with_policy`].
-    #[cfg(any(feature = "runtime-plan", test))]
-    pub fn open(
-        links: L,
-        clock: C,
-        entropy: impl EntropySource + Send + 'static,
-        config: CoopConfig,
-    ) -> Result<EngineHold<Self>, OpenError> {
-        let policy = resolve_policy(&config);
-        Self::open_with_policy(links, clock, entropy, config, policy)
-    }
-
-    /// [`Self::open`], the session running under `policy`, the snapshot its creator resolved:
-    /// every link's session is handed it, a link's declarations are replayed at the pace it
-    /// states, and two links to one node are told apart by its `link-tie-order`.
-    #[cfg(any(feature = "runtime-plan", test))]
-    #[inline]
-    pub fn open_with_policy(
-        links: L,
-        clock: C,
-        entropy: impl EntropySource + Send + 'static,
-        config: CoopConfig,
-        policy: SessionPolicy,
-    ) -> Result<EngineHold<Self>, OpenError> {
-        Self::open_with_key_ids(links, clock, entropy, config, policy, OpenKeyIds::none())
-    }
-
-    /// [`Self::open_with_policy`], the session holding `key_ids`, the key ids every node of the
-    /// deployment shares (`shared-key-ids`): every link of it reads an id only the dictionary
-    /// names, the session declares no key expression under one of its ids, and a key goes on the
-    /// wire as the policy's `key-wire-form` says. The form is judged first, so a session that
-    /// cannot honour it dials and binds nothing: `shared` with no dictionary, or any form but
-    /// `declared` in a build without the feature, is [`OpenError::KeyWireForm`], and a
-    /// dictionary of more entries than the config's limits admit is
-    /// [`OpenError::KeyIdsOverLimit`]. A dictionary on a session under a routing namespace is
-    /// refused too (`OpenError::NamespaceKeyIds`).
-    ///
-    /// The session's arena is the allocator's ([`AllocatorMemory`]); an ABI that reserves it
-    /// elsewhere opens with [`Self::open_in`].
-    #[cfg(any(feature = "runtime-plan", test))]
-    #[inline]
-    pub fn open_with_key_ids(
-        links: L,
-        clock: C,
-        entropy: impl EntropySource + Send + 'static,
-        config: CoopConfig,
-        policy: SessionPolicy,
-        key_ids: OpenKeyIds,
-    ) -> Result<EngineHold<Self>, OpenError> {
-        Self::open_in(
-            links,
-            clock,
-            entropy,
-            config,
-            policy,
-            key_ids,
-            &AllocatorMemory,
-        )
-    }
-
-    /// [`Self::open_with_key_ids`], the session's arena reserved from `memory`. The arena is
-    /// reserved once the key-wire form is judged and before anything else, as the limits the open
-    /// resolved lay it out ([`ArenaPlan`]): a session whose memory cannot be given binds no port,
-    /// joins no group and dials no endpoint, and is [`OpenError::Arena`]. The links' buffers are
-    /// lent from it to `links` before anything is bound or dialled
-    /// (`SessionLinks::lend_buffers`), so a link the session opens reads and encodes in the arena;
-    /// where the tables take their memory on use, `links` is told instead the batch and slots each
-    /// link takes of the heap as it opens.
-    #[cfg(any(feature = "runtime-plan", test))]
-    pub fn open_in(
-        links: L,
-        clock: C,
-        entropy: impl EntropySource + Send + 'static,
-        config: CoopConfig,
-        policy: SessionPolicy,
-        key_ids: OpenKeyIds,
-        memory: &'static dyn ArenaMemory,
-    ) -> Result<EngineHold<Self>, OpenError> {
-        Self::open_made_in(
-            links,
-            clock,
-            entropy,
-            || config,
-            policy,
-            key_ids,
-            OpenStorage {
-                memory,
-                plan: PlanFrom::config(),
-            },
-        )
-    }
-
     /// The region an open of this engine by `rows` lays out no row for ([`OpenRegion`]): the rows
     /// of the session's tables, and after them the places this engine keeps beside its tables and
     /// those `held` names for the ABI, every one a size of a type of the engine or a constant of
@@ -15137,11 +14913,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(OpenFrom::Config(holds, shape))
     }
 
-    /// `Self::open_in` (a build with `runtime-plan`), its config read from `source` inside the
-    /// open, once, before anything else: a host that builds the config from its own values hands
-    /// the source (a maker of the config is one), so neither the config nor its endpoints' texts
-    /// are values of a frame the open's handshake runs under ([`OpenSource`]). An ABI that writes
-    /// the texts in its own form opens with [`Self::assemble`] and [`Self::open_assembled`].
+    /// [`Self::assemble`] and [`Self::open_assembled`] of the input `source` makes, read inside
+    /// the open, once, before anything else, so neither the config nor its endpoints' texts are
+    /// values of a frame the open's handshake runs under ([`OpenSource`]).
     ///
     /// The open is two frames that never lie on the stack together. The first builds the engine
     /// where it is kept (the session's state and its arena's tables, in the engine's place in the
@@ -17030,19 +16804,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         TransportHeld::Links
     }
 
-    /// The endpoints the session listens on, as bound: a port the config named as 0 is the one
-    /// the stack chose. Empty once the session is closed (`listen`).
+    /// Each locator the session listens on, as bound, handed to `each`: a port the config named
+    /// as 0 is the one the stack chose. None once the session is closed (`listen`). `each` is
+    /// called under the session's lock, so it calls nothing of the session.
     #[cfg(feature = "listen")]
-    pub fn listening(&self) -> Vec<String> {
-        self.live().map_or_else(Vec::new, |core| {
+    pub fn listening(&self, mut each: impl FnMut(wz_runtime_coop::session_drive::Locator)) {
+        if let Some(core) = self.live() {
             core.0
                 .engine
                 .transport
                 .links
                 .listening()
-                .map(|at| at.to_string())
-                .collect()
-        })
+                .for_each(&mut each);
+        }
     }
 
     /// The entities the session's admin space lists, each with the nodes it is sourced from, this

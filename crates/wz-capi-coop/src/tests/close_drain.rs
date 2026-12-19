@@ -55,15 +55,15 @@ fn opened(sim: &Sim, dialect: WireDialect, whatami: WhatAmI) -> (StandIn, Engine
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
     let engine = sim.open_ip(
-        CoopConfig {
+        base.with(|config| CoopConfig {
             whatami,
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             tx_queue: TxQueueConf {
                 sizes: [1; wz_session_core::qos::Priority::NUM],
-                ..base.tx_queue
+                ..config.tx_queue
             },
-            ..base
-        }
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")])
         .spoken_in(dialect),
     );
     sim.rest(&engine);

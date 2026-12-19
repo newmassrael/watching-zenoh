@@ -37,7 +37,7 @@ const STALL: Duration = Duration::from_secs(20);
 
 /// The open of a session over the host's links and their Unix-domain stream links, under
 /// `config`.
-fn open_on(config: CoopConfig) -> EngineHold<Engine> {
+fn open_on(config: crate::tests::Stated) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
         .waited_by_owner()
@@ -45,7 +45,7 @@ fn open_on(config: CoopConfig) -> EngineHold<Engine> {
     let links = PosixUnixsockLinks::<()>::new((), PosixUnixsockOpen)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 
@@ -83,14 +83,17 @@ fn a_unixsock_listener_s_read_waits_on_its_seat_between_puts() {
     let path = format!("/tmp/wzcs{}.sock", std::process::id());
     let _ = std::fs::remove_file(&path);
     let locator = format!("unixsock-stream/{path}");
-    let listener = Stepped::new(open_on(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![locator.clone()],
-        idle_wait_ms: 2_000,
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let listener = Stepped::new(open_on(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                idle_wait_ms: 2_000,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec![locator.clone()]),
+    ));
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -106,12 +109,15 @@ fn a_unixsock_listener_s_read_waits_on_its_seat_between_puts() {
             ),
         )
         .expect("the listener declares the subscriber");
-    let client = Stepped::new(open_on(CoopConfig {
-        endpoints: vec![locator],
-        zid: config_zid(0xc1),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let client = Stepped::new(open_on(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![locator]),
+    ));
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     let stalled = Instant::now() + STALL;
     while heard.load(Ordering::SeqCst) == 0 {

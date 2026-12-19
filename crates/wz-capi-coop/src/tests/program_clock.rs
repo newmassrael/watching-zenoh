@@ -40,10 +40,10 @@ const MOST_READS: usize = 1_000;
 /// so it ends with its link.
 fn hung(sim: &Sim) -> (super::sim::StandIn, EngineHold<SimEngine>) {
     let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         lease_ms: LEASE_MS,
-        ..sim.config()
-    });
+        ..config
+    }));
     router.freeze();
     (router, engine)
 }

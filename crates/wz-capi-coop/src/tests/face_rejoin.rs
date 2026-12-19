@@ -49,11 +49,11 @@ fn subscribed(
     use wz_session_core::locality::Locality;
     use wz_session_core::sink::SampleRef;
 
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         limits,
         max_faces: 2,
-        ..sim.config()
-    });
+        ..config
+    }));
     for at in attached {
         engine
             .attach_face(&format!("udp/{at}"))

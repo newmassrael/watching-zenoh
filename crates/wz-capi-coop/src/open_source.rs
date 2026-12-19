@@ -7,16 +7,10 @@
 //! into the row the open lent for it in the session's arena
 //! (`wz_runtime_coop::faces::EndpointTexts`), before anything is dialled or bound.
 //!
-//! A host hands the open a config that holds the texts (`CoopConfig`, whose lists are
-//! `Vec<String>`): the open counts them and reads them as written ([`OpenSource`]). An ABI that
-//! keeps the texts in a form of its own hands an input of its own: its config counts them and
-//! holds none (`CoopConfig<Counted>`, a type that has no texts to hold), and its
-//! [`OpenEndpoints`] name where it keeps them, so no text is a value of the
-//! heap at the open either. Either way the one body that writes the rows is the engine's, and the
-//! rows are the one place the session reads an endpoint from once it is open.
-
-use alloc::string::String;
-use alloc::vec::Vec;
+//! The config counts the texts and holds none ([`Counted`]), and the input's [`OpenEndpoints`]
+//! are views of where the ABI keeps them, so no text is a value of the heap at the open. The one
+//! body that writes the rows is the engine's, and the rows are the one place the session reads an
+//! endpoint from once it is open.
 
 #[cfg(wz_on_use)]
 use wz_runtime_coop::faces::EndpointTextRefused;
@@ -28,18 +22,6 @@ use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 pub use wz_runtime_coop::faces::EndpointRole;
 
-/// What a config holds of a list of endpoints: how many there are, and how many of them a listen
-/// binds a datagram port for.
-pub trait EndpointList {
-    /// How many endpoints the list names.
-    fn count(&self) -> usize;
-
-    /// How many of them a session that listens on the list binds a datagram port for
-    /// ([`binds_datagram_port`]), each port reading into the datagram slots its arena lends
-    /// (`crate::arena::PlanShape::udp_listens`).
-    fn udp(&self) -> usize;
-}
-
 /// Whether a session that listens on `endpoint` binds a datagram port for it
 /// (`wz_runtime_coop::ip_stack`): a `udp/` endpoint, and a `dtls/` one where the build carries
 /// that link, whose port is a `udp/` port's over a socket that seals its peers' datagrams
@@ -50,19 +32,6 @@ pub fn binds_datagram_port(endpoint: &str) -> bool {
         return true;
     }
     endpoint.starts_with("udp/")
-}
-
-/// The host's form: the texts themselves.
-impl EndpointList for Vec<String> {
-    fn count(&self) -> usize {
-        self.len()
-    }
-
-    fn udp(&self) -> usize {
-        self.iter()
-            .filter(|endpoint| binds_datagram_port(endpoint))
-            .count()
-    }
 }
 
 /// A list of endpoints of which a config holds only how many there are and how many of them a
@@ -92,58 +61,22 @@ impl Counted {
     }
 }
 
-impl EndpointList for Counted {
-    fn count(&self) -> usize {
-        self.count
-    }
-
-    fn udp(&self) -> usize {
-        self.udp
-    }
-}
-
-/// The texts of one list of an open's endpoints where the ABI keeps them: those it holds as
-/// views, then those it holds as strings, read in that order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EndpointTextList<'a> {
-    /// The texts held as views, read first.
-    pub views: &'a [&'a str],
-    /// The texts held as strings, read after the views.
-    pub strings: &'a [String],
-}
-
-impl<'a> EndpointTextList<'a> {
-    /// A list that names no endpoint.
-    pub const NONE: Self = Self {
-        views: &[],
-        strings: &[],
-    };
-
-    /// The texts in the order the open writes them.
-    fn texts(self) -> impl Iterator<Item = &'a str> {
-        self.views
-            .iter()
-            .copied()
-            .chain(self.strings.iter().map(String::as_str))
-    }
-}
-
 /// The texts of a session's endpoints where the ABI keeps them: the endpoints to dial, in the
 /// order the session dials them, then those to listen on. A value of no
 /// type of the ABI's, so the open writes the rows in one body for every ABI.
 #[derive(Clone, Copy)]
 pub struct OpenEndpoints<'a> {
-    /// The endpoints to dial.
-    pub dial: EndpointTextList<'a>,
-    /// The endpoints to listen on.
-    pub listen: EndpointTextList<'a>,
+    /// The endpoints to dial, as views of where the ABI keeps them.
+    pub dial: &'a [&'a str],
+    /// The endpoints to listen on, as views of where the ABI keeps them.
+    pub listen: &'a [&'a str],
 }
 
 impl OpenEndpoints<'static> {
     /// A session that dials and listens on nothing, as one that joins a group only.
     pub const NONE: Self = Self {
-        dial: EndpointTextList::NONE,
-        listen: EndpointTextList::NONE,
+        dial: &[],
+        listen: &[],
     };
 }
 
@@ -203,8 +136,7 @@ impl OpenEndpoints<'_> {
 
     /// Hand `visit` each text, every one to dial and then every one to listen on, with its role
     /// and its row of its role's list, until `visit` answers a refusal, which this answers. The
-    /// one walk of the two roles' lists, each over the texts held as views and then those held as
-    /// strings, that the open's admission and its write each make: out of line and generic over
+    /// one walk of the two roles' lists that the open's admission and its write each make: out of line and generic over
     /// nothing, the one body of every ABI and every engine the open is made over.
     #[inline(never)]
     fn walk(
@@ -216,7 +148,7 @@ impl OpenEndpoints<'_> {
             (EndpointRole::Listen, self.listen),
         ];
         for (role, list) in lists {
-            for (row, endpoint) in list.texts().enumerate() {
+            for (row, endpoint) in list.iter().copied().enumerate() {
                 visit(role, row, endpoint)?;
             }
         }
@@ -228,7 +160,7 @@ impl OpenEndpoints<'_> {
     /// generic over nothing, as `walk` is.
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
-        for endpoint in self.listen.texts() {
+        for endpoint in self.listen {
             // A text past a row's room has no row: the open refuses it when it admits the texts.
             if let Some(text) = row_text(endpoint) {
                 read(text.as_str());
@@ -360,7 +292,7 @@ fn refused(role: EndpointRole, row: usize, why: Refusal) -> OpenError {
 /// or binds anything.
 pub struct OpenInput<'a> {
     /// The session's config.
-    pub config: CoopConfig<Counted>,
+    pub config: CoopConfig,
     /// Its endpoints' texts, which the open reads and writes into its rows.
     pub endpoints: OpenEndpoints<'a>,
     /// What a link states apart from the session's, by its endpoint (`link-settings`): moved into
@@ -374,23 +306,14 @@ impl<'a> OpenInput<'a> {
     /// the ABI, in the order the session dials and listens on them, and which states no link apart
     /// from the session's. The config counts the lists as they are, so its count is never another
     /// list's.
-    pub fn of(config: CoopConfig<Counted>, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
+    pub fn of(config: CoopConfig, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
         Self {
             config: CoopConfig {
                 endpoints: Counted::of(dial.iter().copied()),
                 listen: Counted::of(listen.iter().copied()),
                 ..config
             },
-            endpoints: OpenEndpoints {
-                dial: EndpointTextList {
-                    views: dial,
-                    strings: &[],
-                },
-                listen: EndpointTextList {
-                    views: listen,
-                    strings: &[],
-                },
-            },
+            endpoints: OpenEndpoints { dial, listen },
             #[cfg(feature = "link-settings")]
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
         }
@@ -404,33 +327,9 @@ pub trait OpenSource {
     fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R;
 }
 
-/// A host's maker of a config that holds the texts: the open counts them and reads them as
-/// written from the config's lists, which are let go of once the open has written them.
-impl<F: FnOnce() -> CoopConfig> OpenSource for F {
-    fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
-        let (config, dial, listen) = self().counted();
-        open(OpenInput {
-            config,
-            endpoints: OpenEndpoints {
-                dial: EndpointTextList {
-                    views: &[],
-                    strings: &dial,
-                },
-                listen: EndpointTextList {
-                    views: &[],
-                    strings: &listen,
-                },
-            },
-            // A host's maker of a config states no link apart from the session's.
-            #[cfg(feature = "link-settings")]
-            link_settings: wz_session_core::link_settings::LinkStatements::new(),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{EndpointRole, EndpointTextList, OpenEndpoints};
+    use super::{EndpointRole, OpenEndpoints};
     use crate::arena::ArenaRefused;
     use crate::engine::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     #[cfg(not(wz_on_use))]
@@ -473,16 +372,7 @@ mod tests {
 
     /// Endpoints whose texts are `dial` and `listen`.
     fn written<'a>(dial: &'a [&'a str], listen: &'a [&'a str]) -> OpenEndpoints<'a> {
-        OpenEndpoints {
-            dial: EndpointTextList {
-                views: dial,
-                strings: &[],
-            },
-            listen: EndpointTextList {
-                views: listen,
-                strings: &[],
-            },
-        }
+        OpenEndpoints { dial, listen }
     }
 
     /// `endpoints` admitted against `rows` (dials, listens) and written into rows of that count, as
@@ -505,25 +395,17 @@ mod tests {
         Ok(texts)
     }
 
-    /// The views of a list are written before its strings, every endpoint to dial before any to
-    /// listen on, each in the rows of its role. Turned red by the strings written first, or a
-    /// list written into the other role's rows.
+    /// The texts of a list are written in its order, every endpoint to dial before any to listen
+    /// on, each in the rows of its role. Turned red by a list written out of its order, or into
+    /// the other role's rows.
     #[test]
-    fn the_views_then_the_strings_are_written_in_the_rows_of_their_role() {
-        let found = [
-            String::from("tcp/10.0.0.2:7447"),
-            String::from("tcp/10.0.0.3:7447"),
+    fn the_texts_are_written_in_their_order_in_the_rows_of_their_role() {
+        let dial = [
+            "tcp/10.0.0.1:7447",
+            "tcp/10.0.0.2:7447",
+            "tcp/10.0.0.3:7447",
         ];
-        let endpoints = OpenEndpoints {
-            dial: EndpointTextList {
-                views: &["tcp/10.0.0.1:7447"],
-                strings: &found,
-            },
-            listen: EndpointTextList {
-                views: &["tcp/0.0.0.0:7448"],
-                strings: &[],
-            },
-        };
+        let endpoints = written(&dial, &["tcp/0.0.0.0:7448"]);
         let rows = admitted(endpoints, (3, 1)).expect("admitted");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447");
@@ -570,25 +452,18 @@ mod tests {
         assert_eq!(rows.text(EndpointRole::Listen, 0), "dtls/0.0.0.0:7449");
     }
 
-    /// The texts to listen on are handed out as the open writes them into their rows: the views
-    /// then the strings, each as the reading reads it, and none of the texts to dial. Turned red
-    /// by a text handed as the ABI holds it, a dial's text handed, or the strings handed first.
+    /// The texts to listen on are handed out as the open writes them into their rows: in their
+    /// order, each as the reading reads it, and none of the texts to dial. Turned red by a text
+    /// handed as the ABI holds it, a dial's text handed, or the texts handed out of order.
     #[test]
     fn the_texts_to_listen_on_are_read_as_they_are_written() {
         use alloc::vec::Vec;
         use wz_session_core::locator_grammar::{PairRule, UnknownKey};
 
-        let found = [String::from("udp/0.0.0.0:7449#iface=lo")];
-        let endpoints = OpenEndpoints {
-            dial: EndpointTextList {
-                views: &["tcp/10.0.0.1:7447"],
-                strings: &[],
-            },
-            listen: EndpointTextList {
-                views: &["tcp/0.0.0.0:7448#iface=lo"],
-                strings: &found,
-            },
-        };
+        let endpoints = written(
+            &["tcp/10.0.0.1:7447"],
+            &["tcp/0.0.0.0:7448#iface=lo", "udp/0.0.0.0:7449#iface=lo"],
+        );
         let mut read = Vec::new();
         endpoints.read_listens(&mut |text| read.push(String::from(text)));
         // A `tcp/` link reads no interface, which zenoh-pico's rule ends its text at.
@@ -633,21 +508,14 @@ mod tests {
         );
     }
 
-    /// A refused text is named by its row of its role's list as the config states it, the views
-    /// and then the strings counted as one list, and each role's rows counted from the first: a
-    /// listen past the dials is row 0 of the endpoints to listen on. Turned red by the rows
-    /// counted per part of a list, or across the two roles.
+    /// A refused text is named by its row of its role's list as the config states it, and each
+    /// role's rows counted from the first: a listen past the dials is row 0 of the endpoints to
+    /// listen on. Turned red by the rows counted across the two roles.
     #[test]
     fn a_refused_text_is_named_by_its_row_of_its_list() {
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
-        let strings = [long.clone()];
-        let endpoints = OpenEndpoints {
-            dial: EndpointTextList {
-                views: &["tcp/10.0.0.1:7447"],
-                strings: &strings,
-            },
-            listen: EndpointTextList::NONE,
-        };
+        let dial = ["tcp/10.0.0.1:7447", long.as_str()];
+        let endpoints = written(&dial, &[]);
         assert_eq!(
             admitted(endpoints, (2, 1)).err(),
             Some(OpenError::Unreachable(EndpointRefusal::new(
@@ -793,7 +661,5 @@ mod tests {
             "tls/127.0.0.1:7450",
         ]);
         assert_eq!((counted.count, counted.udp), (4, 2));
-        let texts: alloc::vec::Vec<String> = ["dtls/127.0.0.1:7448".into()].into();
-        assert_eq!(super::EndpointList::udp(&texts), 1);
     }
 }

@@ -50,10 +50,10 @@ fn a_dial_that_finds_the_last_links_parts_held_is_owed_and_begun_once_they_went(
         let router = sim.stand_in(CatchAll::None);
         let dials = Dials::new();
         let engine = sim.open_dialling(
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
-                ..sim.config()
-            },
+                ..config
+            }),
             &dials,
         );
 

@@ -42,13 +42,13 @@ const BOUND_MS: u32 = 2_000;
 const HANDSHAKES: usize = 4;
 
 /// The open of a session over the host's links and their `ws/` links, under `config`.
-fn open_on(config: CoopConfig) -> EngineHold<Engine> {
+fn open_on(config: crate::tests::Stated) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT).waited_by_owner();
     let links = PosixWsLinks::<()>::new((), PosixWsOpen::DEFAULT, HANDSHAKES)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 
@@ -121,22 +121,30 @@ fn put_until_heard(from: &Engine, key: &str, payload: &[u8], heard: &Heard) {
 /// false), which owes the session a look at each step and keeps every read off its seat.
 #[test]
 fn a_ws_listener_s_read_waits_on_its_seat_between_puts() {
-    let listener = Stepped::new(open_on(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["ws/127.0.0.1:0".to_owned()],
-        idle_wait_ms: BOUND_MS,
-        lease_ms: 60_000,
-        ..client_config()
-    }));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let listener = Stepped::new(open_on(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                idle_wait_ms: BOUND_MS,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["ws/127.0.0.1:0".to_owned()]),
+    ));
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let at_lab = hear(&listener, "lab/**");
-    let client = Stepped::new(open_on(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let client = Stepped::new(open_on(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     put_until_heard(&client, "lab/first", b"first", &at_lab);
     let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for n in 0u32..20 {

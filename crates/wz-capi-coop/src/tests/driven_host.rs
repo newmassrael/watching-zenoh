@@ -151,29 +151,35 @@ fn listening_to_own() -> (EngineHold<Engine>, String) {
 }
 
 /// The config of [`listening`]'s session.
-fn listener_config() -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa7),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..client_config()
-    }
+fn listener_config() -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa7),
+            ..config
+        })
+        .listen(vec!["tcp/127.0.0.1:0".to_owned()])
 }
 
 /// The listening `engine` with the endpoint it is bound to.
 fn bound(engine: EngineHold<Engine>) -> (EngineHold<Engine>, String) {
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (engine, endpoint)
 }
 
 /// A client session that dials `endpoint`, stepped by its read task: the listener must be read
 /// already, its open's handshake answered by the listener's reads.
 fn client(endpoint: &str, id: u8) -> EngineHold<Engine> {
-    let engine = open_with(CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        zid: config_zid(id),
-        ..client_config()
-    });
+    let engine = open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
+    );
     SessionDrive::start_read_task(&*engine).expect("the read task starts");
     engine
 }

@@ -27,13 +27,17 @@ const SECOND_ZID: u8 = 0xc5;
 const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
 
 /// A peer's config in the world that dials both stand-ins, the first first, held as `dial_set`.
-fn both(sim: &Sim, dial_set: DialSet) -> CoopConfig {
-    CoopConfig {
-        endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
-        dial_set,
-        whatami: WhatAmI::Peer,
-        ..sim.config()
-    }
+fn both(sim: &Sim, dial_set: DialSet) -> crate::tests::Stated {
+    sim.config()
+        .with(|config| CoopConfig {
+            dial_set,
+            whatami: WhatAmI::Peer,
+            ..config
+        })
+        .dial(vec![
+            format!("udp/{STAND_IN_AT}"),
+            format!("udp/{SECOND_AT}"),
+        ])
 }
 
 /// A peer that holds each endpoint as a peer of its own opens with a face up to each: the open
@@ -119,10 +123,10 @@ fn a_peer_with_no_face_to_spare_opens_on_its_dial_alone() {
         let sim = Sim::new(seed);
         let _first = sim.stand_in(CatchAll::None);
         let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(both(&sim, DialSet::Every).with(|config| CoopConfig {
             max_faces: 0,
-            ..both(&sim, DialSet::Every)
-        });
+            ..config
+        }));
         assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
     });
 }
@@ -136,12 +140,18 @@ fn a_peer_with_no_face_to_spare_opens_on_its_dial_alone() {
 fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     let refused = refused_port();
     let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
-        dial_set: DialSet::Every,
-        whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+    let engine = open_with(
+        config(&router)
+            .with(|config| CoopConfig {
+                dial_set: DialSet::Every,
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .dial(vec![
+                format!("tcp/127.0.0.1:{}", refused.port),
+                router.endpoint(),
+            ]),
+    );
     assert_eq!(engine.faces_up(), 1);
 }
 
@@ -153,10 +163,10 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
 fn the_dialled_endpoint_is_the_one_that_answered() {
     let refused = refused_port();
     let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
-        ..config(&router)
-    });
+    let engine = open_with(config(&router).dial(vec![
+        format!("tcp/127.0.0.1:{}", refused.port),
+        router.endpoint(),
+    ]));
     assert_eq!(engine.faces_up(), 1);
     assert_eq!(engine.read_dialled(str::to_owned), Some(router.endpoint()));
 }
@@ -203,15 +213,20 @@ fn held_below_ephemeral() -> (TcpListener, u16) {
 }
 
 /// A peer that listens and dials `endpoint`, under `persistence`.
-fn listening_peer(router: &Router, endpoint: String, persistence: OpenPersistence) -> CoopConfig {
-    CoopConfig {
-        endpoints: vec![endpoint],
-        dial_set: DialSet::Every,
-        persistence,
-        whatami: WhatAmI::Peer,
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..config(router)
-    }
+fn listening_peer(
+    router: &Router,
+    endpoint: String,
+    persistence: OpenPersistence,
+) -> crate::tests::Stated {
+    config(router)
+        .with(|config| CoopConfig {
+            dial_set: DialSet::Every,
+            persistence,
+            whatami: WhatAmI::Peer,
+            ..config
+        })
+        .dial(vec![endpoint])
+        .listen(vec!["tcp/127.0.0.1:0".to_owned()])
 }
 
 /// A peer that listens and whose endpoints to dial all refuse opens on its port, as zenoh-pico's
@@ -237,7 +252,7 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
         OpenPersistence::default(),
     ));
     assert_eq!(engine.faces_up(), 0);
-    assert_eq!(engine.listening().len(), 1, "the peer listens");
+    assert_eq!(crate::tests::listened(&engine).len(), 1, "the peer listens");
     stages.enter("the listening peer's close");
     drop(engine);
     stages.enter("the open of the listening peer told to fail");
@@ -249,9 +264,8 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
         open_with_result(listening_peer(&router, refused.clone(), required)),
         Some(OpenError::PartialConnectivity)
     );
-    let dialling_only = |persistence| CoopConfig {
-        listen: Vec::new(),
-        ..listening_peer(&router, refused.clone(), persistence)
+    let dialling_only = |persistence| {
+        listening_peer(&router, refused.clone(), persistence).listen(Vec::<String>::new())
     };
     for (persistence, stage) in [
         (
@@ -283,16 +297,22 @@ fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open(
     let router = Router::start(CatchAll::None);
     let refused = refused_port();
     assert_eq!(
-        open_with_result(CoopConfig {
-            endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
-            dial_set: DialSet::Every,
-            persistence: OpenPersistence {
-                connect_required: true,
-                ..OpenPersistence::default()
-            },
-            whatami: WhatAmI::Peer,
-            ..config(&router)
-        }),
+        open_with_result(
+            config(&router)
+                .with(|config| CoopConfig {
+                    dial_set: DialSet::Every,
+                    persistence: OpenPersistence {
+                        connect_required: true,
+                        ..OpenPersistence::default()
+                    },
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .dial(vec![
+                    format!("tcp/127.0.0.1:{}", refused.port),
+                    router.endpoint()
+                ])
+        ),
         Some(OpenError::PartialConnectivity)
     );
 }
@@ -307,17 +327,20 @@ fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open(
 #[test]
 fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
     let late = super::router_port();
-    let config = |router: &Router, connect| CoopConfig {
-        endpoints: vec![router.endpoint(), format!("udp/127.0.0.1:{late}")],
-        dial_set: DialSet::Every,
-        persistence: OpenPersistence {
-            connect,
-            connect_required: true,
-            ..OpenPersistence::default()
-        },
-        whatami: WhatAmI::Peer,
-        open_timeout_ms: 300,
-        ..super::config(router)
+    let config = |router: &Router, connect| {
+        super::config(router)
+            .with(|config| CoopConfig {
+                dial_set: DialSet::Every,
+                persistence: OpenPersistence {
+                    connect,
+                    connect_required: true,
+                    ..OpenPersistence::default()
+                },
+                whatami: WhatAmI::Peer,
+                open_timeout_ms: 300,
+                ..config
+            })
+            .dial(vec![router.endpoint(), format!("udp/127.0.0.1:{late}")])
     };
     let router = Router::start(CatchAll::None);
     assert_eq!(
@@ -348,15 +371,18 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
 #[test]
 fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
     let (held, port) = held_below_ephemeral();
-    let config = |router: &Router, listen, listen_required| CoopConfig {
-        listen: vec![format!("tcp/127.0.0.1:{port}")],
-        persistence: OpenPersistence {
-            listen,
-            listen_required,
-            ..OpenPersistence::default()
-        },
-        whatami: WhatAmI::Peer,
-        ..super::config(router)
+    let config = |router: &Router, listen, listen_required| {
+        super::config(router)
+            .with(|config| CoopConfig {
+                persistence: OpenPersistence {
+                    listen,
+                    listen_required,
+                    ..OpenPersistence::default()
+                },
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![format!("tcp/127.0.0.1:{port}")])
     };
     let router = Router::start(CatchAll::None);
     assert!(
@@ -370,7 +396,10 @@ fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
         "CONTROL: the port is held"
     );
     let engine = open_with(config(&router, OpenRetry::Once, false));
-    assert!(engine.listening().is_empty(), "the port is passed over");
+    assert!(
+        crate::tests::listened(&engine).is_empty(),
+        "the port is passed over"
+    );
     assert_eq!(engine.faces_up(), 1, "the peer opens on its dial");
     drop(engine);
     let freed = std::thread::spawn(move || {
@@ -379,7 +408,7 @@ fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
     });
     let router = Router::start(CatchAll::None);
     let engine = open_with(config(&router, OpenRetry::For { ms: 5_000 }, true));
-    assert_eq!(engine.listening().len(), 1);
+    assert_eq!(crate::tests::listened(&engine).len(), 1);
     assert_eq!(engine.faces_up(), 1);
     freed.join().expect("the port was let go of");
 }
