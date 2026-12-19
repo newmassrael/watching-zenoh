@@ -391,3 +391,6 @@ is in an image of the zenoh-pico preset, and neither is taken up here.
 | `ws` | every link over streams, a `tcp/` one too | 368 | `WsFraming` in `StreamFraming`: mask keys, control frame, opening key |
 | `link-interfaces` | every link | 504 | `LinkSubject`: the names of its interfaces, as many as the build's limit says |
 | `transport-qos` | every link | 168 | ten records of 24 B in its ring's book for three |
+
+A link given a spare word and a second framing turns the three tests of these sizes red: 376 B
+against its parts' 368, a stream's state of 808 against 440, and 1,136 against a bound of 816.
