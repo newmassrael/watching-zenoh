@@ -324,8 +324,10 @@ fn interfaces_in(
 }
 
 /// The first interface `source` lists that `asked` takes, `Ok(None)` when none holds an address
-/// of the family `v6` names ([`interfaces_in`]).
+/// of the family `v6` names ([`interfaces_in`]). Out of line: the interface an endpoint names and the
+/// one an unpinned link takes are asked by it, each once as a link opens.
 #[cfg(unix)]
+#[inline(never)]
 fn first_interface_in(
     source: Source<'_>,
     asked: Asked<'_>,
