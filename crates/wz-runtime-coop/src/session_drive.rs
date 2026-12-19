@@ -6474,6 +6474,7 @@ mod wake_budget_tests {
         let made = Rc::new(core::cell::Cell::new(0u32));
         let before = Rc::strong_count(&link);
         let now_ms = clock.now_monotonic_ms();
+        let peer = actions.new_peer();
         let mut place = alloc::boxed::Box::new(MaybeUninit::uninit());
         let pump = place_record_with_router(
             &mut *place,
@@ -6504,7 +6505,7 @@ mod wake_budget_tests {
             "the holder's service stepped the link"
         );
         assert!(
-            !pump.take_input_now(now_ms, &mut |_event: IterationEvent<'_, '_>| {}),
+            !pump.take_input_now(&peer, now_ms, &mut |_event: IterationEvent<'_, '_>| {}),
             "a link with nothing gave a unit"
         );
         let running = Rc::strong_count(&link);
