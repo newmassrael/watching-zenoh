@@ -698,6 +698,7 @@ def decl_shape(data: dict) -> dict:
         "order": [c["id"] for c in data["capability"]],
         "limits": list(data["limit"]),
         "policies": list(data.get("policy", [])),
+        "retired_policies": list(data.get("retired_policy", [])),
         "profiles": list(data.get("profile", [])),
         "facts": list(data.get("protocol_fact", [])),
         "policy_images": list(data.get("policy_image", [])),
@@ -743,6 +744,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limits(data["limit"])
     policy_problems = validate_policies(data.get("policy", []), data["catalog_version"])
     out += policy_problems
+    out += validate_retired_policies(data)
     out += validate_profiles(data.get("profile", []), data.get("policy", []))
     out += validate_facts(data.get("protocol_fact", []))
     out += validate_images(data)
@@ -3660,6 +3662,54 @@ def validate_facts(facts: list[dict]) -> list[str]:
                 out.append(f"protocol fact `{fid}`: {entry!r} is not `<file of this tree> @ <text>`")
         if not isinstance(fact.get("help"), str) or not fact.get("help", "").strip():
             out.append(f"protocol fact `{fid}`: has no help")
+    return out
+
+
+RETIRED_POLICY_KEYS = {"id", "kconfig", "reason"}
+
+
+def validate_retired_policies(data: dict) -> list[str]:
+    """The policies a build no longer takes (`[[retired_policy]]`), each by the id and the symbol
+    it had and the reason a build that still states it is told. A build that states one is refused
+    by name where it states it: a fragment's assignment (`retired_assignments`) and the build's
+    environment (`rust_retired_refusals`), where without the row the statement would be dropped
+    and the build go on as though it held. A live policy takes no retired id; the reason is a
+    Rust string's text."""
+    out: list[str] = []
+    live = {p.get("id") for p in data.get("policy", [])}
+    seen: set[str] = set()
+    for row in data.get("retired_policy", []):
+        pid = row.get("id", "?")
+        where = f"retired policy `{pid}`"
+        keys = set(row)
+        if keys != RETIRED_POLICY_KEYS:
+            out.append(f"{where}: its keys are {sorted(keys)}, not {sorted(RETIRED_POLICY_KEYS)}")
+            continue
+        if not POLICY_ID_RE.fullmatch(str(pid)):
+            out.append(f"{where}: an id is lowercase words joined by `-`")
+            continue
+        if pid in live or pid in seen:
+            out.append(f"{where}: declared again, as a policy or a second retired row")
+        seen.add(pid)
+        if row["kconfig"] != f"WZ_POLICY_{snake(pid).upper()}":
+            out.append(f"{where}: its Kconfig symbol is `{row['kconfig']}`, not "
+                       f"WZ_POLICY_{snake(pid).upper()}")
+        reason = row["reason"]
+        if not isinstance(reason, str) or not reason.strip() or any(c in reason for c in '"\\\n'):
+            out.append(f"{where}: its reason is one line of text with no `\"` or `\\`")
+    return out
+
+
+def retired_assignments(decl: dict, name: str, text: str) -> list[str]:
+    """Each assignment of fragment `name` to a retired policy's symbol or one of its values' or
+    allowances' (`CONFIG_<SYMBOL>` or `CONFIG_<SYMBOL>_<WORD>`, set or `is not set`), refused by
+    the policy's name and its reason before Kconfig reads it as a symbol it does not have."""
+    out: list[str] = []
+    for row in decl.get("retired_policies", []):
+        symbol = rf"CONFIG_{row['kconfig']}(?:_[A-Z0-9_]+)?"
+        stated = re.compile(rf"^\s*(?:#\s*)?{symbol}(?:=|\s+is not set)", re.MULTILINE)
+        if stated.search(text):
+            out.append(f"{name}: states the retired policy `{row['id']}`: {row['reason']}")
     return out
 
 
@@ -7753,6 +7803,7 @@ def emit_rust_policies(decl: dict) -> str:
     out += ["use crate::profile_table::{",
             "    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,",
             "};", ""]
+    out += rust_retired_refusals(decl)
     if pols:
         # A word the build states and a policy does not take is `None`; the constant assertion
         # refuses the build, and the value it would have had is never read.
@@ -8543,6 +8594,17 @@ STATED_REFUSALS = {
     "bool": "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`",
     "choice": "a WZ_POLICY_* value is not one of its policy's choices",
 }
+
+
+def rust_retired_refusals(decl: dict) -> list[str]:
+    """The constant of each retired policy (`[[retired_policy]]`) that refuses a build whose
+    environment still states it, by its name and its reason: nothing reads the variable any more,
+    and a build that set it would otherwise go on without what it asked for."""
+    out: list[str] = []
+    for row in decl.get("retired_policies", []):
+        out += rust_refusal(f'option_env!("{row["kconfig"]}").is_none()',
+                            f"{row['id']} is retired: {row['reason']}") + [""]
+    return out
 
 
 def rust_stated_assert(pol: dict) -> list[str]:
@@ -9939,6 +10001,7 @@ def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None
     for frag in fragments:
         text = frag.read_text(encoding="utf-8")
         problems += check_preset_header(decl, frag.name, text)
+        problems += retired_assignments(decl, frag.name, text)
         bases.add(preset_header(text).get("base"))
     if len(bases) > 1:
         problems.append(f"the presets name {sorted(map(str, bases))} as their base; one build has "
@@ -16806,6 +16869,33 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    for f in package_fixture_findings(decl, corpus)))
         write_package_fixtures(decl, corpus)
         expect("the write makes a drifted corpus current again", package_fixture_findings(decl, corpus) == [])
+    # A retired policy is refused by name wherever a build states it, and its row is held to the
+    # shape that refusal needs.
+    retired = {"id": "old-way", "kconfig": "WZ_POLICY_OLD_WAY", "reason": "gone for good"}
+    live = {"policy": [{"id": "new-way"}]}
+    expect("a retired policy's row of its three keys is no finding",
+           validate_retired_policies({**live, "retired_policy": [retired]}) == [])
+    expect("a retired row that names a live policy, another symbol, a quote or another key is refused",
+           all(validate_retired_policies({**live, "retired_policy": [row]}) for row in (
+               {**retired, "id": "new-way", "kconfig": "WZ_POLICY_NEW_WAY"},
+               {**retired, "kconfig": "WZ_POLICY_OTHER"},
+               {**retired, "reason": 'a "quoted" word'},
+               {**retired, "since": 2})))
+    expect("a retired row stated twice is refused",
+           validate_retired_policies({"retired_policy": [retired, retired]}) != [])
+    shaped = {"retired_policies": [retired]}
+    expect("a fragment's assignment to a retired symbol, a value or an allowance of it is refused by name",
+           all(retired_assignments(shaped, "p.conf", text) == ["p.conf: states the retired policy "
+                                                               "`old-way`: gone for good"]
+               for text in ("CONFIG_WZ_POLICY_OLD_WAY=\"x\"\n", "CONFIG_WZ_POLICY_OLD_WAY_FRAGMENTS=y\n",
+                            "# CONFIG_WZ_POLICY_OLD_WAY_ALLOWS_WHOLE is not set\n")))
+    expect("a symbol the retired one is only the start of, or a comment naming it, is no finding",
+           retired_assignments(shaped, "p.conf", "CONFIG_WZ_POLICY_OLD_WAYS=y\n# CONFIG_WZ_POLICY_OLD_WAY\n")
+           == [])
+    expect("the environment's statement of each retired policy is refused in the generated module",
+           all(f'option_env!("{row["kconfig"]}").is_none()' in emit_rust_policies(decl)
+               and f"{row['id']} is retired: " in emit_rust_policies(decl)
+               for row in decl["retired_policies"]))
     print(f"  wz-config selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
