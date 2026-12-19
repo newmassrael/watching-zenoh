@@ -27,9 +27,9 @@ compile_error!(
 );
 
 // The address reader the build links: the host library's, or the core's own.
-#[cfg(not(feature = "host-address-text"))]
+#[cfg(any(not(feature = "host-address-text"), miri))]
 use self::{own_ipv4_addr as ipv4_of, own_ipv6_addr as ipv6_of};
-#[cfg(feature = "host-address-text")]
+#[cfg(all(feature = "host-address-text", not(miri)))]
 use host::{read_ipv4 as ipv4_of, read_ipv6 as ipv6_of};
 
 /// A socket address's text read by its family's reader: IPv6's when it opens with a bracket and
@@ -172,7 +172,7 @@ pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
 /// The scope written after `address`'s `%`, in a build without the host C library: its number in
 /// decimal digits (leading zeros taken, none above `u32::MAX`). It has no table of the host's
 /// interfaces to ask, and refuses a name.
-#[cfg(not(feature = "host-address-text"))]
+#[cfg(any(not(feature = "host-address-text"), miri))]
 fn scope_of(_address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
     u32::try_from(Text(text).decimal()?).ok()
 }
@@ -183,7 +183,7 @@ fn scope_of(_address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
 /// index by the host C library (`if_nametoindex`); then, on any address, its number in decimal
 /// digits, none above `u32::MAX`. A name on an address of a wider scope is no scope: the
 /// resolver reads the whole text as a host's name then, which no host has.
-#[cfg(feature = "host-address-text")]
+#[cfg(all(feature = "host-address-text", not(miri)))]
 fn scope_of(address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
     let [first, second, ..] = address.octets();
     let link_local = (first == 0xfe && second & 0xc0 == 0x80)
@@ -197,7 +197,7 @@ fn scope_of(address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
 }
 
 /// The whole of `text` as an IPv4 address, read by the core's own reader (`ipv4_address`).
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 fn own_ipv4_addr(text: &[u8]) -> Option<Ipv4Addr> {
     let mut text = Text(text);
     let octets = ipv4_address(&mut text)?;
@@ -205,7 +205,7 @@ fn own_ipv4_addr(text: &[u8]) -> Option<Ipv4Addr> {
 }
 
 /// The whole of `text` as an IPv6 address, read by the core's own reader (`ipv6_address`).
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 fn own_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
     let mut text = Text(text);
     let groups = ipv6_address(&mut text)?;
@@ -218,7 +218,7 @@ fn own_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
 /// the interface a scope names (`if_nametoindex`; on Windows the IP Helper's, in
 /// `iphlpapi.dll`). The libraries are ones the host links already or a system DLL every Windows
 /// holds, imported by name.
-#[cfg(feature = "host-address-text")]
+#[cfg(all(feature = "host-address-text", not(miri)))]
 pub(crate) mod host {
     #[cfg(unix)]
     use core::ffi::c_uint;
@@ -415,7 +415,7 @@ pub(crate) mod host {
 /// Each rule of the grammar is out of line, as [`Text::number`] is: a reader inlined at each of
 /// its callers, a socket address's, a bare address's or an `#iface=`'s, was a copy of the rule
 /// there, and a link's `#iface=` reader beside the dialler's carried the grammar twice.
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 #[inline(never)]
 fn ipv6_address(text: &mut Text<'_>) -> Option<[u16; 8]> {
     let mut head = [0u16; 8];
@@ -446,7 +446,7 @@ fn ipv6_address(text: &mut Text<'_>) -> Option<[u16; 8]> {
 /// last two of which may be written as an IPv4 address. Answers how many groups it read and
 /// whether an IPv4 address closed them; a separator that no group follows is not taken. Out of
 /// line: [`ipv6_address`] reads the groups before `::` and after it.
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 #[inline(never)]
 fn ipv6_groups(text: &mut Text<'_>, groups: &mut [u16]) -> (usize, bool) {
     let limit = groups.len();
@@ -485,7 +485,7 @@ fn ipv6_groups(text: &mut Text<'_>, groups: &mut [u16]) -> (usize, bool) {
 /// fourth octet, which no address's text has in either family. [`read_socket_addr_v4`] reads one
 /// before its port and [`ipv6_groups`] one as an IPv6 address's last two groups, so it is out of
 /// line.
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 #[inline(never)]
 fn ipv4_address(text: &mut Text<'_>) -> Option<[u8; 4]> {
     let mut octets = [0u8; 4];
@@ -517,7 +517,7 @@ struct Text<'a>(&'a [u8]);
 
 impl Text<'_> {
     /// Take `byte` when the text begins with it.
-    #[cfg(any(test, not(feature = "host-address-text")))]
+    #[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
     fn eat(&mut self, byte: u8) -> bool {
         match self.0 {
             [first, rest @ ..] if *first == byte => {
@@ -762,7 +762,7 @@ mod tests {
     }
 
     /// The host library's reader, of either family.
-    #[cfg(feature = "host-address-text")]
+    #[cfg(all(feature = "host-address-text", not(miri)))]
     fn host_ip_addr(text: &[u8]) -> Option<IpAddr> {
         host::read_ipv4(text)
             .map(IpAddr::V4)
@@ -815,7 +815,7 @@ mod tests {
     fn every_reader_reads_the_corpus_as_the_corpus_says() {
         reads_the_corpus("linked", read_ip_addr);
         reads_the_corpus("own", own_ip_addr);
-        #[cfg(feature = "host-address-text")]
+        #[cfg(all(feature = "host-address-text", not(miri)))]
         reads_the_corpus("host", host_ip_addr);
         for &(at, text) in corpus::SOCKET_ADDRESSES {
             assert_eq!(read_socket_addr(text.as_bytes()), Some(at), "{text:?}");
@@ -906,8 +906,10 @@ mod tests {
     /// does not hold read as a scope, or by a name read on a site-local or global address.
     #[test]
     fn a_scope_by_name_is_its_interfaces_index_where_the_build_reads_the_table() {
-        let loopback: Option<u32> = if cfg!(all(feature = "host-address-text", target_os = "linux"))
-        {
+        let loopback: Option<u32> = if cfg!(all(
+            all(feature = "host-address-text", not(miri)),
+            target_os = "linux"
+        )) {
             let index = std::fs::read_to_string("/sys/class/net/lo/ifindex").expect("lo's index");
             Some(index.trim().parse().expect("a number"))
         } else {
