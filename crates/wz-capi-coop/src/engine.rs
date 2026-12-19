@@ -18581,8 +18581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if released {
                 None
             } else {
-                let read = core.read_row(told::AskedRow::Untold, &self.direct)?;
-                Some((read.kind, read.told))
+                Some(core.read_row(told::AskedRow::Untold, &self.direct)?.change)
             }
         })
     }
@@ -25265,10 +25264,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut core = self.live()?;
-        let read = core
+        let (_, told) = core
             .0
-            .read_row(told::AskedRow::Standing(at), &self.direct)?;
-        Some((read.told.row, read.told.texts))
+            .read_row(told::AskedRow::Standing(at), &self.direct)?
+            .change;
+        Some((told.row, told.texts))
     }
 
     /// The session's [`SessionApi::face_link_at`].
@@ -25402,8 +25402,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if core.engine.released {
             return None;
         }
-        let read = core.read_row(told::AskedRow::Announced(at), &self.direct)?;
-        Some(read.told)
+        let (_, told) = core
+            .read_row(told::AskedRow::Announced(at), &self.direct)?
+            .change;
+        Some(told)
     }
 
     /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.
