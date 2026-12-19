@@ -11570,10 +11570,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Leave each group whose session a row holds at the session's close, before it takes the
-    /// session's lock: each row's slot taken in the
-    /// reader's seat, and the row left as its read would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read
-    /// leaves the rows, finding the session closed after its step (`Session::look`). A session a
-    /// step closed and let go of already (`EngineHalf::released`) has no group to leave.
+    /// session's lock: each row's slot taken in the reader's seat, and the row left as its read
+    /// would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read leaves
+    /// the rows, finding the session closed after its step (`Session::look`). A session a step
+    /// closed and let go of already (`EngineHalf::released`) has no group to leave.
     #[cfg(feature = "group")]
     pub(super) fn leave_group_rows(&self) {
         let Some(_seat) = self.seat.sit(self) else {
@@ -11589,7 +11589,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Let go of each group a row holds still, at the engine's drop: one whose close found the
-    /// reader's seat taken, and whose read ended before it left the row.
+    /// reader's seat taken, and whose read ended before it left the row. Its row in the state's
+    /// table of groups would let its transport go with the state, but only after the rows, one of
+    /// which lent the group's session the word it writes its due in: the word is taken back here,
+    /// while the row stands.
     #[cfg(feature = "group")]
     pub(super) fn let_groups_go(&mut self) {
         for face in self.direct.made_mut() {

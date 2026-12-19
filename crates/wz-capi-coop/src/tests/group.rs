@@ -207,8 +207,9 @@ fn a_member_let_go_of_unclosed_leaves_its_group_once() {
 /// A close that finds the reader's seat taken leaves the group to that reader; where the reader
 /// stands up with no step of the group made, the group goes once, at the latest with the engine.
 /// The reader's sitting is one turn of the test's own thread. CONTROL: the close left the group.
-/// Turned red by an engine's drop that lets go of no group a row holds still
-/// (`Session::let_groups_go`).
+/// Turned red by a group let go of twice, or by none of the two that let one go at the drop: the
+/// walk of the rows (`Session::let_groups_go`) and the group's row in the state. Which of them did
+/// is not seen here.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 #[test]
 fn a_group_its_close_could_not_leave_goes_with_the_engine() {
