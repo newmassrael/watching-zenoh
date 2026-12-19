@@ -1,3 +1,7 @@
+# The owner's approval: the decision of 2026-12-19 that docs/size/steps/payload-arena.md
+# records in section 0 (the limit of pieces retired; no fallback to the largest free block), with
+# section 3.5 (the refusal rule) and section 6 (the writer's and the append's cells equal to
+# zenoh-pico's from PA-3 on). This record changes nothing past those.
 summary = '''
 A payload's pieces are bounded by the payload memory alone, as zenoh-pico's slices are by its
 heap. z_bytes_writer_write_all and a serializer cut every slice where zenoh-pico cuts it, twice

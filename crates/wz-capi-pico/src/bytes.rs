@@ -3637,59 +3637,58 @@ mod block_tests {
     }
 
     /// A writer is bounded by the payload arena alone, as zenoh-pico's by its heap: on the build's
-    /// own arena of the default limits, 100,000 bytes written a thousand at a time are seven pieces
-    /// cut where zenoh-pico cuts them, each twice the last, past the 69,632 bytes sixteen pieces of
-    /// the largest block held. Once the last is full, a byte more needs a cut of 128,000 bytes,
-    /// which no free block holds: refused with pico's out of memory and the writer as it was, though
-    /// a free block would hold a shorter cut. Turned red by a cut clamped to a block's room, a limit
-    /// of pieces, or a refusal that falls back to a shorter cut or keeps what it wrote.
+    /// own arena, whatever its limits make it, writes of a thousand bytes are pieces cut where
+    /// zenoh-pico cuts them, each twice the last, until the next cut is one no free block holds,
+    /// where the write is refused with pico's out of memory and the writer is as it was, though a
+    /// free block may hold a shorter cut. The arena of the default limits holds seven pieces, past
+    /// the 69,632 bytes sixteen pieces of the largest block held. Turned red by a cut clamped to a
+    /// block's room, a limit of pieces, or a refusal that falls back to a shorter cut, comes while
+    /// a free block holds the cut, or keeps what it wrote.
     #[test]
     fn a_writer_is_bounded_by_the_arena_alone() {
         blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
-            assert!(
-                (127_500..255_000).contains(&room),
-                "CONTROL: the default limits' arena, {room} bytes of room"
-            );
             let mut writer = ChainWriter::new();
             let mut whole = Vec::new();
-            for round in 0..100usize {
+            let mut round = 0usize;
+            let refused = loop {
                 let chunk: Vec<u8> = (0..1000usize).map(|k| ((k + round) % 251) as u8).collect();
-                writer
-                    .write_all(&chunk)
-                    .unwrap_or_else(|_| panic!("room at {}", whole.len()));
-                whole.extend_from_slice(&chunk);
-            }
-            assert_eq!(writer.len(), 100_000);
-            assert_eq!(bytes_of(&writer), whole);
-            let lens: Vec<usize> = (0..writer.pieces())
-                .filter_map(|k| writer.piece(k).map(<[u8]>::len))
-                .collect();
-            assert_eq!(lens, [1000, 2000, 4000, 8000, 16000, 32000, 37000]);
-            assert_eq!(writer.room, 27_000, "a last cut of 64,000");
-            let fill = vec![7u8; 27_000];
-            writer.write_all(&fill).expect("the last piece's room");
-            whole.extend_from_slice(&fill);
-            let (extent, room, pieces) = (writer.extent, writer.room, writer.pieces());
-            let starts: Vec<*const u8> = (0..pieces)
-                .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-                .collect();
-            let largest = arena_largest_free();
-            assert!(
-                (1024..128_000 + HEAD).contains(&largest),
-                "CONTROL: a free block short of the cut, {largest} bytes"
-            );
-            let refused = writer.write_all(b"+");
-            assert_eq!(refused, Err(NoRoom), "no free block holds the cut");
+                let before = (writer.extent, writer.room, writer.pieces());
+                match writer.write_all(&chunk) {
+                    Ok(()) => whole.extend_from_slice(&chunk),
+                    Err(no_room) => break (no_room, before),
+                }
+                assert!(whole.len() <= room, "no more than the arena's room");
+                round += 1;
+            };
+            assert_eq!(refused.0, NoRoom);
             assert_eq!(NoRoom.code(), crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-            let after: Vec<*const u8> = (0..writer.pieces())
-                .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-                .collect();
             assert_eq!(
-                (writer.extent, writer.room, writer.pieces(), after),
-                (extent, room, pieces, starts),
+                (writer.extent, writer.room, writer.pieces()),
+                refused.1,
                 "refused as it was"
             );
             assert_eq!(bytes_of(&writer), whole);
+            let pieces = writer.pieces();
+            let cuts: Vec<usize> = (0..pieces).map(|k| 1000usize << k).collect();
+            let mut lens: Vec<usize> = (0..pieces)
+                .filter_map(|k| writer.piece(k).map(<[u8]>::len))
+                .collect();
+            if let Some(last) = lens.last_mut() {
+                *last += writer.room;
+            }
+            assert_eq!(lens, cuts, "each cut twice the last");
+            let cut = 1000usize << pieces;
+            let block = (cut + HEAD).next_multiple_of(wz_heap::tlsf::GRANULE);
+            let largest = arena_largest_free();
+            assert!(
+                largest < block,
+                "refused only where no free block holds the cut: {largest} free, {block} asked"
+            );
+            if room == 137_024 - 240 - HEAD {
+                assert_eq!(pieces, 7, "the default limits' arena");
+                assert!(whole.len() > 69_632);
+                assert!(largest >= 1024, "a free block a shorter cut would fit");
+            }
         });
     }
 
