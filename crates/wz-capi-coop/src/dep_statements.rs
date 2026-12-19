@@ -252,12 +252,12 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
         cfg: None,
         asked_by: Asker::Feature(&["CARGO_FEATURE_INTEREST_FUTURE"]),
     },
-    // Read by the rule of the runs of Pushes, which asks more of the build than the statement.
-    // `push-runs` asks for no feature of the core: a core that counts each record hands no run,
-    // and the engine keeps none then.
+    // Read by the rule of the runs of Pushes, which asks more of the build than the statement, and
+    // written as the core's own cfg for that rule's test to read. `push-runs` asks for no feature of
+    // the core: a core that counts each record hands no run, and the engine keeps none then.
     Statement {
         var: WALK_REPEATS,
-        cfg: None,
+        cfg: Some("wz_walk_repeats"),
         asked_by: Asker::Nobody,
     },
     Statement {
