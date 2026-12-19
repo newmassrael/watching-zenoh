@@ -5233,7 +5233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(all(wz_owes_answers, wz_send_legs, wz_send_lock))]
     #[inline(always)]
     fn owes_answers(&self) -> bool {
-        self.owes.owes()
+        self.words.owes.owes()
     }
 
     /// Whether the face is owed changes of the declarations its link had no room for
@@ -16756,7 +16756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that found the session's send lock held leaves its tell (`FaceMarks::leave_send_tell`).
     #[cfg(all(wz_send_lock, wz_owes_answers))]
     pub(super) fn tell_marks(&self) -> &FaceMarks<ReadWord> {
-        &self.direct.dial().read.marks
+        &self.direct.dial().words.read.marks
     }
 
     /// The rows a read walks (`PumpRows::walked`): the dial role's, and each past it up to the

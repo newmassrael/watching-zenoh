@@ -3583,8 +3583,8 @@ mod block_tests {
     /// A payload over bytes no deleter releases holds no block of a pool, whichever door made it,
     /// and neither does its clone, and neither counts itself: both read the caller's bytes where
     /// they lie, and a writer it is appended to holds them as a piece of its own that reads them
-    /// where they lie, after the writer's bytes or alone. CONTROL: the same bytes with a deleter
-    /// are a block's. Turned red by `slice_from` taking a block for them, by a clone
+    /// where they lie, after the writer's bytes or alone; none of them taken is an empty payload
+    /// of no block. CONTROL: the same bytes with a deleter are a block's. Turned red by `slice_from` taking a block for them, by a clone
     /// that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
@@ -3664,12 +3664,18 @@ mod block_tests {
             z_bytes_drop(z_bytes_move(&mut given));
             assert_eq!(released.load(Ordering::SeqCst), 1);
 
+            // A null buffer of some length is refused, not read as empty
+            // (`a_null_buffer_of_some_length_is_refused_by_every_payload_constructor`).
             assert_eq!(
-                crate::platform::z_bytes_from_static_buf(&mut buf, core::ptr::null(), 3),
+                crate::platform::z_bytes_from_static_buf(&mut buf, at, 0),
                 Z_OK
             );
             let empty = bytes_ref(z_bytes_loan(&buf)).expect("a payload");
-            assert!(empty.as_slice().is_empty(), "a null source is empty");
+            assert!(
+                empty.as_slice().is_empty(),
+                "none of the bytes: an empty payload"
+            );
+            assert!(empty.block.is_none(), "and no block");
             z_bytes_drop(z_bytes_move(&mut buf));
         }
     }
