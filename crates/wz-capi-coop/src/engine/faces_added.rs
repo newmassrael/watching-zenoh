@@ -32,9 +32,9 @@ pub(super) enum Besides {
     /// came up.
     Dialled {
         /// The row of the endpoint the dial role's face settled on, the one it dials from then on.
-        settled: u16,
+        settled: u8,
         /// The first row not given its face yet: the rows below it were, the settled one apart.
-        next: u16,
+        next: u8,
         /// The rows whose faces came up, a bit each: a face that comes up again after its link
         /// was lost is the row it was, so it is counted once.
         up: RowsUp,
@@ -102,7 +102,7 @@ impl Besides {
 
     /// The row of the next endpoint to be given its face, of the `dials` the session dials, the
     /// settled one passed over. `None` once each was given one, and before they are dialled.
-    fn next_row(self, dials: usize) -> Option<u16> {
+    fn next_row(self, dials: usize) -> Option<u8> {
         let Self::Dialled { settled, next, .. } = self else {
             return None;
         };
@@ -115,7 +115,7 @@ impl Besides {
     }
 
     /// Note that the endpoint in `row`, the next one ([`Self::next_row`]), was given its face.
-    fn seated(&mut self, row: u16) {
+    fn seated(&mut self, row: u8) {
         if let Self::Dialled { next, .. } = self {
             *next = row.saturating_add(1);
         }
@@ -183,7 +183,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// `pending_peers._timeout_ms = remaining_timeout_ms;`). They are dialled from the first call
     /// that finds them owed their faces (`Besides::owes_at`). `None` where they are not owed now,
     /// and once each was given its face.
-    fn next_beside(&mut self) -> Option<(u16, OpenRetry)>;
+    fn next_beside(&mut self) -> Option<(u8, OpenRetry)>;
 
     /// Dial the endpoint `named`, named apart from the config (`Session::attach_face`, the gossip),
     /// as a face of its own beside the dial role's at the free place `given` names, its link made in
@@ -308,12 +308,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .short_of(self.engine.transport.endpoints.dials())
     }
 
-    fn next_beside(&mut self) -> Option<(u16, OpenRetry)> {
+    fn next_beside(&mut self) -> Option<(u8, OpenRetry)> {
         let life = &self.faces.get(0)?.life;
         if self.engine.besides.owes_at(life.phase()) {
             self.engine.besides = Besides::Dialled {
-                // A row is below MAX_STATIC_CONNECT, far below the bound.
-                settled: u16::try_from(life.endpoint_row()).unwrap_or(u16::MAX),
+                // A row is below MAX_STATIC_CONNECT, which the 64 link slots bound
+                // (`link_restriction::DIAL_SLOTS`).
+                settled: u8::try_from(life.endpoint_row()).unwrap_or(u8::MAX),
                 next: 0,
                 up: [0; core::mem::size_of::<RowsUp>()],
             };
@@ -613,7 +614,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     open_retry: retry,
                     ..core.link_times()
                 },
-                LinkRole::Added { row },
+                LinkRole::Added {
+                    row: u16::from(row),
+                },
                 core.engine.transport.endpoints.dials(),
             );
             if core.push_face(held, life, super::link_sets::attached()) {
