@@ -5785,17 +5785,17 @@ mod expiry_without_a_run {
     use alloc::sync::Arc;
 
     use super::{params, CountingLink, PlainRuntime, StillClock};
-    use crate::limit_binding::Quota;
     use crate::link::BoxedLinkDriver;
     use crate::policy::TxExpiryKeepsSession;
     use crate::session_actions::SessionLinkActions;
     use crate::session_init_params::TxQueueConf;
     use crate::tx_deadline::TxExpiry;
 
-    /// A kept expiry never closes the session, however many come in a row and whatever count
-    /// the snapshot holds: a send that finds no room fails and the session stays, as zenoh-pico's
-    /// failed send leaves its session, until the lease decides. Turned red by
-    /// `settle_blocking_expiry` ordering a close on a kept expiry in this build.
+    /// A kept expiry never closes the session, however many come in a row; the build has no count
+    /// of them to state (`policy_document`'s `a_build_without_the_expiry_run_refuses_its_count`):
+    /// a send that finds no room fails and the session stays, as zenoh-pico's failed send leaves
+    /// its session, until the lease decides. Turned red by `settle_blocking_expiry` ordering a
+    /// close on a kept expiry in this build.
     #[test]
     fn a_kept_expiry_never_closes_the_session() {
         let mut params = params();
@@ -5803,13 +5803,6 @@ mod expiry_without_a_run {
             .policy
             .select_tx_expiry_keeps_session(TxExpiryKeepsSession::On)
             .expect("the policy's domain holds on");
-        // A build that keeps its own count alone has the snapshot hold that one.
-        if let Err(refused) = params
-            .limits
-            .select_tx_expiry_close_after(Quota::at_most(2))
-        {
-            assert!(refused.domain.is_singleton(), "{refused:?}");
-        }
         params.tx_queue = TxQueueConf::of_snapshot(&params.policy, &params.limits);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
         let actions =
