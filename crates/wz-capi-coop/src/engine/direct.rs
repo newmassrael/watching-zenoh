@@ -10958,6 +10958,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some((faces.none(), u64::MAX));
         }
         let wait = wz_runtime_coop::faces::head_wait(faces, &head, lent, left_us, 0);
+        #[cfg(all(test, feature = "threads", feature = "listen"))]
+        {
+            let (us, n) = match &wait {
+                IdleWait::Input { us, on, .. } => (Some(*us), on.len()),
+                IdleWait::Sleep(us) => (Some(*us), 0),
+                IdleWait::None => (None, 0),
+            };
+            if us.is_none_or(|us| us == 0) {
+                let core = &held.0;
+                std::eprintln!(
+                    "DEBUGWAIT us={us:?} n={n} left_us={left_us} head_most={} settles={settles} bound_us={bound_us} counts_moved={} came={} faces_due={faces_due_us} now={now_us} due_word={:?}",
+                    head.most_us(),
+                    core.engine.ledger.counts_moved(core.seen()),
+                    self.session_came(now_us),
+                    self.due.due_us(self.epoch_us)
+                );
+            }
+        }
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
