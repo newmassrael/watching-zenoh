@@ -1608,6 +1608,9 @@ impl Flat {
 impl core::ops::Deref for Flat {
     type Target = [u8];
     /// Its piece's bytes, which a table of one piece holds in that piece and not at its own start.
+    // Out of line: every sender reads its payload here, and the walk to the piece inlined at each
+    // is several times the call.
+    #[inline(never)]
     fn deref(&self) -> &[u8] {
         self.0.flat().unwrap_or_default()
     }
