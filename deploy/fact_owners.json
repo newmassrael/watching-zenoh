@@ -1158,7 +1158,6 @@
       "owner": [
         "wz-session-core::peer_row::PeerRow<wz-capi-coop::engine::FaceRec>",
         "wz-session-core::peer_row::PeerLocked<wz-capi-coop::engine::FaceRec>",
-        "wz-session-core::peer_row::PeerCommon",
         "wz-session-core::link_life::FaceLife",
         "wz-session-core::link_life::UnicastLink",
         "wz-session-core::face_table::FaceUp"
