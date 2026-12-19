@@ -112,14 +112,7 @@ impl Fifo for PosixFifo {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
-        let mut pfd = libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one live `pollfd`; the timeout bounds the wait. A failed or interrupted wait is
-        // a quiet FIFO here: the read that follows reads and reports the error.
-        unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        crate::net::poll_readable(self.fd, timeout_ms);
     }
 
     // Timed on the host's monotonic clock, as a stream's wait for room is.
