@@ -98,8 +98,7 @@ get	W	entry	wz_capi_pico::session::open_session_handle
 get	W	entry	wz_capi_pico::keyexpr::*
 get	W	entry	*KeyText*
 get	W	entry	wz_capi_pico::abi::*
-get	W	entry	wz_capi_pico::pubsub::read_moved_bytes
-get	W	entry	wz_capi_pico::pubsub::take_moved_bytes
+get	W	entry	wz_capi_pico::bytes::take_moved_bytes
 get	W	entry	wz_capi_pico::get::order_get
 get	W	entry	wz_capi_pico::get::session_source
 get	W	entry	*get::GetShape>::of

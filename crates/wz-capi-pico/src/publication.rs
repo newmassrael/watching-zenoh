@@ -70,8 +70,6 @@ use crate::door_links::DoorRetry;
     feature = "switch-doors"
 ))]
 use crate::link_slots::zext_link_set_t;
-#[cfg(feature = "publication-options")]
-use crate::pubsub::{MovedBytes, SentBytes};
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1282,7 +1280,7 @@ pub(crate) struct WriteStatements {
     stated: Result<Stated, ZResult>,
     /// The attachment the program moved in, spent whenever its struct was read.
     #[cfg(feature = "publication-options")]
-    attachment: Option<SentBytes>,
+    attachment: Option<crate::bytes::ByteBuf>,
     /// The program's report.
     #[cfg(feature = "publication-options")]
     report: Option<Out<zext_send_report_t>>,
@@ -1445,13 +1443,12 @@ impl WriteStatements {
             }
         };
         let whole = code == Z_OK && reserved_zero && !lacks_capability(&members);
-        // SAFETY: the caller's: a moved payload or null.
-        let attachment = unsafe { crate::pubsub::read_moved_bytes(members.attachment) };
         #[cfg(feature = "publication-options")]
         let statements = {
             // The attachment is sent in one piece; no room for its join refuses the write.
-            let (attachment, joined) = match attachment.map(MovedBytes::joined_for_send).transpose()
-            {
+            // SAFETY: the caller's: a moved payload or null.
+            let taken = unsafe { crate::bytes::take_moved_bytes(members.attachment) };
+            let (attachment, joined) = match taken {
                 Ok(attachment) => (attachment, Ok(())),
                 Err(no_room) => (None, Err(no_room.code())),
             };
@@ -1476,7 +1473,8 @@ impl WriteStatements {
         #[cfg(not(feature = "publication-options"))]
         let statements = {
             // A build without the capability sends no attachment: it is spent here.
-            drop(attachment);
+            // SAFETY: the caller's: a moved payload or null.
+            unsafe { crate::bytes::z_bytes_drop(members.attachment) };
             Self {
                 refused: if whole {
                     Ok(())
@@ -1606,7 +1604,7 @@ impl WriteStatements {
                 }
             }
             if let Some(attachment) = &self.attachment {
-                opts.set_attachment(attachment);
+                opts.set_attachment(attachment.flat().unwrap_or_default());
             }
             #[cfg(feature = "publication-fallback")]
             {

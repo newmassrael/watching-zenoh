@@ -368,21 +368,23 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         // (pico's move is unconditional once the call is made). A payload a delivered sample
         // lent is read where its marshal holds it, which this call outlives: its bytes are
         // copied once, into a piece of the writer's, and never into a clone first.
-        let taken = crate::pubsub::read_moved_bytes(bytes);
-        let buf = match writer_mut(writer as *mut c_void) {
-            Some(b) => b,
-            None => return Z_ERR_NULL,
+        let mut taken = z_owned_bytes_t::null_value();
+        crate::bytes::z_bytes_take(&mut taken, bytes);
+        let payload = crate::bytes::bytes_ref(crate::bytes::z_bytes_loan(&taken));
+        let code = match (writer_mut(writer as *mut c_void), payload) {
+            // APPEND, not write: pico moves the source payload in as its
+            // own slice(s), and `z_bytes.c` walks the result expecting to
+            // see them back.
+            (Some(buf), Some(payload)) => {
+                match buf.take_with(payload.len(), |buf| buf.append(payload)) {
+                    Ok(()) => Z_OK,
+                    Err(no_room) => no_room.code(),
+                }
+            }
+            _ => Z_ERR_NULL,
         };
-        let Some(payload) = taken else {
-            return Z_ERR_NULL;
-        };
-        // APPEND, not write: pico moves the source payload in as its
-        // own slice(s), and `z_bytes.c` walks the result expecting to
-        // see them back.
-        match buf.take_with(payload.len(), |buf| buf.append(&payload)) {
-            Ok(()) => Z_OK,
-            Err(no_room) => no_room.code(),
-        }
+        crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut taken));
+        code
     })
 }
 
