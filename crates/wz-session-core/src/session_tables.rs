@@ -1021,9 +1021,10 @@ pub enum Retraction {
     /// when the retraction is: the declaration its row holds while that stands, the whole key
     /// otherwise.
     AsAnnounced,
-    /// The key, named as the declaring ABI states it: a declaration of the entity's own key that
-    /// need not be the one its announcement names, and the rest of the key past it.
-    Named(RetractionKey),
+    /// The key, named by the declaration of the entity's own key its row holds
+    /// ([`EntityKey::named`]), which need not be the one its announcement names: whole where the
+    /// row holds none, or that one no longer stands.
+    Own,
 }
 
 /// An entity's key, as its row keeps it.
@@ -1034,8 +1035,8 @@ pub struct EntityKey<Key> {
     /// told, held by its own holders and not by the row ([`Self::holds`]).
     prefix: Option<KeyexprHandle>,
     /// The declaration of the entity's own key, the one the row holds where it has one: the one
-    /// the form states, or else the one a named retraction names, which the entity's retraction
-    /// names after every other holder may have let it go.
+    /// the form states, which the entity's retraction names ([`Retraction::Own`]) after every
+    /// other holder may have let it go.
     named: Option<KeyexprHandle>,
     retraction: Retraction,
     /// Whether the key passed the wire's pre-emit gate when the row was made: judged once there,
@@ -4878,27 +4879,18 @@ fn retraction_names<P: Storage>(
     keyexprs: KeyexprsRef<'_, P>,
     key: &EntityKey<P::Key>,
 ) -> (RetractionKey, Option<RetractionKey>) {
-    let form = wire_form::<P>(keyexprs, key);
+    let named = |form: WireForm<'_>| RetractionKey::declared(form.mapping, form.suffix);
+    let wire = named(wire_form::<P>(keyexprs, key));
     let names = match key.retraction {
         Retraction::ById => None,
-        Retraction::AsAnnounced => Some(RetractionKey::declared(form.mapping, form.suffix)),
-        // The declaration as the row holds it: its id while it stands, the whole key once it was
-        // retracted whatever held it.
-        Retraction::Named(named) => {
-            let (mapping, rest) = named.names(text(&key.key));
-            Some(
-                match key
-                    .named
-                    .and_then(|held| keyexprs.get(held))
-                    .filter(|row| row.told())
-                {
-                    Some(row) if mapping == row.id() => RetractionKey::declared(row.id(), rest),
-                    _ => RetractionKey::literal(),
-                },
-            )
-        }
+        Retraction::AsAnnounced => Some(wire),
+        Retraction::Own => Some(named(wire_form_under::<P>(
+            keyexprs,
+            text(&key.key),
+            key.named,
+        ))),
     };
-    (RetractionKey::declared(form.mapping, form.suffix), names)
+    (wire, names)
 }
 
 /// What a declaration reads and moves besides its own table.
@@ -4981,8 +4973,7 @@ struct KeyAdmitted<'a, Key> {
 /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
 /// declarations it names found once each, into a table with room for its row (`room`) and with an
 /// id left where the row is numbered (`next_entity`): the first refusal met when there is none,
-/// with nothing kept. A declaration no longer declared is not held, and a retraction that named it
-/// names the key whole.
+/// with nothing kept. A declaration no longer declared is not held.
 // Out of line: one body admits every kind of entity, so each kind a build links adds only the
 // insert of its own row (`EntityPlace::put`), not another copy of the key's admission.
 #[inline(never)]
@@ -5003,22 +4994,11 @@ fn admit_key<'a, P: Storage>(
             .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
             .map(|row| found(prefix, row))
     });
-    // The declaration of the entity's own key: the one the form states, at its handle, or else
-    // the one a named retraction names, found by its id once, here, and held by handle from here
-    // on.
-    let named = form
-        .own
-        .and_then(|own| match prefix {
-            Some(prefix) if prefix.handle == own.handle => Some(prefix),
-            _ => Some(found(own.handle, keyexprs.get(own.handle)?)),
-        })
-        .or_else(|| match form.retraction {
-            Retraction::Named(named) if named.mapping_id != 0 => {
-                keyexpr_row_by_id(keyexprs, named.mapping_id)
-                    .map(|(handle, row)| found(handle, row))
-            }
-            _ => None,
-        });
+    // The declaration of the entity's own key the form states.
+    let named = form.own.and_then(|own| match prefix {
+        Some(prefix) if prefix.handle == own.handle => Some(prefix),
+        _ => Some(found(own.handle, keyexprs.get(own.handle)?)),
+    });
     // The one hold the row takes ([`EntityKey::holds`]), none where the caller handed it the hold,
     // which counts it already. A row that named a declaration whose count is full while holding
     // nothing would name one its last counted holder's going retracts, so it is refused here,

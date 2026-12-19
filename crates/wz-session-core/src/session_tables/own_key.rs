@@ -13,7 +13,6 @@
 //! registers the key and the row: the caller hands the row's callback made, and tells the peers
 //! what the take made afterwards, in the order it was made.
 
-use crate::declare_form::RetractionKey;
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
 use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
@@ -37,18 +36,6 @@ use crate::policy::{
     WriteFilterScope,
 };
 use crate::policy_binding::{in_build, Bound, PolicyValue};
-
-/// What a kind's retraction names beside its id, where its declaration states a key for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RetractAs {
-    /// Its id alone, whatever the declaration states: a liveliness subscriber's Interest and a
-    /// write filter's.
-    ById,
-    /// The key as its announcement names it: a token's.
-    AsAnnounced,
-    /// The key as the declaration states it: a subscriber's and a queryable's.
-    Named,
-}
 
 /// What the session's policies rule of its own declarations, stated once at its open
 /// ([`SessionTables::rule`]). Each policy is held as the session's policy holds it ([`Bound`]), so
@@ -300,8 +287,8 @@ fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStated {
     /// By the declaration the caller named it by, which goes on the wire with its first entity,
-    /// its retraction naming `retraction`, `None` for none.
-    Given { retraction: Option<RetractionKey> },
+    /// its retraction naming its own key where `retracts`.
+    Given { retracts: bool },
     /// By the entity's own declaration of the key up to `cut`, the caller holding `held`, its
     /// retraction naming its own key where `retracts`; announced on the key the caller handed
     /// where `announced`, or on that declaration. The session's key gate admits the key in the
@@ -327,7 +314,7 @@ pub struct DeclareOrder<'k> {
     /// The part of the key the entity's own declaration covers ([`OwnCut::of`]), `None` for a
     /// key the caller named, whose declaration measured it; refused for a key longer than the
     /// session holds. Made once by [`Self::new`] for every reader of the order (the door's
-    /// refusals, the key step, the retraction, the Interest's name): a cut made at each reader
+    /// refusals, the key step): a cut made at each reader
     /// is compiled into each.
     cut: Result<Option<OwnCut<'k>>, RegisterError>,
     /// The declaration the key the caller handed names, the id `0` for none.
@@ -412,28 +399,11 @@ impl<'k> DeclareOrder<'k> {
         }
     }
 
-    /// The key past the entity's own declaration: the whole key where the caller named it, and
-    /// where the cut refused it, an order the key step refuses before anything reads its rest.
-    fn rest(&self) -> &'k str {
-        match self.cut {
-            Ok(Some(cut)) => cut.rest,
-            Ok(None) | Err(_) => self.key,
-        }
-    }
-
-    /// The retraction of the entity whose kind's retraction names `retract` beside its id, and
-    /// whose own declaration the key step left as `own`.
-    fn retraction(&self, retract: RetractAs, own: Option<KeyexprRef>) -> Retraction {
-        let named = match self.stated {
-            KeyStated::Given { retraction } => retraction,
-            KeyStated::Own { retracts, .. } => retracts.then(|| match own {
-                Some(own) if own.id != 0 => RetractionKey::declared(own.id, self.rest()),
-                _ => RetractionKey::literal(),
-            }),
-        };
-        match (retract, named) {
-            (RetractAs::Named, Some(key)) => Retraction::Named(key),
-            (RetractAs::AsAnnounced, Some(_)) => Retraction::AsAnnounced,
+    /// What the entity's retraction names beside its id, `retract` by its kind: its id alone
+    /// where the declaration states no key for it.
+    fn retraction(&self, retract: Retraction) -> Retraction {
+        match self.stated {
+            KeyStated::Given { retracts: true } | KeyStated::Own { retracts: true, .. } => retract,
             _ => Retraction::ById,
         }
     }
@@ -541,9 +511,10 @@ impl Asking {
 }
 
 impl<C> RowAsk<'_, '_, C> {
-    /// What the entity's retraction names beside its id, by its kind: [`Unnamed::NotBuilt`] for
-    /// an entity's order of a kind this build keeps no row of, which its door left out.
-    pub(super) fn retract(&self) -> Result<RetractAs, Unnamed> {
+    /// What the entity's retraction names beside its id by its kind, where its declaration states
+    /// that it names the key: [`Unnamed::NotBuilt`] for an entity's order of a kind this build
+    /// keeps no row of, which its door left out.
+    pub(super) fn retract(&self) -> Result<Retraction, Unnamed> {
         match self {
             Self::Listener(place) => match place.as_ref().map(ListenerAsk::kind) {
                 None => Err(Unnamed::NotBuilt),
@@ -551,12 +522,12 @@ impl<C> RowAsk<'_, '_, C> {
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
                 // A token's retraction names its key as its announcement does, and no door lends
                 // its key.
-                Some(ListenerKind::Token) => Ok(RetractAs::AsAnnounced),
+                Some(ListenerKind::Token) => Ok(Retraction::AsAnnounced),
                 // Its Interest names no key when it ends: its id alone does.
-                Some(ListenerKind::Tokens) => Ok(RetractAs::ById),
-                Some(_) => Ok(RetractAs::Named),
+                Some(ListenerKind::Tokens) => Ok(Retraction::ById),
+                Some(_) => Ok(Retraction::Own),
             },
-            Self::WriteFilter { .. } => Ok(RetractAs::ById),
+            Self::WriteFilter { .. } => Ok(Retraction::ById),
         }
     }
 }
@@ -765,7 +736,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 _ => given,
             },
             own: own.map(|handle| OwnDeclaration { handle, handed }),
-            retraction: order.retraction(retract, step.own),
+            retraction: order.retraction(retract),
         };
         let written = match entity {
             // Taken out of the caller's place once the table admits the row, and left there when

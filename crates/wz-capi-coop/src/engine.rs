@@ -22888,9 +22888,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
+        // The declaration the retraction names is the entity's own, where the key states none.
+        let wire = match retraction {
+            Some(named) if named.mapping_id != 0 && wire.own_declaration() == 0 => {
+                wire.with_own(KeyexprRef::by_id(named.mapping_id))
+            }
+            _ => wire,
+        };
         self.declare_row(
             keyexpr,
-            KeyStated::Given { retraction },
+            KeyStated::Given {
+                retracts: retraction.is_some(),
+            },
             links,
             RowOrder::Entity(order, wire),
             None,
@@ -23201,7 +23210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (declared, _) = self
             .declare_row(
                 keyexpr,
-                KeyStated::Given { retraction: None },
+                KeyStated::Given { retracts: false },
                 links,
                 RowOrder::Filter(filter, wire),
                 None,

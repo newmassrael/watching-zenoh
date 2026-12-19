@@ -6429,8 +6429,8 @@ fn a_retraction_names_what_its_declaration_stated() {
     );
     let named = KeyForm {
         prefix: Some(announced.handle),
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, named, 1)
@@ -6477,8 +6477,8 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     let key = "demo/n/**";
     let form = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, form, 1)
@@ -6615,8 +6615,8 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
     let key = "demo/r/**";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, named, 1)
@@ -6667,8 +6667,8 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
     let key = "demo/c/x";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/x")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, named, latched(7))
@@ -6703,8 +6703,8 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
     let key = "demo/qr/**";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let qbl = tables
         .declare_queryable(key, Locality::Any, false, named, 1)
@@ -6755,8 +6755,8 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
     let key = "demo/qc/x";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/x")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let qbl = tables
         .declare_queryable(key, Locality::Any, false, named, latched(7))
@@ -6934,8 +6934,8 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
     let declared = tables.declare_keyexpr("demo/t").unwrap();
     let form = KeyForm {
         prefix: Some(declared.handle),
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(declared.id, "")),
+        own: Some(OwnDeclaration::held(declared.handle)),
+        retraction: Retraction::Own,
     };
     let token = tables.declare_token("demo/t", form).unwrap();
     assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
@@ -6950,16 +6950,18 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
 ///
 /// # Control
 ///
-/// Reading the stated id back unchecked (`retraction_of` returning the named key as stated)
-/// reds both literal assertions.
+/// Holding a declaration that went (`admit_key`) reds `holds`; naming the key by the row's
+/// declaration though it was retracted (`retraction_names`) reds the second literal.
 #[test]
 fn a_named_retraction_without_its_declaration_names_the_key_whole() {
     let mut tables = of_build::<Calls>();
     let key = "demo/w/x";
+    let went = tables.declare_keyexpr("demo/w").unwrap();
+    assert_eq!(tables.retract_keyexpr(went.handle), Some(went.id));
     let gone = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(77, "/x")),
+        own: Some(OwnDeclaration::held(went.handle)),
+        retraction: Retraction::Own,
     };
     let token = tables.declare_token(key, gone).unwrap();
     let row = tables.tokens().get(token.handle).unwrap().key();
@@ -6971,8 +6973,8 @@ fn a_named_retraction_without_its_declaration_names_the_key_whole() {
     let own = tables.declare_keyexpr("demo/w").unwrap();
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/x")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let held = tables.declare_token(key, named).unwrap();
     assert_eq!(tables.retract_keyexpr(own.handle), Some(own.id));
@@ -7151,8 +7153,8 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     assert_eq!(refused.callback, 7, "the callback is handed back");
     let by_retraction = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(full.id, "/x")),
+        own: Some(OwnDeclaration::held(full.handle)),
+        retraction: Retraction::Own,
     };
     assert_eq!(
         tables
@@ -15337,7 +15339,7 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
         }),
         false,
     );
-    let given = KeyStated::Given { retraction: None };
+    let given = KeyStated::Given { retracts: false };
     let wide = Quota::UNBOUNDED;
     assert_eq!(
         order("demo", unnamed, wide).refused(Unnamed::Closed),
@@ -15474,16 +15476,16 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
 /// taken. Turned red by any kind read as another's (`RowAsk::retract`, `SessionTables::declare`).
 #[test]
 fn an_entitys_retraction_is_read_off_its_kind() {
-    use crate::session_tables::own_key::{RefusedAt, RetractAs, RowAsk, Unnamed};
+    use crate::session_tables::own_key::{RefusedAt, RowAsk, Unnamed};
     let of = |ask: ListenerAsk<OrderOf<Calls>>| RowAsk::Listener(&mut Some(ask)).retract();
-    assert_eq!(of(ListenerAsk::token(())), Ok(RetractAs::AsAnnounced));
+    assert_eq!(of(ListenerAsk::token(())), Ok(Retraction::AsAnnounced));
     assert_eq!(
         of(ListenerAsk::liveliness_subscriber(false, 3)),
-        Ok(RetractAs::ById)
+        Ok(Retraction::ById)
     );
     assert_eq!(
         of(ListenerAsk::subscriber(Locality::Any, 1)),
-        Ok(RetractAs::Named)
+        Ok(Retraction::Own)
     );
     assert_eq!(
         RowAsk::<OrderOf<Calls>>::WriteFilter {
@@ -15497,7 +15499,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             plain: None,
         }
         .retract(),
-        Ok(RetractAs::ById)
+        Ok(Retraction::ById)
     );
     assert_eq!(
         RowAsk::<OrderOf<Calls>>::Listener(&mut None).retract(),
@@ -15768,8 +15770,15 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     let declared = tables.declaration_of(made.entity.row).expect("its row");
     assert_eq!(
         declared.key.retraction(),
-        Retraction::Named(RetractionKey::declared(own.id, "/**")),
-        "the entity's own key, past its declaration"
+        Retraction::Own,
+        "the entity's own key"
+    );
+    assert_eq!(
+        tables
+            .retraction_of(declared.key)
+            .map(|names| names.names("demo/c/**")),
+        Some((own.id, "/**")),
+        "past its declaration"
     );
     assert_eq!(
         declared.key.prefix(),
@@ -15805,7 +15814,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
     let ask = Asked {
         key: "demo/g",
-        stated: own_key::KeyStated::Given { retraction: None },
+        stated: own_key::KeyStated::Given { retracts: false },
         given: KeyexprRef {
             id: held.id,
             row: Some(handle),
@@ -15892,7 +15901,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/f/b", KeyStated::Given { retraction: None }, given),
+        ask("demo/f/b", KeyStated::Given { retracts: false }, given),
         filter(false),
     )
     .expect("a second filter with room");
@@ -15932,7 +15941,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             plain: None,
         })
     };
-    let given = || ask("demo/f/c", KeyStated::Given { retraction: None }, given);
+    let given = || ask("demo/f/c", KeyStated::Given { retracts: false }, given);
     let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
@@ -16044,7 +16053,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/p", KeyStated::Given { retraction: None }, given),
+        ask("demo/p", KeyStated::Given { retracts: false }, given),
         filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a third filter with room");
@@ -16163,7 +16172,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     let mut tables = of_build::<Calls>();
     let given = |key| Asked {
         key,
-        stated: KeyStated::Given { retraction: None },
+        stated: KeyStated::Given { retracts: false },
         given: KeyexprRef::default(),
         given_own: KeyexprRef::default(),
         given_hands: false,
@@ -16268,7 +16277,7 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     };
     let given = |key| Asked {
         key,
-        stated: KeyStated::Given { retraction: None },
+        stated: KeyStated::Given { retracts: false },
         given: KeyexprRef::default(),
         given_own: KeyexprRef::default(),
         given_hands: false,
