@@ -9631,9 +9631,6 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
             Asked {
                 key,
                 stated: own_stated(cut, None, false),
-                given: KeyexprRef::default(),
-                given_own: KeyexprRef::default(),
-                given_hands: false,
                 links: RowLinks::ANY,
                 restricted: false,
             },
@@ -15107,9 +15104,6 @@ fn own_declared<F: RowCallbacks, P: Storage>(
 struct Asked<'k> {
     key: &'k str,
     stated: own_key::KeyStated,
-    given: KeyexprRef,
-    given_own: KeyexprRef,
-    given_hands: bool,
     links: RowLinks,
     restricted: bool,
 }
@@ -15121,13 +15115,21 @@ impl<'k> Asked<'k> {
             self.key,
             self.stated,
             crate::limit_binding::Quota::UNBOUNDED,
-            self.given,
-            self.given_own,
-            self.given_hands,
             self.restricted,
         );
         order.links = self.links;
         order
+    }
+}
+
+/// A key the caller names by `named`, stating no declaration as the entity's own, its retraction
+/// naming its id alone.
+fn given_stated(named: KeyexprRef) -> own_key::KeyStated {
+    own_key::KeyStated::Given {
+        named,
+        own: KeyexprRef::default(),
+        hands: false,
+        retracts: false,
     }
 }
 
@@ -15305,20 +15307,8 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
 #[test]
 fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::{
-        HeldDeclaration, KeyStated, OwnPrefix, RefusedAt, Unnamed,
-    };
-    let order = |key, stated, longest| {
-        own_key::DeclareOrder::new(
-            key,
-            stated,
-            longest,
-            KeyexprRef::default(),
-            KeyexprRef::default(),
-            false,
-            false,
-        )
-    };
+    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix, RefusedAt, Unnamed};
+    let order = |key, stated, longest| own_key::DeclareOrder::new(key, stated, longest, false);
     let unnamed = own_stated(OwnPrefix::Whole, None, false);
     let named = own_stated(
         OwnPrefix::Whole,
@@ -15328,7 +15318,7 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
         }),
         false,
     );
-    let given = KeyStated::Given { retracts: false };
+    let given = given_stated(KeyexprRef::default());
     let wide = Quota::UNBOUNDED;
     assert_eq!(
         order("demo", unnamed, wide).refused(Unnamed::Closed),
@@ -15361,6 +15351,35 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     }
 }
 
+/// The declaration a key goes on the wire by is read off how its caller states it: the one a key
+/// the caller names states, and for an entity with a declaration of its own the one the caller
+/// holds, where the entity is announced on the caller's key and the held one covers no more than
+/// the key. The CONTROL is the same holder announced on its own declaration, which names none.
+/// Turned red by `KeyStated::named` reading the holder's declaration whatever is announced, or
+/// one longer than the key.
+#[test]
+fn a_key_is_named_by_the_declaration_its_statement_says() {
+    use crate::session_tables::own_key::{HeldDeclaration, KeyStated, OwnPrefix};
+    let of = |id| KeyexprRef::by_id(id);
+    let held = |announced, prefix_len| KeyStated::Own {
+        cut: OwnPrefix::Whole,
+        held: Some(HeldDeclaration {
+            declaration: of(3),
+            prefix_len,
+        }),
+        retracts: false,
+        announced,
+        gate: None,
+    };
+    assert_eq!(given_stated(of(5)).named("demo/a"), of(5), "stated");
+    assert_eq!(held(true, 4).named("demo/a"), of(3), "held, a prefix");
+    assert_eq!(held(true, 6).named("demo/a"), of(3), "held, the whole key");
+    assert_eq!(held(true, 7).named("demo/a"), of(0), "longer than the key");
+    assert_eq!(held(false, 4).named("demo/a"), of(0), "CONTROL: its own");
+    let unheld = own_stated(OwnPrefix::Whole, None, false);
+    assert_eq!(unheld.named("demo/a"), of(0), "nothing held");
+}
+
 /// An order moved onto another key reads that key alone: it is cut again, measured against the
 /// session's bound as an order made on it is, and keeps what it was made with beside the key, the
 /// links the take set among them. Turned red by `DeclareOrder::keyed` keeping the cut of the key
@@ -15375,9 +15394,6 @@ fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
         "demo/$*$*$*/a",
         own_stated(OwnPrefix::NonWild, None, false),
         bound,
-        KeyexprRef::default(),
-        KeyexprRef::default(),
-        false,
         false,
     );
     assert_eq!(
@@ -15502,9 +15518,6 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             &Asked {
                 key: "demo/n",
                 stated: own_stated(own_key::OwnPrefix::Whole, None, false),
-                given: KeyexprRef::default(),
-                given_own: KeyexprRef::default(),
-                given_hands: false,
                 links: RowLinks::ANY,
                 restricted: false,
             }
@@ -15537,9 +15550,6 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     let ask = |stated, restricted| Asked {
         key: "demo/a/**",
         stated,
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted,
     };
@@ -15615,9 +15625,6 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let ask = |key| Asked {
         key,
         stated: own_stated(OwnPrefix::Whole, None, false),
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15662,9 +15669,6 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     let ask = Asked {
         key: "demo/b",
         stated: own_stated(own_key::OwnPrefix::Whole, None, false),
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15722,9 +15726,6 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     let ask = Asked {
         key: "demo/c/**",
         stated: own_stated(OwnPrefix::NonWild, None, true),
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15802,13 +15803,10 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
     let ask = Asked {
         key: "demo/g",
-        stated: own_key::KeyStated::Given { retracts: false },
-        given: KeyexprRef {
+        stated: given_stated(KeyexprRef {
             id: held.id,
             row: Some(handle),
-        },
-        given_own: KeyexprRef::default(),
-        given_hands: false,
+        }),
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15844,7 +15842,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 #[test]
 fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
     let filter = |aggregate| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
@@ -15858,22 +15856,15 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             plain: None,
         })
     };
-    let ask = |key, stated, given| Asked {
+    let ask = |key, stated| Asked {
         key,
         stated,
-        given,
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
     let own = own_stated(OwnPrefix::NonWild, None, false);
-    let made = declare_in(
-        &mut tables,
-        ask("demo/f/**", own, KeyexprRef::default()),
-        filter(true),
-    )
-    .expect("a filter with room");
+    let made =
+        declare_in(&mut tables, ask("demo/f/**", own), filter(true)).expect("a filter with room");
     let mine = made.own.expect("its own declaration");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let interest = tables
@@ -15889,7 +15880,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/f/b", KeyStated::Given { retracts: false }, given),
+        ask("demo/f/b", given_stated(given)),
         filter(false),
     )
     .expect("a second filter with room");
@@ -15929,7 +15920,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             plain: None,
         })
     };
-    let given = || ask("demo/f/c", KeyStated::Given { retracts: false }, given);
+    let given = || ask("demo/f/c", given_stated(given));
     let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
@@ -15961,7 +15952,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
 fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     use crate::link_restriction::RowLinks;
     use crate::publish_options::PlainPutParams;
-    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
     let params = PlainPutParams {
         destination: Locality::Remote,
@@ -15981,12 +15972,9 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
             plain,
         })
     };
-    let ask = |key, stated, given| Asked {
+    let ask = |key, stated| Asked {
         key,
         stated,
-        given,
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15994,7 +15982,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
 
     let made = declare_in(
         &mut tables,
-        ask("demo/p", own, KeyexprRef::default()),
+        ask("demo/p", own),
         filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a filter with room");
@@ -16025,12 +16013,8 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     );
     assert_eq!(made.entity.loan, row.key_loan(), "loan");
 
-    let made = declare_in(
-        &mut tables,
-        ask("demo/q", own, KeyexprRef::default()),
-        filter(None),
-    )
-    .expect("a second filter with room");
+    let made = declare_in(&mut tables, ask("demo/q", own), filter(None))
+        .expect("a second filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(row.plain().is_none(), "asked none, kept none");
@@ -16041,7 +16025,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/p", KeyStated::Given { retracts: false }, given),
+        ask("demo/p", given_stated(given)),
         filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a third filter with room");
@@ -16053,7 +16037,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
 
     let made = declare_in(
         &mut tables,
-        ask("demo/s", own, KeyexprRef::default()),
+        ask("demo/s", own),
         Entity::Listener(ListenerAsk::subscriber(Locality::Any, 7)),
     )
     .expect("a subscriber with room");
@@ -16156,14 +16140,11 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 #[test]
 fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{Asking, KeyStated};
+    use crate::session_tables::own_key::Asking;
     let mut tables = of_build::<Calls>();
     let given = |key| Asked {
         key,
-        stated: KeyStated::Given { retracts: false },
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
+        stated: given_stated(KeyexprRef::default()),
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -16244,7 +16225,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
 #[test]
 fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{Asking, DeclareSide, KeyStated};
+    use crate::session_tables::own_key::{Asking, DeclareSide};
     struct Aggregates {
         under: &'static str,
         asked: Vec<(std::string::String, Option<Locality>)>,
@@ -16265,10 +16246,7 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     };
     let given = |key| Asked {
         key,
-        stated: KeyStated::Given { retracts: false },
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
+        stated: given_stated(KeyexprRef::default()),
         links: RowLinks::ANY,
         restricted: false,
     };

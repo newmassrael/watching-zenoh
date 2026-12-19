@@ -281,9 +281,16 @@ fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
 /// its order is made ([`DeclareOrder::new`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStated {
-    /// By the declaration the caller named it by, which goes on the wire with its first entity,
-    /// its retraction naming its own key where `retracts`.
-    Given { retracts: bool },
+    /// By the declaration the caller named it by, `named`, the id `0` for a key it names by its
+    /// text, which goes on the wire with its first entity; `own` is the declaration the caller
+    /// states as the entity's own, the id `0` for none, its hold handed to the row where
+    /// `hands`; its retraction naming its own key where `retracts`.
+    Given {
+        named: KeyexprRef,
+        own: KeyexprRef,
+        hands: bool,
+        retracts: bool,
+    },
     /// By the entity's own declaration of the key up to `cut`, the caller holding `held`, its
     /// retraction naming its own key where `retracts`; announced on the key the caller handed
     /// where `announced`, or on that declaration. The session's key gate admits the key in the
@@ -297,9 +304,27 @@ pub enum KeyStated {
     },
 }
 
+impl KeyStated {
+    /// The declaration `key`, the entity's, goes on the wire by as the caller named it, the id
+    /// `0` for none: the one it states, or the one the caller holds where the entity is announced
+    /// on the caller's key (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_subscriber`);
+    /// none for one longer than the key.
+    pub(super) fn named(&self, key: &str) -> KeyexprRef {
+        match *self {
+            Self::Given { named, .. } => named,
+            Self::Own {
+                announced: true,
+                held: Some(held),
+                ..
+            } if held.prefix_len <= key.len() => held.declaration,
+            Self::Own { .. } => KeyexprRef::default(),
+        }
+    }
+}
+
 /// A declaration of the session's own as its door orders it, handed whole to the tables' one
 /// declaration ([`SessionTables::declare`]): its key and how its caller states the key is named,
-/// what the key the caller handed names, and the links it is limited to.
+/// and the links it is limited to.
 #[derive(Clone, Copy, Debug)]
 pub struct DeclareOrder<'k> {
     /// The entity's key.
@@ -312,12 +337,6 @@ pub struct DeclareOrder<'k> {
     /// refusals, the key step): a cut made at each reader
     /// is compiled into each.
     cut: Result<Option<OwnCut<'k>>, RegisterError>,
-    /// The declaration the key the caller handed names, the id `0` for none.
-    pub given: KeyexprRef,
-    /// What that key states as the entity's own declaration, and whether it hands the row its
-    /// hold: what the row owns of a key the caller named.
-    pub given_own: KeyexprRef,
-    pub given_hands: bool,
     /// The links the entity is limited to, which its own declaration is declared on.
     pub links: RowLinks,
     /// Whether the entity is limited to a set at all.
@@ -326,20 +345,11 @@ pub struct DeclareOrder<'k> {
 
 impl<'k> DeclareOrder<'k> {
     /// The order of an entity on `key`, named as `stated` says, the session holding keys up to
-    /// `longest`: the key the caller handed names `given`, states `given_own` as the entity's own
-    /// declaration and hands the row its hold where `given_hands`; limited to a set where
-    /// `restricted`, on every link until the take sets [`Self::links`]. The key is cut here, once.
+    /// `longest`; limited to a set where `restricted`, on every link until the take sets
+    /// [`Self::links`]. The key is cut here, once.
     // Out of line: the engine's declaration and its canon form of the key make it.
     #[inline(never)]
-    pub fn new(
-        key: &'k str,
-        stated: KeyStated,
-        longest: Quota,
-        given: KeyexprRef,
-        given_own: KeyexprRef,
-        given_hands: bool,
-        restricted: bool,
-    ) -> Self {
+    pub fn new(key: &'k str, stated: KeyStated, longest: Quota, restricted: bool) -> Self {
         let cut = match stated {
             KeyStated::Given { .. } => Ok(None),
             KeyStated::Own { cut, held, .. } => OwnCut::of(longest, key, cut, held).map(Some),
@@ -348,9 +358,6 @@ impl<'k> DeclareOrder<'k> {
             key,
             stated,
             cut,
-            given,
-            given_own,
-            given_hands,
             links: RowLinks::ANY,
             restricted,
         }
@@ -368,15 +375,7 @@ impl<'k> DeclareOrder<'k> {
     pub fn keyed<'f>(&self, key: &'f str, longest: Quota) -> DeclareOrder<'f> {
         DeclareOrder {
             links: self.links,
-            ..DeclareOrder::new(
-                key,
-                self.stated,
-                longest,
-                self.given,
-                self.given_own,
-                self.given_hands,
-                self.restricted,
-            )
+            ..DeclareOrder::new(key, self.stated, longest, self.restricted)
         }
     }
 
@@ -398,7 +397,9 @@ impl<'k> DeclareOrder<'k> {
     /// where the declaration states no key for it.
     fn retraction(&self, retract: Retraction) -> Retraction {
         match self.stated {
-            KeyStated::Given { retracts: true } | KeyStated::Own { retracts: true, .. } => retract,
+            KeyStated::Given { retracts: true, .. } | KeyStated::Own { retracts: true, .. } => {
+                retract
+            }
             _ => Retraction::ById,
         }
     }
@@ -713,13 +714,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The caller's declaration and the entity's own, each found once and named by its row from
         // here on: the own one at the row the step took its hold at, or with the caller's where
         // the caller's key names both by one.
-        let given = self.keyexpr_at(order.given);
-        let (own, handed) = match step.own {
-            Some(own) => (own, step.handed),
-            None => (order.given_own, order.given_hands),
+        let named = order.stated.named(order.key);
+        let given = self.keyexpr_at(named);
+        let (own, handed) = match (step.own, order.stated) {
+            (Some(own), _) => (own, step.handed),
+            (None, KeyStated::Given { own, hands, .. }) => (own, hands),
+            (None, KeyStated::Own { .. }) => (KeyexprRef::default(), false),
         };
         let own = match own.row {
-            _ if own == order.given => given,
+            _ if own == named => given,
             Some(row) if step.handed => Some(row),
             _ => self.keyexpr_at(own),
         };

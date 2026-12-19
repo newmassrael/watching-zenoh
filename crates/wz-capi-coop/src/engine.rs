@@ -6509,13 +6509,11 @@ fn built_ask<Abi: EngineCallbacks>(order: wz_capi_port::EntityOrder<Abi>) -> Opt
 /// row, the door letting it go past the session's lock; or a write filter ([`filter_row`]).
 type BuiltRow<'k, 'p, Abi> = RowAsk<'k, 'p, BuiltCallback<Abi>>;
 
-/// What a door hands [`Session::declare_row`] beside an entity's key: the entity's order with the
-/// key the caller handed, or a write filter's row, `None` where this build keeps no such filter
-/// ([`filter_row`]), with the key the caller handed. The key the caller handed is read for what
-/// it names (`DeclareOrder::new`) in the one body that declares.
-enum RowOrder<'k, 'w, Abi: EngineCallbacks> {
-    Entity(wz_capi_port::EntityOrder<Abi>, WireKey),
-    Filter(Option<BuiltRow<'k, 'static, Abi>>, &'w WireKey),
+/// What a door hands [`Session::declare_row`] beside an entity's key: the entity's order, or a
+/// write filter's row, `None` where this build keeps no such filter ([`filter_row`]).
+enum RowOrder<'k, Abi: EngineCallbacks> {
+    Entity(wz_capi_port::EntityOrder<Abi>),
+    Filter(Option<BuiltRow<'k, 'static, Abi>>),
 }
 
 /// How the router hosts the entity `ask` asks once its row stands (`Session::host_in_router`):
@@ -19355,7 +19353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // declaration names is declared on them, the row made of them once, with the rule they are
         // read by (`EngineHalf::entity_links`).
         links: EntityLinks,
-        row: RowOrder<'k, '_, Abi>,
+        row: RowOrder<'k, Abi>,
         // The dialect whose canonical form of the key the entity is declared on, kept first under
         // the take below; `None` for the key as `key` names it, as every dialect is in a build
         // that sends no form (`carried_form`).
@@ -19363,19 +19361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(Declared<EntityRow>, Made), DeclareRefusal> {
         // What the key step is asked: the take below adds to it the links as the session's table
         // of sets holds them, and the tables read it where it lies.
-        let wire = match &row {
-            RowOrder::Entity(_, wire) => wire,
-            RowOrder::Filter(_, wire) => *wire,
-        };
-        let mut ask = DeclareOrder::new(
-            key,
-            stated,
-            self.longest_key,
-            wire.declared(),
-            wire.own_declared(),
-            wire.hands_own(),
-            links.is_restricted(),
-        );
+        let mut ask = DeclareOrder::new(key, stated, self.longest_key, links.is_restricted());
         // An entity's ask lies here for the take: the tables take it into the row, and what they
         // refuse is let go of past the lock.
         let mut place: Option<BuiltAsk<Abi>>;
@@ -19387,7 +19373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         let hosted;
         let entity = match row {
-            RowOrder::Entity(door, _) => {
+            RowOrder::Entity(door) => {
                 place = built_ask(door);
                 #[cfg(feature = "liveliness")]
                 {
@@ -19403,7 +19389,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     None
                 }
             }
-            RowOrder::Filter(filter, _) => {
+            RowOrder::Filter(filter) => {
                 #[cfg(feature = "liveliness")]
                 {
                     history = false;
@@ -22714,8 +22700,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             order,
         } = request;
-        // The literal until the key step names the entity's own declaration, unless the entity is
-        // announced on the caller's key.
         let stated = KeyStated::Own {
             cut: own,
             held,
@@ -22723,11 +22707,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             announced,
             gate: order.gated_kind().filter(|_| CLOSED_BUILT),
         };
-        let wire = match announced {
-            true => wz_capi_port::WireKey::on_held(keyexpr, held),
-            false => wz_capi_port::WireKey::default(),
-        };
-        self.declare_row(keyexpr, stated, links, RowOrder::Entity(order, wire), None)
+        self.declare_row(keyexpr, stated, links, RowOrder::Entity(order), None)
             .map(|(declared, _)| declared)
     }
 
@@ -22763,7 +22743,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             announced: false,
             gate: CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
         };
-        let literal = WireKey::literal();
         let asks = match interest {
             wz_capi_port::InterestRule::Aggregated | wz_capi_port::InterestRule::OneByOne => {
                 Asking::Always
@@ -22781,13 +22760,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // face (`SessionTables::address_write_filter`).
             plain,
         );
-        let (declared, stepped) = self.declare_row(
-            keyexpr,
-            stated,
-            links,
-            RowOrder::Filter(filter, &literal),
-            canon,
-        )?;
+        let (declared, stepped) =
+            self.declare_row(keyexpr, stated, links, RowOrder::Filter(filter), canon)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
@@ -22852,19 +22826,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
         }
         // The declaration the retraction names is the entity's own, where the key states none.
-        let wire = match retraction {
-            Some(named) if named.mapping_id != 0 && wire.own_declaration() == 0 => {
-                wire.with_own(KeyexprRef::by_id(named.mapping_id))
-            }
-            _ => wire,
+        let own = match (retraction, wire.own_declared()) {
+            (Some(named), KeyexprRef { id: 0, .. }) => KeyexprRef::by_id(named.mapping_id),
+            (_, own) => own,
         };
         self.declare_row(
             keyexpr,
             KeyStated::Given {
+                named: wire.declared(),
+                own,
+                hands: wire.hands_own(),
                 retracts: retraction.is_some(),
             },
             links,
-            RowOrder::Entity(order, wire),
+            RowOrder::Entity(order),
             None,
         )
         .map(|(declared, _)| declared)
@@ -23173,9 +23148,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (declared, _) = self
             .declare_row(
                 keyexpr,
-                KeyStated::Given { retracts: false },
+                KeyStated::Given {
+                    named: wire.declared(),
+                    own: wire.own_declared(),
+                    hands: wire.hands_own(),
+                    retracts: false,
+                },
                 links,
-                RowOrder::Filter(filter, wire),
+                RowOrder::Filter(filter),
                 None,
             )
             .map_err(declined)?;
