@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Six process limits were read only by one capability yet carried their rows and values into every build. They now belong to that capability (OPEN_COMMITTED_ROWS, MAX_INBOUND_KEY_INTERESTS, TX_EXPIRY_CLOSE_AFTER, SERIALIZE_QUOTA_BYTES, EVENT_RING_SLOTS, CLOCK_SOURCES), so a build with it off holds none of them and a document naming one is refused as an unknown limit. Three stay read by name because the message catalogue reads them in every build; their rows say where.
+'''
+changes = '''
+- deploy/wz-config.toml and its generated files: six limits keyed by their capability
+- wz-session-core caps bindings, process limits and policy document tests follow; the wz_config selftest holds the moved limits by what the build has
+- feature_gate_diagnostic waiting list: three capabilities that now gate a public path
+'''
+verification = '''
+- size-verdict at 39c76504e8: nostd +0, pdef +0, api +0, ship -144 flash (rodata), RAM unchanged
+- wz_config selftest 1045 and check; wz-session-core tests and clippy in three forms; downstream crate checks; prose feature and facade forward gates
+'''
+carry = '''
+- none
+'''
