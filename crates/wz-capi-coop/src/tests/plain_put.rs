@@ -1378,14 +1378,16 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
 }
 
 /// A put's send that its link's end cut off is settled in its report as cut off, told no reason,
-/// while a put whose link ended within its call answers the program as with the link up. Three
+/// while a put whose link ended within its call answers the program the failed send where the
+/// session answers a failed write (a client under `send-without-link = refuse`), as zenoh-pico's
+/// client put answers the write its link failed, and as with the link up where it does not. Three
 /// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
 /// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
-/// link took nothing of with its sends closed as any other, or by a put
-/// whose answer changes once its link ended within it.
+/// link took nothing of with its sends closed as any other, or by a put whose link ended within
+/// it answered other than the session's policy says (`leg_outcome` on a writer gone).
 #[cfg(wz_write_reports)]
 #[test]
 fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
@@ -1441,10 +1443,17 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
         sim.rest(&engine);
         sim.lose_writes_to(super::sim::STAND_IN_AT);
         let within = Told::default();
+        let fails = crate::engine::resolve_policy(&sim.config())
+            .send_without_link()
+            .fails_unsent(wz_session_core::WhatAmI::Client);
         assert_eq!(
             put(&within),
-            answered,
-            "seed {seed:#x}: the put its link ended within answers as with the link up"
+            if fails {
+                Err(wz_capi_port::FanoutError::LinkLost)
+            } else {
+                answered
+            },
+            "seed {seed:#x}: the put its link ended within, a client failing unsent {fails}"
         );
         assert_eq!(
             within.0.lock().unwrap().as_slice(),
