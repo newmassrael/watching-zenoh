@@ -221,6 +221,7 @@ fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
         block_tests::Blocks::Pools => {}
         block_tests::Blocks::Refused => return None,
         block_tests::Blocks::Own => return block_tests::own_block(bytes),
+        block_tests::Blocks::Arena => return block_tests::arena_block(bytes),
     }
     crate::process_pool::take_block(bytes)
 }
@@ -235,8 +236,12 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     let given = crate::process_pool::give_back(at);
     #[cfg(test)]
     if !given {
-        // SAFETY: a block no pool holds is one a test's own blocks took, of `bytes` bytes.
-        unsafe { block_tests::give_back_own(at, bytes) };
+        // SAFETY: a block no pool holds is one a test's own arena or own blocks took, of `bytes`
+        // bytes.
+        if !unsafe { block_tests::give_back_to_arena(at) } {
+            // SAFETY: as above.
+            unsafe { block_tests::give_back_own(at, bytes) };
+        }
         return;
     }
     debug_assert!(given, "a payload block goes back to the pool it lies in");
@@ -3238,6 +3243,15 @@ mod block_tests {
         Refused,
         /// The test's own, sized as the pools size them and given back to the heap.
         Own,
+        /// An arena of the test's own, of the process's arena's shape ([`blocks_of_an_arena`]).
+        Arena,
+    }
+
+    /// An arena of a test's own and the span of the heap it lies over.
+    struct OwnArena {
+        arena: crate::process_pool::PayloadArena,
+        span: NonNull<u8>,
+        layout: std::alloc::Layout,
     }
 
     std::thread_local! {
@@ -3246,6 +3260,10 @@ mod block_tests {
         /// Where this thread's payload blocks come from ([`blocks_refused`], [`blocks_of_its_own`]).
         pub(super) static BLOCKS: core::cell::Cell<Blocks> = const {
             core::cell::Cell::new(Blocks::Pools)
+        };
+        /// This thread's own arena while a test runs on it ([`blocks_of_an_arena`]).
+        static ARENA: core::cell::RefCell<Option<OwnArena>> = const {
+            core::cell::RefCell::new(None)
         };
     }
 
@@ -3267,6 +3285,53 @@ mod block_tests {
     /// Run `f` with this thread's payload blocks its own, as many as it asks for.
     fn blocks_of_its_own<R>(f: impl FnOnce() -> R) -> R {
         with_blocks(Blocks::Own, f)
+    }
+
+    /// Run `f` with this thread's payload blocks taken from an arena of its own over `bytes` bytes,
+    /// of the process's arena's shape, handed the room of the largest block it holds: what `f`
+    /// takes and is refused does not hang on what the tests beside it hold of the process's arena.
+    /// Every block `f` took is given back when it returns.
+    fn blocks_of_an_arena<R>(bytes: usize, f: impl FnOnce(usize) -> R) -> R {
+        let layout = std::alloc::Layout::from_size_align(bytes, 16).expect("a span's layout");
+        // SAFETY: a layout of some bytes.
+        let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the test's heap");
+        // SAFETY: the span is this arena's alone until it is given back below, after the arena.
+        let arena = unsafe { crate::process_pool::PayloadArena::new(span, bytes) }
+            .expect("the bytes hold the control and a block");
+        let room = arena.area_bytes() - HEAD;
+        ARENA.set(Some(OwnArena {
+            arena,
+            span,
+            layout,
+        }));
+        let out = with_blocks(Blocks::Arena, || f(room));
+        let own = ARENA.take().expect("the arena laid above");
+        assert_eq!(
+            own.arena.free_bytes(),
+            own.arena.area_bytes(),
+            "every block given back"
+        );
+        drop(own.arena);
+        // SAFETY: the span allocated above, which nothing reaches once its arena is gone.
+        unsafe { std::alloc::dealloc(own.span.as_ptr(), own.layout) };
+        out
+    }
+
+    /// A block of at least `bytes` bytes from this thread's own arena ([`blocks_of_an_arena`]).
+    pub(super) fn arena_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        ARENA.with_borrow_mut(|own| own.as_mut()?.arena.take(bytes))
+    }
+
+    /// Give `at` back to this thread's own arena; `false` when it lies in none.
+    ///
+    /// # Safety
+    /// A place of the arena is a block it handed out, given back once.
+    pub(super) unsafe fn give_back_to_arena(at: NonNull<u8>) -> bool {
+        ARENA.with_borrow_mut(|own| match own.as_mut() {
+            // SAFETY: the caller's.
+            Some(own) if own.arena.holds(at) => unsafe { own.arena.give(at) }.is_some(),
+            _ => false,
+        })
     }
 
     /// A block of the size the arena would hand for `bytes`, from the heap, its room word written
@@ -4866,15 +4931,17 @@ mod block_tests {
 
     /// A slice, a string and a payload copied through their doors take a block of their own bytes
     /// from the payload arena, past the largest stated block as well as within it, and one past the
-    /// arena's room is refused with out-of-memory, its output left null. Turned red by a copy
-    /// bounded by the largest stated block, or a refusal that leaves its output holding a value.
+    /// arena's room is refused with out-of-memory, its output left null. The arena is the test's
+    /// own, of the build's arena's bytes and shape. Turned red by a copy bounded by the largest
+    /// stated block, or a refusal that leaves its output holding a value.
     #[test]
     fn a_copy_past_the_largest_block_is_taken_and_one_past_the_arena_refused() {
         use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        let past = crate::process_pool::payload_room() + 1;
+        let bytes = crate::process_pool::built_arena_bytes();
         // SAFETY: each pointer handed over points at a live value of its type, which outlives
         // the call, and each owned value is dropped once.
-        unsafe {
+        blocks_of_an_arena(bytes, |room| unsafe {
+            let past = room + 1;
             for len in [crate::process_pool::LARGEST_BLOCK - HEAD + 1, 65_536] {
                 let source: Vec<u8> = (0..len).map(|k| b'a' + (k % 26) as u8).collect();
                 let mut slice = z_owned_slice_t::null_value();
@@ -4914,7 +4981,7 @@ mod block_tests {
                 z_bytes_copy_from_buf(&mut bytes, source.as_ptr(), past),
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
             );
-        }
+        })
     }
 
     /// With the process pools, a payload's bytes lie in their payload arena, not on the heap.

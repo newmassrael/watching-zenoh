@@ -2351,6 +2351,16 @@ pub(crate) fn give_back(place: NonNull<u8>) -> bool {
     })
 }
 
+/// The bytes of the build's payload arena ([`BUILT_PLAN`]'s), its control among them; 0 where its
+/// counts state no payload block.
+#[cfg(test)]
+pub(crate) fn built_arena_bytes() -> usize {
+    match &BUILT_PLAN {
+        Ok(plan) => plan.arena_bytes().unwrap_or(0),
+        Err(_) => 0,
+    }
+}
+
 /// The most room a payload block of the region reserved now can have: its arena's whole area less a
 /// head, 0 with none. A value past it is refused whatever else is free.
 #[cfg(test)]
