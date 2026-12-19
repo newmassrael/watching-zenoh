@@ -292,7 +292,7 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
                     },
                     ..config
                 })
-                .dial(dial.into_iter())
+                .dial(dial)
                 .listen(vec![format!("tcp/{at}:0")]),
             );
             let made = made.clone();

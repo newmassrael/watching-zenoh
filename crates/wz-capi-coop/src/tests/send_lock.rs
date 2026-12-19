@@ -855,7 +855,7 @@ mod runs {
     /// A client that dials `listener`, both read by their read tasks, once a put of the client's
     /// reached the listener: the declarations the listener made before are the client's by then.
     fn client_of(listener: &Engine) -> EngineHold<Engine> {
-        let endpoint = crate::tests::listened(&listener)
+        let endpoint = crate::tests::listened(listener)
             .pop()
             .expect("one port is bound");
         let ready = counting(listener, "demo/ready");
