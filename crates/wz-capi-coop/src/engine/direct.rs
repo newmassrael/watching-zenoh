@@ -11603,6 +11603,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether no row holds a group, asked as the rows are dropped.
+    #[cfg(feature = "group")]
+    pub(super) fn holds_no_group(&mut self) -> bool {
+        self.direct.made_mut().all(|face| {
+            let face = &*face;
+            face.hold_slot().0.rx().group().is_none()
+        })
+    }
+
     /// What the send part of a join placed in the group row `row`'s send place holds of the row
     /// (`RowWake`): the row's pump entry, the rows' bound and the session's reader's wake.
     /// The entry lies in the row, which stays where it lies until the engine's drop, and the

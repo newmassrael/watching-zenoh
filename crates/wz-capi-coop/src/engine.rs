@@ -26876,6 +26876,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each face's place is its row's locked part, so the faces go before the rows they lie in:
         // a row made on use gives its memory back with the rows.
         self.dropping().faces.let_go_all();
+        // A group's session writes its due in a word of its row, which must outlive it
+        // (`DueLend::new`).
+        #[cfg(feature = "group")]
+        debug_assert!(
+            self.holds_no_group(),
+            "a group is let go of before the row that lent it its due word"
+        );
         // SAFETY: the rows are let go of once, here, and nothing reads them after.
         unsafe { core::mem::ManuallyDrop::drop(&mut self.direct) };
         #[cfg(feature = "threads")]
