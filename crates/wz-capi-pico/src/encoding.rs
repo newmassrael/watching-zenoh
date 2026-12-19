@@ -276,18 +276,15 @@ fn is_constant(state: &EncodingState) -> bool {
 #[derive(Debug)]
 pub(crate) enum OwnedEncoding {
     /// A well-known encoding of no schema, which takes no slot.
-    Constant(&'static ConstantState),
+    Constant(&'static EncodingState),
     /// An encoding of the pool of encodings.
     Held(Placed<HeldEncoding>),
 }
 
-/// A well-known constant's state, shown by what it reads.
-#[repr(transparent)]
-pub(crate) struct ConstantState(EncodingState);
-
-impl core::fmt::Debug for ConstantState {
+/// A state shown by what it reads.
+impl core::fmt::Debug for EncodingState {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::Debug::fmt(&self.0.view(), f)
+        core::fmt::Debug::fmt(&self.view(), f)
     }
 }
 
@@ -301,7 +298,7 @@ impl OwnedEncoding {
     /// The encoding, read where it lies.
     pub(crate) fn view(&self) -> EncodingRef<'_> {
         match self {
-            Self::Constant(constant) => constant.0.view(),
+            Self::Constant(constant) => constant.view(),
             Self::Held(held) => held.view(),
         }
     }
@@ -315,17 +312,11 @@ impl OwnedEncoding {
 #[cfg(all(test, feature = "query"))]
 pub(crate) fn hold(encoding: EncodingRef<'_>) -> Option<OwnedEncoding> {
     if let Some(constant) = constant_of(encoding) {
-        return Some(OwnedEncoding::Constant(as_constant(constant)));
+        return Some(OwnedEncoding::Constant(constant));
     }
     let held = HeldEncoding::place(encoding)?;
     // SAFETY: an encoding just placed, which nothing else holds.
     unsafe { Placed::from_raw(held) }.map(OwnedEncoding::Held)
-}
-
-/// A constant's state as the transparent type an owned encoding holds it by.
-fn as_constant(state: &'static EncodingState) -> &'static ConstantState {
-    // SAFETY: `ConstantState` is a transparent wrapper of `EncodingState`.
-    unsafe { &*(state as *const EncodingState).cast::<ConstantState>() }
 }
 
 /// Owned encoding (pico `z_owned_encoding_t`, 40 B measured).
@@ -502,9 +493,7 @@ pub(crate) unsafe fn take_moved_encoding(moved: *mut c_void) -> Option<OwnedEnco
     // over: a constant's state, or an encoding of the pool.
     let state = handle.cast::<EncodingState>().as_ref()?;
     if is_constant(state) {
-        return Some(OwnedEncoding::Constant(as_constant(
-            &*handle.cast::<EncodingState>(),
-        )));
+        return Some(OwnedEncoding::Constant(state));
     }
     Placed::from_raw(handle.cast::<HeldEncoding>()).map(OwnedEncoding::Held)
 }
