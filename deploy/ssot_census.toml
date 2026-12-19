@@ -37,7 +37,7 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 424
+items = 418
 bytes = 247111
 
 [[type_twin]]
@@ -6248,17 +6248,9 @@ register = []
 why = "6 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "name:FilterWords"
-count = 2
-sites = [
-  "crates/wz-capi-port/src/engine.rs:1441",
-  "crates/wz-session-core/src/session_tables.rs:2163",
-]
-why = "one compound name in 2 crates, 2 member(s) in common"
-
-[[type_twin]]
 key = "name:GroupRows"
 count = 2
+allow = "two concepts named alike: the slot rows of the engine's groups in its face table (e41507660f) and the groups a pico config's rows name (93a4ac52e2)"
 sites = [
   "crates/wz-capi-coop/src/engine/group.rs:564",
   "crates/wz-capi-pico/src/session_groups.rs:206",
@@ -6268,6 +6260,7 @@ why = "one compound name in 2 crates, 1 member(s) in common"
 [[type_twin]]
 key = "name:HeldRows"
 count = 2
+allow = "two concepts named alike: a pump's count of held rows (224cb696fc) and the table of a session's held replies (e7e414b89b)"
 sites = [
   "crates/wz-runtime-coop/src/pump_rows.rs:46",
   "crates/wz-session-core/src/reply_hold.rs:574",
@@ -6277,6 +6270,7 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:LinkStage"
 count = 2
+allow = "two concepts named alike: what a pico session makes its links with (088ab1284f) and the stage of one peer's link in its row (02c670b7eb)"
 sites = [
   "crates/wz-capi-pico/src/session.rs:6029",
   "crates/wz-session-core/src/peer_row.rs:429",
@@ -6286,6 +6280,7 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:NoLink"
 count = 2
+allow = "two concepts named alike: a datagram link no stack has (a2e6ead492) and the parts of a peer row that holds no link (b1ab32d758)"
 sites = [
   "crates/wz-capi-coop/src/engine/registry.rs:1042",
   "crates/wz-runtime-coop/src/link_body.rs:86",
@@ -6295,12 +6290,16 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:NoPlaces"
 count = 2
+allow = "two concepts named alike: an ABI that keeps no places of its own (bcf2847d9b) and a face table range that hands out no place (ee3ac712d7)"
 sites = [
   "crates/wz-capi-port/src/abi_places.rs:219",
   "crates/wz-session-core/src/face_table.rs:110",
 ]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
+# Red: OwedKey (6e108da5c8) is the tag of a LinkKey (2044424493) a kept answer holds with the
+# key's text beside it; a LinkKey borrows that text, which the row cannot hold. It goes when the
+# kept answer holds the key in a form that lends a LinkKey.
 [[type_twin]]
 key = "shape:LinkKey=OwedKey"
 count = 2
@@ -10010,6 +10009,7 @@ source = "crates/wz-zenoh/src/api/session.rs"
 register = ["GO-1", "OL-3a"]
 why = "4 field(s) copied by asked_of"
 
+# The row of StatedQos~wz-capi-pico::pubsub::QosLevels, renamed: 3cc34af05e moved QosLevels to qos.
 [[second_form]]
 key = "form:wz-capi-pico::publication::StatedQos~wz-session-core::qos::QosLevels"
 count = 2
@@ -10019,6 +10019,9 @@ sites = [
 ]
 why = "4 field(s) copied by laid_over"
 
+# Red, made visible by 3cc34af05e (QosLevels moved out of the alloc-gated publish_options): the
+# pico ABI's options struct, laid out and valued as zenoh-pico's header writes it, read into the
+# core's levels by declared_by. Neither side can go: the struct is the ABI, the levels the core's.
 [[second_form]]
 key = "form:wz-capi-pico::pubsub::z_publisher_options_t~wz-session-core::qos::QosLevels"
 count = 2
@@ -10028,6 +10031,9 @@ sites = [
 ]
 why = "4 field(s) copied by declared_by"
 
+# Red, made by f0e8d61c09 (asked_by): a filter row keeps its Interest compact (HeldInterest, the
+# rest of the key as offsets into the row's key) and lends FilterInterest, which borrows the key's
+# text. It goes when the lent form carries the held one instead of its fields.
 [[second_form]]
 key = "form:wz-session-core::session_tables::FilterInterest~wz-session-core::session_tables::HeldInterest"
 count = 2
@@ -10037,6 +10043,7 @@ sites = [
 ]
 why = "4 field(s) copied by asked_by"
 
+# The row of GetSlot~PendingGetRow, renamed: 957311e684 moved a get's row to get_row.
 [[second_form]]
 key = "form:wz-session-core::session_tables::GetSlot~wz-session-core::session_tables::get_row::GetRow"
 count = 2
