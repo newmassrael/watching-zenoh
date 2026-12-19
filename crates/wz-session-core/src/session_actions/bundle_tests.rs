@@ -367,9 +367,53 @@ struct CountingLink {
     /// Whether the link writes a length before each batch, as a stream does. Read once, where the
     /// session is made over the link.
     streamed: bool,
+    /// Whether the link lends a slot for each frame asked of it. A link that lends none refuses
+    /// what a session writes in lent slots alone (`tx-lend-only`).
+    lends: AtomicBool,
+    /// The memory of each slot lent, by its number.
+    slots: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
 }
 
 impl BoxedLinkDriver for CountingLink {
+    fn tx_slot_acquire(
+        &self,
+        want: usize,
+        _priority: crate::qos::Priority,
+    ) -> Option<crate::link::TxSlotGrant> {
+        if !self.lends.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut slots = self.slots.lock().expect("no lend panicked");
+        slots.push(alloc::vec![0; want]);
+        Some(crate::link::TxSlotGrant {
+            slot: crate::link::TxSlot(u32::try_from(slots.len() - 1).expect("a few slots")),
+            headroom: 0,
+        })
+    }
+
+    fn tx_slot_storage(&self, slot: crate::link::TxSlot) -> (*mut u8, usize) {
+        let mut slots = self.slots.lock().expect("no lend panicked");
+        let memory = &mut slots[slot.0 as usize];
+        (memory.as_mut_ptr(), memory.len())
+    }
+
+    /// Written as the bytes of a frame handed whole are, and refused as they are.
+    fn tx_slot_send(
+        &self,
+        slot: crate::link::TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        _priority: crate::qos::Priority,
+    ) -> LinkSendOutcome {
+        let frame = self.slots.lock().expect("no lend panicked")[slot.0 as usize]
+            [start..start + len]
+            .to_vec();
+        self.send_blocking(&frame, reliability)
+    }
+
+    fn tx_slot_abort(&self, _slot: crate::link::TxSlot) {}
+
     fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         if self.oversize.load(Ordering::SeqCst) {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
@@ -9611,6 +9655,11 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE};
         let (actions, link, interval) = keeping_alive();
+        // A session that writes in lent slots alone stages its batch in one.
+        link.lends.store(
+            cfg!(feature = "tx-lend-only"),
+            core::sync::atomic::Ordering::SeqCst,
+        );
         let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
         let stage = |key: &str| {
             let key = crate::named_key::NamedKey::literal(key).expect("a key");
