@@ -120,6 +120,11 @@ impl DeclView for BorrowedDecl<'_> {
 /// inline contract here remains exactly for hand-installed sinks on the
 /// raw registries.
 pub trait DeclSink {
+    /// Whether the sink type makes a value at all. One that makes none
+    /// ([`crate::slot_observer::NoSink`]) is installed in no list, so what would tell its
+    /// observers leaves the build.
+    const OBSERVES: bool = true;
+
     /// Observe one inbound peer declaration. The [`DeclView`] is borrowed
     /// for the duration of the call only.
     fn on_declared(&mut self, decl: &dyn DeclView);
@@ -133,6 +138,9 @@ pub trait DeclSink {
 /// Carries the same R311kj inline re-entrancy constraint (and the same
 /// R311lc deferred Session-tier alternative) as [`DeclSink`].
 pub trait UndeclSink {
+    /// Whether the sink type makes a value at all ([`DeclSink::OBSERVES`]).
+    const OBSERVES: bool = true;
+
     /// Observe one inbound peer undeclaration, identified by its `id`.
     fn on_undeclared(&mut self, id: u64);
 
@@ -422,6 +430,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
     /// No-heap declaration fire: hand each declaration observer the
     /// borrowed [`DeclView`]. Returns the count fired.
     pub fn fire_declared(&mut self, view: &dyn DeclView) -> usize {
+        if !D::OBSERVES {
+            return 0;
+        }
         let mut fired: usize = 0;
         let rows = self.decl_rows();
         for keyed in self.on_decl.lent(rows).as_mut_slice() {
@@ -434,6 +445,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
     /// No-heap undeclaration fire: hand each undeclaration observer the
     /// bare `id`. Returns the count fired.
     pub fn fire_undeclared(&mut self, id: u64) -> usize {
+        if !U::OBSERVES {
+            return 0;
+        }
         let mut fired: usize = 0;
         let rows = self.undecl_rows();
         for keyed in self.on_undecl.lent(rows).as_mut_slice() {
@@ -447,6 +461,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
     /// observer the borrowed [`DeclView`] of the row its table let go of
     /// ([`UndeclSink::on_undeclared_of`]). Returns the count fired.
     pub fn fire_undeclared_of(&mut self, view: &dyn DeclView) -> usize {
+        if !U::OBSERVES {
+            return 0;
+        }
         let mut fired: usize = 0;
         let rows = self.undecl_rows();
         for keyed in self.on_undecl.lent(rows).as_mut_slice() {
