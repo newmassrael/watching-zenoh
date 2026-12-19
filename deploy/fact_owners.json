@@ -1458,34 +1458,26 @@
     },
     {
       "id": "scout",
-      "kind": "record",
-      "what": "a scout and the hellos it hears",
+      "kind": "value",
+      "kind_why": "a Hello is the program's value, not a row of the session's: zenoh-c 1.10.2 hands each to the callback as an owned value (`src/scouting.rs` @ `let mut owned_h = Some(h);`) and copies it for the program (`src/scouting.rs` @ `.write(Some(this_.as_rust_type_ref().clone()));`); zenoh-pico hands its `_z_hello_t` to the callback (`vendor/zenoh-pico/src/api/api.c` @ `wrapped_ctx->user_call(hello, wrapped_ctx->ctx);`) and owns it as a value type it copies (`vendor/zenoh-pico/src/api/api.c` @ `_Z_OWNED_FUNCTIONS_VALUE_IMPL(_z_hello_t, hello,`)",
+      "what": "a Hello a scout hears, handed to the program",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/protocol/core.h` @ `} _z_hello_t;`",
       "owner": [
         "wz-session-core::scouting_host::ScoutedHello"
       ],
-      "placement": [
-        "wz-session-core::scouting_host::hello_list::HelloList.hellos"
-      ],
+      "placement": [],
       "lane": "ONE-scout",
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-capi-pico::scout::HelloState",
-        "wz-capi-pico::scout::KeptHello",
-        "wz-capi-c::scout::HelloState"
+        "wz-capi-pico::scout::KeptHello"
       ],
       "seeds_from": "entity-holders-1218, read from the hello rows",
       "identity": [],
       "holders": [
-        "wz-ap-demo::sessions_driver::survey::tokio_window::Reporting",
-        "wz-capi-c::scout::HelloState",
-        "wz-capi-coop::scout::Handing",
-        "wz-capi-core::scouting_node::Delivery",
-        "wz-capi-core::scouting_node::Handing",
         "wz-capi-pico::scout::HelloState",
         "wz-capi-pico::scout::KeptHello",
-        "wz-session-core::scouting_host::ScoutedHello",
-        "wz-session-core::scouting_host::hello_list::HelloList"
+        "wz-session-core::scouting_host::ScoutedHello"
       ]
     },
     {

@@ -1,0 +1,12 @@
+title = "a scout's delivery lends the Hello the window recorded"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "scout-1-1219"
+change = "Ia879447e9014ffa1aa51b8140295693a06240554"
+families = ["scouting"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# Each Hello was cloned into its delivery; the delivery borrows it and its readers read it there.
+estimate = [0, 300]
+after = ["ONE-scout-3"]

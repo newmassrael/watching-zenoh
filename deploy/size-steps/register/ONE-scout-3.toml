@@ -1,0 +1,13 @@
+title = "a heap list stages a Hello where it records it"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "scout-1-1219"
+change = "I0d3a05c97afbafb40524922f32c11819890cb443"
+families = ["scouting"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# The staged Hello was kept by value beside the list (HelloList.pending), a second place of the
+# owner, which made the list and every record that holds it holders; a flag marks it staged.
+estimate = [0, 100]
+after = ["ONE-scout-2"]
