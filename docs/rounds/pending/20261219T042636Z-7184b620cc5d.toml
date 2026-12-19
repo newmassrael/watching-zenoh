@@ -1,0 +1,17 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"]
+decision = '''
+A payload's pieces are bounded by the arena alone: the writer cuts as zenoh-pico does (what an append leaves, else twice the last piece), is refused with -78 only when no free block holds the next cut, and leaves the writer as it was; the piece table and appends have no count of their own. The limit PAYLOAD_CHAIN_PIECES is retired, as the owner decided for the arena on 2026-12-19, and a block's room is read through one mask. Step 3 of 5 of the payload arena replacement.
+'''
+changes = '''
+- wz-capi-pico bytes and process_pool: the cut, the refusal and the unbounded piece table; make_room, gather, ByteBuf::advance, MOST_PIECES and LARGEST_ROOM deleted
+- deploy/wz-config.toml and its generated files: PAYLOAD_CHAIN_PIECES retired
+- docs/abi/pending: the meaning change of a payload's piece bound
+- the note and the PA-3 register row
+'''
+verification = '''
+- size-verdict at eeefb13e18 against ec69ab87aa: nostd -1152, pdef -1088, api -1088, ship -1124 flash, RAM +0 in all four
+- tests: wz-capi-pico default 106, object-pool 120, commit-rows 105, wz-session-core byte cells and runs 28; the arena test computed from the arena in three limit forms; clippy -D warnings on the touched crates and session-core legs
+'''
+carry = '''
+- steps 4 and 5 of the payload arena; the completion lands in its target only if step 4 costs the lower half of its estimate
+'''
