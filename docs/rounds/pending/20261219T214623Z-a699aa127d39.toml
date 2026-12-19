@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build statement of the session core is read by the engine under the session core's prefix.
+'''
+changes = '''
+wz-capi-coop: the cfg the engine writes from DEP_WZ_SESSION_CORE_WALK_REPEATS is wz_core_walk_repeats, no longer the session core's own wz_walk_repeats; the rule's table gains the session core's prefix wz_core_ beside the router's and the runtime's.
+'''
+verification = '''
+dep_statements:: in wz-capi-coop: 10 passed and 1 failed at f02d751022, 11 passed after. The one test that reads the renamed cfg passes, and clippy of the default form is clean. Images were not measured: the cfg the bodies read is unchanged.
+'''
+carry = '''
+None.
+'''
