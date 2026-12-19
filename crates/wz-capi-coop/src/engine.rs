@@ -789,8 +789,8 @@ impl Default for OpenPersistence {
 
 impl OpenPersistence {
     /// The next try of a port the network refused at `now_us`, its waits grown by `rule` within
-    /// [`Self::listen`]: the pace as the port's last refusal left it (`kept`), or counted from now
-    /// for its first, moved on, and when the try is made; `None` once the retry is over, at once
+    /// [`Self::listen`]: the wait before it, the pace moved on from where the port's last refusal
+    /// left it (`kept`), or counted from now for its first; `None` once the retry is over, at once
     /// where the open tries nothing again. `now_us` is the session's clock for a port refused after
     /// the open returned, and what the retry waited so far for one the open retries in its call. A
     /// group's joins are paced by its life, given the same pace (`group_join_times`).
@@ -801,12 +801,11 @@ impl OpenPersistence {
     pub(crate) fn listen_next(
         &self,
         rule: PaceRule,
-        kept: Option<RetryPace>,
+        kept: &mut Option<RetryPace>,
         now_us: u64,
-    ) -> Option<(RetryPace, u64)> {
-        let mut pace = kept.unwrap_or_else(|| RetryPace::from(self.listen, rule, now_us));
-        let wait_us = pace.next_wait_us(now_us)?;
-        Some((pace, now_us.saturating_add(wait_us)))
+    ) -> Option<u64> {
+        kept.get_or_insert_with(|| RetryPace::from(self.listen, rule, now_us))
+            .next_wait_us(now_us)
     }
 }
 
@@ -11691,12 +11690,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 other => return other,
             };
             let persistence = &self.engine.config.persistence;
-            let Some((left, again_us)) = persistence.listen_next(pace, kept, waited_us) else {
+            let Some(wait_us) = persistence.listen_next(pace, &mut kept, waited_us) else {
                 return Err(refused);
             };
-            sleep_us(again_us.saturating_sub(waited_us));
-            kept = Some(left);
-            waited_us = again_us;
+            sleep_us(wait_us);
+            waited_us = waited_us.saturating_add(wait_us);
         }
     }
 
@@ -11834,8 +11832,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let persistence = self.engine.config.persistence;
                 #[cfg(not(feature = "link-times"))]
                 let listen_pace = persistence.listen_pace;
-                if links.port_refused(row, |kept| {
-                    persistence.listen_next(listen_pace, kept, now_us)
+                if links.port_refused(row, |mut kept| {
+                    let wait_us = persistence.listen_next(listen_pace, &mut kept, now_us)?;
+                    kept.map(|pace| (pace, now_us.saturating_add(wait_us)))
                 }) {
                     return Ok(());
                 }

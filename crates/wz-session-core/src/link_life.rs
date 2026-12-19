@@ -345,7 +345,7 @@ type WaitMs = u64;
 type WaitMs = u16;
 
 /// `ms` in microseconds, saturating.
-// Out of line: each time a link's life is made of is converted, and a copy of the saturating
+// Out of line: the making of a link's life converts each of its times, and a copy of the saturating
 // product is larger than the call.
 #[inline(never)]
 const fn us_of_ms(ms: u64) -> u64 {
@@ -555,7 +555,7 @@ impl OpenRetry {
     const fn us(self) -> u64 {
         match self {
             Self::Once => 0,
-            Self::For { ms } => us_of_ms(ms),
+            Self::For { ms } => ms.saturating_mul(1000),
             Self::Endless => u64::MAX,
         }
     }
@@ -1147,9 +1147,11 @@ impl LinkData {
         // endpoint that states its own keeps it.
         let attempt_ms = self.times.attempt.get() as u64;
         #[cfg(feature = "link-times")]
-        let attempt_us = self.dial_attempt_us.unwrap_or_else(|| us_of_ms(attempt_ms));
+        let attempt_us = self
+            .dial_attempt_us
+            .unwrap_or(attempt_ms.saturating_mul(1000));
         #[cfg(not(feature = "link-times"))]
-        let attempt_us = us_of_ms(attempt_ms);
+        let attempt_us = attempt_ms.saturating_mul(1000);
         let session_us = if self.has_been_up && attempt_us != 0 {
             attempt_us
         } else {
