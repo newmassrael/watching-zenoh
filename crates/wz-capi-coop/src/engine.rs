@@ -20557,33 +20557,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 send.rid.set(rid);
-                #[cfg(feature = "local-queryable")]
-                if asks_own {
-                    let _ = owing.owe(registry::LOCAL_PLACE, leg);
-                }
-                // A snapshot of a session that answers itself owes its leg on the session's own tokens, as
-                // a query owes its leg on the session's own queryables: it keeps the get standing until
-                // its tokens were handed.
-                #[cfg(wz_own_snapshot)]
-                if asked_for.query.is_none() && core.engine.config.liveliness_to_self.is_some() {
-                    let _ = owing.owe(registry::LOCAL_PLACE, leg);
-                    own_tokens = Some(get);
-                }
-                #[cfg(feature = "router")]
-                if remote && self.router().is_some() {
-                    let _ = owing.owe(registry::ROUTER_PLACE, leg);
-                    routed.set(Some((rid, get)));
-                }
-                #[cfg(feature = "group")]
-                if remote
-                    && asked_for.query.is_some()
-                    && (!reach.addresses_a_node() || reach.fallback_node().is_some())
-                    && link_sets::may_reach_a_group(asked_for.links)
-                    && groups_of(&core.faces).placed().next().is_some()
-                {
-                    let _ = owing.owe(registry::ISSUE_PLACE, leg);
-                    asks_groups = true;
-                }
                 // The faces the get is asked of, read in one walk of this hold, which no link goes under;
                 // the router asks them for the session in its role (`EngineHalf::speaks_on_faces`). Where
                 // the request is written after the take they are read as of the take's number, as a put's
@@ -20615,7 +20588,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mut from = 0;
                 while let Some(at) = next(from) {
                     from = at.saturating_add(1);
-                    let _ = owing.owe(at, leg);
                     // A face whose link was not told the declaration the key is named by is sent
                     // the key whole (`GetSend::to_face`).
                     if !core.names_on(at, send.abi.get().0) {
@@ -20651,18 +20623,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     match sent {
                         // Planned, or taken by its link where the build writes no plan.
                         Some(true) => {
-                            let _ = planned.owe(at, leg);
+                            let _ = owing.owe(at, leg);
                         }
-                        // Refused now, or no room in the plan: nothing goes out, and the leg is taken
-                        // back, the get's end read once the issue's other legs were asked.
+                        // Refused now, or no room in the plan: nothing goes out, and no leg is owed,
+                        // the get's end read once the issue's other legs were asked.
                         took => {
                             // A link that refused the leg as it was sent leaves the view, as one that
                             // refused it at a plan's write does; a stream that ended is left to its
-                            // receive, the leg alone taken back.
+                            // receive, the leg alone not owed.
                             if took == Some(false) && send.excludes(at) {
                                 core.exclude_refused_now(at);
                             }
-                            let _ = owing.take(at);
                             // A face whose link ended under it is not asked where the session passes
                             // over such a face, as one whose link went before the walk is not: no
                             // refusal.
@@ -20672,6 +20643,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                         }
                     }
+                }
+                // The links' legs alone, before the session's own places are owed beside them.
+                planned = owing;
+                #[cfg(feature = "local-queryable")]
+                if asks_own {
+                    let _ = owing.owe(registry::LOCAL_PLACE, leg);
+                }
+                // A snapshot of a session that answers itself owes its leg on the session's own tokens, as
+                // a query owes its leg on the session's own queryables: it keeps the get standing until
+                // its tokens were handed.
+                #[cfg(wz_own_snapshot)]
+                if asked_for.query.is_none() && core.engine.config.liveliness_to_self.is_some() {
+                    let _ = owing.owe(registry::LOCAL_PLACE, leg);
+                    own_tokens = Some(get);
+                }
+                #[cfg(feature = "router")]
+                if remote && self.router().is_some() {
+                    let _ = owing.owe(registry::ROUTER_PLACE, leg);
+                    routed.set(Some((rid, get)));
+                }
+                #[cfg(feature = "group")]
+                if remote
+                    && asked_for.query.is_some()
+                    && (!reach.addresses_a_node() || reach.fallback_node().is_some())
+                    && link_sets::may_reach_a_group(asked_for.links)
+                    && groups_of(&core.faces).placed().next().is_some()
+                {
+                    let _ = owing.owe(registry::ISSUE_PLACE, leg);
+                    asks_groups = true;
                 }
                 let _ = tables_mut(&mut core.app).owe_legs(get, owing.words());
                 Ok(get)
