@@ -11026,8 +11026,12 @@ def cmd_check() -> int:
         print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
         return 1
     if kconfiglib_module() is None:
-        print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
-              "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
+        if KCONFIG_REQUIRED:
+            findings.append(f"kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
+                            f"so the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} cannot be resolved")
+        else:
+            print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
+                  "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
         if not path.is_file():
