@@ -1358,14 +1358,18 @@ def cmd_selftest() -> int:
         case("an unclassified feature is refused",
              rc_bad == 1 and "does not classify" in why)
 
-        # Red if the engine is left out of the classification: the engine selects no arm, so a
-        # manifest that declares the crate's one engine (`ENGINE_FEATURES`), the default naming
-        # it, passes.
-        rc_engines, why = lattice(
-            good_manifest.replace("[features]\n", '[features]\ndefault = ["os-host"]\n')
-            .replace("\n[dependencies]", "os-host = []\n\n[dependencies]"),
+        # Red if the engine is left out of the classification: an engine selects no arm, so a
+        # manifest that declares it passes, and one that declares an engine it does not know is
+        # refused.
+        rc_engines, _ = lattice(
+            good_manifest.replace("\n[dependencies]", "os-host = []\n\n[dependencies]"),
             good_runci)
-        case("the engine feature is classified, not an arm", rc_engines == 0)
+        case("the engine feature is classified, no arm", rc_engines == 0)
+        rc_bad, why = lattice(
+            good_manifest.replace("\n[dependencies]", "engine-tokio = []\n\n[dependencies]"),
+            good_runci)
+        case("an engine the crate does not have is refused",
+             rc_bad == 1 and "`engine-tokio`" in why and "does not classify" in why)
 
         rc_bad, why = lattice(good_manifest, good_runci.replace(
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "
