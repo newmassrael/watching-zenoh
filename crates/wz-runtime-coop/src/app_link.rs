@@ -357,6 +357,7 @@ mod wait_parked {
 
         /// The waits of new links, with a wake of the heap: the waits of links no session lends a
         /// wake, as an `Arc` would make it, a heap with no room for it ending the program.
+        #[cfg(test)]
         pub(super) fn heap() -> Self {
             let mut waits = Self::new();
             // SAFETY: the heap's place is the waits' own.
@@ -483,6 +484,7 @@ mod wait_turns {
         pub(super) const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
 
         /// The waits of new links: nothing to make.
+        #[cfg(test)]
         pub(super) const fn heap() -> Self {
             Self
         }
@@ -1060,8 +1062,10 @@ pub struct AppWaits {
 }
 
 impl AppWaits {
-    /// The waits of the links of `transport`, with a wake of their own.
-    pub fn new(transport: Arc<AppTransport>) -> Self {
+    /// The waits of the links of `transport`, with a wake of their own: the waits a test makes
+    /// of links no session lends a wake.
+    #[cfg(test)]
+    fn new(transport: Arc<AppTransport>) -> Self {
         Self {
             transport,
             wake: wait::Waits::heap(),
@@ -1069,7 +1073,7 @@ impl AppWaits {
     }
 
     /// The waits of the links of `transport`, whose wake the session lends them at its open
-    /// (`SessionLinks::lend_wake`).
+    /// (`SessionLinks::lend_wake`): until then each wait looks once.
     fn unwoken(transport: Arc<AppTransport>) -> Self {
         Self {
             transport,
@@ -1804,7 +1808,7 @@ pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
     pub fn new(transport: SessionTransport) -> Self {
-        let waits = AppWaits::new(Arc::clone(&transport.transport));
+        let waits = AppWaits::unwoken(Arc::clone(&transport.transport));
         Self {
             transport,
             waits,
@@ -2424,6 +2428,16 @@ mod tests {
         }
     }
 
+    impl AppLinks {
+        /// The links with a wake of the heap, as a session whose tables take their memory on use
+        /// lends them at its open: what the links a test drives with no session park on.
+        fn woken(mut self) -> Self {
+            // SAFETY: the heap's place is the links' own.
+            assert_eq!(unsafe { self.lend_wake(WakePlace::Heap) }, Ok(()));
+            self
+        }
+    }
+
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)), 7447);
 
     /// The program's link of `kind` to `to`, waited for as the links' own waiting dial waits.
@@ -2890,6 +2904,7 @@ mod tests {
         let (script, pending) = transport();
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
         let begun = AppLinks::new(session(&pending, 64))
+            .woken()
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
         let opening = script.opens.lock().unwrap()[0].0;
@@ -3227,7 +3242,7 @@ mod tests {
     #[test]
     fn the_links_open_a_stream_and_a_datagram_link_and_refuse_tls() {
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let tcp = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**tcp.sink()));
         let udp = links
@@ -3282,7 +3297,7 @@ mod tests {
     #[test]
     fn a_begun_dial_waits_for_no_open_and_is_made_once_the_program_reports_it_up() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3321,7 +3336,7 @@ mod tests {
         }
 
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let waits = AppWaits::new(Arc::clone(&transport));
         let mut made = links
             .begin_initiator(Locator::tcp(PEER))
@@ -3385,7 +3400,7 @@ mod tests {
     #[test]
     fn a_dial_that_came_up_and_ended_before_it_was_asked_is_made() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut late = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3421,7 +3436,7 @@ mod tests {
     #[test]
     fn a_begun_dial_the_program_closes_is_refused_and_one_given_up_is_closed() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut refused = links
             .begin_initiator(Locator::udp(PEER))
             .expect("the program is asked");
@@ -3454,7 +3469,7 @@ mod tests {
     #[test]
     fn a_listener_hands_out_the_streams_the_program_accepts() {
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
         assert!(matches!(listener.accepted(), Ok(None)));
         let listening = transport.with(|table| {
@@ -3484,7 +3499,7 @@ mod tests {
     #[test]
     fn a_datagram_listener_hands_out_each_source_the_program_accepts_as_a_datagram_link() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links
             .open_listener(Locator::udp(PEER))
             .expect("a udp/ listen is carried");
@@ -3523,7 +3538,7 @@ mod tests {
     #[test]
     fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
         let (_script, transport) = bindable();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
         let datagram = links
             .open_listener(Locator::udp(PEER))
@@ -3548,7 +3563,7 @@ mod tests {
     #[test]
     fn an_accepted_source_reads_every_datagram_as_its_own() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let _listener = links.open_listener(Locator::udp(PEER)).unwrap();
         let (listening, _) = datagram_listener_of(&script);
         transport
@@ -3698,7 +3713,7 @@ mod tests {
             .expect("the group table");
 
         let (script, transport) = transport();
-        let mut links = AppLinks::new(session(&transport, 64));
+        let mut links = AppLinks::new(session(&transport, 64)).woken();
         links.lend_groups(Some(groups));
         let group = group_of(GROUP);
         let mut first = links
@@ -3749,7 +3764,7 @@ mod tests {
             let (_script, transport) = transport();
             let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
             transport.with(|table| table.state_datagram_facts(facts));
-            let links = AppLinks::new(session(&transport, 64));
+            let links = AppLinks::new(session(&transport, 64)).woken();
             let apart = links.tells_groups_apart();
             let _first = links
                 .open_group(FIRST, &group_of(FIRST), GroupOptions::default())
@@ -3781,7 +3796,7 @@ mod tests {
     #[test]
     fn the_links_join_a_group_through_the_program_and_refuse_what_names_none() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         // A group that names no interface is a datagram listen on the group's address, not a
         // group the program joins: refused, with nothing asked of the program.
         let unpinned = "udp/239.7.7.7:7447";
@@ -4024,8 +4039,9 @@ mod tests {
         let until = Arc::new(Until::default());
         // The clock has passed every bound already, so each open is given up at once.
         until.pass();
-        let links =
-            AppLinks::new(session(&transport, 64)).counted_on(Arc::clone(&until) as SharedClock);
+        let links = AppLinks::new(session(&transport, 64))
+            .woken()
+            .counted_on(Arc::clone(&until) as SharedClock);
         for round in 0..ROUNDS {
             assert!(
                 links.open_initiator(Locator::udp(PEER)).is_err(),
@@ -4063,6 +4079,7 @@ mod tests {
         let until = Arc::new(Until::default());
         until.pass();
         let built = AppLinks::new(session(&transport, 64))
+            .woken()
             .with_rx_capacity(usize::MAX)
             .waited_by_owner()
             .counted_on(Arc::clone(&until) as SharedClock);
@@ -4111,7 +4128,7 @@ mod tests {
             Box::new(HostLock::new()),
             Box::new(Unanswered),
         ));
-        let fresh = AppLinks::new(session(&transport, 64));
+        let fresh = AppLinks::new(session(&transport, 64)).woken();
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         let made = unsafe {
@@ -4213,7 +4230,7 @@ mod tests {
         use crate::session_drive::SessionDatagramLink;
 
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let datagram = links
             .open_initiator(Locator::udp(PEER))
@@ -4391,7 +4408,7 @@ mod tests {
             )
             .with_thread_reader(this_thread),
         );
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -4472,7 +4489,7 @@ mod tests {
         ] {
             let (script, transport) = bindable();
             let word = transport.bind_drive().expect("the test's thread binds");
-            let links = AppLinks::new(session(&transport, 64));
+            let links = AppLinks::new(session(&transport, 64)).woken();
             let up = links.open_listener(at).expect("CONTROL: a port up at once");
             assert_eq!(up.opening(), PortOpen::Listening, "CONTROL: {kind:?}");
             drop(up);
@@ -4506,7 +4523,7 @@ mod tests {
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
             assert!(matches!(
                 links.open_listener(at),
@@ -4524,7 +4541,7 @@ mod tests {
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("under way");
         let port = port_of(&script, AppLinkKind::StreamListen);
         transport.event(port, ProgramEvent::Connected).unwrap();
@@ -4547,6 +4564,7 @@ mod tests {
         let endpoint = "udp/239.7.7.7:7447#iface=lan7";
         let (_, unbound) = transport();
         let joined = AppLinks::new(session(&unbound, 64))
+            .woken()
             .open_group(
                 endpoint,
                 &group_of(endpoint),
@@ -4557,7 +4575,7 @@ mod tests {
 
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         for (report, then, open) in [
             (ProgramEvent::Connected, GroupOpen::Joined, true),
             (ProgramEvent::Closed, GroupOpen::Refused, false),
@@ -4788,7 +4806,9 @@ mod tests {
                     // The links stay on the thread that opens them, as a session's links stay behind
                     // its engine's lock: the buffers a session lends them are not `Send`. The clock is
                     // moved from another thread, as a program's time base moves it.
-                    let links = AppLinks::new(session(&transport, 64)).counted_on(clock);
+                    let links = AppLinks::new(session(&transport, 64))
+                        .woken()
+                        .counted_on(clock);
                     let ended = AtomicBool::new(false);
                     scope(|threads| {
                         let clock = threads.spawn(|| {
@@ -4932,7 +4952,9 @@ mod tests {
         fn a_listeners_wait_ends_on_an_accept_and_a_datagram_links_on_a_datagram() {
             check(|| {
                 let (_script, transport) = transport();
-                let links = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let links = AppLinks::new(session(&transport, 64))
+                    .woken()
+                    .waited_by_owner();
                 let waits = links.waits();
                 let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
                 let listening = transport.with(|table| {
@@ -5307,7 +5329,7 @@ mod tests {
                 }
 
                 let (_script, own_transport) = transport();
-                let own_loop = AppLinks::new(session(&own_transport, 64));
+                let own_loop = AppLinks::new(session(&own_transport, 64)).woken();
                 for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_none(),
@@ -5328,7 +5350,9 @@ mod tests {
                 );
 
                 let (_script, transport) = transport();
-                let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let owner = AppLinks::new(session(&transport, 64))
+                    .woken()
+                    .waited_by_owner();
                 for (at, link) in opened(&transport, &owner).iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_some(),
