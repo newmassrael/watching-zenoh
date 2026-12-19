@@ -122,7 +122,7 @@ fn place_bit(at: usize) -> (usize, u32) {
 /// A set of the filters' places, a bit a place. As the places a walk left a word other than `0`
 /// at ([`publish_rows`]), the ones the next walk clears where no row stands any more: every other
 /// place holds `0`, as it did when the words were made, so a walk writes the rows that stand and
-/// these alone. As the places whose prepared put is kept ([`HeldPuts`]), the slots a read may
+/// these alone. As the places whose prepared put is kept (`HeldPuts`), the slots a read may
 /// read and the ones a forget clears.
 // Written by the session lock's holder alone; atomic so that a set a put reads with nothing taken
 // is read whole, and so that the words beside it stay `Sync`.
