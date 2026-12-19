@@ -1,11 +1,14 @@
-title = "what a zext entity keeps reserved when it is made, by its declared depth and element bytes"
+title = "a zext channel's elements laid in slots it reserves when it is made"
 design = "docs/size/steps/payload-arena.md"
 section = "5.4"
-status = "not-started"
+status = "branch"
+branch = "capi-pico-arena-pa4-1219"
+change = "I2dd581e2536adba0596ac3ddad590b802e2bcd00"
 families = ["doors"]
 cases = ["*"]
 owner = "capi-pico-arena-design-1218"
-# Replacement PA, step 4 of 5: admission control; a zext channel's, cache's and recovery's
-# depth x element bytes taken when it is made, -78 there; zenoh-pico channels as zenoh-pico's.
-estimate = [-700, -300]
+# Replacement PA, step 4 of 5, its first part: the reservation (one span of slots, each a block
+# with the span's address past its room) and a zext channel's capacity x element bytes taken at
+# new_in, -78 there; each kept copy laid in a claimed slot. Not measured yet.
+estimate = [-350, -150]
 after = ["PA-3"]

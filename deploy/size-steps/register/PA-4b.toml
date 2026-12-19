@@ -1,0 +1,11 @@
+title = "an advanced cache's and recovery's samples laid in slots reserved at the declaration"
+design = "docs/size/steps/payload-arena.md"
+section = "5.4"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 4 of 5, its second part: depth x element bytes reserved at the declaration,
+# element_bytes added to the advanced entities' zext options, -78 there.
+estimate = [-200, -100]
+after = ["PA-4"]
