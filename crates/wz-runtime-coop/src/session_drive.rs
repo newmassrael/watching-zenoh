@@ -2834,9 +2834,11 @@ impl<B> Drop for MadeBody<B> {
         #[cfg(all(debug_assertions, feature = "std"))]
         {
             extern crate std;
-            if !std::thread::panicking() {
-                panic!("a made link is placed or abandoned, never dropped");
-            }
+            // Dropped only as a panic unwinds the frame that held it.
+            debug_assert!(
+                std::thread::panicking(),
+                "a made link is placed or abandoned, never dropped"
+            );
         }
     }
 }
