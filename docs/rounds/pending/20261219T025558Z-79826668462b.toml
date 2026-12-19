@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+SSOT by deletion: wz-heap's second pool body is deleted. BlockPool, ClassSpec, POOL, pool_bytes and POOL_CLASSES, behind a block-pool feature no image turns on, duplicated the fixed-block pools pico's process pools already own (one pool per object kind, reservation at open, per-pool counts); pico's process pools stay the one owner. PF-2's design now names them as its storage. No new type.
+'''
+changes = '''
+crates/wz-heap (pool.rs deleted, lib.rs block-pool arms and pool tests, block.rs docs, Cargo.toml block-pool feature); scripts/lib/feature_surface_rows.toml; scripts/lib/nondefault_test_legs.toml; docs/zenoh-logic-as-sce-kinds/S9.md and files.md; docs/size/steps/peer-as-pico.md; scripts/lib/feature_public_surface_census.py comment; merge of origin/main 4a87edd171 (conflict-free).
+'''
+verification = '''
+Coordinator size-verdict of 7982666846 against its one merge base 4a87edd171: nostd, pdef, api and ship +0, RAM 0 (log sv-heap-7982). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy wz-heap default and --no-default-features -D warnings rc 0; cargo check --all-targets of both forms rc 0; static gates rc 0 on the merged tip.
+'''
+carry = '''
+None.
+'''
