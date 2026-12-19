@@ -442,8 +442,11 @@ mod tests {
 
     /// Drive `session` while the test writes on `peer` once the first wait is under way: the turn
     /// after it comes by the readiness the write makes, before the long bound, and no turn came
-    /// before the write but the first.
-    fn wait_ends_by_a_write(session: Session, mut peer: UnixStream) {
+    /// before the write but the first. The byte goes by `write(2)` on the peer's descriptor: a
+    /// `UnixStream` sends with `send(2)`, which the interpreter has not for a socket of a pair,
+    /// and the input the reactor sees is the same.
+    fn wait_ends_by_a_write(session: Session, peer: UnixStream) {
+        let mut peer = std::fs::File::from(std::os::fd::OwnedFd::from(peer));
         on_tokio(async {
             let driving = tokio::spawn(read_turns(session.clone(), RUN, LONG_MS));
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -527,6 +530,10 @@ mod tests {
     /// the session is turned again soon. Turned red by a wait that keeps the turn's bound beside
     /// one (`LOOK_AGAIN_MS` in `asked_of` or `wait_any`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter opens no host file, as the test's executable is"
+    )]
     fn a_handle_the_reactor_cannot_wait_on_is_looked_at_again_after_a_millisecond() {
         let file = std::fs::File::open(std::env::current_exe().expect("the test's path"))
             .expect("the test's executable opens");
