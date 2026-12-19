@@ -332,7 +332,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
 
     /// Whether a reply is handed with its timestamp.
     pub fn exposes(&self) -> bool {
-        self.expose
+        self.expose || !crate::timestamp_visibility::HIDES
     }
 
     /// The Interest id a snapshot is asked under, 0 for a query.

@@ -9210,13 +9210,10 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
     #[cfg(wz_hands_samples)]
     fn exposes(&self) -> bool {
         #[cfg(feature = "advanced")]
-        {
-            self.shown.exposes()
-        }
+        let shown = self.shown.exposes();
         #[cfg(not(feature = "advanced"))]
-        {
-            self.shown
-        }
+        let shown = self.shown;
+        shown || !wz_session_core::timestamp_visibility::HIDES
     }
 
     /// Hand `sample` to the callback: the one place a sample is handed to a subscriber's
@@ -20447,8 +20444,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // it states none, applied to the get's callback, after its replies are
                 // consolidated; a snapshot's tokens are shown as they came.
                 let expose = match asked_for.query {
-                    Some(query) => query.expose_timestamp.resolve(&core.engine.policy),
-                    None => true,
+                    Some(query) if wz_session_core::timestamp_visibility::HIDES => {
+                        query.expose_timestamp.resolve(&core.engine.policy)
+                    }
+                    _ => true,
                 };
                 let ask = PendingGetAsk {
                     kind: asked_for.kind(),

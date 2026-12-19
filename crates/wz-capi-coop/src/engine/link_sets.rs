@@ -29,6 +29,8 @@ use wz_session_core::link_restriction::{peer_slot_of, LinkSlot, PeerSlotRow, Slo
 use wz_session_core::link_restriction::{EntityLinks, FaceLink, LinkRestriction, RowLinks};
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
+#[cfg(feature = "query")]
+use wz_session_core::timestamp_visibility::HIDES;
 
 use super::registry::FaceRow;
 
@@ -245,7 +247,8 @@ pub(super) fn set_face_link(row: &mut FaceRow, link: FaceLink) {
 /// states a set; then a target node in a build without `get-to-peer`, and a target's fallback to
 /// its groups in a build that joins none; then a report of the sends link by link in a build
 /// without `link-report`, whose asks can hold one where another crate of the graph builds the
-/// session core's `link-report`. A target is a zid by its type, so one that names no node's
+/// session core's `link-report`; then a get that asks to see no timestamp in a build that hides
+/// none (`HIDES`). A target is a zid by its type, so one that names no node's
 /// identity cannot be stated.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
@@ -280,6 +283,9 @@ pub(super) fn refused_of_query(
     }
     if cfg!(not(feature = "link-report")) && query.states_link_report() {
         return Err(StatementNotHonoured::LinkReport);
+    }
+    if !HIDES && query.expose_timestamp.chosen() == Some(false) {
+        return Err(StatementNotHonoured::HiddenTimestamp);
     }
     Ok(())
 }
@@ -615,6 +621,28 @@ mod query_target_refusals {
             Ok(()),
             "CONTROL: no node, no fallback read"
         );
+    }
+
+    /// A get that asks to see no timestamp is asked where the build hides one and refused by name
+    /// where it shows every one; a get that asks to see them is asked in both. Turned red by a
+    /// choice a build cannot keep let through (`refused_of_query`).
+    #[test]
+    fn a_get_that_hides_timestamps_is_refused_only_where_the_build_shows_all() {
+        use wz_session_core::timestamp_visibility::ExposeTimestamp;
+        let choosing = |expose| {
+            let query = QueryAsk {
+                expose_timestamp: ExposeTimestamp::Chosen(expose),
+                ..QueryAsk::PLAIN
+            };
+            refused_of_query(&query, || false)
+        };
+        let hidden = if HIDES {
+            Ok(())
+        } else {
+            Err(StatementNotHonoured::HiddenTimestamp)
+        };
+        assert_eq!(choosing(false), hidden);
+        assert_eq!(choosing(true), Ok(()), "CONTROL: a get shown them");
     }
 
     /// A report of the sends link by link is asked where the build reports links, whether or not
