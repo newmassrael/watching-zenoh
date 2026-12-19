@@ -15327,6 +15327,35 @@ mod tests {
             });
         }
 
+        /// Two threads: a send holds a face's place on one while the read, on the other, lets the
+        /// link go, finds the place held and ends the link's wait, as a read that dials again does
+        /// (its pump goes before the next link is placed); the send makes the let go as it lets go.
+        /// Turned red by a holder that writes the read's facts as it lets the parts go
+        /// (`FaceSite::carry_out`): where its write meets the read's, two tell the facts at once
+        /// (`SiteFacts::one_teller`).
+        #[test]
+        fn a_send_that_lets_a_link_go_tells_nothing_beside_the_read() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+                let taken = Parker::new();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        let send = site.hold_send().expect("the place holds parts");
+                        taken.unpark();
+                        drop(send);
+                    });
+                    taken.park();
+                    site.empty_or_next();
+                    site.facts().end_wait();
+                });
+                assert!(!holds_parts(&site), "the parts let go of");
+                assert!(!site.holds_next(), "and nothing left to make");
+                assert!(site.facts().wait().is_none(), "no wait names the link");
+            });
+        }
+
         /// A close left while another thread lets go of the face's place is told once, whichever of
         /// the two finds it, and none is left to make. Turned red by a release that frees the
         /// place past a note left to it (`PlaceHold::let_go_noted`), or a leave that notes a free
