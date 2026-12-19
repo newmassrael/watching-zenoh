@@ -55,10 +55,10 @@ fn member(
     policy: Option<InterceptorConfig>,
     governs: Governs,
 ) -> EngineHold<Engine> {
-    let config = crate::CoopConfig {
+    let config = member_config(member, GROUP).with(|config| crate::CoopConfig {
         traffic_policy: policy,
-        ..member_config(member, GROUP)
-    };
+        ..config
+    });
     match governs {
         Governs::Default => turns.open(network, member, config),
         #[cfg(feature = "access-acl-multicast")]
@@ -169,10 +169,10 @@ fn denying_every_secret_put() -> InterceptorConfig {
 /// is stated, where no group is joined, or where the group is governed.
 #[test]
 fn a_policy_left_off_beside_a_group_is_said_once() {
-    let stated = crate::CoopConfig {
+    let stated = member_config(1, GROUP).with(|config| crate::CoopConfig {
         traffic_policy: Some(sending_no_secret(vec![AclMessage::Put])),
-        ..member_config(1, GROUP)
-    };
+        ..config
+    });
     let left_off = crate::engine::resolve_policy(&stated);
     let notice = crate::engine::group_policy_notice(&stated, &left_off)
         .expect("a stated policy left off beside a group is said");
@@ -187,10 +187,10 @@ fn a_policy_left_off_beside_a_group_is_said_once() {
         None,
         "no rule stated, nothing is left outside one"
     );
-    let mut no_group = crate::CoopConfig {
+    let mut no_group = member_config(1, GROUP).with(|config| crate::CoopConfig {
         traffic_policy: Some(sending_no_secret(vec![AclMessage::Put])),
-        ..member_config(1, GROUP)
-    };
+        ..config
+    });
     no_group.groups.clear();
     assert_eq!(
         crate::engine::group_policy_notice(&no_group, &left_off),

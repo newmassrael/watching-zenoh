@@ -225,7 +225,11 @@ pub(super) fn settle<L: CoopLinks + 'static>(
 }
 
 /// A session of the world dialling its stand-in, which has carried out `command`.
-fn opened(sim: &Sim, config: CoopConfig, command: Command) -> (StandIn, EngineHold<SimEngine>) {
+fn opened(
+    sim: &Sim,
+    config: crate::tests::Stated,
+    command: Command,
+) -> (StandIn, EngineHold<SimEngine>) {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(config);
     settle(sim, &router, &engine, command);
@@ -634,10 +638,10 @@ fn an_order_is_refused_by_the_life_of_its_session() {
 
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let driven = sim.open_begun(CoopConfig {
+        let driven = sim.open_begun(sim.config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            ..sim.config()
-        });
+            ..config
+        }));
         assert_eq!(
             driven.issue_get(&order, None, callback()),
             Ok(0),
@@ -913,10 +917,7 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
         let (router, engine) = opened(
             &sim,
-            CoopConfig {
-                limits,
-                ..sim.config()
-            },
+            sim.config().with(|config| CoopConfig { limits, ..config }),
             Command::Answer("demo/g/**", b"r"),
         );
         for (at, key) in ["demo/g/a", "demo/g/b", "demo/g/c"].into_iter().enumerate() {
@@ -1093,10 +1094,10 @@ fn a_reads_wait_ends_at_a_gets_deadline_to_the_microsecond() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(
             &sim,
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 idle_wait_ms: 2_000,
-                ..sim.config()
-            },
+                ..config
+            }),
             Command::Silence,
         );
         let off_a_millisecond = 1_000 - sim.clock().now_us() % 1_000 + 300;
@@ -1134,10 +1135,10 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(
             &sim,
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 idle_wait_ms: 2_000,
-                ..sim.config()
-            },
+                ..config
+            }),
             Command::Silence,
         );
         assert_eq!(
@@ -1845,11 +1846,11 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
         let sim = Sim::new(seed);
         let (router, engine) = opened(
             &sim,
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
-                ..sim.config()
-            },
+                ..config
+            }),
             Command::Silence,
         );
         let before = router.seen(|s| s.queries);
@@ -1884,11 +1885,11 @@ fn a_lost_face_leaves_a_counted_get_to_its_deadline() {
         let sim = Sim::new(seed);
         let (router, engine) = opened(
             &sim,
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
-                ..sim.config()
-            },
+                ..config
+            }),
             Command::Silence,
         );
         let before = router.seen(|s| s.queries);
@@ -2097,10 +2098,7 @@ fn a_get_past_its_table_is_refused_and_sends_nothing() {
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
         let (router, engine) = opened(
             &sim,
-            CoopConfig {
-                limits,
-                ..sim.config()
-            },
+            sim.config().with(|config| CoopConfig { limits, ..config }),
             Command::Silence,
         );
         let mut opts = remote_get();
@@ -2198,10 +2196,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(2)));
         let (_router, engine) = opened(
             &sim,
-            CoopConfig {
-                limits,
-                ..sim.config()
-            },
+            sim.config().with(|config| CoopConfig { limits, ..config }),
             Command::Silence,
         );
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
@@ -2414,10 +2409,7 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
             let sim = Sim::new(seed);
             let (_router, engine) = opened(
                 &sim,
-                CoopConfig {
-                    whatami,
-                    ..sim.config()
-                },
+                sim.config().with(|config| CoopConfig { whatami, ..config }),
                 Command::Silence,
             );
             let (issued, _first) = ask(&engine, "demo/p/a", &remote_get(), None);
@@ -2478,10 +2470,7 @@ fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
             let sim = Sim::new(seed);
             let (_router, engine) = opened(
                 &sim,
-                CoopConfig {
-                    whatami,
-                    ..sim.config()
-                },
+                sim.config().with(|config| CoopConfig { whatami, ..config }),
                 Command::Silence,
             );
             let get = |key: &str, report: &Reported| {
@@ -2547,10 +2536,7 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
             let sim = Sim::new(seed);
             let (_router, engine) = opened(
                 &sim,
-                CoopConfig {
-                    whatami,
-                    ..sim.config()
-                },
+                sim.config().with(|config| CoopConfig { whatami, ..config }),
                 Command::Silence,
             );
             let (issued, _first) = ask(&engine, "demo/x/a", &remote_get(), None);
@@ -2589,11 +2575,11 @@ fn a_get_leg_on_an_ended_stream_ends_alone_in_every_form() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-            let engine = sim.open_ip(CoopConfig {
-                whatami,
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
-            });
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig { whatami, ..config })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             let samples = Arc::new(AtomicUsize::new(0));
             let count = samples.clone();
             engine

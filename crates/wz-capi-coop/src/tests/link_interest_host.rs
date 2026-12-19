@@ -51,15 +51,16 @@ fn a_held_place_let_go_answers_at_once(let_go: LetGo) {
         let listener = sim
             .open_ip_keyed(
                 SESSION_HOST,
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
-                    listen: vec![format!("tcp/{LISTENER_AT}")],
-                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                    idle_wait_ms: 10_000,
-                    lease_ms: 60_000,
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                        idle_wait_ms: 10_000,
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{LISTENER_AT}")]),
                 answering(),
                 crate::OpenKeyIds::none(),
             )

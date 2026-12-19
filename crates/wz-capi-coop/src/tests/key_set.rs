@@ -47,7 +47,7 @@ fn opened(
         memory: &crate::arena::AllocatorMemory,
         plan: crate::arena::PlanFrom::config(),
     };
-    (move || config)
+    config
         .open_with(|input| {
             Session::assemble(
                 sim.links(),

@@ -50,7 +50,7 @@ const STALL: Duration = Duration::from_secs(20);
 
 /// The open of a session over the host's links and its QUIC connections, under `config` and the
 /// TLS of `material`.
-fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
+fn open_on(config: crate::tests::Stated, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
         .waited_by_owner()
@@ -59,12 +59,12 @@ fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let links = QuicLinks::new((), host)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 
 /// [`open_on`], the session driven.
-fn opened(config: CoopConfig, material: &CapiTlsConfig) -> Stepped {
+fn opened(config: crate::tests::Stated, material: &CapiTlsConfig) -> Stepped {
     let material = material.clone();
     Driven::open(move || open_on(config, &material))
 }
@@ -95,7 +95,11 @@ fn hear(session: &Stepped, pattern: &'static str) -> Heard {
 
 /// The endpoint `listener` is bound to.
 fn bound(listener: &Stepped) -> String {
-    listener.call(|engine| engine.listening().pop().expect("one port is bound"))
+    listener.call(|engine| {
+        crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound")
+    })
 }
 
 /// Put `payload` on `key` from `from` until `heard` holds it, each put a while after the last:
@@ -131,22 +135,24 @@ fn put_until_heard(
 fn two_sessions_exchange_puts_over(metadata: &str) -> String {
     let material = tls();
     let listener = opened(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("quic/127.0.0.1:0{metadata}")],
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("quic/127.0.0.1:0{metadata}")]),
         &material,
     );
     let endpoint = bound(&listener);
     let at_lab = hear(&listener, "lab/**");
     let client = opened(
-        CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc1),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
         &material,
     );
     let back = hear(&client, "back/**");
@@ -201,22 +207,24 @@ fn a_quic_link_names_the_common_name_its_peer_presented() {
     let forms = [""];
     for metadata in forms {
         let listener = opened(
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                listen: vec![format!("quic/127.0.0.1:0{metadata}")],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("quic/127.0.0.1:0{metadata}")]),
             &material,
         );
         let endpoint = bound(&listener);
         let at_lab = hear(&listener, "lab/**");
         let client = opened(
-            CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(0xc1),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial(vec![endpoint]),
             &material,
         );
         put_until_heard(&client, "lab/named", b"named", &at_lab);
@@ -248,26 +256,28 @@ fn seat_pair(
     client_bound_ms: u32,
 ) -> (Stepped, String, Stepped, Heard) {
     let listener = opened(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec!["quic/127.0.0.1:0".to_owned()],
-            idle_wait_ms: bound_ms,
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                idle_wait_ms: bound_ms,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["quic/127.0.0.1:0".to_owned()]),
         material,
     );
     let endpoint = bound(&listener);
     let at_lab = hear(&listener, "lab/**");
     let client = opened(
-        CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc1),
-            idle_wait_ms: client_bound_ms,
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                idle_wait_ms: client_bound_ms,
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
         material,
     );
     put_until_heard(&client, "lab/first", b"first", &at_lab);
@@ -320,12 +330,13 @@ fn a_dial_to_a_quic_listener_on_its_seat_is_taken_at_once() {
     std::thread::sleep(Duration::from_millis(100));
     let began = Instant::now();
     let second = opened(
-        CoopConfig {
-            endpoints: vec![endpoint],
-            zid: config_zid(0xc2),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc2),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
         &material,
     );
     let remote = PublishOptions::put().with_locality(Locality::Remote);

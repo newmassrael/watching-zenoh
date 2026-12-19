@@ -601,10 +601,7 @@ fn a_columns_walk_is_a_delivery_of_its_session_alone() {
     let _router = sim.stand_in(CatchAll::None);
     let _other_router = sim.stand_in_as(OTHER_AT, 0xc6, CatchAll::None);
     let first = sim.open(sim.config());
-    let second = sim.open(crate::CoopConfig {
-        endpoints: vec![format!("udp/{OTHER_AT}")],
-        ..sim.config()
-    });
+    let second = sim.open(sim.config().dial(vec![format!("udp/{OTHER_AT}")]));
     let (first_row, second_row) = (
         declared(&first, "demo/d/one"),
         declared(&second, "demo/d/two"),

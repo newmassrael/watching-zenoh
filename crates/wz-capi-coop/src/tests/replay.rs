@@ -69,11 +69,11 @@ fn reconnected_after(
 ) -> (Router, EngineHold<Engine>, Vec<EntityRow>, Vec<u64>) {
     let first = Router::start(CatchAll::None);
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&first).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    });
+        ..config
+    }));
     let ids: Vec<EntityRow> = keys.iter().map(|key| subscribe(&engine, key)).collect();
     until(&engine, "the router to be told every subscriber", || {
         told(&first) == keys.len()
@@ -254,7 +254,7 @@ fn a_session_replays_at_the_pace_of_the_snapshot_it_is_handed() {
         return;
     }
     let router = Router::start(CatchAll::None);
-    let engine = Engine::open_with_policy(
+    let engine = Engine::open_stated_under(
         super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
         super::host::Clock,
         super::host::Entropy,
@@ -297,14 +297,11 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
         return;
     }
     let router = Router::start(CatchAll::None);
-    let engine = Engine::open_with_policy(
+    let engine = Engine::open_stated_under(
         super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
         super::host::Clock,
         super::host::Entropy,
-        CoopConfig {
-            limits,
-            ..config(&router)
-        },
+        config(&router).with(|config| CoopConfig { limits, ..config }),
         paced,
     )
     .expect("the session opens");
@@ -369,11 +366,11 @@ fn every_form_of_the_replay_tells_the_new_peer_the_same_declarations_in_the_same
 fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
     let first = Router::start(CatchAll::None);
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&first).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    });
+        ..config
+    }));
     let literal = subscribe(&engine, "k/before");
     let hold = engine
         .acquire_keyexpr("k/named")
@@ -443,14 +440,14 @@ impl Owing {
     ) -> Self {
         let first = Router::start(CatchAll::None);
         let port = first.port;
-        let config = CoopConfig {
+        let config = config(&first).with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..config(&first)
-        };
+            ..config
+        });
         let mut policy = crate::engine::resolve_policy(&config);
         select(&mut policy);
-        let engine = super::open_with_policy(config, policy);
+        let engine = super::open_with_under(config, policy);
         let keys = ["owed/a", "owed/b", "owed/c"];
         let holds: Vec<_> = keys
             .iter()
@@ -741,16 +738,16 @@ fn peer_on(port: u16) -> Router {
 
 /// A peer session's config for `router` that ends a new face's replay with the Final of the
 /// initial interest where `ends_with_final` says, over every peer link as zenoh's peer does.
-fn peer_config(router: &Router, ends_with_final: bool) -> CoopConfig {
-    CoopConfig {
+fn peer_config(router: &Router, ends_with_final: bool) -> crate::tests::Stated {
+    config(router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         initial_final: if ends_with_final {
             crate::InitialFinal::EVERY_PEER_LINK
         } else {
             crate::InitialFinal::NO_LINK
         },
-        ..config(router)
-    }
+        ..config
+    })
 }
 
 /// A peer session that ends its replays with the Final, holding `keys` as subscribers, whose link
@@ -761,11 +758,11 @@ fn peer_config(router: &Router, ends_with_final: bool) -> CoopConfig {
 fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, EngineHold<Engine>) {
     let first = peer_on(router_port());
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(peer_config(&first, true).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..peer_config(&first, true)
-    });
+        ..config
+    }));
     for key in keys {
         subscribe(&engine, key);
     }
@@ -836,7 +833,7 @@ fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before
 
     let router = peer_on(router_port());
     let config = peer_config(&router, true);
-    let engine = (|| config)
+    let engine = config
         .open_with(|input| {
             Engine::assemble(
                 super::host_links(super::LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
@@ -973,17 +970,18 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
     ];
     for (what, role, remote, rule, dialect, push) in cases {
         let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
-        let opening = CoopConfig {
-            whatami: role,
-            initial_final: rule,
-            ..config(&router)
-        }
-        .spoken_in(dialect);
+        let opening = config(&router)
+            .with(|config| CoopConfig {
+                whatami: role,
+                initial_final: rule,
+                ..config
+            })
+            .spoken_in(dialect);
         let mut policy = crate::engine::resolve_policy(&opening);
         policy
             .select_initial_push_remote(push)
             .expect("policy-selection keeps every value in the test build's domain");
-        let engine = super::open_with_policy(opening, policy);
+        let engine = super::open_with_under(opening, policy);
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
@@ -1101,15 +1099,16 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
             let listener = sim.hand(
                 sim.open_ip_keyed(
                     SESSION_HOST,
-                    CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa4),
-                        listen: vec![format!("tcp/{LISTENER_AT}")],
-                        initial_final: rule,
-                        reply_keys: Default::default(),
-                        ..client_config()
-                    }
-                    .spoken_in(dialect),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xa4),
+                            initial_final: rule,
+                            reply_keys: Default::default(),
+                            ..config
+                        })
+                        .listen(vec![format!("tcp/{LISTENER_AT}")])
+                        .spoken_in(dialect),
                     policy,
                     crate::OpenKeyIds::none(),
                 )
@@ -1211,7 +1210,7 @@ fn finals_over_a_dialled_link(
     seed: u64,
     rule: crate::InitialFinal,
     dialect: wz_session_core::wire_dialect::WireDialect,
-    given: impl FnOnce(&super::sim::Sim, &mut CoopConfig) -> Option<super::sim::StandIn>,
+    given: impl FnOnce(&super::sim::Sim, &mut crate::tests::Stated) -> Option<super::sim::StandIn>,
     opened: impl FnOnce(&super::sim::HandedSession),
 ) -> (usize, usize) {
     use super::sim::{Sim, SESSION_HOST, STAND_IN_AT};
@@ -1220,14 +1219,15 @@ fn finals_over_a_dialled_link(
     let sim = Sim::new(seed);
     let remote =
         sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let mut config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa6),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        initial_final: rule,
-        ..client_config()
-    }
-    .spoken_in(dialect);
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa6),
+            initial_final: rule,
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")])
+        .spoken_in(dialect);
     let _holder = given(&sim, &mut config);
     let session = sim.open_handed(SESSION_HOST, config);
     opened(&session);
@@ -1332,7 +1332,7 @@ fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
                 InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
                 WireDialect::Pico,
                 |sim, config| {
-                    config.listen = vec![format!("tcp/{PORT_AT}")];
+                    config.set_listen(vec![format!("tcp/{PORT_AT}")]);
                     config.persistence = OpenPersistence {
                         listen: OpenRetry::Once,
                         listen_required: false,
@@ -1342,7 +1342,7 @@ fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
                 },
                 |session| {
                     assert_eq!(
-                        session.listening().len(),
+                        crate::tests::listened(session).len(),
                         usize::from(!refused),
                         "CONTROL: {what}: the ports the open listened on"
                     );
@@ -1376,11 +1376,11 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
 
     let first = Router::start(CatchAll::None);
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&first).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    });
+        ..config
+    }));
     subscribe(&engine, "e/1");
     until(&engine, "the router to be told the subscriber", || {
         told(&first) == 1
@@ -1429,11 +1429,11 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
 fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands() {
     let first = Router::start(CatchAll::None);
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&first).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    });
+        ..config
+    }));
     let retracted = subscribe(&engine, "g/1");
     until(&engine, "the router to be told the subscriber", || {
         told(&first) == 1
@@ -1475,11 +1475,11 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
 
     let first = Router::start(CatchAll::None);
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&first).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    });
+        ..config
+    }));
     let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
     let slot = kept.clone();
     let session = crate::EngineHold::downgrade(&engine);
@@ -1630,11 +1630,14 @@ fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
 #[test]
 fn a_walk_of_the_faces_owed_takes_the_marks_of_places_with_no_face() {
     let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..config(&router)
-    });
+    let engine = open_with(
+        config(&router)
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
     let (marked, written, places) = owed_walk_round(&engine, &router);
     assert!(
         places > 1,
@@ -1681,11 +1684,11 @@ fn a_replay_names_a_subscriber_by_its_own_declaration() {
     use wz_capi_port::{DeclareRequest, OwnPrefix};
     let first = Router::start(CatchAll::None);
     let port = first.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&first).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    });
+        ..config
+    }));
     let keys = ["m/1", "m/*/x"];
     for key in keys {
         engine
@@ -1751,13 +1754,13 @@ fn replayed_under(
 ) -> (Router, EngineHold<Engine>) {
     let first = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
     let port = first.port;
-    let opening = CoopConfig {
+    let opening = config(&first).with(|config| CoopConfig {
         whatami: role,
         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&first)
-    };
+        ..config
+    });
     let mut policy = crate::engine::resolve_policy(&opening);
     policy
         .select_initial_push_interest_id(value)
@@ -1765,7 +1768,7 @@ fn replayed_under(
     policy
         .select_initial_push_remote(push)
         .expect("policy-selection keeps every value in the test build's domain");
-    let engine = super::open_with_policy(opening, policy);
+    let engine = super::open_with_under(opening, policy);
     for key in keys {
         subscribe(&engine, key);
     }

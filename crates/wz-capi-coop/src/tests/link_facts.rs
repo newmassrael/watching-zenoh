@@ -25,30 +25,32 @@ const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
 /// The config of a peer of the world that listens at [`LISTENER_AT`] and dials nothing. `tune`
 /// states what a test changes.
-fn listener_config(tune: impl FnOnce(&mut CoopConfig)) -> CoopConfig {
-    let mut config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{LISTENER_AT}")],
-        ..client_config()
-    };
+fn listener_config(tune: impl FnOnce(&mut crate::tests::Stated)) -> crate::tests::Stated {
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{LISTENER_AT}")]);
     tune(&mut config);
     config
 }
 
 /// A peer of the world that listens at [`LISTENER_AT`] and dials nothing, handed to the world.
-fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+fn listening(sim: &Sim, tune: impl FnOnce(&mut crate::tests::Stated)) -> HandedSession {
     sim.open_handed(SESSION_HOST, listener_config(tune))
 }
 
 /// A session of the world that dials the listener as zid `id`, a client unless `tune` says
 /// otherwise.
-fn dialling(sim: &Sim, id: u8, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
-    let mut config = CoopConfig {
-        endpoints: vec![format!("tcp/{LISTENER_AT}")],
-        zid: config_zid(id),
-        ..client_config()
-    };
+fn dialling(sim: &Sim, id: u8, tune: impl FnOnce(&mut crate::tests::Stated)) -> HandedSession {
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(id),
+            ..config
+        })
+        .dial(vec![format!("tcp/{LISTENER_AT}")]);
     tune(&mut config);
     sim.open_handed(DIALLER_HOST, config)
 }

@@ -237,10 +237,10 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
-    let config = CoopConfig {
+    let config = member_config(1, GROUP).with(|config| CoopConfig {
         limits: crate::tests::rejoined_after(60_000),
-        ..member_config(1, GROUP)
-    };
+        ..config
+    });
     let member = open_member(&network, 1, config).expect("the member joins");
     SessionDrive::start_read_task(&*member).expect("the read task starts");
     eventually("the beacon of the open", || network.beacons_of(1) >= 1);
@@ -651,7 +651,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     ));
     *own.lock().unwrap() = Arc::downgrade(&transport);
     let links = app_links(SessionTransport::new(transport, &config.limits));
-    let refused = Engine::open(links, host::Clock, host::Entropy, config).err();
+    let refused = Engine::open_stated(links, host::Clock, host::Entropy, config).err();
     let owed = super::redial_heap::refusal_owed();
     assert_eq!(refused, Some(OpenError::HeapRefused), "refused by the heap");
     assert!(!owed, "the heap refused the join's batch");
@@ -786,9 +786,11 @@ fn what_a_member_sends_on_the_group_is_counted_in_its_transport_stats() {
 #[test]
 fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| CoopConfig {
-        limits: crate::tests::rejoined_after(100),
-        ..member_config(member, GROUP)
+    let redialling = |member: u8| {
+        member_config(member, GROUP).with(|config| CoopConfig {
+            limits: crate::tests::rejoined_after(100),
+            ..config
+        })
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
@@ -827,9 +829,11 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 #[test]
 fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     let network = Arc::new(Network::default());
-    let config = |member: u8, rejoin_ms: usize| CoopConfig {
-        limits: crate::tests::rejoined_after(rejoin_ms),
-        ..member_config(member, GROUP)
+    let config = |member: u8, rejoin_ms: usize| {
+        member_config(member, GROUP).with(|config| CoopConfig {
+            limits: crate::tests::rejoined_after(rejoin_ms),
+            ..config
+        })
     };
     let waiting = open_member(&network, 1, config(1, 60_000)).expect("the first joins");
     let passing = open_member(&network, 2, config(2, u32::MAX as usize)).expect("the second joins");
@@ -874,9 +878,11 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
 #[test]
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| CoopConfig {
-        limits: crate::tests::rejoined_after(100),
-        ..member_config(member, GROUP)
+    let redialling = |member: u8| {
+        member_config(member, GROUP).with(|config| CoopConfig {
+            limits: crate::tests::rejoined_after(100),
+            ..config
+        })
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
@@ -1865,10 +1871,10 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     // nothing before it reads.
     // A test's group waits past the test to be joined again unless it states its wait: this one
     // is joined again every 100 ms.
-    let mut config = CoopConfig {
+    let mut config = member_config(1, GROUP).with(|config| CoopConfig {
         limits: crate::tests::rejoined_after(100),
-        ..member_config(1, GROUP)
-    };
+        ..config
+    });
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(&network, 1, config).expect("the member joins");
@@ -2262,9 +2268,11 @@ fn a_session_that_joins_a_group_holds_a_transport() {
 #[test]
 fn a_group_is_not_counted_among_max_faces() {
     let network = Arc::new(Network::default());
-    let admitting = |member: u8, faces: usize| CoopConfig {
-        max_faces: faces,
-        ..member_config(member, GROUP)
+    let admitting = |member: u8, faces: usize| {
+        member_config(member, GROUP).with(|config| CoopConfig {
+            max_faces: faces,
+            ..config
+        })
     };
     let one = open_member(&network, 1, admitting(1, 1)).expect("the member joins");
     assert!(
@@ -2289,9 +2297,11 @@ fn a_group_is_not_counted_among_max_faces() {
 #[test]
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| CoopConfig {
-        limits: crate::tests::rejoined_after(100),
-        ..member_config(member, GROUP)
+    let redialling = |member: u8| {
+        member_config(member, GROUP).with(|config| CoopConfig {
+            limits: crate::tests::rejoined_after(100),
+            ..config
+        })
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
@@ -2340,9 +2350,11 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 #[test]
 fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| CoopConfig {
-        limits: crate::tests::rejoined_after(100),
-        ..member_config(member, GROUP)
+    let redialling = |member: u8| {
+        member_config(member, GROUP).with(|config| CoopConfig {
+            limits: crate::tests::rejoined_after(100),
+            ..config
+        })
     };
     let counts = |member: &Session<AppLinks, host::Clock>| {
         wz_capi_port::SessionApi::session_counts(member).expect("an open member reads its counts")
@@ -2612,7 +2624,7 @@ fn a_close_tells_the_group_no_retraction_of_what_it_declared() {
 #[test]
 fn a_group_told_zenohs_declarations_is_told_no_retraction() {
     let network = Arc::new(Network::default());
-    let mut config: CoopConfig = member_config(1, GROUP);
+    let mut config: crate::tests::Stated = member_config(1, GROUP);
     config.groups[0].declarations = wz_capi_port::group::GroupDeclarations::Subscribers;
     let member = open_member(&network, 1, config).expect("the member joins");
     let sent = || {
@@ -3933,9 +3945,11 @@ mod watched {
     #[test]
     fn each_members_departure_is_told_once() {
         let network = Arc::new(Network::default());
-        let redialling = |member: u8| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..member_config(member, GROUP)
+        let redialling = |member: u8| {
+            member_config(member, GROUP).with(|config| CoopConfig {
+                limits: crate::tests::rejoined_after(100),
+                ..config
+            })
         };
         let first = open_member(&network, 1, redialling(1)).expect("the first joins");
         let told = watch(&first);
@@ -4143,13 +4157,12 @@ mod mapped {
 
     use super::{
         eventually, member_config, open_member, put_beside_the_reads, sent_beside_the_reads,
-        subscribe, until_members_know_each_other, CoopConfig, Engine, EngineHold, Network,
-        OpenError, GROUP,
+        subscribe, until_members_know_each_other, Engine, EngineHold, Network, OpenError, GROUP,
     };
 
     /// A member of the group, told the session's keyexprs.
     fn open_mapped(network: &Arc<Network>, member: u8) -> Result<EngineHold<Engine>, OpenError> {
-        let mut config: CoopConfig = member_config(member, GROUP);
+        let mut config: crate::tests::Stated = member_config(member, GROUP);
         config.groups[0].declarations = GroupDeclarations::Mapped;
         open_member(network, member, config)
     }
@@ -4607,7 +4620,7 @@ mod mapped {
         let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
         let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/r");
         let redialling = |member: u8| {
-            let mut config: CoopConfig = member_config(member, GROUP);
+            let mut config: crate::tests::Stated = member_config(member, GROUP);
             config.groups[0].declarations = GroupDeclarations::Mapped;
             config.limits = crate::tests::rejoined_after(100);
             config
@@ -4681,7 +4694,7 @@ mod mapped {
         let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
         let carries_kept = |datagram: &[u8]| datagram.windows(11).any(|at| at == b"mapped/kept");
         let redialling = |member: u8| {
-            let mut config: CoopConfig = member_config(member, GROUP);
+            let mut config: crate::tests::Stated = member_config(member, GROUP);
             config.groups[0].declarations = GroupDeclarations::Mapped;
             // Long enough that the keys change while the join has ended, well before it is
             // joined again.
@@ -4868,7 +4881,7 @@ mod cut {
             network: &Arc<Network>,
             member: u8,
             hold: MulticastSendHold,
-            change: impl FnOnce(&mut CoopConfig),
+            change: impl FnOnce(&mut crate::tests::Stated),
         ) -> Self {
             let own = Arc::new(Mutex::new(Weak::new()));
             let full = Arc::new(AtomicBool::new(false));
@@ -4890,7 +4903,7 @@ mod cut {
                 }),
             ));
             *own.lock().unwrap() = Arc::downgrade(&transport);
-            let mut config = CoopConfig {
+            let mut config = member_config(member, GROUP).with(|config| CoopConfig {
                 tx_queue: TxQueueConf {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
@@ -4900,15 +4913,15 @@ mod cut {
                     fragment_credit: true,
                     ..client_config().tx_queue
                 },
-                ..member_config(member, GROUP)
-            };
+                ..config
+            });
             change(&mut config);
             let mut policy = crate::engine::resolve_policy(&config);
             // Both values are in the domain of a build that carries the hold, as this module's.
             policy
                 .select_multicast_send_hold(hold)
                 .expect("the build carries the hold");
-            let engine = Engine::open_with_policy(
+            let engine = Engine::open_stated_under(
                 app_links(SessionTransport::new(
                     Arc::clone(&transport),
                     &config.limits,
@@ -5637,13 +5650,13 @@ mod woken {
             &config.limits,
         ));
         let engine = match coalesce {
-            None => Session::open(links, clock, host::Entropy, config),
+            None => Session::open_stated(links, clock, host::Entropy, config),
             Some(coalesce) => {
                 let mut policy = SessionPolicy::defaults();
                 policy
                     .select_group_tx_coalesce(coalesce)
                     .expect("the test build keeps every value of group-tx-coalesce in its domain");
-                Session::open_with_policy(links, clock, host::Entropy, config, policy)
+                Session::open_stated_under(links, clock, host::Entropy, config, policy)
             }
         }
         .expect("the member joins");
@@ -7805,7 +7818,7 @@ mod link_slots {
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine =
-            Engine::open_with_policy(links, host::Clock, host::Entropy, config, sets_policy())
+            Engine::open_stated_under(links, host::Clock, host::Entropy, config, sets_policy())
                 .expect("the session joins both groups");
         assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
@@ -8106,7 +8119,7 @@ mod member_interest {
     use wz_session_core::wire_const::T_MID_JOIN;
 
     use super::in_place::{beacon, hand_in};
-    use super::{member_config, open_member, subscribe, CoopConfig, Engine, Network, GROUP};
+    use super::{member_config, open_member, subscribe, Engine, Network, GROUP};
     use crate::tests::group_stack::open_member_under;
 
     /// The member that asks, known to the session by its beacon alone.
@@ -8125,7 +8138,7 @@ mod member_interest {
 
     /// A session of member 1 that tells the group as `told`.
     fn open_told(network: &Arc<Network>, told: GroupDeclarations) -> super::EngineHold<Engine> {
-        let mut config: CoopConfig = member_config(1, GROUP);
+        let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.groups[0].declarations = told;
         open_member(network, 1, config).expect("the member joins")
     }
@@ -8283,7 +8296,7 @@ mod member_interest {
         ids: &[u64],
     ) -> Vec<Vec<Said>> {
         let network = Arc::new(Network::default());
-        let mut config: CoopConfig = member_config(1, GROUP);
+        let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.groups[0].declarations = GroupDeclarations::Entities;
         let mut policy = crate::engine::resolve_policy(&config);
         // Both values are in the domain of a build whose policies a document selects.
@@ -8419,7 +8432,7 @@ mod member_interest {
     fn a_members_future_interest_has_a_join_pushed_and_its_end_none() {
         const INTEREST: u64 = 9;
         let network = Arc::new(Network::default());
-        let mut config: CoopConfig = member_config(1, GROUP);
+        let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.groups[0].declarations = GroupDeclarations::Entities;
         // No beacon of the session's own falls inside what the test reads.
         config.groups[0].profile.join_interval_ms = 600_000;
@@ -8720,12 +8733,12 @@ mod member_interest {
                 }),
             ));
             *own.lock().unwrap() = Arc::downgrade(&transport);
-            let config: CoopConfig = member_config(1, GROUP);
+            let config: crate::tests::Stated = member_config(1, GROUP);
             let mut policy = crate::engine::resolve_policy(&config);
             policy
                 .select_multicast_send_hold(MulticastSendHold::On)
                 .expect("the build carries the hold");
-            let engine = Engine::open_with_policy(
+            let engine = Engine::open_stated_under(
                 app_links(SessionTransport::new(
                     Arc::clone(&transport),
                     &config.limits,
@@ -9108,13 +9121,13 @@ mod shared_memory {
 
     /// `member`'s config, holding the process's shared memory, its group one of shared memory
     /// where `is_shm`.
-    fn shm_member(member: u8, is_shm: bool) -> CoopConfig {
+    fn shm_member(member: u8, is_shm: bool) -> crate::tests::Stated {
         let mut config = member_config(member, GROUP);
         config.groups[0].is_shm = is_shm;
-        CoopConfig {
+        config.with(|config| CoopConfig {
             shared_memory: Some(SessionShm::of_process()),
             ..config
-        }
+        })
     }
 
     /// Two members of a group that is one of shared memory where `is_shm`, each stepped by its

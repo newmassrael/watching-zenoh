@@ -133,10 +133,7 @@ static GUARDED: Guarded = Guarded;
 
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
-    let config = || CoopConfig {
-        limits,
-        ..sim.config()
-    };
+    let config = || sim.config().with(|config| CoopConfig { limits, ..config });
     let region = ArenaRegion::of(PlanShape::of(&config()), limits)
         .expect("the client's limits lay a region out");
     let region: &'static OpenRegion = Box::leak(Box::new(

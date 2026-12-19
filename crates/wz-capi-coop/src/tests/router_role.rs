@@ -42,13 +42,14 @@ fn hub_host() -> IpAddr {
 
 /// The configuration of a peer of the world on [`hub_host`], listening on a port the world's stack
 /// picks there and dialling nothing.
-fn hub_config() -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{}:0", hub_host())],
-        ..client_config()
-    }
+fn hub_config() -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{}:0", hub_host())])
 }
 
 /// What a node states where a document states nothing of it.
@@ -64,17 +65,19 @@ fn node_ask() -> crate::NodeAsk {
 }
 
 /// [`hub_config`] stating a router node (`CoopConfig::node`): the session routes from its open.
-fn node_config() -> CoopConfig {
-    CoopConfig {
+fn node_config() -> crate::tests::Stated {
+    hub_config().with(|config| CoopConfig {
         whatami: WhatAmI::Router,
         node: Some(node_ask()),
-        ..hub_config()
-    }
+        ..config
+    })
 }
 
 /// `engine`, opened on [`hub_config`], handed to the world, with the endpoint it is bound to.
 fn handed_hub(sim: &Sim, engine: crate::EngineHold<IpEngine>) -> (HandedSession, String) {
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
@@ -87,11 +90,12 @@ fn hub(sim: &Sim) -> (HandedSession, String) {
 fn client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
     sim.open_handed(
         host(last),
-        CoopConfig {
-            zid: config_zid(id),
-            endpoints: vec![hub.to_owned()],
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![hub.to_owned()]),
     )
 }
 
@@ -616,10 +620,7 @@ fn a_subscriber_the_hub_had_no_room_for_hears_what_its_router_routes() {
             &sim,
             sim.open_ip_on(
                 hub_host(),
-                CoopConfig {
-                    limits,
-                    ..hub_config()
-                },
+                hub_config().with(|config| CoopConfig { limits, ..config }),
             ),
         );
         let b = client(&sim, 3, 0xb2, &hub_at);
@@ -680,14 +681,14 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
     use std::hash::BuildHasher as _;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let config = CoopConfig {
+        let config = node_config().with(|config| CoopConfig {
             #[cfg(feature = "routing-namespace")]
             namespace: Some(
                 wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ns")
                     .expect("a namespace"),
             ),
-            ..node_config()
-        };
+            ..config
+        });
         let engine = sim.open_ip_on(hub_host(), config);
         let mut source = sim.entropy_on(hub_host());
         #[cfg(all(feature = "group", feature = "grow-with-peers"))]
@@ -729,10 +730,7 @@ fn a_session_closed_before_its_router_is_made_makes_none() {
 
         let closed = sim.open_ip_on(
             host(5),
-            CoopConfig {
-                listen: vec![format!("tcp/{}:0", host(5))],
-                ..hub_config()
-            },
+            hub_config().listen(vec![format!("tcp/{}:0", host(5))]),
         );
         wz_capi_port::SessionDrive::close(&*closed);
         assert_eq!(closed.route_faces(), 0, "a closed session routes no face");
@@ -815,12 +813,13 @@ fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
             &sim,
             sim.open_ip_on(
                 far,
-                CoopConfig {
-                    zid: config_zid(0xa6),
-                    listen: vec![format!("tcp/{far}:0")],
-                    endpoints: vec![r1_at.clone()],
-                    ..node_config()
-                },
+                node_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xa6),
+                        ..config
+                    })
+                    .dial(vec![r1_at.clone()])
+                    .listen(vec![format!("tcp/{far}:0")]),
             ),
         );
         sim.turns_until("the two routers to hold each other", || {
@@ -887,7 +886,7 @@ fn a_router_nodes_link_carries_the_weight_its_node_states() {
     // What R1 reports of its link to R2 and R2 of its link to R1, where R1 states `weight` for R2.
     let reported = |seed: u64, weight: Option<u16>| -> [Option<LinkInfo>; 2] {
         let sim = Sim::new(seed);
-        let stated = CoopConfig {
+        let stated = node_config().with(|config| CoopConfig {
             zid: config_zid(NEAR),
             node: Some(crate::NodeAsk {
                 link_weights: weight
@@ -896,20 +895,21 @@ fn a_router_nodes_link_carries_the_weight_its_node_states() {
                     .collect(),
                 ..node_ask()
             }),
-            ..node_config()
-        };
+            ..config
+        });
         let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), stated));
         let far = host(6);
         let (r2, _) = handed_hub(
             &sim,
             sim.open_ip_on(
                 far,
-                CoopConfig {
-                    zid: config_zid(FAR),
-                    listen: vec![format!("tcp/{far}:0")],
-                    endpoints: vec![r1_at],
-                    ..node_config()
-                },
+                node_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(FAR),
+                        ..config
+                    })
+                    .dial(vec![r1_at])
+                    .listen(vec![format!("tcp/{far}:0")]),
             ),
         );
         sim.turns_until("the two routers to hold each other", || {
@@ -1342,20 +1342,21 @@ fn joined_at_the_hub(
         sim,
         sim.open_ip_on(
             hub_host(),
-            CoopConfig {
+            hub_config().with(|config| CoopConfig {
                 max_links: holding(),
-                ..hub_config()
-            },
+                ..config
+            }),
         ),
     );
     let b = sim.open_handed(
         host(3),
-        CoopConfig {
-            zid: config_zid(0xb2),
-            endpoints: vec![hub_at.clone()],
-            max_links: holding(),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xb2),
+                max_links: holding(),
+                ..config
+            })
+            .dial(vec![hub_at.clone()]),
     );
     let c = client(sim, 4, 0xc3, &hub_at);
     sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
@@ -3290,12 +3291,13 @@ mod routed_faces {
             let (hub, hub_at) = hub(&sim);
             let dialler = sim.open_handed(
                 host(3),
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xb2),
-                    endpoints: vec![hub_at.clone()],
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xb2),
+                        ..config
+                    })
+                    .dial(vec![hub_at.clone()]),
             );
             sim.turns_until("the two to hold each other", || {
                 hub.faces_up() == 1 && dialler.faces_up() == 1
@@ -3389,10 +3391,10 @@ mod routed_namespace {
     /// A router node of the world on [`hub_host`] under `namespace`, and B and C dialling it,
     /// once it holds both faces.
     fn hub_under(sim: &Sim, namespace: Option<&str>) -> [HandedSession; 3] {
-        let config = CoopConfig {
+        let config = node_config().with(|config| CoopConfig {
             namespace: namespace.map(|ns| OwnedNonWildKeyExpr::new(ns).expect("a namespace")),
-            ..node_config()
-        };
+            ..config
+        });
         let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), config));
         let b = client(sim, 3, 0xb2, &hub_at);
         let c = client(sim, 4, 0xc3, &hub_at);
@@ -3602,11 +3604,11 @@ mod routed_shared_memory {
     const B: u8 = 0xb2;
 
     /// `config` offering shared memory, read through the process's reader.
-    fn offering(config: CoopConfig) -> CoopConfig {
-        CoopConfig {
+    fn offering(config: crate::tests::Stated) -> crate::tests::Stated {
+        config.with(|config| CoopConfig {
             shared_memory: Some(SessionShm::of_process()),
             ..config
-        }
+        })
     }
 
     /// What a client keeps of each payload or value it is handed: its bytes and a share of the
@@ -3754,11 +3756,12 @@ mod routed_shared_memory {
     /// not, each dialling it in the world `sim`, once the router holds both faces.
     fn hub_with_b_and_c(sim: &Sim, b_offers: bool) -> [HandedSession; 3] {
         let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), offering(hub_config())));
-        let at_b = CoopConfig {
-            zid: config_zid(B),
-            endpoints: vec![hub_at.clone()],
-            ..client_config()
-        };
+        let at_b = client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(B),
+                ..config
+            })
+            .dial(vec![hub_at.clone()]);
         let b = sim.open_handed(host(3), if b_offers { offering(at_b) } else { at_b });
         let c = client(sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
@@ -4273,10 +4276,10 @@ mod node_traffic_policy {
     /// the first, and the world rested.
     fn heard_through_node(seed: u64, policy: Option<InterceptorConfig>) -> [Vec<Vec<u8>>; 2] {
         let sim = Sim::new(seed);
-        let node = CoopConfig {
+        let node = node_config().with(|config| CoopConfig {
             traffic_policy: policy,
-            ..node_config()
-        };
+            ..config
+        });
         let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node));
         let b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, C, &hub_at);
@@ -4456,11 +4459,12 @@ mod node_shared_key_ids {
         let engine = sim
             .open_ip_keyed(
                 hub_host(),
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    endpoints,
-                    ..node_config()
-                },
+                node_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .dial(endpoints),
                 policy_of(form),
                 key_ids(held),
             )
@@ -4474,11 +4478,12 @@ mod node_shared_key_ids {
         sim.hand(
             sim.open_ip_keyed(
                 host(last),
-                CoopConfig {
-                    zid: config_zid(id),
-                    endpoints: vec![hub.to_owned()],
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        ..config
+                    })
+                    .dial(vec![hub.to_owned()]),
                 policy_of(KeyWireForm::Shared),
                 key_ids(true),
             )
@@ -4569,17 +4574,20 @@ mod node_shared_key_ids {
             let listener = sim
                 .open_ip_keyed(
                     host(3),
-                    CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        zid: config_zid(0xb2),
-                        listen: vec![format!("tcp/{}:0", host(3))],
-                        ..client_config()
-                    },
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xb2),
+                            ..config
+                        })
+                        .listen(vec![format!("tcp/{}:0", host(3))]),
                     policy_of(KeyWireForm::Shared),
                     key_ids(true),
                 )
                 .expect("the listener opens");
-            let listener_at = listener.listening().pop().expect("one port is bound");
+            let listener_at = crate::tests::listened(&listener)
+                .pop()
+                .expect("one port is bound");
             let listener = sim.hand(listener);
             let (node, _) = peer_node(&sim, true, vec![listener_at]);
             sim.turns_until("the node to hold its face to L", || node.faces_up() == 1);
@@ -4617,17 +4625,20 @@ mod node_shared_key_ids {
         let listener = sim
             .open_ip_keyed(
                 host(3),
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xb2),
-                    listen: vec![format!("tcp/{}:0", host(3))],
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xb2),
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{}:0", host(3))]),
                 policy_of(KeyWireForm::Shared),
                 key_ids(true),
             )
             .expect("the listener opens");
-        let listener_at = listener.listening().pop().expect("one port is bound");
+        let listener_at = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
         let listener = sim.hand(listener);
         let (node, _) = peer_node(&sim, held, Vec::new());
         node.attach_face(&listener_at)
@@ -4921,19 +4932,23 @@ mod node_autoconnect {
         gossip: GossipPolicy,
         node: bool,
     ) -> (HandedSession, String) {
-        let config = CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(id),
-            listen: vec![format!("tcp/{}:0", host(last))],
-            endpoints: dial
-                .map(|endpoint| vec![endpoint.to_owned()])
-                .unwrap_or_default(),
-            gossip: Some(gossip),
-            node: node.then(node_ask),
-            ..client_config()
-        };
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(id),
+                gossip: Some(gossip),
+                node: node.then(node_ask),
+                ..config
+            })
+            .dial(
+                dial.map(|endpoint| vec![endpoint.to_owned()])
+                    .unwrap_or_default(),
+            )
+            .listen(vec![format!("tcp/{}:0", host(last))]);
         let engine = sim.open_ip_on(host(last), config);
-        let endpoint = engine.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound");
         (sim.hand(engine), endpoint)
     }
 
@@ -5247,15 +5262,16 @@ mod node_interest_timeout {
             &sim,
             sim.open_ip_on(
                 hub_host(),
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    endpoints: vec![format!("tcp/{gateway_at}")],
-                    node: Some(crate::NodeAsk {
-                        interest_timeout: bound.map(Duration::from_millis),
-                        ..node_ask()
-                    }),
-                    ..node_config()
-                },
+                node_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        node: Some(crate::NodeAsk {
+                            interest_timeout: bound.map(Duration::from_millis),
+                            ..node_ask()
+                        }),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{gateway_at}")]),
             ),
         );
         let client = client(&sim, 4, 0xc3, &node_at);

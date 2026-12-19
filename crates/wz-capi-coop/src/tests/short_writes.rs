@@ -123,18 +123,19 @@ fn publisher_in(sim: &Sim, dialect: WireDialect) -> EngineHold<IpEngine> {
 }
 
 /// What [`publisher`] opens with.
-fn publisher_config(sim: &Sim) -> CoopConfig {
+fn publisher_config(sim: &Sim) -> crate::tests::Stated {
     let tx_queue = queue();
     tx_queue
         .validate()
         .expect("CONTROL: the queue the tests open with is one a session takes");
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa5),
-        tx_queue,
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    }
+    sim.config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa5),
+            tx_queue,
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")])
 }
 
 /// A peer stand-in listening on TCP at `at`, as the node `zid`, that records every sample.
@@ -664,10 +665,10 @@ fn a_clients_flush_returns_once_its_link_wrote_the_batch_whole() {
         for cut in CUTS {
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let client = sim.open_ip(CoopConfig {
+            let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
                 whatami: WhatAmI::Client,
-                ..publisher_config(&sim)
-            });
+                ..config
+            }));
             sim.rest(&client);
             assert_eq!(client.batch_all(BatchStep::Start), 1);
             let expected: Vec<_> = (0..3)
@@ -721,10 +722,10 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let client = sim.open_ip(CoopConfig {
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
             whatami: WhatAmI::Client,
-            ..publisher_config(&sim)
-        });
+            ..config
+        }));
         sim.rest(&client);
         let takes = || client.takes.core.load(std::sync::atomic::Ordering::SeqCst);
         let before = takes();
@@ -770,10 +771,10 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let client = sim.open_ip(CoopConfig {
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
             whatami: WhatAmI::Client,
-            ..publisher_config(&sim)
-        });
+            ..config
+        }));
         sim.rest(&client);
         assert_eq!(client.batch_all(BatchStep::Start), 1);
         let expected: Vec<_> = (0..3)
@@ -825,10 +826,10 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_sleeps_until_its_peer_rea
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let client = sim.open_ip(CoopConfig {
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
             whatami: WhatAmI::Client,
-            ..publisher_config(&sim)
-        });
+            ..config
+        }));
         sim.rest(&client);
         assert_eq!(client.batch_all(BatchStep::Start), 1);
         let expected: Vec<_> = (0..3)
@@ -884,10 +885,10 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let client = sim.open_ip(CoopConfig {
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
             whatami: WhatAmI::Client,
-            ..publisher_config(&sim)
-        });
+            ..config
+        }));
         sim.rest(&client);
         assert_eq!(client.batch_all(BatchStep::Start), 1);
         client

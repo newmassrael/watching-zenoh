@@ -91,12 +91,15 @@ fn publisher(sim: &Sim, tx_queue: TxQueueConf) -> EngineHold<IpEngine> {
     tx_queue
         .validate()
         .expect("CONTROL: the queue the tests open with is one a session takes");
-    sim.open_ip(CoopConfig {
-        zid: config_zid(0xbe),
-        tx_queue,
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    })
+    sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue,
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    )
 }
 
 /// A publisher declared on [`KEY`] by `publisher` whose put with no options of its own goes the
@@ -578,12 +581,14 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
         let sim = Sim::new(seed);
         let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
-        let config = CoopConfig {
-            zid: config_zid(0xbe),
-            tx_queue: keeping(None),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(None),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         #[cfg(feature = "local-subscriber")]
         let publisher = {
             let policy = super::delivering_locally(&config);
@@ -697,16 +702,17 @@ fn publisher_stating(
         }
     }
     sim.open_ip_stating(
-        CoopConfig {
-            zid: config_zid(0xbe),
-            tx_queue: keeping(None),
-            lease_ms: 60_000,
-            endpoints: links.iter().map(|(at, _)| format!("tcp/{at}")).collect(),
-            #[cfg(feature = "listen")]
-            dial_set: crate::DialSet::Every,
-            whatami: wz_session_core::WhatAmI::Peer,
-            ..sim.config()
-        },
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(None),
+                lease_ms: 60_000,
+                #[cfg(feature = "listen")]
+                dial_set: crate::DialSet::Every,
+                whatami: wz_session_core::WhatAmI::Peer,
+                ..config
+            })
+            .dial(links.iter().map(|(at, _)| format!("tcp/{at}"))),
         statements,
     )
 }

@@ -2626,7 +2626,7 @@ mod tests {
     /// A runtime-wide limit is the node's, every other the session's.
     #[test]
     fn a_limit_is_in_the_snapshot_of_its_widest_scope() {
-        assert!(ids(&RUNTIME_LIMITS).contains(&"EVENT_RING_SLOTS"));
+        assert!(ids(&RUNTIME_LIMITS).contains(&"SUPERVISION_CHECKPOINTS"));
         assert!(ids(&RUNTIME_LIMITS).contains(&"MAX_LOCATOR_LEN"));
         assert!(ids(&SESSION_LIMITS).contains(&"MAX_REMOTE_DECLS"));
         assert!(ids(&SESSION_LIMITS).contains(&"DELIVERY_LANE_EVENTS"));
@@ -2685,6 +2685,7 @@ mod tests {
             Quota::at_most(caps::MAX_SHARED_KEY_IDS)
         );
         assert_eq!(limits.pico_tx_queue_size(), caps::PICO_TX_QUEUE_SIZE);
+        #[cfg(feature = "event-ring")]
         assert_eq!(
             RuntimeLimits::defaults().event_ring_slots(),
             caps::EVENT_RING_SLOTS

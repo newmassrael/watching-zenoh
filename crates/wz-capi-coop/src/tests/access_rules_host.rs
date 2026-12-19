@@ -119,14 +119,15 @@ fn denying_secret_puts_on(interfaces: Vec<String>) -> AclPolicy {
 }
 
 /// The configuration of a peer that listens on `tcp/127.0.0.1:0` and states `policy`.
-fn listening_under(policy: AclPolicy) -> CoopConfig {
-    CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        traffic_policy: Some(InterceptorConfig::default().with_acl(policy)),
-        ..client_config()
-    }
+fn listening_under(policy: AclPolicy) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            traffic_policy: Some(InterceptorConfig::default().with_acl(policy)),
+            ..config
+        })
+        .listen(vec!["tcp/127.0.0.1:0".to_owned()])
 }
 
 /// The keys a listener on `tcp/127.0.0.1:0` that states `policy` hears of a client that dials
@@ -137,15 +138,20 @@ fn keys_heard_under(policy: AclPolicy) -> Vec<String> {
 }
 
 /// [`keys_heard_under`] of the listener `config` states.
-fn keys_heard_by(config: CoopConfig) -> Vec<String> {
+fn keys_heard_by(config: crate::tests::Stated) -> Vec<String> {
     let listener = Stepped::new(open_with(config));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let heard = hear(&listener, "lab/**");
-    let client = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        ..client_config()
-    }));
+    let client = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     put_until_heard(&client, "lab/first", &heard);
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     client
@@ -194,18 +200,20 @@ fn a_rule_narrowed_to_the_loopback_nic_governs_a_face_over_loopback_alone() {
 #[cfg(feature = "router")]
 #[test]
 fn a_nodes_rule_narrowed_to_the_loopback_nic_governs_a_face_over_loopback_alone() {
-    let on_node = |interfaces: Vec<String>| CoopConfig {
-        whatami: WhatAmI::Router,
-        lease_ms: 60_000,
-        node: Some(crate::NodeAsk {
-            south: wz_session_core::region_partition::SouthPartition::Auto,
-            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            drop_future_timestamp: false,
-            interest_timeout: None,
-            link_weights: Default::default(),
-        }),
-        ..listening_under(denying_secret_puts_on(interfaces))
+    let on_node = |interfaces: Vec<String>| {
+        listening_under(denying_secret_puts_on(interfaces)).with(|config| CoopConfig {
+            whatami: WhatAmI::Router,
+            lease_ms: 60_000,
+            node: Some(crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                drop_future_timestamp: false,
+                interest_timeout: None,
+                link_weights: Default::default(),
+            }),
+            ..config
+        })
     };
     let loopback = loopback_nics();
     assert!(

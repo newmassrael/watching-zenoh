@@ -46,15 +46,18 @@ fn client(
     policy: Option<InterceptorConfig>,
     faces: usize,
 ) -> HandedSession {
-    let client = sim.hand(sim.open_ip_on(
-        IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
-        CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
-            zid: config_zid(byte),
-            traffic_policy: policy,
-            ..client_config()
-        },
-    ));
+    let client = sim.hand(
+        sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(byte),
+                    traffic_policy: policy,
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+        ),
+    );
     sim.turns_until("the listener to hold the client's face", || {
         listener.faces_up() == faces
     });
@@ -121,10 +124,10 @@ mod rate {
         let sim = Sim::new(seed);
         let (listener, endpoint) = listener(
             &sim,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 traffic_policy: policy,
-                ..client_config()
-            },
+                ..config
+            }),
         );
         let first = client(&sim, &listener, &endpoint, (0xc1, 3), None, 1);
         let second = client(&sim, &listener, &endpoint, (0xc2, 4), None, 2);
@@ -176,10 +179,10 @@ mod rate {
         let sim = Sim::new(seed);
         let (listener, endpoint) = listener(
             &sim,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 traffic_policy: policy,
-                ..client_config()
-            },
+                ..config
+            }),
         );
         let heard = hear(&listener, "lab/**");
         let first = client(&sim, &listener, &endpoint, (0xc1, 3), None, 1);
@@ -280,10 +283,10 @@ mod size {
         let sim = Sim::new(seed);
         let (listener, endpoint) = listener(
             &sim,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 traffic_policy: at_listener,
-                ..client_config()
-            },
+                ..config
+            }),
         );
         let heard = hear(&listener, "lab/**");
         let client = client(&sim, &listener, &endpoint, (0xc1, 3), at_client, 1);
@@ -372,10 +375,10 @@ mod qos {
         let sim = Sim::new(seed);
         let (listener, endpoint) = listener(
             &sim,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 traffic_policy: at_listener,
-                ..client_config()
-            },
+                ..config
+            }),
         );
         let heard: HeardBands = Arc::default();
         let into = heard.clone();

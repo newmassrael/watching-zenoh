@@ -62,12 +62,13 @@ fn a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictio
         &turns,
         &program,
         Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     )
     .expect("the client opens");
     turns.until("the link between the node and the client", || {

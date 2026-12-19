@@ -36,7 +36,7 @@ fn listening_on(
     sim: &Sim,
     at: IpAddr,
     policy: SessionPolicy,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (HandedSession, String) {
     let (engine, endpoint) = world_listener_under(sim, at, tune, |_| policy);
     (sim.hand(engine), endpoint)
@@ -47,11 +47,12 @@ fn listening_on(
 fn client(sim: &Sim, endpoint: &str, last: u8, id: u8, policy: SessionPolicy) -> HandedSession {
     sim.open_handed_under(
         host(last),
-        CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
-            zid: config_zid(id),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
         policy,
     )
 }
@@ -258,11 +259,11 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         let low_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
         let (low, _) = listening_on(&sim, host(3), policy, |config| {
             config.zid = config_zid(0x11);
-            config.listen = vec![low_at.clone()];
+            config.set_listen(vec![low_at.clone()]);
         });
         let (high, high_at) = listening_on(&sim, host(4), policy, |config| {
             config.zid = config_zid(0x99);
-            config.endpoints = vec![low_at.clone()];
+            config.set_dial(vec![low_at.clone()]);
             config.redial_ms = core::num::NonZeroU64::new(50);
         });
         // The low node dials the high one as well: the two dials cross, and the one the low node
@@ -276,7 +277,7 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         sim.turns_until("the high node to lose its face", || high.faces_up() == 0);
         let (back, _) = listening_on(&sim, host(3), policy, |config| {
             config.zid = config_zid(0x11);
-            config.listen = vec![low_at.clone()];
+            config.set_listen(vec![low_at.clone()]);
         });
         sim.turns_with_time(10, "the high node to dial the node that came back", || {
             high.faces_up() == 1 && back.faces_up() == 1
@@ -309,11 +310,11 @@ fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
         let back_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
         let (gone, _) = listening_on(&sim, host(3), policy, |config| {
             config.zid = config_zid(0x55);
-            config.listen = vec![back_at.clone()];
+            config.set_listen(vec![back_at.clone()]);
         });
         let (stays, stays_at) = listening_on(&sim, host(4), policy, |config| {
             config.zid = config_zid(0x99);
-            config.endpoints = vec![back_at.clone()];
+            config.set_dial(vec![back_at.clone()]);
             config.redial_ms = core::num::NonZeroU64::new(50);
         });
         sim.turns_until("the first link", || {
@@ -327,8 +328,8 @@ fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
         sim.advance_ms(100);
         let (back, _) = listening_on(&sim, host(3), policy, |config| {
             config.zid = config_zid(0xc1);
-            config.listen = vec![back_at.clone()];
-            config.endpoints = vec![stays_at.clone()];
+            config.set_listen(vec![back_at.clone()]);
+            config.set_dial(vec![stays_at.clone()]);
         });
         settle_on_one_face(&sim, &stays, &back);
         let heard = hearing(&stays);

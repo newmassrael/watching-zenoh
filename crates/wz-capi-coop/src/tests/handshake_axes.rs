@@ -31,7 +31,7 @@ fn one_face(engine: &HandedSession) -> NegotiatedAxes {
 }
 
 /// The axes the client and the listener settled on the link a client of `at_client` dials.
-fn settled(seed: u64, at_client: CoopConfig) -> (NegotiatedAxes, NegotiatedAxes) {
+fn settled(seed: u64, at_client: crate::tests::Stated) -> (NegotiatedAxes, NegotiatedAxes) {
     let sim = Sim::new(seed);
     let (listener, endpoint) = listener(&sim, client_config());
     assert!(
@@ -49,14 +49,16 @@ fn settled(seed: u64, at_client: CoopConfig) -> (NegotiatedAxes, NegotiatedAxes)
 /// settled ones.
 #[test]
 fn a_dialled_offer_settles_both_ends_on_its_levels() {
-    let lowering = || CoopConfig {
-        handshake_offer: Some(
-            SessionHandshakeOffer::new()
-                .with_patch(NO_PATCH)
-                .and_then(|offer| offer.with_req_id_res(1))
-                .expect("levels the build carries"),
-        ),
-        ..client_config()
+    let lowering = || {
+        client_config().with(|config| CoopConfig {
+            handshake_offer: Some(
+                SessionHandshakeOffer::new()
+                    .with_patch(NO_PATCH)
+                    .and_then(|offer| offer.with_req_id_res(1))
+                    .expect("levels the build carries"),
+            ),
+            ..config
+        })
     };
     each_seed(|seed| {
         let (client, listener) = settled(seed, client_config());

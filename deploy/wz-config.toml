@@ -4823,8 +4823,8 @@ scope = "session"
 binding_heap = "open"
 binding_fixed = "open"
 read = "snapshot"
-# Only an open that commits a block in two steps reads the count.
-read_by = "commit-rows"
+# Only an open that commits a block in two steps has the count.
+capability = "commit-rows"
 wire = "none"
 help = '''
 The rows of each table of a session whose memory is committed at its open
@@ -6261,7 +6261,7 @@ binding_heap = "open"
 binding_fixed = "open"
 read = "snapshot"
 # Only a link told key expressions as its peer asks for them keeps its peer's key Interests.
-read_by = "keyexpr-declare-on-interest"
+capability = "keyexpr-declare-on-interest"
 # `wire` is visible: past it a key the peer asked for is named whole on the link.
 wire = "visible"
 help = '''
@@ -7860,8 +7860,8 @@ scope = "session"
 binding_heap = "live"
 binding_fixed = "open"
 read = "snapshot"
-# Only a session that counts the run of expiries reads the count.
-read_by = "tx-expiry-run"
+# Only a session that counts the run of expiries has the count.
+capability = "tx-expiry-run"
 wire = "timing"
 help = '''
 How many blocking messages in a row may find no room within their deadline
@@ -8309,8 +8309,8 @@ binding_fixed = "open"
 # Every serializer reads it when it is made, from the process's runtime limits (the snapshot of
 # wz-session-core's process_limits, ProcessRows): each C ABI's, zenoh-ext's and serialize_into's.
 read = "snapshot"
-# Only a serializer that keeps a quota reads it.
-read_by = "serialize-quota"
+# Only a serializer that keeps a quota has it.
+capability = "serialize-quota"
 wire = "none"
 help = '''
 The most bytes the storage of one serializer takes under the quota the process's
@@ -8345,8 +8345,8 @@ binding_fixed = "open"
 # runtime limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under
 # the build's value.
 read = "snapshot"
-# Only a build with the event log reads it.
-read_by = "event-ring"
+# Only a build with the event log has it.
+capability = "event-ring"
 wire = "none"
 help = '''
 How many event records the node's event ring holds. When the ring is full,
@@ -8458,8 +8458,8 @@ binding_fixed = "open"
 # reserves, after the event log's, at the rows the process's runtime limits lend it (the snapshot of
 # wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
-# Only a build with the registry reads it.
-read_by = "clock-source"
+# Only a build with the registry has it.
+capability = "clock-source"
 wire = "none"
 help = '''
 How many clock sources an application can register with the node at once, when
@@ -8495,7 +8495,10 @@ binding_fixed = "build"
 # `zext/e2e` make it with no session, so it reads the slots the process's runtime limits lend it
 # (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
-# Only a judge that keeps slots by sender reads it.
+# Only a judge that keeps slots by sender reads it from the snapshot. It stays `read_by`, not
+# `capability`: a build without e2e-sender-demux reads the build's value too, the count a catalog's
+# senders are judged against (crates/wz-session-core/src/process_limits.rs:141,
+# `ProcessRows::e2e_sender_slots`, read by crates/wz-app-frame/src/message_catalog.rs:720).
 read_by = "e2e-sender-demux"
 wire = "none"
 help = '''
@@ -8628,7 +8631,10 @@ binding_fixed = "build"
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
-# Only a keyer reads it.
+# Only a keyer reads it from the snapshot. It stays `read_by`, not `capability`: a build
+# without instance-key reads the build's value too, the count a catalog's key fields are judged
+# against (crates/wz-session-core/src/process_limits.rs:154, read by
+# crates/wz-app-frame/src/message_catalog.rs:721).
 read_by = "instance-key"
 wire = "none"
 help = '''
@@ -8665,7 +8671,10 @@ binding_fixed = "build"
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
-# Only a keyer reads it.
+# Only a keyer reads it from the snapshot. It stays `read_by`, not `capability`: a build
+# without instance-key reads the build's value too, the count a catalog's instances are judged
+# against (crates/wz-session-core/src/process_limits.rs:168, read by
+# crates/wz-app-frame/src/message_catalog.rs:722).
 read_by = "instance-key"
 wire = "none"
 help = '''

@@ -279,9 +279,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "fields only, which the census re-derives every run"
         )
         for f in (
-            # `event-ring` gates the process rows' `event_ring_slots` fields (`process_limits`)
-            # and the bodies that read and carve them; the event log itself is `wz-node-time`'s.
-            "event-ring",
+            # `event-ring` LEFT this list: its limit `EVENT_RING_SLOTS` belongs to it
+            # (deploy/wz-config.toml `capability`), so the limit's value (`caps`), binding and
+            # type (`limits`) are public items under its cfg.
             # `rx-key-plans` chooses whether the storage policies keep a delivery plan in a peer's
             # alias rows: a crate-private alias (`bounded::KeyPlans`) and the bodies that read and
             # forget a plan, none an item with a path of its own.
@@ -1164,10 +1164,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # public is the reader `SessionLinkActions::trace_snapshot`, a METHOD under a
                 # simple cfg, and the counters' slot on the session, a field.
                 "action-trace",
-                # `clock-source` gates `ClockStanding::holdover_expired`, the event of the
-                # host's holdover bound passing, a METHOD under a simple cfg; the rest of what
-                # it changes in this package is a match arm and the body of a method.
-                "clock-source",
                 # `declaration-aggregation` keeps the row an aggregate's subscribers stand on and
                 # the filter its publishers share. What it gates in public under a simple cfg is
                 # METHODS (`EntityAsk::untold`, `SubscriberRow::untold`,
@@ -1272,15 +1268,6 @@ DEFERRED: dict[str, dict[str, str]] = {
         "face-departures": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
-        ),
-        # `serialize-quota` holds a serializer to the quota its process's runtime states. What it
-        # gates in public under a simple cfg is METHODS (`serde_format::Quota::new`,
-        # `Quota::held_to`), the variant `QuotaExceeded::Past` and the rows' fields
-        # (`ProcessRows::serialize_quota_bytes`): every path stays, as `Quota` and its error are
-        # in every build.
-        "serialize-quota": (
-            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
-            "a variant or a field, with no `module::name` path to import"
         ),
         # `publish-targets` addresses a publish to a set of nodes. What it gates in public is the
         # field `PublishOptions::target_nodes`, the METHOD `PublishOptions::with_target_nodes` and

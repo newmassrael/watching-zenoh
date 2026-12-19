@@ -48,18 +48,22 @@ fn peer(
     let at = host(last);
     let engine = sim.open_ip_on(
         at,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(id),
-            listen: vec![format!("tcp/{at}:0")],
-            endpoints: dial
-                .map(|endpoint| vec![endpoint.to_owned()])
-                .unwrap_or_default(),
-            gossip,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(id),
+                gossip,
+                ..config
+            })
+            .dial(
+                dial.map(|endpoint| vec![endpoint.to_owned()])
+                    .unwrap_or_default(),
+            )
+            .listen(vec![format!("tcp/{at}:0")]),
     );
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
@@ -179,15 +183,18 @@ fn a_face_counted(seed: u64, whatami: WhatAmI, gossip: Option<GossipPolicy>) -> 
     let at = host(2);
     let listener = sim.open_ip_on(
         at,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{at}:0")],
-            gossip,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                gossip,
+                ..config
+            })
+            .listen(vec![format!("tcp/{at}:0")]),
     );
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let to: SocketAddr = endpoint
         .trim_start_matches("tcp/")
         .parse()
@@ -253,14 +260,15 @@ fn an_introduction_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
     let at = host(3);
     let told = sim.open_ip_on(
         at,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xb2),
-            listen: vec![format!("tcp/{at}:0")],
-            endpoints: vec![hub_at.clone()],
-            gossip,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xb2),
+                gossip,
+                ..config
+            })
+            .dial(vec![hub_at.clone()])
+            .listen(vec![format!("tcp/{at}:0")]),
     );
     let mut nobody = GossipPolicy::shipped(WhatAmI::Peer);
     nobody.autoconnect = WhatAmIMatcher::empty();

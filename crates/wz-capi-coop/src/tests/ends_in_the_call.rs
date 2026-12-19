@@ -35,18 +35,20 @@ fn drain_us() -> u64 {
 fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
-    let client = sim.open_ip(CoopConfig {
-        zid: config_zid(0xc1),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        tx_queue: TxQueueConf {
-            wait_before_close_us: WAIT_US,
-            no_progress_us: None,
-            expiry_keeps_session: keeps,
-            batching: false,
-            ..base.tx_queue
-        },
-        ..base
-    });
+    let client = sim.open_ip(
+        base.with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                no_progress_us: None,
+                expiry_keeps_session: keeps,
+                batching: false,
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     sim.rest(&client);
     (router, client)
 }
@@ -280,18 +282,18 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             let base = super::client_config();
             let engine = sim.open_ip_on(
                 at,
-                CoopConfig {
+                base.with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(id),
-                    listen: vec![format!("tcp/{at}:0")],
-                    endpoints: dial.into_iter().collect(),
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_US,
                         expiry_keeps_session: false,
-                        ..base.tx_queue
+                        ..config.tx_queue
                     },
-                    ..base
-                },
+                    ..config
+                })
+                .dial(dial.into_iter())
+                .listen(vec![format!("tcp/{at}:0")]),
             );
             let made = made.clone();
             declare(&engine, key, move |engine, query, row| {
@@ -304,7 +306,7 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             sim.hand(engine)
         };
         let a = open(2, 0xa1, None, "demo/mutual/a/**", &made[0]);
-        let a_at = a.listening().pop().expect("one port is bound");
+        let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
         let b = open(3, 0xb2, Some(a_at), "demo/mutual/b/**", &made[1]);
         sim.turns_until("each session to hold its face to the other", || {
             a.faces_up() == 1 && b.faces_up() == 1

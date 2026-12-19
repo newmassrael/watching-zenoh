@@ -145,11 +145,8 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
     static REFUSED: Counted = Counted::new();
     let config = client_config();
     let region = region_of(&config);
-    let dials = config.endpoints.len();
-    let more = CoopConfig {
-        endpoints: vec![String::from("udp/127.0.0.1:7447"); dials + 1],
-        ..client_config()
-    };
+    let dials = config.endpoints.count;
+    let more = client_config().dial(vec![String::from("udp/127.0.0.1:7447"); dials + 1]);
     assert_eq!(
         plan_of(&region, &more).err(),
         Some(ArenaRefused::Limit {
@@ -170,10 +167,7 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
         .select_max_subscriptions(Quota::at_most(fewer))
         .expect("the build admits a few subscribers");
     assert_ne!(limits, config.limits, "CONTROL: the limits differ");
-    let other = CoopConfig {
-        limits,
-        ..client_config()
-    };
+    let other = client_config().with(|config| CoopConfig { limits, ..config });
     assert_eq!(
         plan_of(&region, &other).err(),
         Some(ArenaRefused::Limit {
@@ -226,7 +220,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
         sim.ip_links(SESSION_HOST),
         sim.clock(),
         sim.entropy(),
-        || sim.config(),
+        sim.config(),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {
@@ -281,7 +275,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
         sim.ip_links(SESSION_HOST),
         sim.clock(),
         sim.entropy(),
-        || sim.config(),
+        sim.config(),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {

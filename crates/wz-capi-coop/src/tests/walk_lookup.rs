@@ -34,37 +34,38 @@ static SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
 
 /// A client of the world that states nothing to dial and looks its node up, looking again after a
 /// loss where `after_loss`, its walk started again at the smallest wait after a loss.
-fn looking(sim: &Sim, after_loss: bool) -> CoopConfig {
+fn looking(sim: &Sim, after_loss: bool) -> crate::tests::Stated {
     looking_as(sim, after_loss, false)
 }
 
 /// [`looking`], each Scout naming the session's own zid where `names_session`.
-fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> CoopConfig {
-    CoopConfig {
-        endpoints: Vec::new(),
-        dial_from: DialFrom::LookedUp(LookAsk {
-            port: &SIM_LOOKUP,
-            // A router is asked for, naming no asker.
-            scout: ScoutAsk::under(
-                (GROUP.ip(), GROUP.port()),
-                0x01,
-                None,
-                BUDGET_MS,
-                &SessionPolicy::defaults(),
-            ),
-            sockets: LookSockets {
-                interface: None,
-                ttl: None,
-                loopback: MulticastLoopback::OsDefault,
-            },
-            names_session,
-            asks_again: false,
-            after_loss,
-            dials: LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
-        }),
-        redial_ms: after_loss.then_some(core::num::NonZeroU64::MIN),
-        ..sim.config()
-    }
+fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests::Stated {
+    sim.config()
+        .with(|config| CoopConfig {
+            dial_from: DialFrom::LookedUp(LookAsk {
+                port: &SIM_LOOKUP,
+                // A router is asked for, naming no asker.
+                scout: ScoutAsk::under(
+                    (GROUP.ip(), GROUP.port()),
+                    0x01,
+                    None,
+                    BUDGET_MS,
+                    &SessionPolicy::defaults(),
+                ),
+                sockets: LookSockets {
+                    interface: None,
+                    ttl: None,
+                    loopback: MulticastLoopback::OsDefault,
+                },
+                names_session,
+                asks_again: false,
+                after_loss,
+                dials: LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
+            }),
+            redial_ms: after_loss.then_some(core::num::NonZeroU64::MIN),
+            ..config
+        })
+        .dial(Vec::<String>::new())
 }
 
 /// The open judges the room its plan gives the looks before it takes anything: cells that hold a
@@ -197,10 +198,13 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
 }
 
 /// The open of `config` on the world's links, its waits spending the world's clock.
-fn opened(sim: &Sim, config: CoopConfig) -> Result<crate::EngineHold<SimEngine>, OpenError> {
+fn opened(
+    sim: &Sim,
+    config: crate::tests::Stated,
+) -> Result<crate::EngineHold<SimEngine>, OpenError> {
     sim.spend_idle_waits();
     let policy = crate::engine::resolve_policy(&config);
-    SimEngine::open_with_policy(sim.links(), sim.clock(), sim.entropy(), config, policy)
+    SimEngine::open_stated_under(sim.links(), sim.clock(), sim.entropy(), config, policy)
 }
 
 /// A walk that looks its node up opens to the node that answers, where it answered, with its one
@@ -372,14 +376,15 @@ fn a_port_passed_over_at_the_open_leaves_the_look_to_open() {
         let sim = Sim::new(SEED);
         let _router = sim.stand_in(CatchAll::None);
         let _node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
-        let config = CoopConfig {
-            listen: vec!["tcp/127.0.0.1:no-port".to_owned()],
-            persistence: OpenPersistence {
-                listen_required,
-                ..OpenPersistence::default()
-            },
-            ..looking(&sim, false)
-        };
+        let config = looking(&sim, false)
+            .with(|config| CoopConfig {
+                persistence: OpenPersistence {
+                    listen_required,
+                    ..OpenPersistence::default()
+                },
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:no-port".to_owned()]);
         opened(&sim, config).map(|engine| engine.faces_up())
     };
     assert!(
@@ -411,7 +416,7 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
         let sim = Sim::new(SEED);
         let _router = sim.stand_in(CatchAll::None);
         let _node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
-        let config = CoopConfig {
+        let config = looking(&sim, false).with(|config| CoopConfig {
             groups: vec![GroupJoin {
                 // A unicast address: no group.
                 endpoint: "udp/192.0.2.9:7447".to_owned(),
@@ -434,8 +439,8 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
                 listen_required,
                 ..OpenPersistence::default()
             },
-            ..looking(&sim, false)
-        };
+            ..config
+        });
         opened(&sim, config).map(|engine| engine.faces_up())
     };
     assert!(

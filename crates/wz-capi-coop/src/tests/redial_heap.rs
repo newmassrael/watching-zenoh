@@ -35,7 +35,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
 use super::{client_config, CatchAll, Command, LOOPBACK};
 use crate::arena::AllocatorMemory;
-use crate::open_source::{Counted, EndpointTextList, OpenEndpoints, OpenInput, OpenSource};
+use crate::open_source::{OpenInput, OpenSource};
 use crate::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 
 thread_local! {
@@ -418,10 +418,10 @@ impl SessionLinks<LinkCount> for Refusals {
 fn redialling(sim: &Sim, dials: &Dials) -> (StandIn, EngineHold<DialEngine>) {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open_dialling(
-        CoopConfig {
+        sim.config().with(|config| CoopConfig {
             redial_ms: Some(core::num::NonZeroU64::MIN),
-            ..sim.config()
-        },
+            ..config
+        }),
         dials,
     );
     (router, engine)
@@ -713,24 +713,23 @@ fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
 /// A source whose config counts its endpoints and whose texts are `'static`: what an ABI that
 /// keeps its texts in a form of its own hands an open.
 struct Written {
-    config: CoopConfig<Counted>,
+    config: CoopConfig,
     dial: &'static [&'static str],
 }
 
 impl OpenSource for Written {
     fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
-        open(OpenInput {
-            config: self.config,
-            endpoints: OpenEndpoints {
-                dial: EndpointTextList {
-                    views: self.dial,
-                    strings: &[],
-                },
-                ..OpenEndpoints::NONE
-            },
-            #[cfg(feature = "link-settings")]
-            link_settings: wz_session_core::link_settings::LinkStatements::new(),
-        })
+        open(OpenInput::of(self.config, self.dial, &[]))
+    }
+}
+
+/// A source that makes its config and the texts of its endpoints as the open reads it, so they
+/// are values of the heap the open's count sees.
+struct Made<F>(F);
+
+impl<F: FnOnce() -> crate::tests::Stated> OpenSource for Made<F> {
+    fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
+        (self.0)().open_with(open)
     }
 }
 
@@ -751,10 +750,7 @@ fn refusing() -> Refusals {
 /// An open from a config of one endpoint over `links`, whose dial is refused: what it was refused
 /// with.
 fn open_refusing(links: Refusals) -> Option<OpenError> {
-    let config = || CoopConfig {
-        endpoints: vec![ONE[0].into()],
-        ..client_config()
-    };
+    let config = client_config().dial([ONE[0]]);
     Session::<_, _>::open_made_in(
         links,
         host::Clock,
@@ -776,25 +772,23 @@ fn open_refusing(links: Refusals) -> Option<OpenError> {
 /// whose look keeps its end apart from a read's: the refusal answered and the session left open.
 #[test]
 fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
-    let engine = (|| CoopConfig {
-        endpoints: vec![ONE[0].into()],
-        ..client_config()
-    })
-    .open_with(|input| {
-        Session::<_, _>::assemble(
-            refusing(),
-            host::Clock,
-            host::Entropy,
-            input,
-            SessionPolicy::defaults(),
-            OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::config(),
-            },
-        )
-    })
-    .expect("the session is assembled");
+    let engine = client_config()
+        .dial([ONE[0]])
+        .open_with(|input| {
+            Session::<_, _>::assemble(
+                refusing(),
+                host::Clock,
+                host::Entropy,
+                input,
+                SessionPolicy::defaults(),
+                OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+        })
+        .expect("the session is assembled");
     let drive = Session::into_drive(engine);
     assert!(
         !drive.is_closed(),
@@ -820,11 +814,8 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
 /// asks.
 #[test]
 fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
-    let handles = crate::arena::handles_of(&CoopConfig {
-        endpoints: vec![ONE[0].into()],
-        ..client_config()
-    })
-    .expect("a session the build admits");
+    let handles = crate::arena::handles_of(&client_config().dial([ONE[0]]))
+        .expect("a session the build admits");
     let links = refusing();
     let (dials, keeps) = (links.dials.clone(), links.keeps.clone());
     let refused = open_refusing(links);
@@ -851,11 +842,8 @@ fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
 /// refusal, or reports it as another one.
 #[test]
 fn an_open_whose_links_waits_cannot_keep_for_its_handles_is_refused_before_it_dials() {
-    let handles = crate::arena::handles_of(&CoopConfig {
-        endpoints: vec![ONE[0].into()],
-        ..client_config()
-    })
-    .expect("a session the build admits");
+    let handles = crate::arena::handles_of(&client_config().dial([ONE[0]]))
+        .expect("a session the build admits");
     let links = refusing();
     links.keeps.refuse.store(true, Ordering::SeqCst);
     let dials = links.dials.clone();
@@ -908,8 +896,9 @@ fn open_counted(source: impl OpenSource) -> u64 {
 
 /// An open whose source writes its endpoints' texts into the session's rows itself allocates as
 /// much for three endpoints as for one: no text of an endpoint is a value of the heap at the open.
-/// The CONTROL is the host's form, whose config holds a text of the heap for each endpoint: there
-/// three endpoints allocate more than one, so the count sees an endpoint's text where it is one.
+/// The CONTROL is a source that makes the texts as the open reads it, each a text of the heap:
+/// there three endpoints allocate more than one, so the count sees an endpoint's text where it is
+/// one.
 /// Turned red by a text of an endpoint made a value of the heap at the open, or by the row of the
 /// heap the process's table takes counted as the open's own (`rows_taken_here` in
 /// `open_counted`): on the heap policy, run alone, the test's first open takes the process's first
@@ -917,12 +906,7 @@ fn open_counted(source: impl OpenSource) -> u64 {
 #[test]
 fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
     let written = |dial: &'static [&'static str]| Written {
-        config: CoopConfig {
-            endpoints: dial.iter().map(|text| (*text).to_owned()).collect(),
-            ..client_config()
-        }
-        .counted()
-        .0,
+        config: client_config().into_config(),
         dial,
     };
     let (one, three) = (written(ONE), written(THREE));
@@ -931,14 +915,10 @@ fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
         open_counted(three),
         "the source's texts take no memory of the heap at the open"
     );
-    let host = |dial: &'static [&'static str]| {
-        move || CoopConfig {
-            endpoints: dial.iter().map(|text| (*text).to_owned()).collect(),
-            ..client_config()
-        }
-    };
+    let made =
+        |dial: &'static [&'static str]| Made(move || client_config().dial(dial.iter().copied()));
     assert!(
-        open_counted(host(ONE)) < open_counted(host(THREE)),
+        open_counted(made(ONE)) < open_counted(made(THREE)),
         "CONTROL: a config that holds the texts allocates one for each endpoint"
     );
 }
@@ -956,10 +936,7 @@ fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
 fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
     let mut unreachable = false;
     let held = held_after(|| {
-        let config = || CoopConfig {
-            endpoints: ONE.iter().map(|text| (*text).to_owned()).collect(),
-            ..client_config()
-        };
+        let config = client_config().dial(ONE.iter().map(|text| (*text).to_owned()));
         unreachable = matches!(
             Session::<_, _>::open_made_in(
                 refusing(),
@@ -997,14 +974,11 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
 fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
     let links = refusing();
     let (dials, waits_taken) = (links.dials.clone(), links.waits_taken.clone());
-    let refused = Session::<_, _>::open(
+    let refused = Session::<_, _>::open_stated(
         links,
         host::Clock,
         host::Entropy,
-        CoopConfig {
-            endpoints: vec![ONE[0].into()],
-            ..client_config()
-        },
+        client_config().dial([ONE[0]]),
     )
     .err();
     assert!(
@@ -1044,14 +1018,11 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");
     let endpoint = "tcp/router.example:7447";
-    let refused = Session::<_, _>::open(
+    let refused = Session::<_, _>::open_stated(
         links,
         host::Clock,
         host::Entropy,
-        CoopConfig {
-            endpoints: vec![endpoint.into()],
-            ..client_config()
-        },
+        client_config().dial([endpoint]),
     )
     .err();
     assert_eq!(
@@ -1062,31 +1033,6 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
         )))
     );
     assert_eq!(dials.load(Ordering::SeqCst), 0, "no dial was asked");
-}
-
-/// A source as [`Written`] whose links are stated apart from the session's.
-#[cfg(feature = "link-settings")]
-struct Stated {
-    config: CoopConfig<Counted>,
-    dial: &'static [&'static str],
-    link_settings: wz_session_core::link_settings::LinkStatements,
-}
-
-#[cfg(feature = "link-settings")]
-impl OpenSource for Stated {
-    fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
-        open(OpenInput {
-            config: self.config,
-            endpoints: OpenEndpoints {
-                dial: EndpointTextList {
-                    views: self.dial,
-                    strings: &[],
-                },
-                ..OpenEndpoints::NONE
-            },
-            link_settings: self.link_settings,
-        })
-    }
 }
 
 /// An origin whose statement leaves the width to the session is judged against the session's
@@ -1100,14 +1046,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
         ring_of, LinkSettings, LinkSettingsRefused, LinkStatements,
     };
 
-    let config = || {
-        CoopConfig {
-            endpoints: ONE.iter().map(|text| (*text).to_owned()).collect(),
-            ..client_config()
-        }
-        .counted()
-        .0
-    };
+    let config = || client_config().dial(ONE.iter().copied());
     let ring = ring_of(config().sn_resolution);
     let open = |origin: u64| {
         let mut link_settings = LinkStatements::new();
@@ -1127,11 +1066,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             },
             host::Clock,
             host::Entropy,
-            Stated {
-                config: config(),
-                dial: ONE,
-                link_settings,
-            },
+            config().stating(link_settings),
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
             crate::arena::OpenStorage {

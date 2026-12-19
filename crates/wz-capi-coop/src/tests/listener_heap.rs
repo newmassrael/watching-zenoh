@@ -71,14 +71,17 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
     let at = host(2);
     let listener = sim.open_ip_on(
         at,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{at}:0")],
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{at}:0")]),
     );
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let to: SocketAddr = endpoint
         .trim_start_matches("tcp/")
         .parse()
@@ -231,15 +234,16 @@ fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
         let at = SocketAddr::new(host(2), 7447);
         let listener = sim.open_ip_on(
             host(2),
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa4),
-                listen: vec![format!("udp/{at}")],
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa4),
+                    ..config
+                })
+                .listen(vec![format!("udp/{at}")]),
         );
         assert_eq!(
-            listener.listening().len(),
+            crate::tests::listened(&listener).len(),
             1,
             "CONTROL: the udp/ port is bound"
         );

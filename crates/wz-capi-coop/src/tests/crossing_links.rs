@@ -18,7 +18,6 @@ use wz_session_core::policy::{CrossingLinks, SessionPolicy};
 use super::config_zid;
 use super::listen::{host, world_listener_under};
 use super::sim::{each_seed, HandedSession, Sim};
-use crate::CoopConfig;
 
 /// How long the nodes are watched to keep their links, or to dial none, on the session's clock.
 const KEPT_US: u64 = 1_000_000;
@@ -47,14 +46,14 @@ fn node(
     last: u8,
     id: u8,
     policy: SessionPolicy,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> HandedSession {
     let (engine, _) = world_listener_under(
         sim,
         host(last),
         |config| {
             config.zid = config_zid(id);
-            config.listen = vec![port_of(last)];
+            config.set_listen(vec![port_of(last)]);
             tune(config);
         },
         |_| policy,
@@ -103,7 +102,7 @@ fn three_crossing(sim: &Sim, policy: SessionPolicy) -> ([usize; 3], Vec<usize>) 
     let a = node(sim, 3, 0x11, policy, |_| {});
     let b = node(sim, 4, 0x22, policy, |_| {});
     let c = node(sim, 5, 0x99, policy, |config| {
-        config.endpoints = vec![port_of(3)];
+        config.set_dial(vec![port_of(3)]);
     });
     let downs: Vec<_> = [&a, &b, &c]
         .into_iter()
@@ -221,7 +220,7 @@ fn under_keep_each_a_peer_that_redials_nothing_dials_no_lost_node_again() {
             let sim = Sim::new(seed);
             let low = node(&sim, 3, 0x11, policy, |_| {});
             let high = node(&sim, 4, 0x99, policy, |config| {
-                config.endpoints = vec![port_of(3)];
+                config.set_dial(vec![port_of(3)]);
                 config.redial_ms = redial_ms;
             });
             low.attach_face(&port_of(4)).expect("the low node dials");
