@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fold a place's left-change carry into one body: FaceSite::carry_late is deleted and carry_out (out of line) is the one carry for take, let go and leave.
+'''
+changes = '''
+crates/wz-runtime-coop/src/faces.rs: carry_late deleted; taken_here and hold_send call carry_out; leave calls carry_out where another thread can hold the place and carry_here otherwise.
+'''
+verification = '''
+size-verdict against merge-base 946d475d81: nostd +0, pdef -768, api -832, ship -816, RAM +0 in all four. wz-runtime-coop faces::tests (session-unicast,alloc) 96 passed; clippy -D warnings in three forms rc 0; static gates rc 0.
+'''
+carry = '''
+The remaining link-life bodies (drain_closes, end_links, dial::begin, stop_reader, leave_group_rows) exist once each in the api image.
+'''
