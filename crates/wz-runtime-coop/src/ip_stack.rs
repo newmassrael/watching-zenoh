@@ -792,12 +792,12 @@ where
     /// Begin a dial of `to` as one address of `peer`: the link made in `place`, its stream's
     /// connection waited for no longer than the session told the links
     /// ([`SessionLinks::hold_dials_to`]), or, for a stream `left` under way, the dial that is asked
-    /// for it (`PendingStream`); a datagram link has no connection to wait for. The one body every dial of these links begins by, of every protocol and
-    /// whether the build leaves stream dials under way or not: a protocol the links do not carry
-    /// is refused before any buffer is claimed, and the buffers are claimed at one site, before the
-    /// socket is opened, and given back by a refused or abandoned dial. Out of line: every address
-    /// a dial begins at, the one an endpoint's text names and each of a host's (`crate::dial`),
-    /// calls it.
+    /// for it (`PendingStream`); a datagram link has no connection to wait for. The one body every
+    /// dial of these links begins by, of every protocol and whether the build leaves stream dials
+    /// under way or not: a protocol the links do not carry is refused before any buffer is claimed,
+    /// and the buffers are claimed at one site, before the socket is opened, and given back by a
+    /// refused or abandoned dial. Out of line: every address a dial begins at, the one an
+    /// endpoint's text names and each of a host's (`crate::dial`), calls it.
     #[inline(never)]
     fn begin_by(
         &self,

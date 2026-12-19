@@ -77,11 +77,9 @@ pub enum PosixNetError {
     MulticastOption(c_int),
     /// `listen` failed with this `errno`.
     Listen(c_int),
-    /// `getsockname` failed with this `errno` reading back the port a bind on port 0 was given.
+    /// `getsockname` failed with this `errno` reading the address a connection, or a datagram to a
+    /// group, leaves from.
     SockName(c_int),
-    /// A bind on port 0 succeeded and the kernel reported port 0 all the same, so there is no
-    /// port for the link's locator to name.
-    NoPortChosen,
     /// The interface a dial's endpoint names its socket to leave by is absent, down, or holds no
     /// address of the socket's family, so no socket was opened.
     NoInterface,
@@ -134,7 +132,7 @@ impl PosixNetError {
             | Self::Buffer(errno)
             | Self::KeepAlive(errno)
             | Self::BindDevice(errno) => Some(errno),
-            Self::InterfaceFamily | Self::NoPortChosen | Self::NoInterface => None,
+            Self::InterfaceFamily | Self::NoInterface => None,
         }
     }
 }
@@ -153,7 +151,6 @@ impl crate::group::CallFailure for PosixNetError {
             Self::MulticastOption(_) => "MulticastOption",
             Self::Listen(_) => "Listen",
             Self::SockName(_) => "SockName",
-            Self::NoPortChosen => "NoPortChosen",
             Self::NoInterface => "NoInterface",
             Self::Send(..) => "Send",
             Self::Poll(_) => "Poll",
@@ -945,11 +942,23 @@ pub(crate) fn name_of(
     Ok(())
 }
 
+/// The address `fd`, a socket bound already and connected to no stream, is bound to, as the kernel
+/// keeps it for the socket's life: the sockets here keep no copy of it. A system call, so it is
+/// asked where a socket is set up and where a link or a port is reported, never once a datagram.
+/// Such a socket always names its address; the unspecified one stands for none. Out of line: every
+/// socket that names its address asks here.
+#[inline(never)]
+pub(crate) fn bound_at(fd: c_int) -> SocketAddr {
+    let mut at = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+    // A failed call leaves `at` as it is.
+    let _ = name_of(fd, libc::getsockname, &mut at);
+    at
+}
+
 /// One UDP socket on the host, of the family of the address it is bound to, with every blocking
 /// read of it bounded by [`SERVICE_WAIT_MS`].
 pub struct PosixUdpSocket {
     fd: c_int,
-    local: SocketAddr,
 }
 
 impl PosixUdpSocket {
@@ -1010,7 +1019,7 @@ impl PosixUdpSocket {
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
         let fd = open_socket(family_of(&at), libc::SOCK_DGRAM).map_err(PosixNetError::Socket)?;
         // Owned from here, so an early return closes it.
-        let mut this = Self { fd, local: at };
+        let this = Self { fd };
         if let Err(e) = set_receive_timeout_ms(fd, SERVICE_WAIT_MS) {
             return Err(PosixNetError::ReceiveTimeout(e));
         }
@@ -1019,15 +1028,6 @@ impl PosixUdpSocket {
             set_flag(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT).map_err(PosixNetError::ReusePort)?;
         }
         call_at(fd, at, libc::bind).map_err(PosixNetError::Bind)?;
-        if at.port() == 0 {
-            // The locators the link reports and the source every reply comes from name this
-            // port; keeping the 0 that was asked for would render `udp/<ip>:0` for a link that
-            // has a real one.
-            name_of(fd, libc::getsockname, &mut this.local).map_err(PosixNetError::SockName)?;
-            if this.local.port() == 0 {
-                return Err(PosixNetError::NoPortChosen);
-            }
-        }
         Ok(this)
     }
 
@@ -1237,8 +1237,11 @@ impl DatagramSocket for PosixUdpSocket {
         Self::bind_to_device(self, iface)
     }
 
+    // The port a bind on port 0 was given, and, once the socket is connected, the address its
+    // datagrams leave from, as upstream's UDP link names its end
+    // (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let src_addr = socket`).
     fn local(&self) -> SocketAddr {
-        self.local
+        bound_at(self.fd)
     }
 
     fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
@@ -1437,6 +1440,20 @@ mod tests {
             dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
                 .expect("bound to lo");
         assert_eq!(device_of(&on_lo), "lo");
+        // Connected, the socket names the address it sends from; a connect to no family undoes
+        // that and leaves the one it was bound to.
+        // SAFETY: every field of a `sockaddr` is an integer, of which zero is a value.
+        let mut nobody: libc::sockaddr = unsafe { core::mem::zeroed() };
+        nobody.sa_family = libc::AF_UNSPEC as libc::sa_family_t;
+        // SAFETY: `nobody` is a live socket address of the length passed.
+        let rc = unsafe {
+            libc::connect(
+                on_lo.fd(),
+                &nobody,
+                core::mem::size_of::<libc::sockaddr>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, 0);
         assert_eq!(
             on_lo.local().ip(),
             node,
@@ -1935,7 +1952,7 @@ mod tests {
         let (near, far) = pair();
         assert_eq!(poll_one(near.fd(), libc::POLLOUT, 0), 1, "room to send");
         assert_eq!(poll_one(near.fd(), libc::POLLIN, 0), 0, "nothing sent yet");
-        far.send_to(near.local, b"x").expect("sent");
+        far.send_to(near.local(), b"x").expect("sent");
         assert_eq!(poll_one(near.fd(), libc::POLLIN, 2_000), 1, "a datagram");
     }
 
@@ -1957,6 +1974,19 @@ mod tests {
             0,
             "the locator must name a real port"
         );
+    }
+
+    /// Red when a socket keeps the address it was bound to: the unspecified one reaches no peer.
+    #[test]
+    fn a_connected_socket_names_the_address_its_datagrams_leave_from() {
+        let (far, _) = pair();
+        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let near = PosixUdpSocket::bind(any).expect("a socket");
+        let bound = near.local();
+        assert_eq!(bound.ip(), any.ip());
+        near.connect(far.local()).expect("connected");
+        assert_eq!(near.local(), SocketAddr::new(LOOPBACK.ip(), bound.port()));
+        assert_eq!(bound_at(-1), any, "no socket names no address");
     }
 
     #[test]
