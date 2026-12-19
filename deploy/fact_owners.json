@@ -1185,7 +1185,6 @@
         "wz-capi-coop::engine::direct::LinkCells",
         "wz-capi-coop::engine::direct::LinkRx",
         "wz-capi-coop::engine::direct::PlacedActions",
-        "wz-capi-coop::engine::direct::ReadColumn",
         "wz-capi-coop::engine::direct::row_site::RowSite",
         "wz-runtime-coop::link_body::LinkBody",
         "wz-runtime-coop::owned_session::OwnedPump",
