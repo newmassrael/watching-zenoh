@@ -3070,6 +3070,11 @@ pub struct Session<
     /// reads last read them, where reads run beside each other (`leader_seat`).
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
+    /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
+    /// the entries of the reader's wait name moved, since the read that leads last asked: its next
+    /// wait puts them anew (`direct::ReaderOwn::kept_ms`).
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    waits_moved: AtomicBool,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
     /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
     #[cfg(wz_leaders)]
@@ -15965,6 +15970,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
@@ -16145,6 +16152,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     readers_waiting: _,
                 #[cfg(wz_leaders)]
                     returned: _,
+                #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+                    waits_moved: _,
                 #[cfg(wz_leaders)]
                     claim_room: _,
                 #[cfg(wz_owners)]

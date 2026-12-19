@@ -4726,6 +4726,33 @@ fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
     });
 }
 
+/// A message read off a face leaves the session's entries of the wait after it as they were, so
+/// that wait takes no lock, whichever thread's read stepped the face (`ReaderOwn::kept_ms`).
+/// CONTROL: the put is heard. Turned red by a pass that has the next wait put them anew for each
+/// face it lends another read's step (`Session::lead`). Run under each seed of `SEEDS`.
+#[cfg(not(wz_owners))]
+#[test]
+fn a_wait_after_a_message_takes_nothing_of_the_session() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
+        read_until_untaken(&listener);
+        put(&client, "demo/quiet/x", b"v");
+        let mut reads = 0;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(reads < READS, "CONTROL: the put heard");
+            SessionDrive::read(&*listener, false).expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(
+            quiet_read_takes(&listener),
+            0,
+            "the wait after the message took the session's lock"
+        );
+    });
+}
+
 /// A get asked from another thread while the program's own read waits ends that wait through the
 /// session's wake, which the open made: no read task was started, the read is the program's
 /// (`SessionDrive::read`), and the world spends each wait at rest. The client keeps the query and

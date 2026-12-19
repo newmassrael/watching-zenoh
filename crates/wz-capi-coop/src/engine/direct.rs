@@ -8518,6 +8518,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left: &mut SeatCalls,
     ) -> ControlFlow<Result<(), SessionClosed>, (PassReading, bool)> {
         own.lent.fold(&self.returned);
+        if self.waits_moved.load(Ordering::Relaxed)
+            && self.waits_moved.swap(false, Ordering::Acquire)
+        {
+            own.kept_ms = 0;
+        }
         let lent = own.lent;
         let waited = match self.pump_wait(own, lead.task, lead.most_us, ready, lent.rows()) {
             ControlFlow::Break(read) => return ControlFlow::Break(read),
@@ -8657,12 +8662,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if lead.stays {
             self.settle_pass();
-        }
-        // The read that turns a lent face serves the session's entry beside the seat
-        // (`Self::serve_stepped`), and no turn in the seat then tells what it changed of the
-        // session's entries: while a row is lent, each wait puts them anew.
-        if !own.lent.none() {
-            own.kept_ms = 0;
         }
         // A port's refusal that ends the session closes it, which the read answers as it ends
         // (`Self::read_ends`), the faces claimed turned and given back first.
@@ -8858,7 +8857,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut held) = self.live() else {
                 return;
             };
-            self.serve_session(&mut held.0, now_us)
+            let core = &mut held.0;
+            let served = self.serve_session(core, now_us);
+            // The entries a wait keeps are the seat's, so its next pass is told to put them anew.
+            if served.moved {
+                self.waits_moved.store(true, Ordering::Release);
+            }
+            served
         };
         let jobs_due_ms = self.make_seat_calls(served.calls);
         #[cfg(feature = "router")]
