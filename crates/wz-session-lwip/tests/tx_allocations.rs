@@ -820,7 +820,9 @@ mod refusal {
     }
 
     /// With every slot out, a Put, an InitSyn and a Close are each refused, and
-    /// counted; with them given back the next Put leaves.
+    /// counted; with them given back the next Put leaves, and every slot can be
+    /// taken again. The Close comes last: it closes the link's send gate as it is
+    /// handed over, whether or not a slot took it, so nothing leaves behind it.
     #[test]
     fn a_send_for_which_no_slot_is_lent_is_refused_counted_and_loses_no_slot() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -842,20 +844,13 @@ mod refusal {
         let ((), n) = m.count(|| initiator.fsm().send_init_syn());
         assert_eq!(n, 0, "a refused InitSyn allocates nothing");
 
-        let ((), n) = m.count(|| {
-            initiator
-                .actions
-                .send_close_with_reason(CloseReason::Generic)
-        });
-        assert_eq!(n, 0, "a refused Close allocates nothing");
-
         assert_eq!(
             initiator.actions.tx_refusals(),
             TxRefusalCounts {
-                no_slot: 3,
+                no_slot: 2,
                 oversize: 0
             },
-            "the three refusals are counted, by cause"
+            "the two refusals are counted, by cause"
         );
         assert!(
             acceptor.received().is_empty(),
@@ -872,8 +867,41 @@ mod refusal {
         assert_eq!((key.as_str(), got.as_slice()), (KEY, &b"leaves"[..]));
         assert_eq!(
             initiator.actions.tx_refusals().no_slot,
-            3,
+            2,
             "a send that found a slot is not counted as a refusal"
+        );
+
+        // Every slot comes back: the refusals and the Put that left lost none.
+        let held = hold_every_slot(&initiator);
+        let ((), n) = m.count(|| {
+            initiator
+                .actions
+                .send_close_with_reason(CloseReason::Generic)
+        });
+        assert_eq!(n, 0, "a refused Close allocates nothing");
+        assert_eq!(
+            initiator.actions.tx_refusals().no_slot,
+            3,
+            "the refused Close is counted with the others"
+        );
+        assert!(
+            acceptor.received().is_empty(),
+            "a refused Close puts nothing on the wire"
+        );
+        for lent in held {
+            initiator.sink().tx_slot_abort(lent.grant.slot);
+        }
+        assert_eq!(
+            initiator.actions.send_push_literal(KEY, b"behind", true),
+            Err(SendWireError::TransportUnavailable),
+            "the Close closed the send gate, so no Put leaves behind it"
+        );
+        // A Close is tried once, as zenoh-pico's is (`_z_unicast_send_close` hands its one
+        // flush's error back, and the lease's close drops it and clears the transport): one
+        // refused is not sent again once the slots come back.
+        assert!(
+            acceptor.received().is_empty(),
+            "a refused Close is not sent again later"
         );
     }
 
