@@ -18061,7 +18061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && legs.take_held_own().is_empty()
                     && (0..self.direct.len())
                         .filter_map(|at| self.direct.get(at))
-                        .all(|face| !face.owes_told()),
+                        .all(|face| !direct::DirectRow::owes_told(face)),
                 "a face is owed what its mark does not name, or its word says it owes"
             );
             return false;
