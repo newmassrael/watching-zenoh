@@ -4278,18 +4278,6 @@ impl<C> ListenerAsk<C> {
             self.facts.untold = true;
         }
     }
-
-    /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
-    /// callback is handed with it where the tables write the row
-    /// ([`SessionTables::declare_listener_on`]), and what a refusal leaves in its place, so a value
-    /// the row is made of is carried as one with the callback and never made into a row of its own.
-    pub fn carrying<W>(self, with: W) -> ListenerAsk<(W, C)> {
-        let Self { facts, callback } = self;
-        ListenerAsk {
-            facts,
-            callback: (with, callback),
-        }
-    }
 }
 
 // The row's facts and its callback are made here, once, as the row keeps them: the declaration
