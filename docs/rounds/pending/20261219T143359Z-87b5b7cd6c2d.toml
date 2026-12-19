@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The host runtime's lock release, socket options and one-descriptor polls are one body each.
+'''
+changes = '''
+wz-host-sync: RawLock::hand_over deleted for release_noted, whose end it repeated. wz-runtime-posix and the Windows runtime: the setsockopt calls of set_receive_timeout_ms and bind_to_device go through one set_option_bytes, and the wait_readable polls of the udp, tcp, serial, unixsock and unixpipe links through one poll_one.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3, with item 3092 in it: nostd -184, pdef -812, api -844, ship -1596, RAM +0 in all four; this step alone: nostd -64, pdef -272, api -320, ship -600. Named tests: host-sync 5/5 and model 4/4, runtime-posix with host-multicast 11/11, the new one-descriptor poll test among them. clippy rc 0 in both crates; static gates rc 0.
+'''
+carry = '''
+The serial, unixsock and unixpipe links' tests were not run for this step; the Windows build was made by the size verdict only.
+'''
