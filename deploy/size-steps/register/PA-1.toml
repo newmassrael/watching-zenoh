@@ -1,11 +1,12 @@
-title = "a good-fit allocator (TLSF) over a span, in wz-heap, linked by no image yet"
+title = "a TLSF allocator over a span in wz-heap, and the replay that picks its shape"
 design = "docs/size/steps/payload-arena.md"
 section = "5.1"
-status = "not-started"
+status = "branch"
+branch = "capi-pico-arena-design-1218"
+change = "I8c94e22ddcbcaa7d12334eceabdd8c6fd2e2fc5d"
 families = ["heap"]
 cases = ["*"]
 owner = "capi-pico-arena-design-1218"
-# Replacement PA, step 1 of 4: the allocator and its tests alone; nothing calls it, so no image
-# links it.
+# Replacement PA, step 1 of 5: the allocator, its tests and the replay of zenoh-pico's test
+# programs' patterns through six TLSF shapes and a buddy; nothing calls it, so no image links it.
 estimate = [0, 0]
-adds = ["FitArena::take", "FitArena::give"]
