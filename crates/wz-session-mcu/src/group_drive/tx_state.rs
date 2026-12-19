@@ -576,7 +576,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     fn offer_reply_body(
         &self,
         message: wz_session_core::transport_tx::Outbound,
-        body: &dyn wz_session_core::tx_buf::WireWrite,
+        body: wz_session_core::tx_buf::WireWrite<'_>,
         count: TxCount,
     ) -> ReplyOffer {
         if !self.reply_slot() || !self.lead() {

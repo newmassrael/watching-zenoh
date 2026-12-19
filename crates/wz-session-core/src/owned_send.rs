@@ -73,7 +73,7 @@ impl Written {
             },
             count: self.count,
             told: false,
-            body: &body,
+            body: crate::tx_buf::WireWrite::new(&body),
         })
     }
 
@@ -249,7 +249,7 @@ pub fn push<R>(
         crate::declare_ext_qos::read_push_qos(push),
         size_hint(|| crate::frame_encode::push_capacity_hint(push)),
         class,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -277,7 +277,7 @@ pub fn relayed<R>(
         push.qos(),
         size_hint(|| push.as_bytes().len()),
         class,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -294,7 +294,7 @@ pub fn request<R>(
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| request.encode(sink);
     // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
     #[cfg(feature = "tx-lend-only")]
-    let size = size_hint(|| crate::tx_buf::encoded_len(&body));
+    let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::request::RequestWire::measure(request).len());
     f(OutboundMessage::query(
@@ -302,7 +302,7 @@ pub fn request<R>(
         reliable,
         size,
         class,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -318,7 +318,7 @@ pub fn response<R>(
 ) -> R {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| response.encode(sink);
     #[cfg(feature = "tx-lend-only")]
-    let size = size_hint(|| crate::tx_buf::encoded_len(&body));
+    let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::response::ResponseWire::measure(response).len());
     f(OutboundMessage::reply(
@@ -326,7 +326,7 @@ pub fn response<R>(
         reliable,
         size,
         class,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -340,7 +340,7 @@ pub fn response_final<R>(
 ) -> R {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| response_final.encode(sink);
     #[cfg(feature = "tx-lend-only")]
-    let size = size_hint(|| crate::tx_buf::encoded_len(&body));
+    let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size =
         size_hint(|| wz_codecs::response_final::ResponseFinalWire::measure(response_final).len());
@@ -348,7 +348,7 @@ pub fn response_final<R>(
         crate::declare_ext_qos::read_response_final_qos(response_final),
         reliable,
         size,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -364,14 +364,14 @@ pub fn declare<R>(
 ) -> R {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| declare.encode(sink);
     #[cfg(feature = "tx-lend-only")]
-    let size = size_hint(|| crate::tx_buf::encoded_len(&body));
+    let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::declare::DeclareWire::measure(declare).len());
     f(OutboundMessage::declaration(
         crate::declare_ext_qos::read_declare_qos(declare, form),
         reliable,
         size,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -384,7 +384,7 @@ pub fn interest<R>(
 ) -> R {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
     #[cfg(feature = "tx-lend-only")]
-    let size = size_hint(|| crate::tx_buf::encoded_len(&body));
+    let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::interest::InterestWire::measure(interest).len());
     f(OutboundMessage::interest(
@@ -392,7 +392,7 @@ pub fn interest<R>(
         reliable,
         crate::interest_build::asked_once(interest.header),
         size,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 
@@ -409,14 +409,14 @@ pub fn oam<R>(
 ) -> R {
     let body = crate::frame_encode::oam_body(oam);
     #[cfg(feature = "tx-lend-only")]
-    let size = size_hint(|| crate::tx_buf::encoded_len(&body));
+    let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::oam::OamWire::measure(oam).len());
     f(OutboundMessage::oam(
         crate::declare_ext_qos::read_oam_qos(oam),
         reliable,
         size,
-        &body,
+        crate::tx_buf::WireWrite::new(&body),
     ))
 }
 

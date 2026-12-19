@@ -610,7 +610,7 @@ pub(crate) fn push_body(
 pub(crate) fn push_capacity_hint(push: &PushOwned) -> usize {
     #[cfg(feature = "tx-lend-only")]
     {
-        crate::tx_buf::encoded_len(&push_body(push))
+        crate::tx_buf::encoded_len(crate::tx_buf::WireWrite::new(&push_body(push)))
     }
     #[cfg(not(feature = "tx-lend-only"))]
     {
@@ -1372,7 +1372,7 @@ pub enum FragmentBody<'a> {
     /// and keeps only the bytes inside its own range, so the message is never
     /// written out whole anywhere (ARCHITECTURE section 9.1).
     #[cfg(feature = "transport-tx-lend")]
-    Encoded(&'a BodyEncoder<'a>),
+    Encoded(BodyEncoder<'a>),
 }
 
 /// The body encoder a lent chain re-runs per fragment, as a trait object so a
@@ -1383,7 +1383,7 @@ pub enum FragmentBody<'a> {
     feature = "alloc",
     all(feature = "transport-fragmentation", feature = "transport-tx-lend")
 ))]
-pub type BodyEncoder<'f> = dyn crate::tx_buf::WireWrite + 'f;
+pub type BodyEncoder<'f> = crate::tx_buf::WireWrite<'f>;
 
 /// Write ONE fragment of `body` (the range `span` names) into `buf`: the header
 /// `write_fragment_head` writes, then the payload. The one producer of a
@@ -1945,7 +1945,7 @@ mod tests {
             build_push_del_literal("demo/x").unwrap(),
         ] {
             assert_eq!(
-                encoded_len(&push_body(&push)),
+                encoded_len(crate::tx_buf::WireWrite::new(&push_body(&push))),
                 wz_codecs::push::PushWire::measure(&push).len()
             );
         }
@@ -1953,7 +1953,9 @@ mod tests {
         {
             let declare = fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test")));
             assert_eq!(
-                encoded_len(&|sink: &mut TxSink<'_>| declare.encode(sink)),
+                encoded_len(crate::tx_buf::WireWrite::new(&|sink: &mut TxSink<'_>| {
+                    declare.encode(sink)
+                })),
                 wz_codecs::declare::DeclareWire::measure(&declare).len()
             );
         }
@@ -1965,7 +1967,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                encoded_len(&|sink: &mut TxSink<'_>| request.encode(sink)),
+                encoded_len(crate::tx_buf::WireWrite::new(&|sink: &mut TxSink<'_>| {
+                    request.encode(sink)
+                })),
                 wz_codecs::request::RequestWire::measure(&request).len()
             );
         }
@@ -1978,7 +1982,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                encoded_len(&|sink: &mut TxSink<'_>| response.encode(sink)),
+                encoded_len(crate::tx_buf::WireWrite::new(&|sink: &mut TxSink<'_>| {
+                    response.encode(sink)
+                })),
                 wz_codecs::response::ResponseWire::measure(&response).len()
             );
         }
@@ -1986,7 +1992,9 @@ mod tests {
         {
             let response_final = build_response_final(42, crate::sample::QosLevel::DEFAULT);
             assert_eq!(
-                encoded_len(&|sink: &mut TxSink<'_>| response_final.encode(sink)),
+                encoded_len(crate::tx_buf::WireWrite::new(&|sink: &mut TxSink<'_>| {
+                    response_final.encode(sink)
+                })),
                 wz_codecs::response_final::ResponseFinalWire::measure(&response_final).len()
             );
         }
@@ -3303,7 +3311,7 @@ mod qos_wire_tests {
                     }
                     Ok(())
                 };
-                let encode: &BodyEncoder<'_> = &encode;
+                let encode: BodyEncoder<'_> = BodyEncoder::new(&encode);
                 assert_eq!(crate::tx_buf::try_encoded_len(encode), Ok(len));
                 let heap: Vec<Vec<u8>> =
                     FragmentChain::new(&body, true, mtu, 9, mask, ext_qos).collect();
@@ -3358,7 +3366,7 @@ mod qos_wire_tests {
                 }
                 Ok(())
             };
-            let encode: &BodyEncoder<'_> = &encode;
+            let encode: BodyEncoder<'_> = BodyEncoder::new(&encode);
             assert_eq!(crate::tx_buf::try_encoded_len(encode), Ok(len));
             let heap: Vec<Vec<u8>> = FragmentChain::new(&body, true, mtu, 9, mask, None).collect();
             let mut plan = FragmentPlan::new(len, mtu, 9, mask, None);
@@ -3388,7 +3396,7 @@ mod qos_wire_tests {
         use crate::tx_buf::SliceTxBuf;
         let body = [0xA5u8; 100];
         let encode = |sink: &mut TxSink<'_>| sink.write_bytes(&body);
-        let encode: &BodyEncoder<'_> = &encode;
+        let encode: BodyEncoder<'_> = BodyEncoder::new(&encode);
         let mut plan = FragmentPlan::new(body.len(), 40, 0, crate::sn::mask_from_res(0x02), None);
         let span = plan.next_span().expect("a first fragment");
         let want = FragmentChain::new(&body, true, 40, 0, crate::sn::mask_from_res(0x02), None)
@@ -3437,7 +3445,7 @@ mod qos_wire_tests {
             for len in 1..=150usize {
                 let body: Vec<u8> = (0..len).map(|i| (i * 11 + 1) as u8).collect();
                 let encode = |sink: &mut TxSink<'_>| sink.write_bytes(&body);
-                let encode: &BodyEncoder<'_> = &encode;
+                let encode: BodyEncoder<'_> = BodyEncoder::new(&encode);
                 for form in [FragmentBody::Bytes(&body), FragmentBody::Encoded(encode)] {
                     let mut known = FragmentPlan::new(len, mtu, 9, mask, ext_qos);
                     let mut measured = FragmentPlan::measured_by_first(mtu, 9, mask, ext_qos);

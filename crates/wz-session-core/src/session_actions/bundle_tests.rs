@@ -1860,13 +1860,11 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
                     let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
                         switch_point();
-                        crate::tx_buf::WireWrite::write_wire(
-                            &crate::lent_control::ResponseFinalOf {
-                                request_id: 9,
-                                qos: blocking,
-                            },
-                            sink,
-                        )
+                        crate::lent_control::ResponseFinalOf {
+                            request_id: 9,
+                            qos: blocking,
+                        }
+                        .write_wire(sink)
                     };
                     let len = crate::transport_tx::size_hint(|| {
                         crate::lent_control::response_final_len(9, blocking)
@@ -16683,7 +16681,7 @@ mod ring_lend {
         value: &'a [u8],
     }
 
-    impl crate::tx_buf::WireWrite for Put<'_> {
+    impl Put<'_> {
         fn write_wire(
             &self,
             sink: &mut crate::tx_buf::TxSink<'_>,

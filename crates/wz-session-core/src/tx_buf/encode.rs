@@ -17,32 +17,21 @@ use super::TxSink;
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
 use super::{CountTxBuf, TxBuf};
 
-/// What writes one network message into a sink: the writer a send hands its dispatch, as a trait
-/// object of its own and not `dyn Fn`, whose table would also hold the closure's `FnMut` and
-/// `FnOnce` shims, each of which can carry another copy of the writer's body. Every closure that
-/// writes a message is one, so a writer is still written as a closure.
-pub trait WireWrite {
-    /// Write the message into `sink`, or refuse it with the codec's error. Called through the
-    /// trait object's `write_body`.
-    fn write_wire(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError>;
+crate::thin_fn! {
+    /// What writes one network message into a sink: the writer a send hands its dispatch, lent as
+    /// the closure's address and the one function that calls it, so a writer lays no table and
+    /// its body is not copied into a `FnOnce` shim. A writer is written as a closure; a message
+    /// type that writes itself is lent as the closure that calls its own `write_wire`.
+    pub struct WireWrite: Fn(sink: &mut TxSink<'_>) -> Result<(), CodecError>;
 }
 
-impl<F> WireWrite for F
-where
-    F: Fn(&mut TxSink<'_>) -> Result<(), CodecError>,
-{
-    fn write_wire(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError> {
-        self(sink)
-    }
-}
-
-impl dyn WireWrite + '_ {
+impl WireWrite<'_> {
     /// Write the message into `sink`, or refuse it. Every call of a writer handed over is this
-    /// one line, so the stack bound's rule for the call through the writer's table claims it by
-    /// its place here (`deploy/stack_call_contracts.json`, `tx-encoder`).
+    /// one call, made on the line of the macro above, so the stack bound's rule for it claims
+    /// it by that place (`deploy/stack_call_contracts.json`, `tx-encoder`).
     #[inline(always)]
     pub fn write_body(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError> {
-        self.write_wire(sink)
+        self.call(sink)
     }
 }
 
@@ -51,7 +40,7 @@ impl dyn WireWrite + '_ {
 /// once per call site.
 #[inline(always)]
 pub fn wire_body<'a>(
-    body: &'a dyn WireWrite,
+    body: WireWrite<'a>,
 ) -> impl Fn(&mut TxSink<'_>) -> Result<(), CodecError> + 'a {
     move |sink| body.write_body(sink)
 }
@@ -63,7 +52,7 @@ pub fn wire_body<'a>(
 /// Present where the encoders write through `dyn TxBuf` ([`EncodeBuf`](crate::tx_buf::EncodeBuf)), which is what lets one
 /// compiled encoder serve the count and the slot.
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-pub fn encoded_len(encode: &dyn WireWrite) -> usize {
+pub fn encoded_len(encode: WireWrite<'_>) -> usize {
     try_encoded_len(encode).unwrap_or(0)
 }
 
@@ -75,7 +64,7 @@ pub fn encoded_len(encode: &dyn WireWrite) -> usize {
 /// again into each.
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
 #[inline(never)]
-pub fn try_encoded_len(encode: &dyn WireWrite) -> Result<usize, CodecError> {
+pub fn try_encoded_len(encode: WireWrite<'_>) -> Result<usize, CodecError> {
     let mut count = CountTxBuf::new();
     encode.write_body(&mut TxSink::new(&mut count))?;
     Ok(count.len())
@@ -84,7 +73,7 @@ pub fn try_encoded_len(encode: &dyn WireWrite) -> Result<usize, CodecError> {
 /// Write the message `body` writes into `into`, from its front: how many bytes it took, or
 /// `None` where they do not fit or its encoder refuses the message. What a message that waits to
 /// be framed later is kept as, written again from where it waits by [`kept_body`].
-pub fn write_body_into(body: &dyn WireWrite, into: &mut [u8]) -> Option<usize> {
+pub fn write_body_into(body: WireWrite<'_>, into: &mut [u8]) -> Option<usize> {
     #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
     {
         let mut buf = super::SliceTxBuf::new(into);
@@ -112,59 +101,61 @@ mod tests {
     use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink};
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
+    fn three_hundred_and_one(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
+        sink.write_u8(0x7f)?;
+        sink.write_bytes(&[0u8; 300])
+    }
+
+    fn refused_after_a_byte(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
+        sink.write_u8(1)?;
+        Err(CodecError::LengthOutOfRange)
+    }
+
+    fn nothing(_: &mut TxSink<'_>) -> Result<(), CodecError> {
+        Ok(())
+    }
+
     #[test]
     fn the_encoded_length_is_what_the_encoder_writes_and_zero_for_a_refusal() {
-        let written = encoded_len(&|sink: &mut TxSink<'_>| {
-            sink.write_u8(0x7f)?;
-            sink.write_bytes(&[0u8; 300])
-        });
-        assert_eq!(written, 301);
+        assert_eq!(encoded_len(WireWrite::new(&three_hundred_and_one)), 301);
         // A refusal after a byte was written still counts as nothing.
-        let refused = encoded_len(&|sink: &mut TxSink<'_>| {
-            sink.write_u8(1)?;
-            Err(CodecError::LengthOutOfRange)
-        });
-        assert_eq!(refused, 0);
-        assert_eq!(
-            encoded_len(&|_: &mut TxSink<'_>| Ok::<(), CodecError>(())),
-            0
-        );
+        assert_eq!(encoded_len(WireWrite::new(&refused_after_a_byte)), 0);
+        assert_eq!(encoded_len(WireWrite::new(&nothing)), 0);
     }
 
     #[test]
     fn the_tried_length_keeps_the_encoders_refusal() {
-        let written = try_encoded_len(&|sink: &mut TxSink<'_>| {
-            sink.write_u8(0x7f)?;
-            sink.write_bytes(&[0u8; 300])
-        });
-        assert_eq!(written, Ok(301));
-        let refused = try_encoded_len(&|sink: &mut TxSink<'_>| {
-            sink.write_u8(1)?;
-            Err(CodecError::LengthOutOfRange)
-        });
-        assert_eq!(refused, Err(CodecError::LengthOutOfRange));
         assert_eq!(
-            try_encoded_len(&|_: &mut TxSink<'_>| Ok::<(), CodecError>(())),
-            Ok(0)
+            try_encoded_len(WireWrite::new(&three_hundred_and_one)),
+            Ok(301)
         );
+        assert_eq!(
+            try_encoded_len(WireWrite::new(&refused_after_a_byte)),
+            Err(CodecError::LengthOutOfRange)
+        );
+        assert_eq!(try_encoded_len(WireWrite::new(&nothing)), Ok(0));
     }
 
     /// A writer handed over as a [`WireWrite`], whole or as the closure `wire_body` makes of it,
-    /// writes what its closure writes and refuses what its closure refuses. Turned red by the
-    /// blanket writer or `wire_body` calling anything but the closure it holds.
+    /// writes what its closure writes and refuses what its closure refuses, a copy of it as the
+    /// writer itself. Turned red by `write_body` or `wire_body` calling anything but the closure
+    /// the writer was made of.
     #[test]
     fn a_writer_handed_over_writes_what_its_closure_writes() {
         let write = |sink: &mut TxSink<'_>| {
             sink.write_u8(0x5d)?;
             sink.write_bytes(&[1, 2, 3])
         };
-        let writer: &dyn WireWrite = &write;
-        let mut storage = [0u8; 8];
-        let mut buf = SliceTxBuf::new(&mut storage);
-        writer
-            .write_body(&mut TxSink::new(&mut buf))
-            .expect("the writer writes");
-        assert_eq!(buf.as_slice(), &[0x5d, 1, 2, 3]);
+        let writer = WireWrite::new(&write);
+        let copy = writer;
+        for handed in [writer, copy] {
+            let mut storage = [0u8; 8];
+            let mut buf = SliceTxBuf::new(&mut storage);
+            handed
+                .write_body(&mut TxSink::new(&mut buf))
+                .expect("the writer writes");
+            assert_eq!(buf.as_slice(), &[0x5d, 1, 2, 3]);
+        }
         let mut storage = [0u8; 8];
         let mut buf = SliceTxBuf::new(&mut storage);
         wire_body(writer)(&mut TxSink::new(&mut buf)).expect("the closure writes");
@@ -177,7 +168,7 @@ mod tests {
         let mut storage = [0u8; 8];
         let mut buf = SliceTxBuf::new(&mut storage);
         assert_eq!(
-            wire_body(&refuse)(&mut TxSink::new(&mut buf)),
+            wire_body(WireWrite::new(&refuse))(&mut TxSink::new(&mut buf)),
             Err(CodecError::LengthOutOfRange)
         );
     }
@@ -185,7 +176,7 @@ mod tests {
 
 #[cfg(test)]
 mod kept_tests {
-    use super::{kept_body, write_body_into};
+    use super::{kept_body, write_body_into, WireWrite};
     use crate::tx_buf::TxSink;
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
@@ -200,21 +191,21 @@ mod kept_tests {
             sink.write_bytes(&[1, 2, 3])
         };
         let mut room = [0u8; 8];
-        let len = write_body_into(&write, &mut room).expect("it fits");
+        let len = write_body_into(WireWrite::new(&write), &mut room).expect("it fits");
         assert_eq!(&room[..len], &[0x5d, 1, 2, 3]);
         let mut again = [0u8; 8];
         {
             let kept = kept_body(&room[..len]);
-            assert_eq!(write_body_into(&kept, &mut again), Some(4));
+            assert_eq!(write_body_into(WireWrite::new(&kept), &mut again), Some(4));
         }
         assert_eq!(&again[..4], &[0x5d, 1, 2, 3]);
         let mut short = [0u8; 3];
         assert_eq!(
-            write_body_into(&write, &mut short),
+            write_body_into(WireWrite::new(&write), &mut short),
             None,
             "a message past its room is not kept"
         );
         let refuse = |_: &mut TxSink<'_>| Err::<(), CodecError>(CodecError::LengthOutOfRange);
-        assert_eq!(write_body_into(&refuse, &mut room), None);
+        assert_eq!(write_body_into(WireWrite::new(&refuse), &mut room), None);
     }
 }

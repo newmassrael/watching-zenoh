@@ -2960,7 +2960,7 @@ struct PushWire<'a> {
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-impl crate::tx_buf::WireWrite for PushWire<'_> {
+impl PushWire<'_> {
     fn write_wire(
         &self,
         sink: &mut crate::tx_buf::TxSink<'_>,
@@ -3049,11 +3049,11 @@ fn refused(msg: &crate::network_message::NetworkMessage) -> Result<(), SendWireE
         )
     ),
 ))]
-fn as_encoder<P>(encode_body: &P) -> &dyn crate::tx_buf::WireWrite
+fn as_encoder<P>(encode_body: &P) -> crate::tx_buf::WireWrite<'_>
 where
     P: Fn(&mut crate::tx_buf::TxSink<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
 {
-    encode_body
+    crate::tx_buf::WireWrite::new(encode_body)
 }
 
 /// The kind of an entity the session declares on a link, as data: the one send of every
@@ -5319,7 +5319,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: crate::sample::QosLevel,
         worst_case_payload: usize,
         count: crate::transport_tx::TxCount,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        encode_body: crate::tx_buf::WireWrite<'_>,
     ) -> Result<bool, sce_forge_runtime::codec::CodecError> {
         let Conduit {
             priority: route,
@@ -12998,7 +12998,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn frames_of_body(
         &self,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWrite<'_>,
         reliable: bool,
     ) -> Result<usize, SendWireError> {
         #[cfg(feature = "transport-tx-lend")]
@@ -13064,7 +13064,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 qos: push_qos(parts.meta.qos),
                 form,
             };
-            self.frames_of_body(&write, send.reliable)
+            self.frames_of_body(
+                crate::tx_buf::WireWrite::new(&|sink| write.write_wire(sink)),
+                send.reliable,
+            )
         };
         // Without the fragmentation no message is cut.
         #[cfg(not(feature = "transport-fragmentation"))]
@@ -13707,7 +13710,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.qos(),
                 true,
                 crate::transport_tx::size_hint(|| written.encoded_len()),
-                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(&written, sink)),
+                as_encoder(&|sink| written.write_wire(sink)),
             ),
         )
         .map(|_| ())
@@ -13967,15 +13970,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: &crate::lent_control::LentInterest<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
-        let encode = crate::lent_control::InterestOf(interest);
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            crate::lent_control::InterestOf(interest).write_wire(sink)
+        };
+        let encode = crate::tx_buf::WireWrite::new(&write);
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
                 crate::interest_build::asked_once(interest.header()),
-                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
-                &encode,
+                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
+                encode,
             ),
         )
         .map(|_| ())
@@ -14398,7 +14404,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             qos,
             form,
         };
-        let encode: &dyn crate::tx_buf::WireWrite = &write;
+        let lent = |sink: &mut crate::tx_buf::TxSink<'_>| write.write_wire(sink);
+        let encode = crate::tx_buf::WireWrite::new(&lent);
         // The Push's own size, worked out from its parts where they say it: a Push has no size
         // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
@@ -17464,9 +17471,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-response-final")]
         {
             let response_final = crate::lent_control::ResponseFinalOf { request_id, qos };
-            let encode = |sink: &mut crate::tx_buf::TxSink<'_>| {
-                crate::tx_buf::WireWrite::write_wire(&response_final, sink)
-            };
+            let encode = |sink: &mut crate::tx_buf::TxSink<'_>| response_final.write_wire(sink);
             // A lend-only build measures nothing: every frame of it asks for the whole batch budget.
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
@@ -20500,7 +20505,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 #[cfg(all(test, feature = "liveliness-token"))]
 mod lent_declaration_tests {
     use super::LentDeclaration;
-    use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
+    use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink};
 
     /// A token reply is written as the declaration of its own kind, whose envelope carries no
     /// `ext_qos`, and leaves at the QoS a message without one reads as; a final reply leaves at

@@ -31,7 +31,10 @@
 ///
 /// Like a `&'f mut dyn FnMut`, the type is neither `Send` nor `Sync`, and it holds the closure
 /// mutably borrowed for as long as it lives.
+// The line table places the call through a callback on the line that names the macro, in this
+// crate as in another, so a stack bound's rule for it names the declaring file.
 #[macro_export]
+#[collapse_debuginfo(yes)]
 macro_rules! thin_fn_mut {
     (
         $(#[$meta:meta])*
@@ -98,7 +101,9 @@ macro_rules! thin_fn_mut {
 ///
 /// Type parameters and their bounds are written as [`thin_fn_mut!`](crate::thin_fn_mut) takes
 /// them. The type is neither `Send` nor `Sync`.
+// As `thin_fn_mut!`: the call is placed on the line that names the macro.
 #[macro_export]
+#[collapse_debuginfo(yes)]
 macro_rules! thin_fn {
     (
         $(#[$meta:meta])*
