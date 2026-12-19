@@ -849,16 +849,32 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Block([u8; 16]);
 
-    /// A span of blocks, aligned for a record and its chunks.
-    struct Span(Box<[Block]>);
+    /// A span of blocks, aligned for a record and its chunks, held by the pointer its box gave
+    /// up: a box is a unique borrow, asserted again at each move, and a span moved beside the
+    /// class laid over it (`class_of`) would end the class's pointer into it.
+    struct Span(NonNull<[Block]>);
 
     impl Span {
         fn of(bytes: usize, fill: u8) -> Self {
-            Self(std::vec![Block([fill; 16]); bytes.div_ceil(16).max(1)].into_boxed_slice())
+            let blocks = std::vec![Block([fill; 16]); bytes.div_ceil(16).max(1)];
+            Self(NonNull::from(Box::leak(blocks.into_boxed_slice())))
         }
 
         fn base(&mut self) -> NonNull<u8> {
-            NonNull::new(self.0.as_mut_ptr().cast::<u8>()).expect("a box")
+            self.0.cast::<u8>()
+        }
+
+        fn blocks(&self) -> &[Block] {
+            // SAFETY: the box's blocks, which live until the span's drop; no class writes them
+            // while the slice is read.
+            unsafe { self.0.as_ref() }
+        }
+    }
+
+    impl Drop for Span {
+        fn drop(&mut self) {
+            // SAFETY: the pointer the box gave up in `Span::of`, given back once.
+            drop(unsafe { Box::from_raw(self.0.as_ptr()) });
         }
     }
 
@@ -1058,7 +1074,7 @@ mod tests {
             (0, 0, false)
         );
         assert!(
-            span.0.iter().all(|block| block.0 == [0; 16]),
+            span.blocks().iter().all(|block| block.0 == [0; 16]),
             "nothing written"
         );
     }
