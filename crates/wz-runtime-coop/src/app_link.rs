@@ -4396,7 +4396,9 @@ mod tests {
                     }
                     writer.join()
                 });
-                assert_eq!(offered, Ok(()));
+                // Whether the writer's flush found the bytes still held or lent to the read's offer
+                // is the interleaving's; either way it ends, and the bytes were sent once.
+                assert!(offered.is_ok(), "{offered:?}");
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"held");
             });
         }
