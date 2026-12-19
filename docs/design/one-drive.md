@@ -922,6 +922,17 @@ new one, no RAM grown.
    session's port is a row of the walk (accept), its jobs and ledger `pass_books`. Deletes
    `turn_rows`, `walk_rows`, `mark_found`, `pass_reading`, `end_pass`, `session_came`,
    `session_turn`, `serve_session`, `walk_dues`; the multi-row `pump` is gone after it.
+   Taken first, in two parts, as the reading of the ledger's events found (the counts a let-go
+   compares lie in three crates' types, which no event site can reach the session's word from, so
+   the turn keeps its compare). 2a: the rows' bound goes. A wait reads every due off the rows it
+   walks (`unlent_due_us`: each row's entries and its link's word), as zenoh-pico's read task
+   reads each peer, in every form; an entry is written in its row alone (`TimerEntry::set`,
+   `lower`) and a link's word is lent with no bound. Deletes `RowsTimers`, `SessionTimers` with
+   its `arm`, `arm_earlier`, `lower`, `walk` and `begin_walk`, `walk_dues`,
+   `timers_due_us`, `due_bound`, `settle_timers`, `bound_came`, the multi-row `wait_due`,
+   `DueWord::lower_bound` and the bound of `DueLend`, `DueWord::Lent` and `RowWake`. 2b: the
+   cache of the session's due beside the let-go (`due_left`, `LeftDue`, `Timing::left_dues`)
+   goes, the let-go and the dues reading the due as it stands.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
    step that moved, the life's time, the open owed, a placing left, a dial owed), at the site
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed

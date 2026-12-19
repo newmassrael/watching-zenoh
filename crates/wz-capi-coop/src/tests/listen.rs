@@ -4930,8 +4930,8 @@ fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
 
 /// The earliest due over the rows moves when a row goes: of two faces due at different times, the
 /// earlier one's going leaves its row due never once its link is let go of (its face stops
-/// standing as the peer's Close is read, before the link drains), and the read, once the bound
-/// that row left has passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
+/// standing as the peer's Close is read, before the link drains), and the read then waits for the
+/// later one. CONTROL: the faces are due apart, the earlier first, once the
 /// step after each face's coming up read its link's due (a due re-armed is due at once, read by
 /// the next step), and the read waits no later than it. Turned red by a link let go of with its
 /// row's entries armed
