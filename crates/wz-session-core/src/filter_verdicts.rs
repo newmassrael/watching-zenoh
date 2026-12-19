@@ -25,7 +25,7 @@
 //! each row's plan prepared (`PreparedPuts`, with a heap and the Push codec), written by the take
 //! that found the plan standing and forgotten by every hold that writes the words; a session whose
 //! puts go to its groups alone keeps there the put its take named for them. Where every send of the
-//! session is made under one lock, they are kept as plain values under it ([`HeldPuts`]).
+//! session is made under one lock, they are kept as plain values under it (`HeldPuts`).
 
 use crate::atomic::{AtomicU32, Ordering};
 

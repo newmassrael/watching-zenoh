@@ -1349,7 +1349,7 @@ fn next_of(
 pub struct RecoveryRequest {
     /// The publisher.
     pub source: EntityGlobalId,
-    /// The publisher's row, which the get's end closes ([`State::finish_recovery`]).
+    /// The publisher's row, which the get's end closes (`State::finish_recovery`).
     pub tag: SourceTag,
     /// The first sequence number to ask for; `None` before anything of the source was delivered,
     /// which asks from no first number (`_sn=..`), as zenoh and zenoh-pico do.
@@ -2464,7 +2464,7 @@ impl State {
         }
     }
 
-    /// One period of `job` ([`Self::periodic_next`]), each request handed to `each`, which
+    /// One period of `job` (`Self::periodic_next`), each request handed to `each`, which
     /// answers whether it will be asked.
     pub fn periodic_requests(&mut self, job: Job, mut each: impl FnMut(RecoveryRequest) -> bool) {
         let mut from = 0;
@@ -2587,7 +2587,7 @@ impl State {
     /// (`pending_queries += 1`) so the per-publisher history GET's replies flush
     /// in order, a GET of this source in flight or not, as both upstreams open
     /// one for every token. Answers the source's tag, which the GET's end closes
-    /// ([`Self::finish_recovery`]), and none for a source no row is left for.
+    /// (`Self::finish_recovery`), and none for a source no row is left for.
     /// NOT gated on
     /// `retransmission`: late-publisher detection is a HISTORY trigger,
     /// independent of the sample-driven recovery flag (zenoh gates it on
@@ -2620,7 +2620,7 @@ impl State {
     /// Every token asks, as [`Self::handle_late_publisher`]'s does; the RETURN,
     /// the source's tag or none for a source no row is left for, is what says
     /// whether to issue, and the tag is what the GET's end closes
-    /// ([`Self::finish_recovery`]).
+    /// (`Self::finish_recovery`).
     #[cfg(feature = "advanced-history")]
     pub fn handle_late_timestamped_publisher(
         &mut self,

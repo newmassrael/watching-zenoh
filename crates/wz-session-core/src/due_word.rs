@@ -223,7 +223,7 @@ impl<W: WordCell> DueWord<W> {
 
     /// Bring the due down to `due_ms` where that is earlier than the due held: a due to be read
     /// anew stays so, and a due being read is left to be read anew, as a re-arm leaves it.
-    /// Out of line for the reason [`Self::write`] is.
+    /// Out of line for the reason `Self::write` is.
     #[inline(never)]
     pub fn lower(&self, due_ms: u64) {
         let (word, mark) = self.parts();

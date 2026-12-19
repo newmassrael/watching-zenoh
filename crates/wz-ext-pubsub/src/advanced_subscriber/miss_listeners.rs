@@ -26,7 +26,7 @@ pub type MissCallFn = unsafe extern "C" fn(event: *const c_void, context: *mut c
 
 /// A program's miss callback as a listener holds it: its function, its context and the context's
 /// drop, run once, as the listener lets the callback go. A row that keeps none keeps
-/// [`Self::NONE`], which is zeroed memory.
+/// `Self::NONE`, which is zeroed memory.
 pub struct MissCallback {
     call: Option<MissCallFn>,
     context: *mut c_void,

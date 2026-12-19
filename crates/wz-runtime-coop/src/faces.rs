@@ -1494,9 +1494,9 @@ const WAIT_OWN_LOOP: u64 = !(u64::MAX >> 3);
 ///   the two differ. A writer that finds the link's send half held by the other tells nothing,
 ///   that one telling as it lets go ([`Self::read_wrote`], [`FaceSite::tell_written`]);
 /// - whether another link's read took input of this one off the socket the two share, since this
-///   link's read last began: told by whoever took it ([`Self::tell_sorted`]), from any thread and
+///   link's read last began: told by whoever took it (`Self::tell_sorted`), from any thread and
 ///   at any time while the place holds the link, and taken by the holder of the face's read as it
-///   begins a step ([`Self::take_sorted`]). Not a bit of the read's word, which that holder writes
+///   begins a step (`Self::take_sorted`). Not a bit of the read's word, which that holder writes
 ///   whole: a step that ends as the input is sorted would write over it;
 /// - the node the link reached: told once per link by the read ([`Self::tell_node`]), and read
 ///   whole or not at all, as a sequence count guards its words across the change of the place's
@@ -1581,7 +1581,7 @@ impl SiteFacts {
     }
 
     /// What the face's read last told of the link, with the input another link's read took off a
-    /// socket the two share since ([`Self::tell_sorted`]) as input it holds.
+    /// socket the two share since (`Self::tell_sorted`) as input it holds.
     #[inline]
     pub fn read(&self) -> ReadFacts {
         let facts = ReadFacts::of_word(self.read.load(Ordering::Acquire));
@@ -3146,7 +3146,7 @@ impl<T> PortRow<T> {
 /// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), one for each port the
 /// configuration lists, at its place in the list (`PortRow`): of the storage `P` of the
 /// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
-/// ([`Lent`], [`Self::lent`]), laid out with its plan, so a port the session listens on takes
+/// ([`Lent`], `Self::lent`), laid out with its plan, so a port the session listens on takes
 /// nothing of the allocator; or, where the session's tables take their memory on use ([`OnUse`]),
 /// rows of the allocator counted to the ports it lists and taken at the first
 /// ([`Self::counted`]). `Default` is a table of no row lent, or one counted to the build's bound,
@@ -3233,7 +3233,7 @@ pub enum Accepted<M> {
     Broken,
     /// The port's open, under way when it was kept, was refused: it never listened. It is kept,
     /// asked for nothing, until the session listens on it again
-    /// ([`LinkSupervisor::port_refused`]) or lets go of it ([`LinkSupervisor::let_go_port`]).
+    /// (`LinkSupervisor::port_refused`) or lets go of it ([`LinkSupervisor::let_go_port`]).
     /// Its row in the list the session listens on, and why its stack refused it.
     Refused(usize, LinkOpenError),
 }
@@ -4463,7 +4463,7 @@ impl<
     }
 
     /// Put the dial `begun` of one of the session's endpoints in the face at `at`, in place of the
-    /// link it holds ([`Self::put_dial`]), and ask it there once ([`Self::answer_dial`]): the input
+    /// link it holds ([`Self::put_dial`]), and ask it there once (`Self::answer_dial`): the input
     /// the face's life takes, the dial under way while the network has not answered. The endpoint
     /// is the one the face's life dials, which `texts` writes. A dial for a face past the table
     /// is let go of, and reads as under way. The time the dial is given up at is its face's
@@ -4579,7 +4579,7 @@ impl<
     /// What the face at `at` holds: its role, and what its link came to since it
     /// was last read at `now_us`, as the input its life takes. The answer of a dial under way is
     /// asked here; once it answers, the dial is let go of and its answer placed
-    /// ([`Self::answer_dial`]). A handshake that
+    /// (`Self::answer_dial`). A handshake that
     /// completed is read as established even when its link ended after. A face past the table
     /// reads as one taken besides the dial role's whose link moved nothing. The role is the
     /// place's: the first is the dial role's, placed by [`Self::new`] and never dropped

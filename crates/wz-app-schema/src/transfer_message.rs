@@ -206,7 +206,7 @@ pub fn write(
     layout_table::write(plan.class(class)?.layout, &values, out)
 }
 
-/// Whether [`write`] finds every number of `given` a place that holds it in a message of `row`.
+/// Whether [`write()`] finds every number of `given` a place that holds it in a message of `row`.
 #[inline]
 pub fn fits(row: &ClassPlan<'_>, given: &Numbers) -> bool {
     row.when.iter().all(|(cell, value)| cell.holds(*value))

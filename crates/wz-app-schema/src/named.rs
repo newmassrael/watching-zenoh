@@ -3,7 +3,7 @@
 
 //! VALUES A DOCUMENT NAMES, in the order it states them, each found by its name.
 //!
-//! The names are one text, each ended by [`END`], so a list is two allocations however many names
+//! The names are one text, each ended by `END`, so a list is two allocations however many names
 //! it has and one body looks a name up whatever it names.
 
 use alloc::string::String;

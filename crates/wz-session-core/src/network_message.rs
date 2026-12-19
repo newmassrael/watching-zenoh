@@ -1651,19 +1651,125 @@ pub(crate) enum Publication<'a, 'f> {
     Request(&'a RequestRead<'f>),
 }
 
-/// The body of a [`Publication`], borrowed: its Put or its Del, or `Other` for a body its
-/// delivery hands no subscriber (an unknown tag, or a kind this build does not deliver).
+/// The body of a [`Publication`] or of a Reply, borrowed: its Put or its Del, or `Other` for a
+/// body its delivery hands no one (an unknown tag, or a kind this build does not deliver).
 #[cfg(all(
     feature = "storage-profile",
-    any(feature = "pubsub-put", feature = "pubsub-delete")
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
 ))]
+#[cfg_attr(
+    not(any(feature = "rx-push", feature = "rx-response")),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy)]
 pub(crate) enum PublicationBody<'a, 'f> {
-    #[cfg(feature = "pubsub-put")]
+    #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
     Put(&'a wz_codecs::msg_put::MsgPutView<'f>),
-    #[cfg(feature = "pubsub-delete")]
+    #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
     Del(&'a wz_codecs::msg_del::MsgDelView<'f>),
     Other,
+}
+
+/// The fields of a Put or a Del read where its frame lies, before its key is known: what the
+/// delivery of a Push, of a Request that carries one, and of a Reply hands of its body. The
+/// attachment and the source info are the entries the body's view kept as its read decoded the
+/// chain, so no chain is walked again; the source info is decoded by its delivery, under the
+/// feature that delivery reads it under.
+#[cfg(all(
+    feature = "storage-profile",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
+))]
+#[cfg_attr(
+    not(any(feature = "rx-push", feature = "rx-response")),
+    allow(dead_code)
+)]
+pub(crate) struct LentBody<'s, 'f> {
+    pub(crate) kind: crate::sample_kind::SampleKind,
+    pub(crate) payload: &'s [u8],
+    pub(crate) timestamp: Option<&'s wz_codecs::timestamp::Timestamp<'f>>,
+    pub(crate) encoding: Option<&'s wz_codecs::encoding::Encoding<'f>>,
+    pub(crate) attachment: Option<&'s [u8]>,
+    pub(crate) source_info: Option<&'s wz_codecs::ext_entry::ExtEntryView<'f>>,
+}
+
+#[cfg(all(
+    feature = "storage-profile",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
+))]
+#[cfg_attr(
+    not(any(feature = "rx-push", feature = "rx-response")),
+    allow(dead_code)
+)]
+impl<'a, 'f> PublicationBody<'a, 'f> {
+    /// The body as its delivery hands it, `Ok(None)` for one it drops (`Other`), and `Err` for a
+    /// Put whose payload is a list of slices, which only the owned projection delivers.
+    // Out of line where a reply's delivery reads a body too, so both share one; with a
+    // publication's alone the compiler places it, as it did that delivery's own reading.
+    #[cfg_attr(feature = "codec-response", inline(never))]
+    pub(crate) fn lent(self) -> Result<Option<LentBody<'a, 'f>>, ()> {
+        match self {
+            #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
+            Self::Put(put) => {
+                let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
+                    &put.extensions_has_0x12
+                else {
+                    return Err(());
+                };
+                Ok(Some(LentBody {
+                    kind: crate::sample_kind::SampleKind::Put,
+                    payload: payload.into_inner().as_slice(),
+                    #[cfg(feature = "pubsub-timestamp")]
+                    timestamp: put.timestamp.as_option(),
+                    #[cfg(not(feature = "pubsub-timestamp"))]
+                    timestamp: None,
+                    #[cfg(feature = "pubsub-encoding")]
+                    encoding: put.encoding.as_option(),
+                    #[cfg(not(feature = "pubsub-encoding"))]
+                    encoding: None,
+                    #[cfg(feature = "pubsub-attachment")]
+                    attachment: crate::attachment::decode_attachment_ext_in(
+                        put.attachment.as_option(),
+                        crate::attachment::ATTACHMENT_EXT_ID_PUSH,
+                    ),
+                    #[cfg(not(feature = "pubsub-attachment"))]
+                    attachment: None,
+                    source_info: put.source_info.as_option(),
+                }))
+            }
+            #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
+            Self::Del(del) => Ok(Some(LentBody {
+                kind: crate::sample_kind::SampleKind::Del,
+                payload: &[],
+                #[cfg(feature = "pubsub-timestamp")]
+                timestamp: del.timestamp.as_option(),
+                #[cfg(not(feature = "pubsub-timestamp"))]
+                timestamp: None,
+                // Encoding is Put-only on the wire.
+                encoding: None,
+                #[cfg(feature = "pubsub-attachment")]
+                attachment: crate::attachment::decode_attachment_ext_in(
+                    del.attachment.as_option(),
+                    crate::attachment::ATTACHMENT_EXT_ID_DEL,
+                ),
+                #[cfg(not(feature = "pubsub-attachment"))]
+                attachment: None,
+                source_info: del.source_info.as_option(),
+            })),
+            Self::Other => Ok(None),
+        }
+    }
 }
 
 #[cfg(all(
@@ -4816,7 +4922,8 @@ fn del_view_class(
     )
 }
 
-/// The class of a lent Request: [`request_stats_class`]'s rules, read off its view.
+/// The class of a lent Request: [`request_stats_class`]'s rules, read off its view. Read where a
+/// walk lends a Request ([`RecordClass::of_lent`]), which a build that reads none never does.
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
@@ -4832,7 +4939,8 @@ fn del_view_class(
         feature = "session-unicast",
         wz_group_frames
     ),
-    feature = "codec-request"
+    feature = "codec-request",
+    feature = "rx-request"
 ))]
 fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> RecordClass<'f> {
     let (id, suffix, _) =
@@ -4865,7 +4973,8 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
         feature = "session-unicast",
         wz_group_frames
     ),
-    feature = "codec-request"
+    feature = "codec-request",
+    feature = "rx-request"
 ))]
 fn request_body_class(
     body: &wz_codecs::request::RequestViewVariant<'_>,
@@ -4916,6 +5025,8 @@ fn request_body_class(
         feature = "session-unicast",
         wz_group_frames
     ),
+    feature = "codec-request",
+    feature = "rx-request",
     feature = "request-query"
 ))]
 fn query_view_class(

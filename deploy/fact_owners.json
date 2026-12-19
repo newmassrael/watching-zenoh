@@ -1401,6 +1401,7 @@
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session::SessionTail",
         "wz-capi-pico::session_ext::PicoSessionExt",
+        "wz-capi-pico::session_places::PicoPlaces",
         "wz-capi-pico::session_value::SessionValue",
         "wz-capi-pico::session_value::TimeHold",
         "wz-session-core::session_state::SessionState",
