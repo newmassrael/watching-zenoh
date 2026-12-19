@@ -8185,18 +8185,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // When the program's declarations go on the wire, and whether they leave it before the
             // close, is the session's, stated before anything is declared.
             tables_mut(&mut core.app).rule(&core.engine.policy);
-            // A `udp/` port wakes the reader as a link's read takes a new source off its socket,
-            // given before the first port opens, so the reader's next wait asks the port for it.
-            // Where the ports wake through the session's cell (`EngineHalf::port_wake`), the
-            // cell's waker is theirs already.
-            #[cfg(all(
-                feature = "threads",
-                feature = "udp-listen",
-                not(any(feature = "quic", all(feature = "listen", feature = "serial-host")))
-            ))]
-            if let Some(waker) = &self.reader_wake {
-                core.engine.transport.links.wake_links_with(waker.clone());
-            }
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
@@ -8763,20 +8751,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.takes.walk_held.store(true, Ordering::SeqCst);
         while self.takes.walk_holds.load(Ordering::SeqCst) {
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
-    }
-
-    /// Hold the read task's wait, gathered and not yet made, while a test holds such waits
-    /// (`Takes::gathered_waits_hold`), told as held (`Takes::gathered_wait_held`): what another
-    /// read takes off a socket then is taken before the wait on it is made.
-    #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
-    fn hold_gathered_wait(&self, task: bool) {
-        if !task || !self.takes.gathered_waits_hold.load(Ordering::SeqCst) {
-            return;
-        }
-        self.takes.gathered_wait_held.store(true, Ordering::SeqCst);
-        while self.takes.gathered_waits_hold.load(Ordering::SeqCst) {
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
     }
@@ -10020,8 +9994,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = ends_us;
         #[cfg(test)]
         self.takes.wait(&gathered);
-        #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
-        self.hold_gathered_wait(task);
         #[cfg(feature = "group")]
         let waits = awaited_us.is_none();
         #[cfg(not(feature = "group"))]

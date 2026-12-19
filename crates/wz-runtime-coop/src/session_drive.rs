@@ -3454,11 +3454,11 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
     /// ended, in a call over another user of a socket they share, or input of a link it took that
     /// such a call took off the socket into the link's stack, where only the link's read finds
     /// it. The session's wake is what the node gives it, so a wait over the session's links ends
-    /// for that work as it ends for their input. A `udp/` port wakes it as a link's read takes a
-    /// new source off the socket they share: the port names no wait and is asked at every step
-    /// while the source waits for it ([`Self::asked_when_ready`]), which a wait written before the
-    /// read does not know. The provided form keeps nothing, for a port whose work every wait on
-    /// its input finds.
+    /// for that work as it ends for their input. The provided form keeps nothing: a port whose
+    /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
+    /// link that read a new source off the socket they share waits as a link waits for a buffer
+    /// (`SessionDatagramLink::waits_for_buffer`), and the port names no wait and is asked at
+    /// every step while the source waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
     }

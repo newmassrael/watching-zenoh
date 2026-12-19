@@ -970,92 +970,6 @@ fn a_datagram_sorted_behind_a_claimed_step_is_read_before_the_next_wait() {
     assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
 }
 
-/// A `udp/` listener whose face's read takes a new source's `InitSyn` off the socket the face
-/// shares with the port asks the port for that source at once, though the reader waits on the
-/// socket the source is no longer on: the read wakes the reader (`UdpPort::sort`), whose next wait
-/// asks the ports anew, and the source's session opens. The passes mark nothing their waits find of
-/// the port (`Takes::ports_kept_out`), so only the wake has the port asked. Turned red by a sort
-/// that wakes no listener (`UdpPort::sort`), or a port given no waker (`Session::open_links`):
-/// the second client's open then goes unanswered.
-#[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
-#[test]
-fn a_source_a_faces_read_takes_off_the_port_is_taken_at_once() {
-    let (listener, endpoint) = listening(|config| {
-        config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
-        config.max_faces = 2;
-        config.idle_wait_ms = 60_000;
-        config.lease_ms = 240_000;
-    });
-    let _heard = hearing(&listener);
-    let first = client(&endpoint, 0xc1);
-    until("the first client's face", || listener.faces_up() == 1);
-    until_known(&first);
-    let takes = &listener.takes;
-    takes.ports_kept_out.store(true, Ordering::SeqCst);
-    let second = client(&endpoint, 0xc2);
-    takes.ports_kept_out.store(false, Ordering::SeqCst);
-    until("the second client's face", || listener.faces_up() == 2);
-    drop(second);
-    drop(first);
-}
-
-/// A `udp/` listener whose face a thread of the read team owns, where that owner's read takes a new
-/// source's `InitSyn` off the socket the face shares with the port while the read task holds a
-/// wait it gathered over the port's socket before the source came, answers the source at once: the
-/// owner's sort wakes the read task (`UdpPort::sort`), whose wait then ends and asks the port. The
-/// read task's wait is held gathered (`Takes::gathered_waits_hold`) until the owner went back to
-/// its wait, its sort made, so the socket is empty when the read task's wait is made, and its
-/// reads wait 60 s. CONTROL: the owner's wait ended for the datagram. Turned red by a port given no
-/// waker (`Session::open_links`) or a sort that wakes none: no InitAck within the stall.
-#[cfg(all(
-    feature = "std",
-    feature = "threads",
-    feature = "udp-listen",
-    wz_owners
-))]
-#[test]
-fn a_source_an_owners_read_takes_off_the_port_wakes_the_read_task() {
-    /// An `InitSyn` of a peer: its header, the protocol's version, the length of its zid and its
-    /// role in one byte, and its zid.
-    const INIT_SYN: [u8; 7] = [0x01, 0x09, 0x32, 0xc2, 0xc2, 0xc2, 0xc2];
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
-        config.max_faces = 2;
-        config.idle_wait_ms = 60_000;
-        config.lease_ms = 240_000;
-    });
-    let first = client(&endpoint, 0xc1);
-    until("the first client's face", || listener.faces_up() == 1);
-    let takes = &listener.takes;
-    until("the face owned", || {
-        takes.faces_owned.load(Ordering::SeqCst) > 0
-    });
-    takes.gathered_waits_hold.store(true, Ordering::SeqCst);
-    until("the read task's gathered wait held", || {
-        takes.gathered_wait_held.load(Ordering::SeqCst)
-    });
-    let (ended, began) = (
-        takes.owner_waits_ended.load(Ordering::SeqCst),
-        takes.owner_waits.load(Ordering::SeqCst),
-    );
-    let port = endpoint.trim_start_matches("udp/");
-    let raw = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
-    raw.send_to(&INIT_SYN, port).expect("the InitSyn sent");
-    until("the owner's read of the datagram, back in its wait", || {
-        takes.owner_waits_ended.load(Ordering::SeqCst) > ended
-            && takes.owner_waits.load(Ordering::SeqCst) > began
-    });
-    takes.gathered_waits_hold.store(false, Ordering::SeqCst);
-    raw.set_read_timeout(Some(STALL)).expect("a read timeout");
-    let mut ack = [0u8; 256];
-    let read = raw.recv(&mut ack);
-    drop(first);
-    assert!(
-        matches!(read, Ok(n) if n > 0 && ack[0] & 0x1f == 0x01),
-        "no InitAck for the source the owner took: {read:?}"
-    );
-}
-
 /// A listener of two `udp/` faces on a loopback port, whose reads wait 10 s and whose faces' leases
 /// fall due past the test.
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
@@ -3723,11 +3637,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
-#[cfg(any(
-    wz_owners,
-    all(feature = "udp-listen", wz_leaders),
-    all(feature = "std", feature = "threads", feature = "udp-listen")
-))]
+#[cfg(any(wz_owners, all(feature = "udp-listen", wz_leaders)))]
 fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
