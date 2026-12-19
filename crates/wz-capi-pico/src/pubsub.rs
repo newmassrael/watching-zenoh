@@ -6774,7 +6774,6 @@ mod tests {
     #[cfg(feature = "advanced")]
     #[test]
     fn a_marshal_is_bound_over_a_part_only_where_it_lies_in_pieces() {
-        use core::sync::atomic::Ordering;
         use wz_session_core::byte_run::laid_in_chunks;
         use wz_session_core::reliability::Reliability;
         use wz_session_core::sample::SampleKind;
@@ -6804,9 +6803,9 @@ mod tests {
             chained.bind_lent(&pieces, &s);
             (flat, chained)
         };
-        assert_eq!(flat.bound.load(Ordering::Acquire), 0, "no view written");
+        assert_eq!(flat.written(), 0, "no view written");
         assert_eq!(
-            chained.bound.load(Ordering::Acquire),
+            chained.written(),
             View::Attachment as u8,
             "the attachment's view alone"
         );
