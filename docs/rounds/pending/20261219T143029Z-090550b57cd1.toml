@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The slot map's single-caller bodies live in their callers, and its second growth path, which no product path reached, is deleted.
+'''
+changes = '''
+wz-session-core slot_map: add_free_span_slot and grow_region_slot folded into take_span_slot, Core::take_free into RawSlots::take, Core::retire into RawSlots::remove, grow_lent_slot into ChainSlots::take, the copy of unpin_at into unpin; SpanSlots::grow deleted. deploy/one_body.json lists the bodies that remain.
+'''
+verification = '''
+size-verdict against merge-base 0d886102a7: nostd -176, pdef -459, api -496, ship -492, RAM +0 in all four. Named tests: slot_map 86/86 and, with commit-rows, 89/89. clippy --all-targets -D warnings rc 0 in both forms; static gates rc 0.
+'''
+carry = '''
+crates/wz-capi-pico/link/run-text.ld still lists take_free, which no symbol matches now; its generator drops it at the next measured layout.
+'''

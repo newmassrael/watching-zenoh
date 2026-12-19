@@ -75,7 +75,7 @@ into a reference to its row.
 Read on 2026-12-02 (twin at `de3e25d85d`, client at `d827769569`), the collections these two presets
 build already have that shape:
 
-- the slot map: `Core::find`, `take_free`, `retire` and `pin`; `RawSlots::take` and `remove`;
+- the slot map: `Core::find`, `free`, `retire_at` and `pin`; `RawSlots::take` and `remove`;
   `find_lent_row`, `next_lent_row`, `take_lent_slot` and `add_free_lent_slot`;
 - the lent table (`LentSeq`): `take_row_erased`, `remove_erased`, `retain_erased`,
   `drop_tail_erased` and `drop_rows`, each over the table's stride.
