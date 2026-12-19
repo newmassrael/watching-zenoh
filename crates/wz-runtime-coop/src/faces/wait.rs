@@ -1064,9 +1064,10 @@ impl<
         face_waits(
             room,
             table
-                .wires()
-                .filter(move |(at, _, _)| !lent.holds(*at))
-                .map(|(at, _, wire)| {
+                .placed()
+                .filter(move |(at, _)| !lent.holds(*at))
+                .filter_map(|(at, place)| {
+                    let wire = place.link.wire()?;
                     let look = wire.look();
                     let on = wire.input_wait();
                     #[cfg(wz_link_steps)]
@@ -1075,13 +1076,13 @@ impl<
                             !matches!(look, WireLook::HoldsInput | WireLook::WaitsForBuffer)
                         })
                         .and_then(|_| wire.step_due_ms());
-                    FaceEntry::of(
+                    Some(FaceEntry::of(
                         at,
                         look,
                         on,
                         #[cfg(wz_link_steps)]
                         left_ms,
-                    )
+                    ))
                 }),
         )
     }
@@ -1110,7 +1111,7 @@ impl<
         }
         let WaitedFaces { table, lent } = dials;
         for (at, place) in table.placed() {
-            if lent.holds(at) || place.link.placed().is_some() {
+            if lent.holds(at) || place.link.wire().is_some() {
                 continue;
             }
             if let Some(on) = place

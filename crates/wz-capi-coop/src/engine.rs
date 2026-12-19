@@ -8825,7 +8825,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// The gates of the face's peer, which the row's receive judges each frame of the link by
     /// and every session placed in the row is lent: one for the row's life, ready again for each
     /// link placed in it (`Session::place_link_session`).
-    type Common = direct::RowCommon;
+    type Common = direct::RowRoom<wz_session_core::peer_row::PeerCommon<direct::LinkWord>>;
     type Life = wz_session_core::link_life::FaceLife;
     type Up = CoreFaceUp;
     type Words = direct::DirectWords<L, C, Abi>;
@@ -12251,12 +12251,12 @@ fn fallback_group<
     use wz_session_core::peer_target::{fallback_leg, names_node, FallbackLeg};
     // A face up whose peer declared nothing the write's filter counts, or whose gate is closed now,
     // still reaches the node, which then is to have no copy: no group is sent one on its behalf.
-    let face_up = state.faces.placed_rows().any(|(_, place, row)| {
+    let face_up = state.faces.placed().any(|(_, place)| {
         reach.uses_link(&place.row)
             && FaceRec::facts(place)
                 .and_then(|facts| facts.peer.as_ref())
                 .is_some_and(|peer| names_node(node.as_slice(), peer.as_slice()))
-            && FaceRec::up_wire(place, row).is_some()
+            && FaceRec::up_wire(place).is_some()
     });
     let lowest = holders.and_then(|holders| holders.next_from(0));
     let mut only = filter_scope::GroupPlaces::none(0);
@@ -12724,9 +12724,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn established_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
-        self.faces.placed_rows().filter_map(|(at, place, row)| {
-            Some((at, wz_runtime_coop::faces::established_wire(place, row)?))
-        })
+        self.faces
+            .placed()
+            .filter_map(|(at, place)| Some((at, wz_runtime_coop::faces::established_wire(place)?)))
     }
 
     #[cfg(all(feature = "group", wz_write_reports))]
@@ -12761,19 +12761,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-report")]
     #[inline(never)]
     fn note_leg(&self, report: &link_report::ReportedLegs<'_>, at: usize) {
-        let place = self.faces.face_with_row(at);
-        let (link, node, up) = place.map_or(
+        let place = self.faces.face(at);
+        let (link, node, up) = place.as_ref().map_or(
             (
                 wz_session_core::link_restriction::FaceLink::UNNAMED,
                 None,
                 false,
             ),
-            |(place, row)| {
+            |place| {
                 let facts = FaceRec::facts(place);
                 (
                     link_sets::face_link(&place.row),
                     facts.and_then(|facts| facts.peer.as_ref()),
-                    FaceRec::up_wire(place, row).is_some(),
+                    FaceRec::up_wire(place).is_some(),
                 )
             },
         );
@@ -12793,14 +12793,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_reach_asks_peer)]
         let asks = reach.asks_peer();
         self.faces
-            .placed_rows()
-            .filter(move |(_, place, _)| {
+            .placed()
+            .filter(move |(_, place)| {
                 let goes = reach.face(&place.row);
                 #[cfg(wz_reach_asks_peer)]
                 let goes = goes && (!asks || self.reaches_node(&reach, place));
                 goes
             })
-            .filter_map(|(at, place, row)| Some((at, FaceRec::up_wire(place, row)?)))
+            .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
     }
 
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
@@ -12823,9 +12823,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "queryable")]
     fn answer_wire(&self, at: usize, generation: u64) -> Option<FaceLink<'_, C, L, Abi>> {
-        let (place, row) = self.faces.face_with_row(at)?;
+        let place = self.faces.face(at)?;
         match place.facts.get() {
-            Some(facts) if facts.generation == generation => FaceRec::up_wire(place, row),
+            Some(facts) if facts.generation == generation => FaceRec::up_wire(place),
             _ => None,
         }
     }
@@ -14486,12 +14486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "connectivity")]
         let watched = self.faces_watched();
         let mut peer = None;
-        if let Some((place, _row)) = self
-            .engine
-            .transport
-            .links
-            .face_with_row_mut(&mut self.faces, at)
-        {
+        if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             #[cfg(feature = "connectivity")]
             if watched {
                 // Why the link went: what the caller read off the link's session, else what the
@@ -14501,7 +14496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let ending = if told.is_stated() {
                     told
                 } else {
-                    wz_runtime_coop::faces::LinkWire::wire(&place.link, _row)
+                    wz_runtime_coop::faces::LinkWire::wire(&place.link)
                         .map_or(wz_session_core::link::LinkCause::UNSTATED, |wire| {
                             wire.end_cause()
                         })
@@ -14517,7 +14512,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     {
                         row.closed_whole = closed_whole
                             || row.closed_whole
-                            || wz_runtime_coop::faces::LinkWire::wire(&place.link, _row)
+                            || wz_runtime_coop::faces::LinkWire::wire(&place.link)
                                 .is_some_and(|wire| wire.closed_whole());
                     }
                     self.watchers
@@ -17352,8 +17347,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().map_or(0, |core| {
             core.0
                 .faces
-                .wires()
-                .filter(|(_, _, wire)| wz_runtime_coop::faces::FaceWire::owes_write(wire))
+                .placed()
+                .filter(|(_, place)| {
+                    wz_runtime_coop::faces::LinkWire::wire(&place.link)
+                        .is_some_and(|wire| wz_runtime_coop::faces::FaceWire::owes_write(&wire))
+                })
                 .count()
         })
     }
@@ -19438,8 +19436,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 from = at.saturating_add(1);
                 let wire = core
                     .faces
-                    .face_with_row(at)
-                    .and_then(|(place, row)| FaceRec::up_wire(place, row));
+                    .face(at)
+                    .and_then(|place| FaceRec::up_wire(place));
                 let Some(wire) = wire else {
                     LegAfterTake::<C, SinkOf<L>>::on_no_link(leg, at);
                     continue;
@@ -20939,9 +20937,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.note_leg(reported, at);
                     }
                     #[cfg(not(wz_request_after_take))]
-                    let place = core.faces.face_with_row(at);
+                    let place = core.faces.face(at);
                     #[cfg(not(wz_request_after_take))]
-                    let wire = place.and_then(|(place, row)| FaceRec::up_wire(place, row));
+                    let wire = place.and_then(|place| FaceRec::up_wire(place));
                     #[cfg(not(any(wz_one_lock, wz_request_after_take)))]
                     let sent = wire.and_then(|link| legs.own(at, &link, &mut entry));
                     // Sent under the take, and owed to the face past it where its link had no room.

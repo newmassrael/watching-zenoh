@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-link, by deletion: the three copies of the walk that finds a link's row and a group member's row are deleted in favour of the row's own associated functions link_mut and group_mut; PeerCommon, which pico places in both unicast and multicast peers, is taken off the link's owner list, where it was named by mistake (it is held inside the owner PeerRow as its common). The merge of 7d809974cf carries its conflict resolution only, and the one line the merged tree needs is its own commit (19555211d5). No new type.
+'''
+changes = '''
+The link steps through 29b07bd243; a conflict-only merge of 7d809974cf (603e181a67) and the adaptation 19555211d5; the register correction 73551addea (cherry-pick of 65aa2a83e7, deploy/fact_owners.json); a conflict-free merge of origin/main 4a87edd171.
+'''
+verification = '''
+0543653c25 has the tree of 6915094178 (git diff empty). Coordinator size-verdict of 6915094178 against its one merge base 4a87edd171: nostd -1072, pdef -1392, api -928, ship -1736, RAM 0 in all four (log sv-link-6915). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0 on 0543653c25. Lane: bx cargo check rc 0 of wz-capi-coop default --tests, nt --tests, publish-targets,listen,threads --tests, and the wz-capi-pico ship feature list.
+'''
+carry = '''
+link stays RED: SessionPump and LinkRecord, which keep a link outside its PeerRow, belong to the slot profile's engine, whose retirement waits on an owner ruling.
+'''

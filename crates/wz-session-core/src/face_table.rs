@@ -270,11 +270,6 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         }
     }
 
-    /// The store of the faces' places.
-    pub fn store(&self) -> &S {
-        &self.store
-    }
-
     /// What makes the value of a place as a face takes it.
     pub fn maker(&self) -> &M {
         &self.maker
