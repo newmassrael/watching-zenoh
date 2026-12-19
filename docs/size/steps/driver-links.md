@@ -394,3 +394,12 @@ is in an image of the zenoh-pico preset, and neither is taken up here.
 
 A link given a spare word and a second framing turns the three tests of these sizes red: 376 B
 against its parts' 368, a stream's state of 808 against 440, and 1,136 against a bound of 816.
+
+### 8.5 The one interface of a link (`drv-ask`)
+
+The interface an endpoint names and the one an unpinned group link takes were each asked by a copy
+of `first_interface_in`: a buffer of one place, the walk, and the answer copied out of it. One body
+asks for both, as a link opens: api 128 B smaller, its RAM the same.
+
+Not this: one body to read an `int` socket option, as `set_option_bytes` sets one. With it the
+connect's error and the MSS read by one call, api is 16 B larger.
