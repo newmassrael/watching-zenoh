@@ -52,6 +52,8 @@ pub struct MulticastPeerId {
 impl MulticastPeerId {
     /// Build from a wire zid, clamping to [`OBSERVER_ZID_MAX`] (a zenoh ZID is
     /// 1..=16 bytes, so a longer input is already malformed upstream).
+    // Out of line: the clamped copy is larger at each site that names a member than the call.
+    #[inline(never)]
     pub fn from_wire(zid: &[u8]) -> Self {
         let mut bytes = [0u8; OBSERVER_ZID_MAX];
         let len = core::cmp::min(zid.len(), OBSERVER_ZID_MAX);
