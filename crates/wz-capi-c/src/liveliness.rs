@@ -697,6 +697,11 @@ mod tests {
     /// on a callback that maps the kinds otherwise, or on a subscriber's undeclare that returns
     /// before its closure is let go of.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_token_and_a_liveliness_subscriber_are_retracted_through_the_engine() {
         use std::ffi::CString;
 
@@ -799,6 +804,11 @@ mod tests {
     /// holds, that keeps the closure, or that answers a closed session with another code.
     #[cfg(feature = "liveliness-get")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_liveliness_get_on_a_closed_session_is_refused_by_its_engine() {
         use std::ffi::CString;
 
@@ -858,6 +868,11 @@ mod tests {
     /// of once within the call. CONTROL: the same declarations on the open session are taken. Red
     /// on a door that answers a closed session with another code, or keeps the closure.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_session_refuses_a_token_and_a_liveliness_subscriber_by_its_closed_code() {
         use std::ffi::CString;
 

@@ -1631,6 +1631,11 @@ mod publication_qos_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_registry_gives_each_publication_what_its_key_is_configured_with() {
         every_case_on("peer");
     }
@@ -1638,6 +1643,11 @@ mod publication_qos_tests {
     /// The same of a router's session, which routes between its faces on the same engine.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_gives_each_publication_what_its_key_is_configured_with() {
         every_case_on("router");
     }
@@ -1687,6 +1697,11 @@ mod engine_tests {
     /// declaration of its own beside its row, or a row that keeps the declaration past its
     /// publisher.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_row_holds_its_keys_declaration_on_its_engine() {
         // SAFETY: a session and a publisher this test declares, loaned for each call.
         unsafe {
@@ -1748,6 +1763,11 @@ mod engine_tests {
     /// red by a row that keeps the packed id where `FilterFacts::encoding` does not read it, or
     /// the schema not kept or not read back.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_encoding_lies_in_its_row_with_its_schema() {
         use crate::abi::z_owned_encoding_t;
         // SAFETY: a session, an encoding and publishers this test declares, loaned for each call;
@@ -1823,6 +1843,11 @@ mod engine_tests {
     /// read back as another.
     #[cfg(feature = "switch-doors")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_statement_lies_in_its_row() {
         let retry = AdmissionRetry::new(3, 20).expect("a further pass");
         // SAFETY: a session and publishers this test declares, loaned for each call.
@@ -1874,6 +1899,11 @@ mod engine_tests {
     /// A closed session refuses a publisher to peers and one to itself alike, and the slot stays
     /// the gravestone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_session_declares_no_publisher() {
         for destination in [
             ZC_LOCALITY_ANY,
@@ -1909,6 +1939,11 @@ mod engine_tests {
     /// the publisher's put before the close. Turned red by a closed session's write answered as
     /// sent.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_sessions_writes_answer_as_zenoh_cs_do() {
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
         let moved =
@@ -1983,6 +2018,11 @@ mod engine_tests {
     /// own session matches a publisher to both or to the session alone, and not one to the peers
     /// alone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("peer");
     }
@@ -1990,6 +2030,11 @@ mod engine_tests {
     /// The same of a router's publisher.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("router");
     }
@@ -2051,6 +2096,11 @@ mod engine_tests {
     /// the session alone true while it stands and false once it goes, and the listener of a
     /// publisher to the peers alone never hears a match.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_listener_hears_its_own_session_only_where_it_sends() {
         listener_hears_only_where_it_sends("peer");
     }
@@ -2058,6 +2108,11 @@ mod engine_tests {
     /// The same of a router's publisher.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_publishers_listener_hears_its_own_session_only_where_it_sends() {
         listener_hears_only_where_it_sends("router");
     }
