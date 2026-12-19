@@ -1072,18 +1072,6 @@ fn find_row<L: RowLayout>(
     handle: RawHandle,
     retired_too: bool,
 ) -> Option<NonNull<u8>> {
-    find_in(meta, rows, stride, handle, retired_too)
-}
-
-/// The work of [`find_row`].
-#[inline(always)]
-fn find_in<L: RowLayout>(
-    meta: &[Meta],
-    rows: L,
-    stride: usize,
-    handle: RawHandle,
-    retired_too: bool,
-) -> Option<NonNull<u8>> {
     let place = handle.place();
     let slot = meta.get(place)?;
     let named = slot.named() == handle.generation()
@@ -1853,8 +1841,8 @@ impl SpanCols {
     }
 
     /// [`SlotColumns::find`] of every table whose set lends it its rows, whatever their type: one
-    /// body, which takes the columns from the set's handle and finds the row in one call, so a
-    /// lookup of such a table inlined in its caller is that call alone.
+    /// body, which takes the columns from the set's handle and ends in the one lookup every table
+    /// shares ([`find_row`]), so a lookup of such a table inlined in its caller is that call alone.
     #[inline(never)]
     fn find(
         &self,
@@ -1866,12 +1854,12 @@ impl SpanCols {
         let at = self.place(lend);
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
         let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
-        find_in(meta, at.rows, stride, handle, retired_too)
+        find_row(meta, at.rows, stride, handle, retired_too)
     }
 
     /// [`SlotColumns::next`] of every table whose set lends it its rows, whatever their type: one
-    /// body, as [`Self::find`] is, which takes the columns from the set's handle and steps the walk
-    /// in one call, so a walk of such a table inlined in its caller is that call alone.
+    /// body, as [`Self::find`] is, which takes the columns from the set's handle and ends in the one
+    /// step every walk shares ([`next_row`]), so a walk inlined in its caller is that call alone.
     #[inline(never)]
     fn next(
         &self,
@@ -1883,7 +1871,7 @@ impl SpanCols {
         let at = self.place(lend);
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
         let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
-        next_in_slots(meta, at.rows, stride, cursor, State::walked(retired))
+        next_row(meta, at.rows, stride, cursor, State::walked(retired))
     }
 }
 
