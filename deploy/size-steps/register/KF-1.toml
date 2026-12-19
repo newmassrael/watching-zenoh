@@ -3,6 +3,7 @@ design = "docs/size/steps/key-form.md"
 section = "3"
 status = "branch"
 branch = "key-form-1219"
+change = "Id75a5cdca7025edcd96d9bb461c492e8badcfaf6"
 families = ["doors", "keyexpr"]
 cases = ["pico-api-coop-nostd"]
 owner = "key-form-1219"
@@ -11,3 +12,4 @@ owner = "key-form-1219"
 # out, so the step's own bytes are the kept text of keyexpr-canonical-only off.
 estimate = [0, 200]
 deletes = ["declared_form", "form_within_bound", "with_sent_key", "canonized_then", "SENDS_CANON_FORM", "PartsForm::Verbatim", "verbatim_parts"]
+measured = ["nostd=-176", "pdef=-176", "api=-176", "ship=-2608"]
