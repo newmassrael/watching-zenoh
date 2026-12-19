@@ -434,7 +434,11 @@ impl Turns {
     }
 
     /// Turn for `ms` of the clock.
-    #[cfg(any(feature = "interceptors", feature = "multicast-beside-unicast"))]
+    #[cfg(any(
+        feature = "interceptors",
+        feature = "multicast-beside-unicast",
+        all(feature = "push", feature = "listen")
+    ))]
     pub(super) fn for_ms(&self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {
             self.turn();
