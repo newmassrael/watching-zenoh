@@ -287,6 +287,7 @@ Each is a row of the size register:
 | `S3-6-1b` | 1b | the lane in the row | sections 7.2 and 8.3, in both forms below |
 | `S3-6-1e` | 1b | one store of prepared puts, and D4's door | sections 8.3 and 8.4 |
 | `S3-6-1f` | 1b | what of the front still stands | section 8.3 |
+| `S3-6-1g` | 1b | no chain kept where sends end in their call | section 8.4 |
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
 | `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4, 7.2 and 8.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
@@ -563,6 +564,7 @@ put on.
 | D2b | `write_lane` one body out of line, called by `put_on_links` and `put_on_faces` alike: D1 inlined it into both | the copy of the walk in `put_on_faces` (+1,065 B at D2) | api about -1,000 B, a put one call more |
 | D3 | a Push the send lock's holder sends asks at one stage (S3-6-2's plan) | `put_by`'s ask match and `asked_pass` loop for a Push sent under the lock | a put about -100 Ir |
 | D4 | the door hands a bare publisher put to the lane (S3-6-1e) | `SendParts::fold`; `SendParts::of` still stands | measured: nostd -96 B, pdef -64 B, api -80 B, ship -116 B; `write_family` took 346 B of the 890 B `fold` left in api, `SendParts::options` 497 B; a put's instructions not counted yet |
+| D5 | a send that ends in its call is asked one way and keeps no chain: the runtime says which sends do (`SessionRuntime::SENDS_END_IN_CALL`), the place's wire hands it on (`PlaceWire::KEEPS_CHAINS`), and no feature or policy is added (S3-6-1g) | `message_digest` and `dispatch_asked` in pdef and api, `dispatch_asked` in nostd; ship keeps both | measured: nostd -768 B, pdef -1,696 B, api -1,744 B, ship +144 B; `push_within` 2,120 to 1,715 B, `dispatch_network_message_in` 1,329 to 891 B in api; a put's instructions not counted yet |
 
 Each step lands as it is ready, measured in its row (`S3-6-1d`); the whole is judged as section 8
 says.
