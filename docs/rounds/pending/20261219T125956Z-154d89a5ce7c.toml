@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The pico C API's owned copies go through one body: copy_run's and store_owned_string's copy bodies are deleted and slice_from does the copy for both.
+'''
+changes = '''
+wz-capi-pico bytes: copy_run's null check, copy and store body, store_owned_string's text_of and z_bytes_to_string's text_of deleted; both reach slice_from's copy rows, and z_bytes_to_string goes through store_owned_string.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3: nostd -528, pdef -528, api -528, ship -544, RAM +0 in all four. Named tests: wz-capi-pico bytes:: 47/47. clippy -p wz-capi-pico --all-targets -D warnings rc 0; static gates rc 0.
+'''
+carry = '''
+Step 2 copies z_bytes_to_string's text once (copy_range); Block::copy_of and copy_of_parts, and the two piece loops of ChainWriter::append and own_table, follow.
+'''

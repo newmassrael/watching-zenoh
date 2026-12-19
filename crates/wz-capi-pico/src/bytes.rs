@@ -1959,23 +1959,31 @@ unsafe fn copy_run(
     terminated: bool,
     take: bool,
 ) -> ZResult {
-    if dst.is_null() {
-        return Z_ERR_NULL;
-    }
-    // A slice of no bytes, one that starts nowhere among them, is copied empty, as zenoh-pico copies it
-    // whatever its start (`vendor/zenoh-pico/src/collections/slice.c` @
-    // `assert(src->len == 0 || src->start != NULL);`); one that counts bytes at no start is refused.
-    let bytes: &[u8] = match src.as_ref() {
-        Some(view) if !view._start.is_null() => core::slice::from_raw_parts(view._start, view._len),
-        Some(view) if view._len == 0 => &[],
-        _ => return refuse_owned(dst.cast()),
+    let Some(view) = src.as_ref() else {
+        return if dst.is_null() {
+            Z_ERR_NULL
+        } else {
+            refuse_owned(dst.cast())
+        };
     };
-    let made = if terminated {
-        ByteBuf::text_of(&[bytes])
+    // The copy is a constructor's ([`slice_from`]): a view of no bytes, one that starts nowhere
+    // among them, is copied empty, as zenoh-pico copies it whatever its start
+    // (`vendor/zenoh-pico/src/collections/slice.c` @
+    // `assert(src->len == 0 || src->start != NULL);`), and one that counts bytes at no start is
+    // refused.
+    let mode = if terminated {
+        SliceMode::STRING_COPY
     } else {
-        ByteBuf::copy_of(bytes)
+        SliceMode::SLICE_COPY
     };
-    let rc = store_bytes(dst.cast(), made);
+    let rc = slice_from(
+        dst.cast(),
+        view._start,
+        view._len,
+        None,
+        core::ptr::null_mut(),
+        mode,
+    );
     if rc == Z_OK && take {
         (*src)._start = core::ptr::null();
         (*src)._len = 0;
@@ -2044,7 +2052,14 @@ pub(crate) unsafe fn store_owned_slice(
 /// rendering in registers only to copy it into the block byte by byte.
 #[inline(never)]
 pub(crate) unsafe fn store_owned_string(dst: *mut z_owned_string_t, bytes: &[u8]) -> ZResult {
-    store_string(dst, ByteBuf::text_of(&[bytes]))
+    slice_from(
+        dst.cast(),
+        bytes.as_ptr(),
+        bytes.len(),
+        None,
+        core::ptr::null_mut(),
+        SliceMode::STRING_COPY,
+    )
 }
 
 /// [`store_owned_string`] of the bytes of `parts` in order.
@@ -2405,7 +2420,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
         }
         match bytes_read(bytes) {
             Some(buf) => match buf.joined(0, buf.len()) {
-                Ok(bytes) => store_string(dst, ByteBuf::text_of(&[&bytes])),
+                Ok(bytes) => store_owned_string(dst, &bytes),
                 Err(no_room) => store_string(dst, Err(no_room)),
             },
             None => refuse_owned(dst.cast()),
