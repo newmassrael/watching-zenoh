@@ -456,6 +456,7 @@ impl<
     type Session = ();
     type Body = ();
     type Group = GroupSlot<K, C, G, Abi>;
+    type Common = ();
 }
 
 /// One group's row of the face table's groups' range.
