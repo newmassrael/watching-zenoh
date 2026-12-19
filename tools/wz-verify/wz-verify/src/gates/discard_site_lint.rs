@@ -559,9 +559,21 @@ pub const ALLOWED: &[Allowed] = &[
     ),
     (
         "wz-capture/e2e_plane.rs",
-        ".retain(|&(at, produced, _), _| at != list || produced >= first_held);",
+        "let _ = self.ending.remove(&(at, last, number));",
         at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
-        "Open-debt item 924, D9 — the end-to-end judgements the payload plane's judge kept of rows a front trim has taken (`E2eJudgements::forget_before`): the rows are gone and counted where they went, and a judgement is read only for its own row, so no reader can ask for one again",
+        "Open-debt item 924, D9 — a transfer the ledger let go of, named in `ending` by the row of its last kept judgement, leaves when a front trim takes that row (`E2eJudgements::forget_before`): the rows are gone and counted where they went, and the transfer's start is read only for its kept judgements, none of which is left",
+    ),
+    (
+        "wz-capture/e2e_plane.rs",
+        "let _ = self.begun.remove(&number);",
+        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        "Where the transfer of the entry above began, let go with it: the ledger no longer keeps the transfer, its rows were taken by the trim and counted where they went, and no kept judgement reads it",
+    ),
+    (
+        "wz-capture/segment_chain.rs",
+        "self.begun.retain(|part, _| kept.contains(part));",
+        at("wz-app-frame/segment_chain.rs", "SegmentLedger::let_go", "gone.ended(ending)"),
+        "The segment chain keeps where each transfer the ledger keeps began, beside the ledger; past a multiple of the streams it lets go of those the ledger no longer keeps. A transfer leaves the ledger through `SegmentLedger::let_go`, which answers the one it ended as `Ended` for the rows to report, so the start of a transfer no piece can join any more is all that goes",
     ),
     (
         "wz-session-core/passive_messages.rs",
