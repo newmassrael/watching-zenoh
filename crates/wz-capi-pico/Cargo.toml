@@ -1192,8 +1192,10 @@ scouting-ext-read-past = [
 # `outbound-key-canon` policy is on, a key a door declares, asks or sends is refused
 # (`Z_EINVAL`) when it is not in canon form, and so is one a door declares or asks when a
 # zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses
-# it per face. The feature puts `on` in the policy's domain; the policy is off by default, as
-# zenoh-pico declares and sends the text a key holds. On in a build that names nothing and off in
+# it per face. The feature puts `on` in the policy's domain; the policy is off by default, and
+# then a key made of a text not in canon form is declared, asked and sent in its canon form.
+# Without it every key goes as the text it holds, as zenoh-pico declares and sends it, and the
+# build holds no code that rewrites one. On in a build that names nothing and off in
 # the zenoh-pico preset. The doors read the session's gate (`PicoSessionExt::key_gate`) and its
 # open states the same gate in each of its sessions' parameters, so the doors' refusal and the
 # session's are one judgement.

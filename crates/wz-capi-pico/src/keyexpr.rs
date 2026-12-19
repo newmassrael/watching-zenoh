@@ -109,7 +109,8 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
 /// key a door made of a text taken as given (`keyexpr-canonical-only` off), a declaration of one,
 /// and a view an unchecked constructor made, which carry no mark and are told apart from a key of
 /// no session by nothing they hold. A rewritten text names no declaration: the one the key begins
-/// with covers the text as given, so the caller sends the rewriting whole.
+/// with covers the text as given, so the caller sends the rewriting whole. A build that sends no
+/// form ([`SENDS_CANON_FORM`]) hands `send` the key's text, never a rewriting.
 ///
 /// # Safety
 /// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
@@ -120,6 +121,9 @@ pub(crate) unsafe fn with_sent_key<R>(
     key: &str,
     send: impl FnOnce(&str, bool) -> R,
 ) -> Result<R, ZResult> {
+    if !SENDS_CANON_FORM {
+        return Ok(send(key, false));
+    }
     // SAFETY: the caller's: `ke` is a live loan.
     let judged = unsafe { proof_of(ke) } & PROVEN_CANON != 0;
     if judged || judge_canon(key, false).is_ok() {
@@ -134,7 +138,8 @@ pub(crate) unsafe fn with_sent_key<R>(
 /// keeps its keys and named by no declaration of the caller's, which covers the text as given, and
 /// `Z_EINVAL` where the text has no form within the bound, which no router delivers. A key a
 /// constructor proved canon ([`PROVEN_CANON`]) is not walked again. The form is written where the
-/// key is sent, on a cold frame of its own (`wz_capi_port::in_canon_form`).
+/// key is sent, on a cold frame of its own (`wz_capi_port::in_canon_form`). A build that sends no
+/// form ([`SENDS_CANON_FORM`]) answers `None` for every text, which is declared as given.
 ///
 /// # Safety
 /// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
@@ -143,6 +148,9 @@ pub(crate) unsafe fn declared_form(
     ke: *const z_loaned_keyexpr_t,
     key: &str,
 ) -> Result<Option<KeyexprDialect>, ZResult> {
+    if !SENDS_CANON_FORM {
+        return Ok(None);
+    }
     // SAFETY: the caller's: `ke` is a live loan.
     let judged = unsafe { proof_of(ke) } & PROVEN_CANON != 0;
     if judged || judge_canon(key, false).is_ok() {
@@ -182,6 +190,15 @@ fn canonized_then<R>(key: &str, send: impl FnOnce(&str, bool) -> R) -> Result<R,
         Err(_) => Err(Z_EINVAL),
     }
 }
+
+/// Whether a key made of a text not in canon form is declared, asked and sent in its canon form
+/// ([`declared_form`], `with_sent_key`): where the build carries the outbound key gate
+/// (`outbound-key-canon`), whose session refuses such a key where its policy is on. A build
+/// without it sends the text as given, as zenoh-pico sends the text a key holds
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `ret = _z_write(session, &pub->_key, payload_bytes, &encoding, Z_SAMPLE_KIND_PUT, pub->_congestion_control,`),
+/// so it measures and writes no form and holds none of the code that would.
+const SENDS_CANON_FORM: bool = cfg!(feature = "outbound-key-canon");
 
 /// The bit slot 2 of a key's loan carries when the checked constructor that made the key found its
 /// text admitted by [`canon_key`]: in canon form and within the build's bound.
@@ -1472,7 +1489,8 @@ unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr, pr
 /// (`vendor/zenoh-pico/src/api/api.c` @
 /// `return _z_declared_keyexpr_from_substr(&key->_val, name, len);`), where the build's
 /// `keyexpr-canonical-only` is off: a declaration of it sends that text, and a put or a get sends
-/// its canon form, or is refused where it has none. On, as zenoh and zenoh-c, it is refused with
+/// its canon form, or is refused where it has none, where the build carries the outbound key gate
+/// (`outbound-key-canon`), and that text otherwise. On, as zenoh and zenoh-c, it is refused with
 /// `Z_EINVAL`; the `_autocanonize` siblings take it either way.
 ///
 /// # Safety
@@ -2141,7 +2159,7 @@ mod door_reading_tests {
     /// `keyexpr-canonical-only` says: refused with the `Z_EINVAL` the checked view constructors
     /// answer, the destination left null, where it is on, as zenoh and zenoh-c refuse it; kept
     /// as given and unmarked where it is off, as zenoh-pico copies it, so a put or a get of it
-    /// sends its canon form. The same keys in canon form are made either way. Turned red by
+    /// sends its canon form where the build sends one. The same keys in canon form are made either way. Turned red by
     /// `key_make` choosing its form without the policy, or marking a kept text canon.
     #[test]
     fn the_owned_constructors_take_a_text_not_in_canon_form_as_the_policy_says() {
@@ -2221,6 +2239,49 @@ mod door_reading_tests {
             );
             z_view_keyexpr_from_str_unchecked(&mut view, core::ptr::null());
             assert!(z_view_keyexpr_is_empty(&view));
+        }
+    }
+
+    /// A key not in canon form names its canon form for a door to declare, ask and send only where
+    /// the build carries the outbound key gate: there a text with a form within the bound names
+    /// the session's dialect and one with none is `Z_EINVAL`; a build without the gate names no
+    /// form for either, so both go as given, as zenoh-pico sends them. A key in canon form names
+    /// none either way. Turned red by [`declared_form`] reading no switch, or a switch read off
+    /// another feature than the gate's.
+    #[test]
+    fn a_key_names_its_canon_form_only_where_the_build_sends_one() {
+        assert_eq!(SENDS_CANON_FORM, cfg!(feature = "outbound-key-canon"));
+        let canon = unchecked(c"demo/a/*");
+        let rewritten = unchecked(c"demo/$*$*/a");
+        let none = unchecked(c"demo//a");
+        // SAFETY: live views of this frame, each over the text it is read with.
+        unsafe {
+            assert_eq!(
+                declared_form(z_view_keyexpr_loan(&canon), "demo/a/*"),
+                Ok(None),
+                "CONTROL: a key in canon form names none"
+            );
+            let (rewritten_form, none_form) = (
+                declared_form(z_view_keyexpr_loan(&rewritten), "demo/$*$*/a"),
+                declared_form(z_view_keyexpr_loan(&none), "demo//a"),
+            );
+            if SENDS_CANON_FORM {
+                assert_eq!(rewritten_form, Ok(Some(KeyexprDialect::Pico)));
+                assert_eq!(none_form, Err(Z_EINVAL));
+            } else {
+                assert_eq!(rewritten_form, Ok(None), "sent as given");
+                assert_eq!(none_form, Ok(None), "sent as given");
+            }
+            // An advanced publisher is handed the form where the build sends one, the text else.
+            #[cfg(feature = "advanced")]
+            assert_eq!(
+                with_sent_key(
+                    z_view_keyexpr_loan(&rewritten),
+                    "demo/$*$*/a",
+                    |key, rewrote| { (key == "demo/*/a", key == "demo/$*$*/a", rewrote) }
+                ),
+                Ok((SENDS_CANON_FORM, !SENDS_CANON_FORM, SENDS_CANON_FORM))
+            );
         }
     }
 
