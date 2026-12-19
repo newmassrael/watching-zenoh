@@ -1413,20 +1413,23 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// Whether a datagram link over the socket to `peer` names both its ends in the rows of the
-    /// build (`crate::udp_link::datagram_ends_fit`); `false` for a stream, whose ends say it
-    /// ([`Self::ends`]).
+    /// build (`crate::udp_link::datagram_ends_fit`). Asked of a datagram socket alone: a stream's
+    /// ends say it ([`Self::ends`]).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn datagram_ends_fit(&self, peer: Option<SocketAddr>) -> bool {
-        self.local().is_some_and(|local| {
-            // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
-            #[cfg(feature = "dtls")]
-            if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
-                return peer.is_none_or(|peer| {
-                    crate::udp_link::kind_ends_fit(self.datagram_link().kind, local, peer)
-                });
-            }
-            datagram_fits(self.table().ipv6, local, peer)
-        })
+        // A datagram socket's table always names its address; the unspecified one stands for none.
+        let local = || {
+            self.local()
+                .unwrap_or(SocketAddr::new(core::net::Ipv4Addr::UNSPECIFIED.into(), 0))
+        };
+        // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
+        #[cfg(feature = "dtls")]
+        if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
+            return peer.is_none_or(|peer| {
+                crate::udp_link::kind_ends_fit(self.datagram_link().kind, local(), peer)
+            });
+        }
+        datagram_fits(self.table().ipv6, local, peer)
     }
 
     /// What a link over the socket is (`DatagramSocket::LINK`): its kind and the longest frame

@@ -33,7 +33,6 @@ wz_runtime_coop::with_heap_link_seams! {
     };
 }
 use wz_runtime_coop::datagram_loss::DatagramLoss;
-use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
@@ -969,30 +968,22 @@ impl PosixUdpSocket {
     }
 
     /// A socket of `at`'s family bound at `at`'s port to the first address of that family of the
-    /// interface named `iface`, which sends its multicast out of that interface too, as
-    /// zenoh-pico's POSIX open binds a unicast UDP socket whose endpoint names an interface and
-    /// selects it (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// interface named `iface`, as zenoh-pico's POSIX open binds a unicast UDP socket whose
+    /// endpoint names an interface (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
     /// `static z_result_t _z_udp_posix_configure_interface(`); an IPv6 address is bound in the
     /// interface's zone, which only a link-local one reads. An interface absent, down, or with no
     /// address of the family is [`PosixNetError::NoInterface`], where pico's open fails.
-    pub fn bind_on_interface(at: SocketAddr, iface: &str) -> Result<Self, PosixNetError> {
-        let interface = crate::interfaces::interface_named(iface, at.is_ipv6())
-            .ok()
-            .flatten()
-            .ok_or(PosixNetError::NoInterface)?;
-        let (local, egress) = match interface.address {
-            IpAddr::V4(address) => (
-                SocketAddr::V4(SocketAddrV4::new(address, at.port())),
-                GroupInterface::V4(address),
-            ),
-            IpAddr::V6(address) => (
-                SocketAddr::V6(SocketAddrV6::new(address, at.port(), 0, interface.index)),
-                GroupInterface::Index(interface.index),
-            ),
+    // Pico's open sets the socket's multicast egress as well, which a socket that sends to the one
+    // peer it dialled never reads.
+    pub fn bind_on_interface(mut at: SocketAddr, iface: &str) -> Result<Self, PosixNetError> {
+        let Ok(Some(interface)) = crate::interfaces::interface_named(iface, at.is_ipv6()) else {
+            return Err(PosixNetError::NoInterface);
         };
-        let socket = Self::bind(local)?;
-        socket.set_multicast_interface(egress)?;
-        Ok(socket)
+        at.set_ip(interface.address);
+        if let SocketAddr::V6(v6) = &mut at {
+            v6.set_scope_id(interface.index);
+        }
+        Self::bind(at)
     }
 
     /// Bind this socket to the device `iface` names, so it sends and receives by that device
@@ -1364,6 +1355,7 @@ mod tests {
     #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     use super::multicast::OwnSourceFilter;
     use super::*;
+    use wz_runtime_coop::group_transport::GroupInterface;
 
     /// A socket bound to the loopback address is on the host's loopback NIC: the host's list
     /// names it and the answer is that the stack could say. Turned red by a socket that leaves
@@ -1383,8 +1375,8 @@ mod tests {
         assert_eq!(named, ["lo"]);
     }
 
-    /// A socket bound out of the loopback interface is bound to its IPv4 address, at the port the
-    /// host chose for a dial, and one out of an interface the host has not, or of no name, is
+    /// A socket bound out of the loopback interface is bound to its address of the family asked
+    /// for, at the port the host chose for a dial, and one out of an interface the host has not, or of no name, is
     /// refused before a socket is opened, where zenoh-pico's open fails. Turned red by a bind that
     /// leaves the socket on the address it was handed, or binds one for an interface absent.
     #[cfg(target_os = "linux")]
@@ -1394,6 +1386,9 @@ mod tests {
         let socket = PosixUdpSocket::bind_on_interface(at, "lo").expect("the loopback's socket");
         assert_eq!(socket.local().ip(), IpAddr::from([127, 0, 0, 1]));
         assert_ne!(socket.local().port(), 0);
+        let v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0));
+        let socket = PosixUdpSocket::bind_on_interface(v6, "lo").expect("its IPv6 socket");
+        assert_eq!(socket.local().ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
         for absent in ["wz-no-such-if0", ""] {
             assert!(
                 matches!(

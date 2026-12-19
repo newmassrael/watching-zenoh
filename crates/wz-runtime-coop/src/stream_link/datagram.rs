@@ -350,7 +350,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // An accepting link takes the first `InitSyn`'s source as its peer: one whose locator the
         // build's pair of locators does not hold is not taken, so no session stands on a link it
         // cannot name.
-        if peer.binding.peer().is_none() && !ends_fit(LinkProto::Udp, self.local(), from) {
+        if peer.binding.peer().is_none() && !ends_fit(LinkProto::Udp, || self.local(), from) {
             return false;
         }
         peer.binding.admit(from, datagram).is_taken()

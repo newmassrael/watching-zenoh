@@ -1037,7 +1037,7 @@ impl<'a> StreamEnds<'a> {
     /// ([`LinkEnds::held_whole`]).
     pub fn fit(self) -> bool {
         match self {
-            Self::Ip { proto, local, peer } => ends_fit(proto, local, peer),
+            Self::Ip { proto, local, peer } => ends_fit(proto, || local, peer),
             #[cfg(feature = "unixpipe")]
             named @ Self::Unixpipe { .. } => named.link_ends().held_whole().is_ok(),
             #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
