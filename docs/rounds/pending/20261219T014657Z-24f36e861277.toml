@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A test of payloads without a deleter still built one from a null buffer of length 3 and expected it to succeed, after the payload constructors were made to refuse a null buffer of some length. The test keeps what it checks (a payload without a deleter holds no block of a pool) and now reads its empty payload from a non-null source of length 0.
+'''
+changes = '''
+- crates/wz-capi-pico/src/bytes.rs: the test reads an empty static buffer from a source, not null, and checks it holds no block
+'''
+verification = '''
+- the test failed on main (left -127, right 0) and passes after the change; clippy -D warnings on wz-capi-pico all targets
+'''
+carry = '''
+- none
+'''
