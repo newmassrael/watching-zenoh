@@ -12226,6 +12226,21 @@
       "carry_forward_bullets": [
         "ReplyParts (step 5) next, only if it measures at or below its base."
       ]
+    },
+    "Round 6474": {
+      "decision_summary": "Defect fix: a face's promises are lent from its words. 8ebb4494af moved the promises word into DirectWords and left one use under cfg(wz_runtime_room_promises) reading face.promises; every build that turns that cfg on, the ship image among them, failed with E0609. The use now reads face.words.promises. One line, no new body.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs (one line)."
+      ],
+      "verification_bullets": [
+        "Red: the size-verdict ship build of main 7d809974cf, 4d9387ac37 and e03991bd5b failed with E0609 no field promises on PeerRow at engine/direct.rs:14317. After the fix, bx: cargo check -p wz-capi-coop --features publish-targets,listen,threads --tests rc 0; cargo clippy -p wz-capi-coop --features publish-targets,listen,threads --all-targets -D warnings rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
