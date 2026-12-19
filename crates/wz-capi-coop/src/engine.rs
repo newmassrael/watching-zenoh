@@ -3830,6 +3830,13 @@ pub(crate) struct Takes {
     /// Whether a walk was held so (`Takes::walk_holds`).
     #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
     pub(crate) walk_held: core::sync::atomic::AtomicBool,
+    /// Set by a test so that the read task's wait, once gathered, is held before it is made until
+    /// cleared (`direct`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+    pub(crate) gathered_waits_hold: core::sync::atomic::AtomicBool,
+    /// Whether a gathered wait was held so (`Takes::gathered_waits_hold`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+    pub(crate) gathered_wait_held: core::sync::atomic::AtomicBool,
     /// Set by a test so that what a wait finds of the ports is not marked, and no pass asks them
     /// for it (`direct`).
     #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]

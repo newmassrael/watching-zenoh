@@ -8767,6 +8767,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Hold the read task's wait, gathered and not yet made, while a test holds such waits
+    /// (`Takes::gathered_waits_hold`), told as held (`Takes::gathered_wait_held`): what another
+    /// read takes off a socket then is taken before the wait on it is made.
+    #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+    fn hold_gathered_wait(&self, task: bool) {
+        if !task || !self.takes.gathered_waits_hold.load(Ordering::SeqCst) {
+            return;
+        }
+        self.takes.gathered_wait_held.store(true, Ordering::SeqCst);
+        while self.takes.gathered_waits_hold.load(Ordering::SeqCst) {
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
     /// Whether the wait of `pass` found a face's input, not only the session's wake.
     #[cfg(all(test, wz_leaders, any(feature = "listen", feature = "group")))]
     fn found_input(pass: &QuietPass<'_>) -> bool {
@@ -10006,6 +10020,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = ends_us;
         #[cfg(test)]
         self.takes.wait(&gathered);
+        #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+        self.hold_gathered_wait(task);
         #[cfg(feature = "group")]
         let waits = awaited_us.is_none();
         #[cfg(not(feature = "group"))]
