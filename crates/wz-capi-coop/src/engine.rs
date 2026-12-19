@@ -9122,6 +9122,8 @@ fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
 /// does ([`IdleWait::wait`]). The system's sleep counts milliseconds: the one conversion, rounded
 /// up so the sleep never ends short of the due it was read off.
+// Out of line: the wait of a read and the retry of each port and join sleep by this one body.
+#[inline(never)]
 fn sleep_us(us: u64) {
     os::sleep_ms(us.div_ceil(1_000));
 }
