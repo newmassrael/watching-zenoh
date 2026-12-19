@@ -155,21 +155,13 @@ use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::{
     CloseDrain, DialEndpoint, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor,
-    PeerLink, RowsLent, WaitRoom, DIAL_LOOK_MS,
+    PeerLink, RowsLent, WaitRows, DIAL_LOOK_MS,
 };
 use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
-// A read's wait made of its gathered halves (`direct::Session::pump_wait`); a read whose one
-// face is its dial role's waits on its buffer itself.
-#[cfg(not(wz_one_face_read))]
-use wz_runtime_coop::faces::IdleWait;
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
 use wz_runtime_coop::faces::ListenRows;
-#[cfg(wz_one_face_read)]
-use wz_runtime_coop::faces::WaitRows;
 use wz_runtime_coop::faces::WaitedFaces;
-#[cfg(not(wz_one_face_read))]
-use wz_runtime_coop::faces::{FacesWaited, SeatHead};
 #[cfg(feature = "reassembly-router")]
 use wz_runtime_coop::reassembly_rx::session_reassembly;
 use wz_runtime_coop::reassembly_rx::ChainStore;
@@ -2009,8 +2001,7 @@ fn wake_beside(most_us: u64, moves: bool, wake: Option<WaitOn>) -> (u64, Option<
 }
 
 /// The most a read's wait lasts for the session's sake, of the config's bound `bound`, and the
-/// session's wake waited on beside the wait's entries (`wake_beside`): one body for a wait
-/// gathered with the session's half written anew (`Timing::seat_waits`) and a one-face read's
+/// session's wake waited on beside the wait's entries (`wake_beside`), read by every read's wait
 /// (`Timing::own_waits`).
 fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
@@ -4287,15 +4278,12 @@ impl Takes {
         self.slot_waits_made.fetch_add(1, Ordering::Release);
     }
 
-    /// Note the wait a quiet pass is about to make as `wait`: its bound noted and the wait counted
-    /// as begun. Always `true`, so a read notes its end (`Self::quiet_waited`).
+    /// Note the wait a quiet pass is about to make, bounded at `bound` (none for no wait): its
+    /// bound noted and the wait counted as begun. Always `true`, so a read notes its end
+    /// (`Self::quiet_wait_ended`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_wait_of(&self, wait: &IdleWait) -> bool {
-        let us = match wait {
-            IdleWait::Input { us, .. } | IdleWait::Sleep(us) => *us,
-            IdleWait::None => 0,
-        };
-        self.quiet_wait_bound(us);
+    fn quiet_wait_of(&self, bound: Option<u64>) -> bool {
+        self.quiet_wait_bound(bound.unwrap_or(0));
         true
     }
 
@@ -4308,13 +4296,6 @@ impl Takes {
         self.quiet_wait_bound_us.store(us, Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
-    }
-
-    /// Note how a quiet pass's wait, begun by [`Self::quiet_wait_of`], came back: at an entry it
-    /// found ready, or at its bound.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_waited(&self, wait: &IdleWait) {
-        self.quiet_wait_ended(!wait.found().is_empty());
     }
 
     /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound. A
@@ -4335,14 +4316,11 @@ impl Takes {
         self.quiet_waits_ended.fetch_add(1, Ordering::Release);
     }
 
-    /// Count the wait a read is about to make.
-    #[cfg(not(wz_one_face_read))]
-    fn wait(&self, wait: &IdleWait) {
-        let counter = match wait {
-            IdleWait::Input { .. } => &self.polls,
-            IdleWait::None | IdleWait::Sleep(_) => return,
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
+    /// Count the wait a read is about to make, where it waits on entries (`on`).
+    fn wait(&self, on: bool) {
+        if on {
+            self.polls.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -9120,7 +9098,7 @@ fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
-/// does ([`IdleWait::wait`]). The system's sleep counts milliseconds: the one conversion, rounded
+/// does (`wait_rows`). The system's sleep counts milliseconds: the one conversion, rounded
 /// up so the sleep never ends short of the due it was read off.
 fn sleep_us(us: u64) {
     os::sleep_ms(us.div_ceil(1_000));
@@ -13283,33 +13261,21 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// their rows hold it (`direct`): the session keeps no copy of it.
     fn dues(&mut self, faces_due_us: u64, #[cfg(feature = "group")] lent: impl RowsLent) -> Dues;
 
-    /// Write the session's own entries of a read's wait (`Session::seat_wait`): the ports' (held
-    /// first by the caller where the handshakes under way ask it,
-    /// `FacesAdded::hold_ports_while_handshaking`), the dials' answers where the stack names them,
-    /// each group's input and each dial's answer but those of a row `lent` to another read's
-    /// step, the scouting socket the session answers on, and the session's wake beside them, for at
-    /// most the config's bound of a wait for input, and a group's tick where a group's stack gives
-    /// no wait: in the wait's buffer after the faces' half `faces`, what they add beside them in
-    /// `head`, written anew for each wait. `at_us`: the session's clock they are written at, which
-    /// a stack's timer they hold is read against. Under the session's lock, by the reader in the
-    /// seat.
-    #[cfg(not(wz_one_face_read))]
-    fn seat_waits(
+    /// Put the session's own entries of a read's wait in `rows`, after the faces'
+    /// (`Session::seat_wait`, `Session::one_face_wait`): the ports' (held first by the caller
+    /// where the handshakes under way ask it, `FacesAdded::hold_ports_while_handshaking`), each
+    /// dial's answer where the stack names it and each group's input but those of a row `lent` to
+    /// another read's step, and the scouting socket the session answers on. Answered: the most the
+    /// wait lasts for the session's sake (the config's bound of a wait for input, a group's tick
+    /// where a group's stack gives no wait), the time left on the earliest timer a port's stack
+    /// keeps of its own (`u64::MAX` where none does), the session's wake waited on beside the
+    /// entries, and whether an entry was left out for want of room or a port gives no wait, which
+    /// bounds the wait at a look. Under the session's lock, by the reader in the seat.
+    fn own_waits(
         &mut self,
-        faces: &mut FacesWaited<'_>,
-        head: &mut SeatHead,
+        rows: &mut WaitRows,
         lent: impl RowsLent,
-        at_us: u64,
-    );
-
-    /// The session's own entries of a read's wait where its one face is the dial role's
-    /// (`Session::pump`), put in `rows` after that face's: each dial's answer where the stack
-    /// names it, and the scouting socket the session answers on. Answered: the most the wait
-    /// lasts for the session's sake, the session's wake waited on beside the entries, and whether
-    /// an entry was left out for want of room, which bounds the wait at a look. Under the
-    /// session's lock, by the reader in the seat.
-    #[cfg(wz_one_face_read)]
-    fn own_waits(&self, rows: &mut WaitRows) -> (u64, Option<LinkWait>, bool);
+    ) -> (u64, u64, Option<LinkWait>, bool);
 
     /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
     /// whose one link input is a group's to leave out and wait in that group's receive instead
@@ -13573,38 +13539,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    #[cfg(wz_one_face_read)]
-    fn own_waits(&self, rows: &mut WaitRows) -> (u64, Option<LinkWait>, bool) {
-        let mut left_out = false;
-        self.engine
-            .transport
-            .links
-            .dial_answers(WaitedFaces::every(&self.faces), |on| {
-                left_out |= !rows.put(on);
-            });
-        // The scouting group the session answers on, after its dials.
-        #[cfg(feature = "scout-answer")]
-        if let Some(on) = self
-            .engine
-            .scout_answer
-            .as_ref()
-            .and_then(crate::scout_answer::ScoutAnswer::input)
-        {
-            left_out |= !rows.put(on);
-        }
-        let bound = u64::from(self.engine.config.idle_wait_ms).saturating_mul(1_000);
-        let (most_us, beside) = wait_head(self, bound);
-        (most_us, beside, left_out)
-    }
-
-    #[cfg(not(wz_one_face_read))]
-    fn seat_waits(
+    fn own_waits(
         &mut self,
-        faces: &mut FacesWaited<'_>,
-        head: &mut SeatHead,
+        rows: &mut WaitRows,
         lent: impl RowsLent,
-        at_us: u64,
-    ) {
+    ) -> (u64, u64, Option<LinkWait>, bool) {
         let bound = u64::from(self.engine.config.idle_wait_ms).saturating_mul(1_000);
         // A group whose stack gives no wait for its input is looked at on its tick.
         #[cfg(feature = "group")]
@@ -13622,7 +13561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter(move |group| !lent.holds(group.at())),
         );
         #[cfg(not(feature = "group"))]
-        let others = core::iter::empty::<wz_runtime_coop::session_drive::LinkWait>();
+        let others = core::iter::empty::<LinkWait>();
         // The scouting group the session answers on, after its ports, dials and groups.
         #[cfg(feature = "scout-answer")]
         let others = others.chain(
@@ -13631,15 +13570,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .as_ref()
                 .and_then(crate::scout_answer::ScoutAnswer::input),
         );
-        self.engine.transport.links.seat_into(
-            faces,
-            head,
+        let (look, stack_us) = self.engine.transport.links.put_session_waits(
+            rows,
             WaitedFaces::beside(&self.faces, lent),
             others,
-            beside,
-            most_us,
-            at_us,
+            beside.is_some(),
         );
+        (most_us, stack_us, beside, look)
     }
 
     #[cfg(feature = "group")]
@@ -15882,7 +15819,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn engine_of(
         claim: SharedClaim<Self>,
         core: NonNull<EngineState<L, C, Abi>>,
-        room: WaitRoom,
+        room: WaitRows,
         #[cfg(wz_on_use)] wait_rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
         parts: EngineParts<L, C, Abi>,
     ) -> EngineHold<Self> {
@@ -26904,7 +26841,7 @@ mod clock_moves_tests {
     use core::task::Waker;
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
-    use wz_runtime_coop::faces::IdleWait;
+    use wz_runtime_coop::faces::wait_rows;
     use wz_runtime_posix::host;
 
     /// A program's word as a test tells it: the waker the open watched with, woken by `tell`.
@@ -26939,13 +26876,15 @@ mod clock_moves_tests {
         // first, and the thread that tells the word is joined before the test ends.
         moves.watch(unsafe { wake.waker() });
         let (most_us, beside) = wake_beside(5_000_000, true, Some(wake.on()));
-        let mut wait = IdleWait::on(beside.into_iter().collect::<alloc::vec::Vec<_>>(), most_us);
+        let mut rows = WaitRows::from(beside.into_iter().collect::<alloc::vec::Vec<_>>());
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             word.tell();
         });
         let started = Instant::now();
-        wait.wait(&host::Waits, |_| panic!("the word made the sleep a wait"));
+        wait_rows(&host::Waits, &mut rows, Some(most_us), |_| {
+            panic!("the word made the sleep a wait")
+        });
         let took = started.elapsed();
         telling.join().expect("the thread that tells the word");
         assert!(
