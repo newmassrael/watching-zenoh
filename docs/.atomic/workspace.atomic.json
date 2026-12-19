@@ -12435,6 +12435,21 @@
       "carry_forward_bullets": [
         "a face's read facts written by two tellers at once in one feature form (an assertion in runtime-coop faces) is owned by a branch of its own"
       ]
+    },
+    "Round 6487": {
+      "decision_summary": "Structural replacement NH-coop, step 2 B, by deletion: the hosts open the coop engine through the one open path, Session::assemble with OpenInput::of and open_assembled_until; the two other host paths, open_in and the closure form open_with, are deleted from wz-capi-c and wz-zenoh. A plan's endpoint texts live only in the host's locals, made by open_plan::engine_texts (open-plan feature); PlannedOpen holds the counted config. No new type.",
+      "changes_bullets": [
+        "crates/wz-capi-coop (open_plan, tests engine_rows, no_engine_rows, peer_open_memory), crates/wz-capi-c/src/session/coop_engine.rs, crates/wz-zenoh/src/api/session/coop_engine.rs, crates/wz-fuzz/coop-engine/fuzz_targets/coop_read.rs, crates/wz-tls-mbedtls/tests/engine_tls.rs."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 0521f7b8e8 against its one merge base (log sv-nhB-0521). fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy -D warnings rc 0 of wz-capi-coop (default; open-plan,listen; no-default std), wz-capi-c, zenoh, wz-tls-mbedtls (vendored,host-lock); cargo check of the fuzz target rc 0; tests by name ran=11 passed (open_plan 5, engine_rows 1, no_engine_rows 1, engine_tls 4)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "NH-coop step 2 A+C: the test bases move to Stated and the host form of CoopConfig, OpenSource for F and the Session::open family are deleted."
+      ]
     }
   },
   "inventory_entries": {
