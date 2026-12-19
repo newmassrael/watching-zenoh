@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land step 1 of structural replacement RL (docs/size/steps/reloc-free.md): the shared library's relocation-carrying tables go, starting with the well-known encodings' self-addressed views.
+'''
+changes = '''
+- A pico encoding handle word is null, a constant's mark (wire word | 1) or a state's address; constant views come from a 57-word table of marks in .rodata, with no address in it.
+- Deleted bodies: ConstantView, ConstantView::of and ::loaned, VIEWS (53 views of 40 B), is_constant, EncodingState::constant.
+'''
+verification = '''
+- Lane: wz-capi-pico encoding::tests owned_rows 31 passed; clippy -D warnings; 14 static gates and four wz-verify gates rc 0.
+- Coordinator: the package twin shared library against main 13619cd1a8: .data.rel.ro -2,112, .rela.dyn -1,272, .rodata +448, .text -288, .eh_frame -16, data, bss and got 0 (net -3,240 B).
+- Row as filed: title = "a well-known encoding is its id: the constants' loaned views hold marks, no address"; design = "docs/size/steps/reloc-free.md"; section = "3.1"; status = "branch"; branch = "reloc-free-1219"; families = ["payload"]; cases = ["*"]; owner = "reloc-free-1219"; estimate = [1500, 1700]; deletes 
+'''
+carry = '''
+- TableCall's 43 vtables are not RL's: PC-5 deletes that layer. RL-2 turns the remaining dyn closures and one-method traits into thin_fn_mut!/thin_fn! calls.
+'''
