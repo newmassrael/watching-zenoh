@@ -1,0 +1,26 @@
+# The owner's approval: the replacement of the payload limits by one count of bytes, decided on
+# 2026-12-19 with the steps of the payload arena (section 5.5 of the arena's design note).
+summary = '''
+The payload memory is one arena stated in bytes. zext_object_pool_counts_t reads payload_bytes as
+the arena's bytes, its allocator's control among them, 0 for none, and no longer refuses a value
+that is not 0; its three counts of payload blocks, small_payload_blocks, medium_payload_blocks and
+large_payload_blocks, are gone, so writers and cancellation_tokens follow link_events_listeners.
+The kinds ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK and
+ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK are replaced by ZEXT_OBJECT_POOL_KIND_PAYLOAD, 24, the
+last number, and ZEXT_OBJECT_POOL_KINDS is 25: its report is in bytes (slot_bytes 1, slots and
+bytes the arena's, in_use and high_water the bytes its blocks hold now and at most, refused the
+payloads it refused), and zext_object_pool_kind_t takes largest_free_bytes at its end, the arena's
+largest free block, 0 for every other kind. The size classes report the kinds' slots alone. A
+config's limits key states the payload memory as HELD_PAYLOAD_BYTES; HELD_SMALL_PAYLOAD_BLOCKS,
+HELD_MEDIUM_PAYLOAD_BLOCKS and HELD_LARGE_PAYLOAD_BLOCKS are refused as names no limit has, and a
+build that states one of them, or PAYLOAD_SMALL_BLOCK_BYTES or PAYLOAD_MEDIUM_BLOCK_BYTES, is
+refused by name.
+'''
+change = "break"
+reason = '''
+The arena hands each payload a block of its own bytes, so counts of blocks of three sizes stated
+nothing the arena reads but their sum: one count of bytes states it whole, and the report of the
+memory payloads take is its bytes and its largest free block rather than three pools of blocks it
+no longer keeps.
+'''
+approved_by = "the owner, 2026-12-19"

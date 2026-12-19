@@ -24,7 +24,7 @@
 //! declaration spells it (`MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2`). Items apply left to right, so a
 //! limit named twice takes the later count. Where the build has process pools, `NAME` may also be
 //! one of the values a program holds apart from any session (`HELD_SAMPLES`,
-//! `HELD_SMALL_PAYLOAD_BLOCKS`, ...): the pools are one region sized by the build's counts, or the
+//! `HELD_PAYLOAD_BYTES`, ...): the pools are one region sized by the build's counts, or the
 //! counts a program reserved, and an open that states more of one than it holds is refused
 //! (`crate::process_pool`).
 
@@ -623,17 +623,38 @@ mod tests {
     fn a_held_value_is_stated_up_to_the_builds_value() {
         use wz_session_core::caps;
         let opening = opening();
-        let text = alloc::format!(
-            "HELD_SAMPLES={},HELD_LARGE_PAYLOAD_BLOCKS=0",
-            caps::HELD_SAMPLES
-        );
+        let text = alloc::format!("HELD_SAMPLES={},HELD_PAYLOAD_BYTES=0", caps::HELD_SAMPLES);
         let stated = state(Some(text.as_str())).expect("held values under their bounds");
         let mut expected = crate::process_pool::Held::BUILD;
-        assert_eq!(expected.select(b"HELD_LARGE_PAYLOAD_BLOCKS", 0), Some(true));
+        assert_eq!(expected.select(b"HELD_PAYLOAD_BYTES", 0), Some(true));
         assert_eq!(stated.held, expected);
         assert_eq!(stated.limits, opening.limits);
 
         let past = alloc::format!("HELD_SAMPLES=1,HELD_REPLIES={}", caps::HELD_REPLIES + 1);
         assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
+    }
+
+    /// The payload memory is stated in bytes up to the build's and refused one past them, and
+    /// each count of payload blocks it replaced is refused as a name no limit has. Turned red by
+    /// a retired name read again, or the bytes held to no bound.
+    #[test]
+    fn the_payload_bytes_are_stated_up_to_the_builds_and_the_block_counts_are_refused() {
+        use wz_session_core::caps;
+        let up = alloc::format!("HELD_PAYLOAD_BYTES={}", caps::HELD_PAYLOAD_BYTES);
+        let stated = state(Some(up.as_str())).expect("the build's bytes are stated");
+        assert_eq!(stated.held, crate::process_pool::Held::BUILD);
+        let past = alloc::format!("HELD_PAYLOAD_BYTES={}", caps::HELD_PAYLOAD_BYTES + 1);
+        assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
+        for retired in [
+            "HELD_SMALL_PAYLOAD_BLOCKS=0",
+            "HELD_MEDIUM_PAYLOAD_BLOCKS=0",
+            "HELD_LARGE_PAYLOAD_BLOCKS=0",
+        ] {
+            assert_eq!(
+                state(Some(retired)),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{retired}"
+            );
+        }
     }
 }

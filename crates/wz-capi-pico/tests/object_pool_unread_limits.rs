@@ -32,7 +32,8 @@ use std::ffi::CString;
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::object_pool::{
     zext_object_pool_class_t, zext_object_pool_counts_t, zext_object_pool_get_class,
-    zext_object_pool_release, zext_object_pool_reserve, ZEXT_OBJECT_POOL_CLASSES,
+    zext_object_pool_get_kind, zext_object_pool_kind_t, zext_object_pool_release,
+    zext_object_pool_reserve, ZEXT_OBJECT_POOL_CLASSES, ZEXT_OBJECT_POOL_KIND_PAYLOAD,
 };
 use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use wz_capi_pico::{
@@ -59,6 +60,15 @@ fn slots() -> usize {
     classes().iter().map(|class| class.slots).sum()
 }
 
+/// The bytes reserved for the payload arena, which no size class reports.
+fn arena_bytes() -> usize {
+    let mut out = zext_object_pool_kind_t::default();
+    // SAFETY: `out` is a live struct.
+    let code = unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_PAYLOAD, &mut out) };
+    assert_eq!(code, Z_OK);
+    out.slots
+}
+
 fn in_use() -> usize {
     classes().iter().map(|class| class.in_use).sum()
 }
@@ -67,7 +77,7 @@ fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
 }
 
-/// An open over pools reserved with four small payload blocks, whose config states through the
+/// An open over pools reserved with a payload arena of 4,096 bytes, whose config states through the
 /// limits key the held values the reservation holds, is refused before it dials as out of memory:
 /// the key is unread, so the open asks the build's held values, which are more. The refusal is
 /// counted, the config is consumed, nothing is taken, and the pools are given up after. Turned red
@@ -84,19 +94,23 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
         liveliness_subscribers: 1,
         bytes: 2,
         configs: 1,
-        small_payload_blocks: 4,
+        payload_bytes: 4096,
         queriers: 1,
         keyexprs: 1,
         ..Default::default()
     };
     assert!(
-        wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks,
-        "CONTROL: the build holds more small payload blocks than the program reserves"
+        wz_session_core::caps::HELD_PAYLOAD_BYTES > counts.payload_bytes,
+        "CONTROL: the build holds more payload bytes than the program reserves"
     );
     // SAFETY: every owned value below is made and dropped through the library's own doors, once.
     unsafe {
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
-        assert!(slots() > 0, "the program's pools are reserved");
+        assert_eq!(
+            arena_bytes(),
+            counts.payload_bytes,
+            "the program's pools are reserved"
+        );
         let world = World::new();
         let streams = Streams::new();
         let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -110,11 +124,8 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
             ),
             Z_OK
         );
-        let stated = CString::new(format!(
-            "HELD_SMALL_PAYLOAD_BLOCKS={}",
-            counts.small_payload_blocks
-        ))
-        .expect("a statement");
+        let stated = CString::new(format!("HELD_PAYLOAD_BYTES={}", counts.payload_bytes))
+            .expect("a statement");
         assert_eq!(
             zp_config_insert(
                 z_config_loan_mut(&mut cfg),
@@ -130,6 +141,6 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
         drop(streams);
         drop(world);
         assert_eq!(zext_object_pool_release(), Z_OK);
-        assert_eq!(slots(), 0);
+        assert_eq!((slots(), arena_bytes()), (0, 0));
     }
 }
