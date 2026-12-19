@@ -838,6 +838,15 @@ impl Plan {
         self
     }
 
+    /// Write `count` of the held value whose pool is `pool`: a kind's slots, or the payload blocks
+    /// of that pool's size, which lay no slot and whose bytes are the arena's.
+    const fn put_held(&mut self, pool: usize, count: usize) {
+        match pool.checked_sub(KINDS) {
+            Some(at) if at < PAYLOAD_CLASSES => put_class(&mut self.payloads, at, count, None),
+            _ => put_class(&mut self.classes, pool, count, None),
+        }
+    }
+
     /// The bytes of the payload arena: every payload block the counts state, of its bytes.
     pub(crate) const fn arena_bytes(&self) -> Result<usize, Unplanned> {
         let mut total: usize = 0;
@@ -1938,7 +1947,7 @@ const fn open_plan(held: &Held) -> Plan {
     let mut plan = OPEN_FRAME;
     let mut rows: (&[HeldRow], &[usize]) = (&HELD_ROWS, &held.0);
     while let ([row, rows_rest @ ..], [count, counts_rest @ ..]) = rows {
-        put_class(&mut plan.classes, row.pool, *count, None);
+        plan.put_held(row.pool, *count);
         rows = (rows_rest, counts_rest);
     }
     plan
