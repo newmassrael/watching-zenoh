@@ -701,12 +701,14 @@ const LOANED_WORDS: usize = 5;
 /// zenoh-pico's table of constant encodings is; an owned encoding of a constant holds the mark too.
 static MARKS: [usize; ENCODING_ID_TO_STR.len() + LOANED_WORDS - 1] = {
     let mut marks = [0; ENCODING_ID_TO_STR.len() + LOANED_WORDS - 1];
-    let mut id = 0;
-    while id < ENCODING_ID_TO_STR.len() {
-        // The wire word is `(id << 1) | has_schema`, and a constant never carries a schema.
-        if let Some(word) = marks.get_mut(id) {
-            *word = mark_of((id as u32) << 1);
+    let mut rest: &mut [usize] = &mut marks;
+    let mut id: u32 = 0;
+    while let [word, tail @ ..] = rest {
+        if (id as usize) < ENCODING_ID_TO_STR.len() {
+            // The wire word is `(id << 1) | has_schema`, and a constant never carries a schema.
+            *word = mark_of(id << 1);
         }
+        rest = tail;
         id += 1;
     }
     marks
