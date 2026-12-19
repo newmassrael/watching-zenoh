@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Three app-transport listen tests asked for the group join retry, which since the join retry was put behind a switch runs only with group join retry built; without it a join has no deadline and a refusal before up ends the open, as pico does. The three tests now stand under the switch with their assertions, three tests pin the build without it, and a leg builds the form with the switch, weighed from its run, so the retry tests keep a leg.
+'''
+changes = '''
+- wz-capi-coop tests app_listen: the under-way tests split by the join retry switch
+- scripts/lib/nondefault_test_legs.toml: the app-listen leg with group join retry
+- scripts/lib/c1bnl_leg_weights.tsv: that leg's weight from its run
+'''
+verification = '''
+- the app-transport leg: three failed before, twenty pass after; the new leg with the switch passes twenty
+- clippy -D warnings in both forms; nondefault legs check and selftest
+'''
+carry = '''
+- three older failures of the advanced form follow
+'''
