@@ -598,6 +598,13 @@ folded rows' low estimates leave of the gap (5.2).
 - `ONE-sub`: `Session::hand_lent_push_held`, `read_control_in_place`, `SampleParts::write_kept`, `SubscriberPlace::write_listener`: 6,508 / 4,451 / 5,141 B linked today (api / client / peer).
 - `ONE-interest`: `Telling::read_row`, `tell_rows`, `send_change`, `Replays::transfer`, `retracted`, `write_end`: 9,099 / 2,951 / 3,250 B linked today (api / client / peer) (the api image only: the client and the peer are
   under zenoh-pico's interest bytes already).
+- `ONE-value-1`: `Moved`, `Flat`, `read_moved_bytes`, `Moved::joined_for_send` (259 / 259 / 259 B). The
+  owners of a value are the forms the pico door holds it in already, `ByteBuf`, `Block` and
+  `EncodingState` of wz-capi-pico, and no form of the core's is made: zenoh-pico's `_z_bytes_t` is
+  the door's own form too. Every door that sends takes a moved payload by one body
+  (`bytes::take_moved_bytes`): the caller's as it is, a borrow as a payload that lends the same
+  bytes and holds no block, so letting it go lets go of none, and a chain joined. The entity stays
+  RED while wz-capi-c's `BytesState` stands, which the shipped library does not link.
 
 A type in a list (`DirectFace`, `LinkSupervisor`, `FacePlace`) is the holder deleted with every
 body that is its own; its bytes are those of its named bodies, and the bodies inlined into its
