@@ -502,18 +502,6 @@ pub const HELD_LARGE_PAYLOAD_BLOCKS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
-/// Where [`super::PAYLOAD_CHAIN_PIECES`] is bound.
-pub const PAYLOAD_CHAIN_PIECES: LimitBinding = LimitBinding {
-    kind: LimitKind::Parameter,
-    driven: None,
-    range: Some((1, 4096)),
-    storage: Storage::Capacity,
-    scope: &[Scope::Runtime],
-    binding_heap: Some(Binding::Build),
-    binding_fixed: Some(Binding::Build),
-    wire: Wire::None,
-};
-
 /// Where [`super::HELD_ENCODINGS`] is bound.
 pub const HELD_ENCODINGS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

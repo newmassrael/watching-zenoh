@@ -21,15 +21,10 @@ use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 
 use sce_forge_runtime::table::RunWalk;
 
-/// The words a put's or a sample's run holds its rest in: one where it can lie past its first
-/// slice, along a chain of chunks (`advanced-cache`) or across the pieces of a payload of more
-/// than one ([`crate::caps::PAYLOAD_CHAIN_PIECES`]); none where it cannot.
-pub const PUT_REST: usize =
-    if cfg!(feature = "advanced-cache") || crate::caps::PAYLOAD_CHAIN_PIECES > 1 {
-        1
-    } else {
-        0
-    };
+/// The words a put's or a sample's run holds its rest in: one, as it can lie past its first slice
+/// in every build, across the pieces of a payload a program writes or appends, which only the
+/// memory bounds, and along a chain of chunks (`advanced-cache`).
+pub const PUT_REST: usize = 1;
 
 /// The words a reply's run holds its rest in: one where it can lie along a chain of chunks
 /// (`advanced-cache`), the one lender of a reply in pieces; none elsewhere.
@@ -528,15 +523,12 @@ mod tests {
         assert_eq!((run.len(), run.flat()), (2, Some(&b"ab"[..])));
     }
 
-    /// A run is the words of its first slice and one more where the build lends a rest, a cache's
-    /// chain or a payload of more than one piece, and no more where it lends none. Turned red by a
-    /// rest held in a build of one piece and no cache, or a rest of more than one word.
+    /// A put's run is the words of its first slice and one more for its rest in every build, as a
+    /// payload of pieces may be put in any. Turned red by a put's run that holds no rest, or a
+    /// rest of more than one word.
     #[test]
     fn a_run_holds_its_rest_in_one_word_or_in_none() {
-        assert_eq!(
-            RunRef::LENDS_REST,
-            cfg!(feature = "advanced-cache") || crate::caps::PAYLOAD_CHAIN_PIECES > 1
-        );
+        assert!(RunRef::LENDS_REST);
         let slice = core::mem::size_of::<&[u8]>();
         let rest = if RunRef::LENDS_REST {
             core::mem::size_of::<usize>()
