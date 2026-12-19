@@ -16480,15 +16480,17 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
     }
 }
 
-/// A build that can retire no key, `declared-key-retire` fixed to `at-undeclare` and no close
-/// that retires, retracts a told key with its last holder even where a close's mark is set, keeps
-/// no row of it, and evicts none from a full table. Turned red by a release or an eviction that
-/// reads no `RETIRES` (`release_keyexpr`, `SessionTables::evict_retired_keyexpr`).
-#[cfg(not(any(feature = "close-undeclarations", feature = "policy-selection")))]
+/// A build whose closes retire no key (no `close-undeclarations`) retracts a told key with its
+/// last holder under `at-undeclare` even where a close's mark is set, keeps no row of it, and has
+/// none to evict. Turned red by a rule that reads the mark in such a build (`KeyexprRules::retires`).
+#[cfg(not(feature = "close-undeclarations"))]
 #[test]
 fn a_build_that_retires_no_key_retracts_each_with_its_last_holder() {
-    assert!(!RETIRES, "CONTROL: the build retires no key");
-    let mut tables = of_build::<Calls>();
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = ruled(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtUndeclare,
+    );
     tables.keyexpr_rules.close_begun = true;
     let told = tables.declare_keyexpr("demo/kept").unwrap();
     let gone = tables

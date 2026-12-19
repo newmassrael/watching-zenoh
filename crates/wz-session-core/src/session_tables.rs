@@ -1207,7 +1207,9 @@ impl KeyexprRules {
 
     /// Whether a told declaration's last holder retires it rather than retracting it.
     fn retires(self) -> bool {
-        RETIRES && (self.retire.get() == DeclaredKeyRetire::AtClose || self.close_begun)
+        RETIRES
+            && (self.retire.get() == DeclaredKeyRetire::AtClose
+                || (cfg!(feature = "close-undeclarations") && self.close_begun))
     }
 
     /// Whether a told declaration held once more is told again.
