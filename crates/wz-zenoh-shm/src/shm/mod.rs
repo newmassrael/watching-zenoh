@@ -19,14 +19,25 @@ use std::{fmt::Display, num::NonZeroUsize, ops::Deref};
 
 use num_traits::Unsigned;
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(miri)))]
 mod windows;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(miri)))]
 use windows as platform;
-#[cfg(any(target_os = "freebsd", target_os = "linux", target_os = "macos"))]
+#[cfg(all(
+    any(target_os = "freebsd", target_os = "linux", target_os = "macos"),
+    not(miri)
+))]
 pub mod unix;
-#[cfg(any(target_os = "freebsd", target_os = "linux", target_os = "macos"))]
+#[cfg(all(
+    any(target_os = "freebsd", target_os = "linux", target_os = "macos"),
+    not(miri)
+))]
 pub use unix as platform;
+// The interpreter has no shared memory of the host: a run there keeps its segments in the process.
+#[cfg(miri)]
+pub mod interpreted;
+#[cfg(miri)]
+pub use interpreted as platform;
 #[cfg(all(
     not(target_os = "windows"),
     not(any(target_os = "freebsd", target_os = "linux", target_os = "macos"))
