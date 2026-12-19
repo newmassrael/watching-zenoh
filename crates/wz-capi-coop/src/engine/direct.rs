@@ -3266,13 +3266,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     }
 }
 
-/// How long an owner's wait lasts (`Session::owned_wait_ms`), in microseconds: until `until_us`,
-/// the earliest due of its faces, from the reading `now_us`, at most `most_us`. `None` where that
-/// instant came by the reading: the wait is then a look of no time, as the pass serves what came.
-#[cfg(any(
-    wz_owners,
-    all(test, feature = "threads", any(feature = "listen", feature = "group"))
-))]
+/// How long a wait lasts (`Session::seat_wait`, `Session::owned_wait_ms`), in microseconds: until
+/// `until_us`, the earliest due of the faces and of the session, from the reading `now_us`, at most
+/// `most_us`. `None` where that instant came by the reading: the wait is then a look of no time, as
+/// the pass serves what came.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 fn wait_left_us(until_us: u64, now_us: u64, most_us: u64) -> Option<u64> {
     (until_us > now_us).then(|| until_us.saturating_sub(now_us).min(most_us))
 }
@@ -10921,18 +10919,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it.
         let mut head = SeatHead::new();
         core.seat_waits(&mut faces, &mut head, lent, 0);
-        let dues = core.dues(
-            faces_due_us,
-            #[cfg(feature = "group")]
-            lent,
-        );
-        // A group's burst waits for nothing: each link's step reads its stack whatever a wait
-        // found there, so no link waits on the burst for its input to be read.
-        #[cfg(feature = "group")]
-        if dues.group_took {
-            return Some((faces.none(), u64::MAX));
-        }
-        let left_us = core.until_due_us(bound_us, dues.due_us);
+        // Where the session's due owes no turn, the wait is bounded by the due its last hold left
+        // (`SessionDue`) and the faces', as a read that holds nothing reads them: what moved since
+        // with no hold is left to the look after the wait.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let left_us = (!settles).then(|| {
+            let until_us = self
+                .due
+                .due_us(self.epoch_us)
+                .map_or(faces_due_us, |due_us| due_us.min(faces_due_us));
+            wait_left_us(until_us, now_us, most_us).unwrap_or(0)
+        });
+        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+        let left_us = None;
+        let left_us = match left_us {
+            Some(left_us) => left_us,
+            None => {
+                let dues = core.dues(
+                    faces_due_us,
+                    #[cfg(feature = "group")]
+                    lent,
+                );
+                // A group's burst waits for nothing: each link's step reads its stack whatever a
+                // wait found there, so no link waits on the burst for its input to be read.
+                #[cfg(feature = "group")]
+                if dues.group_took {
+                    return Some((faces.none(), u64::MAX));
+                }
+                core.until_due_us(bound_us, dues.due_us)
+            }
+        };
         // Bounded at nothing, the wait is still made where a step reads only what a wait found
         // ready, as a look of no time: a port is asked for a connection once a wait found it
         // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
