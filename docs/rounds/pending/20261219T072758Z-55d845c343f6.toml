@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A coop test pinned the arm of keeping a row's final that holds it in the row, which only builds that owe answers take; builds where every send ends in its call leave the final for that call and let the row go, as the keep-final note says, so the test failed in those forms from its first night. The test now stands under owing answers, and a new test pins the other arm: the final is left for the call and the row holds nothing.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs test module: keep-final tests per arm
+'''
+verification = '''
+- the in-place form's leg filtered to keep-final tests: red before, two pass after; the owing form runs the other arm, two pass; clippy -D warnings in both forms
+'''
+carry = '''
+- two sessions that fill each other's stream fail in every form; taken next
+'''
