@@ -1,0 +1,7 @@
+value = "31acbd12b3e247360992f78354730175e093d70a"
+at = 1797684505
+
+[[prefixes]]
+items = [3070, 3071, 3072, 3073, 3074, 3075]
+verdict = "fail"
+said = 'form:wz-capi-pico.9ea00ba2: plain_put.rs:1010: all(test, feature = "std") and feature = "listen" and feature = "push" and wz_prepared_puts'
