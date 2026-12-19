@@ -46,7 +46,7 @@ use crate::byte_run::ReplyRun;
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
 use crate::lent_layout::{chained, IdentityBody, Layout};
-use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+use crate::reply_stage::{PartsKind, ReplyParts};
 use crate::sample::QosLevel;
 
 /// Whether a transmit buffer that hands out no window can be written: only the fragment window of
@@ -92,7 +92,7 @@ pub enum ResponseRefusal {
 }
 
 /// An Err's own encoding, when it names one: the id, and the schema's bytes when it has one.
-#[cfg(feature = "query-reply-err")]
+#[cfg(all(test, feature = "alloc", feature = "query-reply-err"))]
 type ErrEncoding<'a> = Option<(u32, Option<&'a [u8]>)>;
 
 /// A reply, ready to encode: the description it borrows and the two extension
@@ -260,17 +260,7 @@ impl<'a> ResponseWriter<'a> {
         if stack.is_some_and(|stack| past_u32(stack.len())) {
             return Err(CodecError::LengthOutOfRange);
         }
-        let arm = match &parts.kind {
-            PartsKind::Reply {
-                body,
-                encoding,
-                timestamp,
-                attachment,
-                source_info: _,
-            } => Arm::Reply(self.reply_body(body, *encoding, *timestamp, *attachment)?),
-            #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, payload } => Arm::Err(ErrBody::checked(*encoding, payload)?),
-        };
+        let body = self.reply_body()?;
 
         let qos = (parts.qos != QosLevel::DEFAULT).then_some(parts.qos.raw);
         let mut left = usize::from(qos.is_some())
@@ -304,67 +294,72 @@ impl<'a> ResponseWriter<'a> {
             out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
             out.zbuf(stack);
         }
-        match arm {
-            Arm::Reply(reply) => reply.write(out),
-            #[cfg(feature = "query-reply-err")]
-            Arm::Err(err) => err.write(out),
-        }
+        body.write(out);
         Ok(())
     }
 
-    /// A Reply's body, its fields checked against their bounds, each only in a build that writes
-    /// it, as the owned builder gates it: the value's timestamp, its encoding (a Put's only), the
-    /// source info and the attachment. The descriptor of a buffer of shared memory is the heap
-    /// profile's to take: a reply of this build goes out as the buffer's bytes, which is what a
-    /// face that cannot map the segment is owed.
-    fn reply_body<'r>(
-        &'r self,
-        body: &PartsBody<'r>,
-        encoding: Option<crate::reply_stage::ReplyEncoding<'r>>,
-        timestamp: Option<crate::reply_stage::TimestampParts<'r>>,
-        attachment: Option<ReplyRun<'r>>,
-    ) -> Result<ReplyBody<'r>, CodecError> {
-        let payload = body.payload();
-        #[cfg(feature = "pubsub-timestamp")]
-        let timestamp = timestamp.map(|stamp| (stamp.time, stamp.zid));
-        #[cfg(not(feature = "pubsub-timestamp"))]
-        let timestamp: Option<(u64, &[u8])> = {
-            let _ = timestamp;
-            None
+    /// The body after the envelope, its fields checked against their bounds. A Reply's are each
+    /// held only in a build that writes it, as the owned builder gates it: the value's timestamp,
+    /// its encoding (a Put's only), the source info and the attachment. The descriptor of a buffer
+    /// of shared memory is the heap profile's to take: a reply of this build goes out as the
+    /// buffer's bytes, which is what a face that cannot map the segment is owed.
+    fn reply_body(&self) -> Result<ReplyBody<'_>, CodecError> {
+        let body = match &self.parts.kind {
+            PartsKind::Reply {
+                body,
+                encoding,
+                timestamp,
+                attachment,
+                source_info: _,
+            } => {
+                let payload = body.payload();
+                ReplyBody {
+                    header: if payload.is_some() {
+                        PUT_HEADER
+                    } else {
+                        DEL_HEADER
+                    },
+                    payload,
+                    timestamp: timestamp.filter(|_| cfg!(feature = "pubsub-timestamp")),
+                    // An encoding is a Put's only: a Del has no slot for it.
+                    encoding: encoding
+                        .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
+                    #[cfg(feature = "reply-source-info")]
+                    source_info: Some(self.source_info.value()).filter(|info| !info.is_empty()),
+                    #[cfg(not(feature = "reply-source-info"))]
+                    source_info: None,
+                    attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
+                }
+            }
+            #[cfg(feature = "query-reply-err")]
+            PartsKind::Err { encoding, payload } => ReplyBody {
+                header: ERR_HEADER,
+                payload: Some(ReplyRun::of(payload)),
+                timestamp: None,
+                // Its id packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
+                encoding: encoding.map(|(id, schema)| crate::reply_stage::ReplyEncoding {
+                    packed_id: id.wrapping_shl(1),
+                    schema: schema.map(ReplyRun::of),
+                }),
+                source_info: None,
+                attachment: None,
+            },
         };
-        // An encoding is a Put's only: a Del has no slot for it.
-        #[cfg(feature = "pubsub-encoding")]
-        let encoding = encoding.filter(|_| payload.is_some());
-        #[cfg(not(feature = "pubsub-encoding"))]
-        let encoding: Option<crate::reply_stage::ReplyEncoding<'_>> = {
-            let _ = encoding;
-            None
-        };
-        #[cfg(not(feature = "pubsub-attachment"))]
-        let attachment: Option<ReplyRun<'_>> = {
-            let _ = attachment;
-            None
-        };
-        #[cfg(feature = "reply-source-info")]
-        let source_info = Some(self.source_info.value()).filter(|info| !info.is_empty());
-        #[cfg(not(feature = "reply-source-info"))]
-        let source_info: Option<&[u8]> = None;
-        if payload.is_some_and(|payload| past_u32(payload.len()))
-            || timestamp.is_some_and(|(_, zid)| zid.len() > TIMESTAMP_ZID_MAX)
-            || encoding
+        if body.payload.is_some_and(|payload| past_u32(payload.len()))
+            || body
+                .timestamp
+                .is_some_and(|stamp| stamp.zid.len() > TIMESTAMP_ZID_MAX)
+            || body
+                .encoding
                 .and_then(|encoding| encoding.schema)
                 .is_some_and(|schema| schema.len() > SCHEMA_MAX)
-            || attachment.is_some_and(|attachment| past_u32(attachment.len()))
+            || body
+                .attachment
+                .is_some_and(|attachment| past_u32(attachment.len()))
         {
             return Err(CodecError::LengthOutOfRange);
         }
-        Ok(ReplyBody {
-            payload,
-            timestamp,
-            encoding,
-            source_info,
-            attachment,
-        })
+        Ok(body)
     }
 }
 
@@ -380,6 +375,10 @@ const SCHEMA_MAX: usize = u8::MAX as usize;
 /// The `M` bit of a `Response`'s header: the key's id is of the sender's mapping.
 const FLAG_M: u8 = 0x40;
 
+// A body's encoding is flagged by the one bit, whichever of the two it is.
+#[cfg(feature = "query-reply-err")]
+const _: () = assert!(wire_const::FLAG_Z_ERR_E == wire_const::FLAG_Z_PUT_E);
+
 /// The `T` bit of a Put's and a Del's header: a timestamp follows.
 const FLAG_T: u8 = 0x20;
 
@@ -389,22 +388,16 @@ fn past_u32(len: usize) -> bool {
     u32::try_from(len).is_err()
 }
 
-/// The arm of a reply's `Response`, checked: what is written after the envelope.
-enum Arm<'r> {
-    /// A Reply, which holds the Put or the Del.
-    Reply(ReplyBody<'r>),
-    /// An Err.
-    #[cfg(feature = "query-reply-err")]
-    Err(ErrBody<'r>),
-}
-
-/// A Reply's body, each field within its bound and present only where the build writes it.
+/// What is written after the envelope, a Reply's Put or Del or an Err: each field within its bound
+/// and present only where the build writes it.
 struct ReplyBody<'r> {
-    /// The Put's payload; none for a Del.
+    /// The header of the Put, the Del or the Err, without its flags.
+    header: u8,
+    /// The Put's payload or the Err's; none for a Del.
     payload: Option<ReplyRun<'r>>,
     /// The value's time and the identity of its clock.
-    timestamp: Option<(u64, &'r [u8])>,
-    /// The value's encoding, a Put's only.
+    timestamp: Option<crate::reply_stage::TimestampParts<'r>>,
+    /// The value's encoding, a Put's or an Err's.
     encoding: Option<crate::reply_stage::ReplyEncoding<'r>>,
     /// The source info's identity body.
     source_info: Option<&'r [u8]>,
@@ -413,14 +406,16 @@ struct ReplyBody<'r> {
 }
 
 impl ReplyBody<'_> {
-    /// The Reply's header, then the Put or the Del: its header, the timestamp, the encoding, the
-    /// source info and the attachment extensions, and a Put's payload.
+    /// The Reply's header, which an Err has none of, then the Put, the Del or the Err: its header,
+    /// the timestamp, the encoding, the source info and the attachment extensions, and the payload.
     fn write(&self, out: &mut Layout<'_>) {
-        out.byte(REPLY_HEADER);
-        let is_put = self.payload.is_some();
+        let is_put = self.header == PUT_HEADER;
+        if is_put || self.header == DEL_HEADER {
+            out.byte(REPLY_HEADER);
+        }
         let mut left = usize::from(self.source_info.is_some())
             .saturating_add(usize::from(self.attachment.is_some()));
-        let mut header = if is_put { PUT_HEADER } else { DEL_HEADER };
+        let mut header = self.header;
         if self.timestamp.is_some() {
             header |= FLAG_T;
         }
@@ -428,9 +423,9 @@ impl ReplyBody<'_> {
             header |= wire_const::FLAG_Z_PUT_E;
         }
         out.byte(chained(header, left));
-        if let Some((time, zid)) = self.timestamp {
-            out.vle(time);
-            out.zbuf(zid);
+        if let Some(stamp) = self.timestamp {
+            out.vle(stamp.time);
+            out.zbuf(stamp.zid);
         }
         if let Some(encoding) = &self.encoding {
             // The id's low bit is the schema's flag.
@@ -461,52 +456,13 @@ impl ReplyBody<'_> {
     }
 }
 
-/// An Err's body, its schema and its payload within their bounds.
-#[cfg(feature = "query-reply-err")]
-struct ErrBody<'r> {
-    encoding: ErrEncoding<'r>,
-    payload: &'r [u8],
-}
-
-#[cfg(feature = "query-reply-err")]
-impl<'r> ErrBody<'r> {
-    /// The body, or `LengthOutOfRange` for a schema or a payload past its bound.
-    fn checked(encoding: ErrEncoding<'r>, payload: &'r [u8]) -> Result<Self, CodecError> {
-        if encoding
-            .and_then(|(_, schema)| schema)
-            .is_some_and(|schema| schema.len() > SCHEMA_MAX)
-            || past_u32(payload.len())
-        {
-            return Err(CodecError::LengthOutOfRange);
-        }
-        Ok(Self { encoding, payload })
-    }
-
-    /// The Err's header, its encoding, its id packed with the schema bit as
-    /// `ResponseErrBuilder::encoding` packs it, and its payload.
-    fn write(&self, out: &mut Layout<'_>) {
-        let header = if self.encoding.is_some() {
-            ERR_HEADER | wire_const::FLAG_Z_ERR_E
-        } else {
-            ERR_HEADER
-        };
-        out.byte(header);
-        if let Some((id, schema)) = self.encoding {
-            out.vle(u64::from(id.wrapping_shl(1) | u32::from(schema.is_some())));
-            if let Some(schema) = schema {
-                out.zbuf(schema);
-            }
-        }
-        out.zbuf(self.payload);
-    }
-}
-
 /// The reply described in the codec's parts and written by the codec's generated writer: what the
 /// tests hold the hand-laid body to, and what they hold the codec's writer to once it takes that
 /// body's place (size register step `codec-tx-W`).
 #[cfg(all(test, feature = "alloc"))]
 mod codec_parts {
     use super::*;
+    use crate::reply_stage::PartsBody;
     use alloc::vec::Vec;
     use sce_forge_runtime::codec::{Bounded, Bytes, FrameSlice};
     use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
@@ -869,7 +825,7 @@ mod tests {
     use super::*;
     use crate::declare_ext_qos::QOS_DECLARE;
     use crate::query::QueryReply;
-    use crate::reply_stage::{EncodingParts, TimestampParts};
+    use crate::reply_stage::{EncodingParts, PartsBody, TimestampParts};
     use crate::sample::SourceInfo;
     use crate::tx_buf::TxBuf as _;
     use alloc::vec::Vec;
