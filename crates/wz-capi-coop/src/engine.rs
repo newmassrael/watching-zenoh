@@ -414,7 +414,8 @@ use filter_scope::Reach;
 pub(crate) use registry::placed::app_table;
 #[cfg(not(wz_on_use))]
 pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
-#[cfg(test)]
+// Named only by the tests of a host (`std`), which build a session of no link.
+#[cfg(all(test, feature = "std"))]
 pub(crate) use registry::NoLink;
 /// The bytes a declaration watcher takes in the application's lists of them.
 #[cfg(all(wz_on_use, feature = "memory-rows"))]
