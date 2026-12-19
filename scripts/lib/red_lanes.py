@@ -33,8 +33,10 @@ each closing and reopening.
         {
           "lane":    "C1co",          the unit: a lane of scripts/lib/lanes.toml, a part of one
                                       ("C1cs:shard-0-of-2"), a hosted job that runs no lane step
-                                      ("job:pico-dll-windows"), or a test case
-                                      ("<unit> :: <package>|<target>|<test path>", `TEST_CASE`)
+                                      ("job:pico-dll-windows"), a form a landing compiles
+                                      ("form:<package>.<crc>", `leg_forms.Form.unit_id`), or a
+                                      test case ("<unit> :: <package>|<target>|<test path>",
+                                      `TEST_CASE`)
           "digest":  "<64 hex>",      D(L, tip), the digest it failed at
           "tip":     "<40 hex>",      the first tip of main it failed at: the landing the
                                       culprit search named, else the tip judged red
@@ -43,7 +45,9 @@ each closing and reopening.
           "since":   "YYYY-MM-DD",    the day the row was written
           "note":    "..."            optional
           "owner":   "..."            optional: who repays it (a lane, a session)
-          "source":  "hosted"         optional: "hosted" or "postsubmit", who judged it red
+          "source":  "hosted"         optional: "hosted", "postsubmit" or "land" (a form compiled
+                                      right after its landing, `red_life.py --forms`), who
+                                      judged it red
           "evidence": {               optional: where it was seen red first
             "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>",
             "tests": ["<package>|<target>|<test path>", ...]   the tests its leg failed (test_legs FAILED)
@@ -54,8 +58,18 @@ each closing and reopening.
       ],
       "sheriff": {                    optional, only while the hosted runs cannot be read
         "unread": "...", "since": "YYYY-MM-DD"
+      },
+      "owners": {                     optional: who owns a red the sheriff opens, by area
+        "<unit>" | "<lane>" | "<prefix>*" | "*": "<owner>"
       }
     }
+
+## Owners
+
+A row the sheriff opens takes its owner from `owners` (`owner_for`): the row's unit, then its lane,
+then the longest `<prefix>*` its unit starts with, then `*`. So no red waits for someone to name
+its owner: the coordinator writes the areas once, and `red_life.py --own` still names another
+owner for one row. A row of a form compiled after its landing is owned by the landing's item.
 
 ## --judge BASE..HEAD (pre-push gate 0t)
 
@@ -81,7 +95,8 @@ the ledger is an input of the size lanes, and a red row of one of them would hol
 
   FIELD      a row missing a field, with one of the wrong shape, or with a field this file does
              not know
-  LANE       a row whose lane is not one of scripts/lib/lanes.toml
+  LANE       a row whose lane is not one of scripts/lib/lanes.toml (a form's row names a form)
+  OWNERS     an owners table that is not an object of non-empty owners by unit, lane or pattern
   JOB        a row of a hosted job that no hosted workflow defines as a job unit, or that two
              of them define
   DUPLICATE  two rows of one unit
@@ -134,7 +149,7 @@ ABOUT = ("The units red on main until a run sees them go: hosted CI's, landed by
          "merged tree; life and states in docs/design/red-lifecycle.md.")
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
 OPTIONAL = ("note", "owner", "source", "evidence")
-SOURCES = ("hosted", "postsubmit")
+SOURCES = ("hosted", "postsubmit", "land")
 EVIDENCE = {"run": int, "job": str, "unit": str, "line": str, "tests": list, "legs": list}
 #: The most failed tests a row's evidence names.
 TESTS_MAX = 20
@@ -145,6 +160,12 @@ LEGS_MAX = 20
 LEG_NAME = r"[a-z0-9][a-z0-9._-]*"
 #: The prefix of a hosted job unit's id: a job that runs no lane step (lane_verdicts.py, "Units").
 JOB = "job"
+#: The prefix of a form's unit id: a form a landing compiles (`leg_forms.FORM_UNIT`).
+FORM = "form"
+#: A form's unit id: the package and the CRC of its command.
+FORM_ID = re.compile(r"^form:[A-Za-z0-9_.-]+\.[0-9a-f]{8}$")
+#: An owners table's key: a unit, a lane, `<prefix>*`, or `*`.
+OWNER_KEY = re.compile(r"^(\*|[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?\*?)$")
 #: A test case: `<unit> :: <name>`, the unit that runs it (a lane, or a part of one) and the test's
 #: name as a test leg records it (test_legs.py: `<package>|<target>|<test path>`, the target as
 #: cargo prints it, `doc`, or `<stem>|bin` with the stem in the package's place), the separator
@@ -196,6 +217,9 @@ def check_row(i: int, row, lane_ids: set[str], job_ids: dict[str, list[str]] | N
     if not isinstance(lane, str) or not (TEST_CASE.match(lane) if is_test_case(lane) else UNIT.match(lane)):
         out.append(f"FIELD {tag}: `lane` is a unit id: a lane, `lane:part`, `job:<job>` or a test case "
                    f"`<unit> :: <package>|<target>|<test path>`")
+    elif lane_of(lane) == FORM:
+        if is_test_case(lane) or not FORM_ID.match(lane):
+            out.append(f"FIELD {tag}: a form's unit is `form:<package>.<crc of its command>`")
     elif lane_of(lane) == JOB and not is_test_case(lane):
         job = lane.split(":", 1)[1] if ":" in lane else ""
         defined = (job_ids or {}).get(job, [])
@@ -236,7 +260,12 @@ def check(doc, lane_ids: set[str], job_ids: dict[str, list[str]] | None = None) 
     if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list):
         return [f"FIELD {RED_LANES}: an object with a `rows` list"]
     problems = [f"FIELD {RED_LANES}: `{k}` is not a field this file knows" for k in doc
-                if k not in ("about", "rows", "sheriff")]
+                if k not in ("about", "rows", "sheriff", "owners")]
+    owners = doc.get("owners")
+    if "owners" in doc and not (isinstance(owners, dict) and all(
+            isinstance(k, str) and OWNER_KEY.match(k) and isinstance(v, str) and v.strip()
+            for k, v in owners.items())):
+        problems.append(f"OWNERS {RED_LANES}: `owners` is {{a unit, a lane, `<prefix>*` or `*`: a non-empty owner}}")
     note = doc.get("sheriff")
     if "sheriff" in doc and not (isinstance(note, dict) and set(note) == {"unread", "since"}
                                  and isinstance(note["unread"], str) and note["unread"].strip()
@@ -279,10 +308,35 @@ def sheriff_of(text: str | None) -> dict | None:
     return dict(note) if isinstance(note, dict) else None
 
 
-def _text(rows: list[dict], note: dict | None = None) -> str:
+def owners_of(text: str | None) -> dict[str, str]:
+    """The file's owners table (`## Owners`), or {} when it has none or does not read."""
+    try:
+        doc = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    owners = doc.get("owners") if isinstance(doc, dict) else None
+    return {str(k): str(v) for k, v in owners.items()} if isinstance(owners, dict) else {}
+
+
+def owner_for(owners: dict[str, str], unit: str) -> str | None:
+    """Who owns a red of `unit` by the table: the unit, its lane, the longest `<prefix>*` it
+    starts with, then `*`; None when the table names none."""
+    for key in (unit, lane_of(unit)):
+        if key in owners:
+            return owners[key]
+    prefixes = sorted((k for k in owners if k.endswith("*") and k != "*" and unit.startswith(k[:-1])),
+                      key=len, reverse=True)
+    if prefixes:
+        return owners[prefixes[0]]
+    return owners.get("*")
+
+
+def _text(rows: list[dict], note: dict | None = None, owners: dict[str, str] | None = None) -> str:
     doc: dict = {"about": ABOUT, "rows": sorted(rows, key=lambda r: str(r.get("lane")))}
     if note:
         doc["sheriff"] = note
+    if owners:
+        doc["owners"] = dict(sorted(owners.items()))
     return json.dumps(doc, indent=2) + "\n"
 
 
@@ -295,7 +349,7 @@ def with_sheriff(text: str | None, unread: str | None, day: str) -> str:
         raise ValueError("; ".join(problems))
     held = sheriff_of(text)
     note = {"unread": unread, "since": (held or {}).get("since") or day} if unread else None
-    return _text(rows, note)
+    return _text(rows, note, owners_of(text))
 
 
 def closed(text: str | None, row: dict) -> str:
@@ -305,7 +359,7 @@ def closed(text: str | None, row: dict) -> str:
     problems += check_row(0, row, {lane_of(str(row.get("lane")))})
     if problems:
         raise ValueError("; ".join(problems))
-    return _text([r for r in rows if r.get("lane") != row["lane"]] + [dict(row)], sheriff_of(text))
+    return _text([r for r in rows if r.get("lane") != row["lane"]] + [dict(row)], sheriff_of(text), owners_of(text))
 
 
 def opened(text: str | None, unit_id: str) -> str:
@@ -314,7 +368,7 @@ def opened(text: str | None, unit_id: str) -> str:
     rows, problems = load(text)
     if problems:
         raise ValueError("; ".join(problems))
-    return _text([r for r in rows if r.get("lane") != unit_id], sheriff_of(text))
+    return _text([r for r in rows if r.get("lane") != unit_id], sheriff_of(text), owners_of(text))
 
 
 def repays_of(message: str) -> list[str]:
@@ -341,12 +395,12 @@ def judge(rows: list[dict], changed: list[str], messages: list[str], lane_ids: s
     out: list[str] = []
     workflow_moved = any(p.startswith(WORKFLOWS) for p in changed)
     for unit, subject in said.items():
-        if lane_of(unit) != JOB and lane_of(unit) not in lane_ids:
+        if lane_of(unit) not in (JOB, FORM) and lane_of(unit) not in lane_ids:
             out.append(f"UNKNOWN `Repays: {unit}` ({subject}) names no lane of {lane_decl.DECL_PATH}")
         elif row_of(rows, unit) is None:
             out.append(f"STALE `Repays: {unit}` ({subject}): {unit} has no row in {RED_LANES}, so it is not "
                        f"red on main and the claim repays nothing; take the trailer out of the message")
-        elif not workflow_moved and not (lane_of(unit) == JOB and not is_test_case(unit) and changed):
+        elif not workflow_moved and not (lane_of(unit) in (JOB, FORM) and not is_test_case(unit) and changed):
             try:
                 unmoved = not moved(unit)
             except ValueError:
@@ -389,7 +443,7 @@ def merge_texts(base: str | None, ours: str | None, theirs: str | None) -> str:
     field both changed differently refuses (ValueError); a row one side removed and the other
     changed is removed, since a removed row is a red closed, and nothing of a closed red is kept.
     The sheriff's note is the side's that changed it, or ours when both did: the sheriff's next
-    reading writes it again."""
+    reading writes it again. The owners table is merged key by key, as a row's fields are."""
     sides = []
     for which, text in (("the ancestor's", base), ("our", ours), ("their", theirs)):
         rows, problems = load(text)
@@ -414,7 +468,13 @@ def merge_texts(base: str | None, ours: str | None, theirs: str | None) -> str:
         out.append(row)
     nb, no, nt = sheriff_of(base), sheriff_of(ours), sheriff_of(theirs)
     note = no if no == nt or nt == nb else nt if no == nb else no
-    return _text(out, note)
+    ob, oo, ot = owners_of(base), owners_of(ours), owners_of(theirs)
+    owners: dict[str, str] = {}
+    for key in sorted(set(ob) | set(oo) | set(ot)):
+        value = _three(ob.get(key, _ABSENT), oo.get(key, _ABSENT), ot.get(key, _ABSENT), f"the owner of {key}")
+        if value is not _ABSENT:
+            owners[key] = value
+    return _text(out, note, owners)
 
 
 def git_text_merge(base: Path, ours: Path, theirs: Path, marker_size: int) -> None:
@@ -773,6 +833,48 @@ def selftest() -> int:
         expect("a landing read from git is judged by main's rows at its base",
                [ranged(plain), ranged(paid), ranged(reopened)] == [["MOVES"], [], []],
                [ranged(plain), ranged(paid), ranged(reopened)])
+
+    # A form a landing compiles is a unit of its own: its row holds by its id alone, a malformed id is
+    # refused, and a `Repays:` of it is moved by any change, as a hosted job's is. Red when a form's
+    # row is read as a lane's, or its repay as an unknown lane's.
+    form_row = dict(good, lane="form:wz-capi-coop.0a1b2c3d", source="land", owner="the item of 8ebb4494af")
+    expect("a form's row holds", kinds(form_row) == [], check({"rows": [form_row]}, lanes))
+    for bad in ("form:wz-capi-coop", "form:wz-capi-coop.0A1B2C3D", "form:x.0a1b2c3"):
+        expect(f"a form's unit {bad!r} is refused", kinds(dict(form_row, lane=bad)) == ["FIELD"],
+               kinds(dict(form_row, lane=bad)))
+    form_repay = [f"fix(capi-coop): Compile the pipeline form\n\nRepays: {form_row['lane']}\n"]
+    expect("a repay of a red form by a change is no refusal",
+           judge([form_row], ["crates/wz-capi-coop/src/lib.rs"], form_repay, lanes, lambda unit: False) == [],
+           judge([form_row], ["crates/wz-capi-coop/src/lib.rs"], form_repay, lanes, lambda unit: False))
+
+    # The owners table: a unit, its lane, the longest pattern, then the default. Red when a red the
+    # sheriff opens could be owned by a shorter pattern than one the table names, or by none while
+    # the table has a default.
+    owners = {"*": "reds", "C1*": "c1-area", "C1cs*": "size", "Irg": "opcount", "job:pico-dll-windows": "dll"}
+    expect("an owner is read by unit, lane, longest pattern, then the default",
+           [owner_for(owners, u) for u in ("Irg", "C1cs:case-x", "C1bnl:shard-3", "job:pico-dll-windows", "Z8:2")]
+           == ["opcount", "size", "c1-area", "dll", "reds"],
+           [owner_for(owners, u) for u in ("Irg", "C1cs:case-x", "C1bnl:shard-3", "job:pico-dll-windows", "Z8:2")])
+    expect("a table with no default leaves a red unowned", owner_for({"Irg": "opcount"}, "Z8") is None)
+    expect("an owners table holds", check({"rows": [], "owners": owners}, lanes) == [])
+    for bad in ({"*": ""}, {"a b": "x"}, ["*"], {"*": 3}):
+        expect(f"an owners table {bad!r:.30} is refused",
+               [p.split(" ", 1)[0] for p in check({"rows": [], "owners": bad}, lanes)] == ["OWNERS"],
+               check({"rows": [], "owners": bad}, lanes))
+    with_owners = _text([good], None, owners)
+    expect("a row written or closed keeps the owners table",
+           owners_of(closed(with_owners, form_row)) == owners and owners_of(opened(with_owners, good["lane"])) == owners
+           and owners_of(with_sheriff(with_owners, "gh: HTTP 401", "2026-12-19")) == owners)
+    more = _text([good], None, dict(owners, Z8="z8-area"))
+    other = _text([good], None, dict(owners, Irg="opcount-2"))
+    expect("two sides' owners merge key by key",
+           owners_of(merge_texts(with_owners, more, other)) == dict(owners, Z8="z8-area", Irg="opcount-2"),
+           owners_of(merge_texts(with_owners, more, other)))
+    try:
+        merge_texts(with_owners, _text([good], None, dict(owners, Irg="a")), other)
+        expect("an owner both sides changed differently refuses", False)
+    except ValueError as err:
+        expect("an owner both sides changed differently refuses", "owner of Irg" in str(err), err)
 
     print(f"red lanes gate selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
