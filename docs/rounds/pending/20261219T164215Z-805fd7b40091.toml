@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A closure's hold of its session is counted in the engine, where the session is, and the second owner count is deleted.
+'''
+changes = '''
+wz-capi-pico and wz-capi-coop: the session place's own count, its adopt and give-back bodies and the per-closure released flag are gone. Register row ONE-session-1 is filed.
+'''
+verification = '''
+size-verdict at e1e39d646c, which the tip differs from by one test and the records, against merge-base 0d886102a7: nostd -264, pdef -248, api -824, ship -1508; static RAM +0, +0, +0, -48; a session place 104 to 64 bytes. Named tests of a drop inside a callback, a double drop, a put running past its session's drop and a close from a callback pass; clippy of four forms is clean.
+'''
+carry = '''
+First of eight steps; the owner gate stays red for the session until the later ones. Full suites and Miri were not run.
+'''
