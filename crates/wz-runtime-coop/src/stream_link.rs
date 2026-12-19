@@ -2874,7 +2874,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         tx: TxRegion<C>,
         framing: StreamFraming,
     ) -> &mut Self {
-        Self::kind_in(place, socket, rx_buf, held, tx, FlowKind::stream(framing))
+        Self::kind_in(place, socket, rx_buf, held, tx, |at| {
+            at.write(FlowKind::stream(framing))
+        })
     }
 
     /// The link a stack opens over `over`, receiving into `rx_buf` and building its frames in `tx`,
@@ -2886,13 +2888,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
     ) -> &mut Self {
-        let kind = match &over.flow {
-            OpeningFlow::Stream(_) => FlowKind::stream(StreamFraming::LengthPrefix),
-            OpeningFlow::Datagram(peer) => {
-                FlowKind::datagram(DatagramPeer::new(*P::Datagrams::held(peer)))
-            }
-        };
-        Self::kind_in(place, over.socket, rx_buf, 0, tx, kind)
+        let Opening { socket, flow } = over;
+        Self::kind_in(place, socket, rx_buf, 0, tx, |at| match &flow {
+            OpeningFlow::Stream(_) => at.write(FlowKind::stream(StreamFraming::LengthPrefix)),
+            OpeningFlow::Datagram(peer) => at.write(FlowKind::datagram(DatagramPeer::new(
+                *P::Datagrams::held(peer),
+            ))),
+        })
     }
 
     /// The link over `socket`, of the flow `kind` says, written field by field in `place`.
@@ -2902,7 +2904,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         mut rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
-        kind: FlowKind<P, C>,
+        kind: impl FnOnce(&mut MaybeUninit<FlowKind<P, C>>) -> &mut FlowKind<P, C>,
     ) -> &mut Self {
         // A field added to the driver and not written below would be read uninitialised. This
         // names every field with no `..`, so adding one without naming it here (and so without
@@ -2920,9 +2922,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     subject: _,
             } = driver;
         };
+        let at = place.as_mut_ptr();
+        // SAFETY: the field lies in the place, aligned for it and this call's alone, and is lent
+        // once as the uninitialised place of its type; it is read as written from here on.
+        let kind: &FlowKind<P, C> = kind(unsafe {
+            &mut *core::ptr::addr_of_mut!((*at).kind).cast::<MaybeUninit<FlowKind<P, C>>>()
+        });
         // A place states the flows a link over it may be (`FlowKind`): a link of a flow the place
         // carries none of was refused where its kind was made.
-        let (framing, lent) = match &kind {
+        let (framing, lent) = match kind {
             FlowKind::Stream(state) => (Some(&P::Streams::held(state).framing), 0),
             // SAFETY: a link of a datagram socket's kind is made over one alone.
             FlowKind::Datagram(_) => (
@@ -2939,7 +2947,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // socket's is made over one alone (`Self::with_peer_in`), and is not read as a stream.
         let stream = framing.map(|_| unsafe { socket.as_side::<StreamSide>() });
         #[cfg(feature = "link-interfaces")]
-        let subject = match &kind {
+        let subject = match kind {
             FlowKind::Stream(_) => stream.zip(framing).and_then(|(socket, framing)| {
                 framing.made_subject(socket.ends(), |address, each| {
                     socket.interfaces_of(address, each)
@@ -2975,7 +2983,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let _ = stream;
         // The batch a link reads where its socket lends it is the longest datagram it holds whole.
         let rx_len = if lent != 0 { lent } else { rx_buf.capacity() };
-        let at = place.as_mut_ptr();
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
         // written once, in place, and then the driver is whole.
         unsafe {
@@ -3001,7 +3008,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
-            core::ptr::addr_of_mut!((*at).kind).write(kind);
             #[cfg(feature = "transport-lowlatency")]
             core::ptr::addr_of_mut!((*at).lean).write(<C as FlagCell>::new(false));
             #[cfg(feature = "link-interfaces")]

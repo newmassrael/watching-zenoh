@@ -242,14 +242,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         C: HoldsSocket<S>,
     {
         S::kept_by(socket, move |socket| {
-            Self::kind_in(
-                place,
-                ErasedSocket::datagram(socket),
-                rx_buf,
-                0,
-                tx,
-                FlowKind::datagram(DatagramPeer::new(peer)),
-            )
+            Self::kind_in(place, ErasedSocket::datagram(socket), rx_buf, 0, tx, |at| {
+                at.write(FlowKind::datagram(DatagramPeer::new(peer)))
+            })
         })
     }
 
