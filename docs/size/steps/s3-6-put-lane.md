@@ -495,3 +495,63 @@ the package arm; no RAM grown: the slot keeps what it keeps now, in another orde
 **Lands in two parts**, the send-lock form first (`HeldPuts`, the default arm), then the
 face-places form (`PreparedPuts`), each with its test that a lane kept before a hold that moves
 the version is not sent from.
+
+### 8.4 The send-lock form's put from the door to the Push writer (2026-12-19)
+
+Read on main `88695c4b12`, `pico-compare.sh opcount` on pc6 (the default arm, a put of 8 B on
+one link, the counts of 12,000 puts less those of 2,000, a put each): zenoh-pico 2,227 Ir, wz 2,533.
+zenoh-pico's bytes are its reference library's (`nm -S`; the library has no line table, so its
+lines are read in S3-5 section 2.1 and its instructions by function here). wz's are the api image's
+(`size-verdict.sh api`, the tree of `5580db14cd`).
+
+zenoh-pico, `z_publisher_put` to the socket, by function:
+
+| function (source) | own Ir | with callees | B |
+|---|---:|---:|---:|
+| `_z_publisher_put_impl` (`vendor/zenoh-pico/src/api/api.c` @ `_z_publisher_put_impl(`) | 102 | 1,895 | 953 |
+| `_z_session_weak_upgrade_if_open` | 23 | 72 | 133 |
+| `_z_write` (`src/net/primitives.c` @ `z_result_t _z_write(_z_session_t *zn,`) | 64 | 1,525 | 295 |
+| `_z_n_msg_make_push_put` | 47 | 47 | 426 |
+| `_z_declared_keyexpr_alias_to_wire` | 26 | 26 | 104 |
+| `_z_send_n_msg` (`src/transport/common/tx.c` @ `_z_send_n_msg(`) | 53 | 1,388 | 397 |
+| `_z_transport_tx_send_n_msg` (`tx.c` @ `_z_transport_tx_send_n_msg(`) | 123 | 1,238 | 1,328 |
+| `__unsafe_z_prepare_wbuf`, `__unsafe_z_finalize_wbuf` | 49 | 151 | 150 |
+| `_z_transport_message_encode` | 27 | 170 | 241 |
+| `_z_network_message_encode` (the Push's encoders under it) | 10 | 524 | 91 |
+| `_z_link_send_wbuf` | 65 | 169 | 252 |
+| the four mutex calls | 32 | 176 | 84 |
+| `z_bytes_clone`, `z_bytes_drop` | 11 | 320 | 38 |
+
+wz, `z_publisher_put` to the socket, by body (own Ir includes what is inlined into it):
+
+| body | own Ir | with callees | B (api) |
+|---|---:|---:|---:|
+| `write_family`, `SendParts::of`, `SendParts::fold` | 212 | 2,293 | 1,722 + 251 + 890 |
+| `put_on_links` (`publish_filtered`, `put_prepared`, `prepared_body`, `write_lane`, `write_face`, `lend_actions` inlined) | 224 | 1,913 | 2,519 |
+| `FaceSite::lend` of `write_face`'s step, `told_owes` | 102 | 1,683 | 338 + 89 |
+| `LinkLeg::send_as` (`send_to`, `push_on`, `send_put`, `put_by` inlined) | 116 | 1,511 | 992 |
+| `dispatch_network_message_in` | 191 | 1,395 | 1,329 |
+| `TxRoute::write`, `PlaceState::push_within` | 292 | 1,199 | 514 + 2,120 |
+| `RingLend::lend`, `StreamFlow`'s room | 285 | 555 | 82 + 817 |
+| `PushWire::write_wire`, `EncodeBuf::append` | 152 | 278 | 387 + 437 |
+| `PlaceState::send_batch`, `hand_over`, the socket's write | 154 | 476 | 368 + 643 |
+
+A take's put in this form walks its faces by a second walk: `put_on_faces` (2,959 B) calls
+`send_by_passes::<LinkLeg>` (1,133 B), `legs_after_take` and the leg's `send_on`, the same
+faces by the same send as `write_lane`.
+
+**The structure.** One walk and one writer: the door reads the publisher's lane, `write_lane`
+holds each face's place and the face's one send writes the Push from the put's parts into the
+link's batch (`PushWire`), as zenoh-pico's `_z_write` makes the Push and `_z_send_n_msg` writes
+it under the transmit lock. No type is added; each step deletes the layer that only hands the
+put on.
+
+| step | what changes | deletes | target |
+|---|---|---|---|
+| D1 | a take's put walked by `write_lane`, as a prepared put is; `send_by_passes` and `legs_after_take` a get's request's alone (section 8) | the copy `send_by_passes::<LinkLeg>` with its `legs_after_take` (the get's copy stays) | api about -800 B; a take's put one call less |
+| D2 | the face's send takes the parts the put made once: `write_face` calls `send_put` | `LinkLeg::send_as`, `send_to` and `push_on` in this form, the `PushParts` made per face | api about -600 B, a put about -40 Ir |
+| D3 | a Push the send lock's holder sends asks at one stage (S3-6-2's plan) | `put_by`'s ask match and `asked_pass` loop for a Push sent under the lock | a put about -100 Ir |
+| D4 | the door hands a bare publisher put to the lane (S3-6-1b) | `SendParts::fold`, `SendParts::of` for a bare put | api about -900 B, a put about -80 Ir |
+
+Each step lands as it is ready, measured in its row (`S3-6-1d`); the whole is judged as section 8
+says.

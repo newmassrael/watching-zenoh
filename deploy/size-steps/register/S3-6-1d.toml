@@ -1,0 +1,12 @@
+title = "the send-lock form's put from the door to the Push writer"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-door-1219"
+change = "I6e703a38d18cf7b360b6ea03453184a28a854f16"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "fold-codec"
+estimate = [2000, 2400]
+deletes = ["LinkLeg::send_as", "LinkLeg::push_on", "SendParts::fold"]
+after = ["S3-6-1c"]
