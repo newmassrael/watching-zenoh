@@ -301,7 +301,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     {
         if !read_for
             .actions
-            .init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size))
+            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
         {
             return refuse_awaited(
                 E::FramingError,
