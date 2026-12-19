@@ -470,6 +470,12 @@ fn every_kind_of_entity_holds_its_prefix_declaration_alike() {
     assert_eq!(holds(&tables), alone, "each kind let its hold go");
 }
 
+/// The declaration the loan at `loan` lends its key with, read off the loan's own words.
+fn lent_with(loan: NonNull<[usize; KEY_LOAN_WORDS]>) -> Option<KeyexprHandle> {
+    // SAFETY: the words are a standing row's loan, written as a `LentKey` when the row was put.
+    unsafe { (*loan.cast::<LentKey>().as_ptr()).held }
+}
+
 /// Each kind's declaration answers its key as the row it was put in keeps it: the row's own text,
 /// at the row's address, lent with the declaration of the entity's own key where the form states
 /// one, else with the one the key is named by.
@@ -498,14 +504,14 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
         .unwrap();
     let row = tables.subscribers().get(sub.handle).unwrap().key().as_str();
     // SAFETY: the subscriber's row stands.
-    let text = unsafe { sub.key.text() };
+    let text = unsafe { KeyLoan::lent_text(sub.loan) };
     assert_eq!(
         (text, text.as_ptr()),
         (row, row.as_ptr()),
         "the row's own text, where the row keeps it"
     );
     assert_eq!(
-        sub.key.held,
+        lent_with(sub.loan),
         Some(own.handle),
         "lent with the entity's own key's declaration"
     );
@@ -513,22 +519,23 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
         .declare_queryable("demo/q", Locality::Any, true, form, 2)
         .unwrap();
     assert_eq!(
-        qbl.key.held,
+        lent_with(qbl.loan),
         Some(prefix.handle),
         "lent with the declaration the key is named by"
     );
     let token = tables.declare_token("demo/t", form).unwrap();
-    assert_eq!(token.key.held, Some(prefix.handle));
+    assert_eq!(lent_with(token.loan), Some(prefix.handle));
     let live = tables
         .declare_liveliness_subscriber("demo/l", true, form, 3)
         .unwrap();
     // SAFETY: the liveliness subscriber's row stands.
-    assert_eq!(unsafe { live.key.text() }, "demo/l");
+    assert_eq!(unsafe { KeyLoan::lent_text(live.loan) }, "demo/l");
     let bare = tables
         .declare_subscriber("other", Locality::Any, KeyForm::default(), 4)
         .unwrap();
     assert_eq!(
-        bare.key.held, None,
+        lent_with(bare.loan),
+        None,
         "CONTROL: a key named by no declaration is lent with none"
     );
 }
@@ -12185,8 +12192,8 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     );
     for d in &declared {
         assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
-        // SAFETY: the row the key was read off stands.
-        assert_eq!(unsafe { d.key.text() }, "demo/e");
+        // SAFETY: the row the loan lies in stands.
+        assert_eq!(unsafe { KeyLoan::lent_text(d.loan) }, "demo/e");
     }
     let mut fixed = SessionTables::<Calls, Static>::new();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
@@ -12243,9 +12250,9 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         Some(asking.id)
     );
     assert_eq!(row.own(), Some(declared.handle), "held");
-    assert_eq!(asking.key.held, Some(declared.handle));
-    // SAFETY: the row the key was read off stands.
-    assert_eq!(unsafe { asking.key.text() }, "demo/f");
+    assert_eq!(lent_with(asking.loan), Some(declared.handle));
+    // SAFETY: the row the loan lies in stands.
+    assert_eq!(unsafe { KeyLoan::lent_text(asking.loan) }, "demo/f");
 
     let quiet = tables
         .declare_entity("demo/q", KeyForm::default(), filter(None))
@@ -15264,7 +15271,6 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
         OwnCut::of(Quota::UNBOUNDED, "demo/a/**", OwnPrefix::NonWild, None),
         Ok(OwnCut {
             prefix: "demo/a",
-            rest: "/**",
             named: None,
         })
     );
@@ -15296,7 +15302,6 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
         OwnCut::of(Quota::UNBOUNDED, "**/x", OwnPrefix::NonWild, None),
         Ok(OwnCut {
             prefix: "",
-            rest: "**/x",
             named: Some(KeyexprRef::by_id(0)),
         }),
         "a key that opens wild declares nothing"
@@ -15408,8 +15413,8 @@ fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
 }
 
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
-/// empty declaration, which declares nothing, and the rest is the whole key, a declaration the
-/// caller holds of the whole key not taken for the cut. Turned red by a cut of `Nothing` that
+/// empty declaration, which declares nothing, a declaration the caller holds of the whole key not
+/// taken for the cut. Turned red by a cut of `Nothing` that
 /// covers any of the key (`OwnPrefix::split`).
 #[test]
 fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
@@ -15425,7 +15430,6 @@ fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
             OwnCut::of(Quota::UNBOUNDED, "demo/a", OwnPrefix::Nothing, held),
             Ok(OwnCut {
                 prefix: "",
-                rest: "demo/a",
                 named: Some(KeyexprRef::by_id(0)),
             }),
             "held {held:?}"

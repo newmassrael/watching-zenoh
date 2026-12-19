@@ -228,13 +228,12 @@ pub struct HeldDeclaration {
     pub prefix_len: usize,
 }
 
-/// The part of a key an entity's own declaration covers, the key past it, and the declaration that
-/// covers that part already: the id `0` for an empty part, which declares nothing, and the
+/// The part of a key an entity's own declaration covers, and the declaration that covers that part
+/// already: the id `0` for an empty part, which declares nothing, and the
 /// caller's when it covers exactly that part; `None` when the part is to be declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnCut<'k> {
     pub prefix: &'k str,
-    pub rest: &'k str,
     pub named: Option<KeyexprRef>,
 }
 
@@ -251,7 +250,7 @@ impl<'k> OwnCut<'k> {
         held: Option<HeldDeclaration>,
     ) -> Result<Self, RegisterError> {
         measured(longest, key)?;
-        let (prefix, rest) = own.split(key);
+        let (prefix, _) = own.split(key);
         // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
         // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
         // caller's key is the declaration already.
@@ -261,11 +260,7 @@ impl<'k> OwnCut<'k> {
             held.filter(|held| held.prefix_len == prefix.len())
                 .map(|held| held.declaration)
         };
-        Ok(Self {
-            prefix,
-            rest,
-            named,
-        })
+        Ok(Self { prefix, named })
     }
 }
 

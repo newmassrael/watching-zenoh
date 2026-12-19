@@ -1063,14 +1063,6 @@ impl<Key: KeyBacking> EntityKey<Key> {
     }
 }
 
-impl<Key: KeyBacking> EntityKey<Key> {
-    /// The key as the row keeps it ([`RowKey`]), lent with the declaration of the entity's own
-    /// key when the row holds one, else the one the key is named by.
-    pub fn lent(&self) -> RowKey {
-        RowKey::of(self.key.as_str(), self.named.or(self.prefix))
-    }
-}
-
 impl<Key> EntityKey<Key> {
     /// The declaration of the entity's own key the row holds, `None` when it holds none: what a
     /// program asking for the entity's key is lent beside the key's text.
@@ -3763,8 +3755,6 @@ pub struct Declared<K> {
     pub handle: Handle<K>,
     /// Its entity id.
     pub id: EntityId,
-    /// Its key as the row keeps it, read where the row was put.
-    pub key: RowKey,
     /// The words its declaring ABI keeps the loan of its key in ([`KeyLoan`]), where they lie,
     /// read where the row was put, so a door lends the key with no second look at the row.
     pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
@@ -3777,7 +3767,6 @@ impl<K> Declared<K> {
         Declared {
             handle: self.handle.tag(),
             id: self.id,
-            key: self.key,
             loan: self.loan,
         }
     }
@@ -3789,7 +3778,6 @@ impl<K: DeclaredKind> Declared<K> {
         DeclaredEntity {
             row: DeclaredRow::of(self.handle),
             id: self.id,
-            key: self.key,
             loan: self.loan,
         }
     }
@@ -3803,44 +3791,9 @@ pub struct DeclaredEntity {
     pub row: DeclaredRow,
     /// Its entity id.
     pub id: EntityId,
-    /// Its key as the row keeps it, read where the row was put.
-    pub key: RowKey,
     /// The words its declaring ABI keeps the loan of its key in ([`KeyLoan`]), where they lie,
     /// read where the row was put, so a door lends the key with no second look at the row.
     pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-}
-
-/// An entity's key as its row keeps it: where its text lies, and the declaration the row holds
-/// that the key is lent with, the one of the entity's own key or else the one the key is named by.
-/// Read off the row where it is put (`Declared::key`), so a declaration lends its key with no
-/// second look at the row. The text stays where it is while the row stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowKey {
-    start: *const u8,
-    len: usize,
-    /// The declaration the key is lent with, `None` for none.
-    pub held: Option<KeyexprHandle>,
-}
-
-impl RowKey {
-    /// `text`, as a row keeps it, lent with `held`.
-    pub fn of(text: &str, held: Option<KeyexprHandle>) -> Self {
-        Self {
-            start: text.as_ptr(),
-            len: text.len(),
-            held,
-        }
-    }
-
-    /// The key's text.
-    ///
-    /// # Safety
-    /// The row this was read off stands, so its text is where it was read.
-    pub unsafe fn text<'a>(&self) -> &'a str {
-        // SAFETY: the caller's: the row stands, and keeps at `start` the `len` bytes of the
-        // `str` this was made of.
-        unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.start, self.len)) }
-    }
 }
 
 /// A key expression declared, or found declared already and held once more.
@@ -4735,17 +4688,16 @@ impl RegisterError {
 /// What the row of a declaration says of its key: what the one insert of every kind reads off the
 /// row it wrote ([`EntityPlace::put`]), a write filter's as an entity's.
 trait KeyedRow {
-    /// The key as the row keeps it, lent with its declaration ([`EntityKey::lent`]).
-    fn row_key(&self) -> RowKey;
+    /// The key's text, where the row keeps it.
+    fn key_text(&self) -> &str;
 
     /// The loan of the key ([`KeyLoan`]), where the row keeps it.
     fn loan(&self) -> &KeyLoan;
 }
 
-/// A write filter's key is lent with the one declaration its row holds, the one it is named by.
 impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
-    fn row_key(&self) -> RowKey {
-        RowKey::of(self.key.as_str(), self.own)
+    fn key_text(&self) -> &str {
+        self.key.as_str()
     }
 
     fn loan(&self) -> &KeyLoan {
@@ -4754,8 +4706,8 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
 }
 
 impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
-    fn row_key(&self) -> RowKey {
-        self.key.lent()
+    fn key_text(&self) -> &str {
+        self.key.key.as_str()
     }
 
     fn loan(&self) -> &KeyLoan {
@@ -4945,8 +4897,8 @@ impl<'a, P: Storage> Declaring<'a, P> {
             ids: next_entity,
             id: admitted.id,
             key: admitted.key,
-            hold: admitted.hold,
             found: admitted.found,
+            takes_hold: admitted.takes_hold,
         })
     }
 }
@@ -4965,9 +4917,10 @@ struct FoundDeclaration<'a> {
 struct KeyAdmitted<'a, Key> {
     key: EntityKey<Key>,
     id: EntityId,
-    hold: Option<FoundDeclaration<'a>>,
     /// The declaration the row holds, its hold taken or handed: the one the key is lent with.
     found: Option<FoundDeclaration<'a>>,
+    /// Whether the row takes its hold of it: not where the caller handed it one.
+    takes_hold: bool,
 }
 
 /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
@@ -5004,8 +4957,8 @@ fn admit_key<'a, P: Storage>(
     // nothing would name one its last counted holder's going retracts, so it is refused here,
     // before anything is kept.
     let found = named.or(prefix);
-    let hold = found.filter(|found| Some(found.handle) != form.handed());
-    if hold.is_some_and(|found| !found.count.has_room(found.handle)) {
+    let takes_hold = found.is_some_and(|found| Some(found.handle) != form.handed());
+    if found.is_some_and(|found| takes_hold && !found.count.has_room(found.handle)) {
         return Err(RegisterError::KeyexprHoldsFull);
     }
     let key = KeyMaker::key(keys, text).map_err(unkept)?;
@@ -5027,8 +4980,8 @@ fn admit_key<'a, P: Storage>(
             proven,
         },
         id,
-        hold,
         found,
+        takes_hold,
     })
 }
 
@@ -5063,9 +5016,10 @@ struct EntityPlace<'a, K, R, P: Storage> {
     ids: Option<&'a mut EntityIds>,
     id: EntityId,
     key: EntityKey<P::Key>,
-    hold: Option<FoundDeclaration<'a>>,
     /// The declaration the row holds ([`KeyAdmitted::found`]), the row's loan is written with.
     found: Option<FoundDeclaration<'a>>,
+    /// Whether the put takes the row's hold of it ([`KeyAdmitted::takes_hold`]).
+    takes_hold: bool,
 }
 
 impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
@@ -5092,12 +5046,11 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             ids,
             id,
             key,
-            hold,
             found,
+            takes_hold,
         } = self;
-        number_and_hold(ids, id, hold);
+        number_and_hold(ids, id, found.filter(|_| takes_hold));
         let (handle, row) = vacant.insert(make(id, key));
-        let key = row.row_key();
         // The declaration the key is lent with is the one the row holds; one on a set names the
         // key only on the links of its set, so the program, which may name the key on any link,
         // is lent the text alone.
@@ -5112,11 +5065,10 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             .map(|found| (found.handle, found.count));
         // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
         // the row keeps it, and the row holds the declaration, for as long as the row stands.
-        unsafe { row.loan().lend(key.text(), held) };
+        unsafe { row.loan().lend(row.key_text(), held) };
         let declared = Declared {
             handle,
             id,
-            key,
             loan: row.loan().words(),
         };
         (declared, core::ptr::NonNull::from(row))
@@ -5239,7 +5191,6 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
                 row: declared.handle.to_bits(),
             },
             id: declared.id,
-            key: declared.key,
             loan: declared.loan,
         }
     }

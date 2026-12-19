@@ -458,14 +458,11 @@ impl<'k> OwnKeyStep<'k> {
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
     ) -> Result<Self, Refusal> {
-        let wz_session_core::session_tables::own_key::OwnCut {
-            prefix,
-            rest,
-            named,
-        } = wz_session_core::session_tables::own_key::OwnCut::of(longest, keyexpr, own, held)?;
+        let wz_session_core::session_tables::own_key::OwnCut { prefix, named } =
+            wz_session_core::session_tables::own_key::OwnCut::of(longest, keyexpr, own, held)?;
         Ok(Self {
             prefix,
-            rest,
+            rest: keyexpr.get(prefix.len()..).unwrap_or_default(),
             named,
         })
     }
