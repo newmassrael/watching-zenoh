@@ -20175,8 +20175,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A querier's get goes out on the links its filter's row keeps, read by their rule as the
         // querier was declared, and is asked by what the row counts under `link`; a row the
-        // tables hold no more leaves the get to the links it states, as a get of the session.
-        let kept = order.filter.and_then(|filter| {
+        // tables hold no more leaves the get to the links it states, as a get of the session. A
+        // build whose rows keep no set and that allows no `link` scope reads nothing of the row.
+        let reads = cfg!(feature = "link-sets") || filter_scope::LINK_SCOPE_ALLOWED;
+        let kept = order.filter.filter(|_| reads).and_then(|filter| {
             let core = self.live()?;
             let row = Self::filter_row(&core.0, Some(filter))?;
             let filtered = (core.0.engine.policy.write_filter_scope() == WriteFilterScope::Link)
@@ -20280,6 +20282,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             asked_for.links,
             asked_for
                 .filtered
+                .filter(|_| filter_scope::LINK_SCOPE_ALLOWED)
                 .map(|plane| FilterMatch::counting(plane, keyexpr)),
         );
         let reach = match asked_for.query {
