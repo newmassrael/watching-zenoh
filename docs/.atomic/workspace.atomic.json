@@ -12582,6 +12582,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6496": {
+      "decision_summary": "Non-default forms of wz-capi-coop stopped compiling after three refactors whose new names were reached only under other cfgs: a row's lend of actions became a row method, a face's link and gate moved into its words, a test's turn helper kept a narrower cfg than its caller, and the one-form session open left uses of moved config, a needless conversion and borrow, and an unconstrained listen type in tests. Each call now names what the refactor left; no import cfg was widened, as each use stands under its own cfg.",
+      "changes_bullets": [
+        "wz-capi-coop engine.rs and engine/direct.rs: the moved names in the forms that reach them",
+        "wz-capi-coop tests: group_stack, told_at_once, queryable, app_listen, send_lock, ends_in_the_call"
+      ],
+      "verification_bullets": [
+        "the forms of the night's failing legs, red on main and clean on the fix: clippy -D warnings all targets of wz-capi-coop in five forms, and checks of the dependent ap-demo and pico forms",
+        "nondefault legs, prose feature and facade forward gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the failing tests of the same night (thirteen groups) follow one at a time"
+      ]
     }
   },
   "inventory_entries": {
