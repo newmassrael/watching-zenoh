@@ -5926,7 +5926,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Answer the peer's Close with a Close of this end's carrying EXPIRED, as a session whose
     /// `loss-close` owes a Close on a link it lets go of does (`drive::decide_admitted`): written
     /// on this link as the machine's own Close is, while the session ends as its peer's Close.
-    #[cfg(feature = "codec-close")]
+    // Under the condition of its one caller, the admission of a unit that is not a Frame.
+    #[cfg(all(feature = "codec-close", wz_frame_admission))]
     pub(crate) fn answer_peer_close(&self) {
         self.write_close_on_this_link(CloseReason::Expired as u8);
     }

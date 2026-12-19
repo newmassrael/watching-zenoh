@@ -12354,7 +12354,7 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
 /// where `FilterFacts::encoding` does not read it, over the levels, or into the ABI's bits.
 #[test]
 fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
-    use crate::publish_options::QosLevels;
+    use crate::qos::QosLevels;
     let levels = QosLevels {
         congestion_control: crate::qos::CongestionControl::Block,
         priority: crate::qos::Priority::from_wire(6),
