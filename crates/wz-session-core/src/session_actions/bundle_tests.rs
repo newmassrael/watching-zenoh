@@ -2261,7 +2261,7 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
     all(feature = "codec-response", not(feature = "tx-lend-only")),
     all(
         feature = "transport-stats",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "storage-profile",
         not(feature = "tx-lend-only")
     )
@@ -2283,7 +2283,7 @@ fn established_bundle() -> (
     not(feature = "tx-lend-only"),
     any(
         all(feature = "codec-push", feature = "transport-tx-lend"),
-        all(feature = "codec-request", feature = "storage-profile"),
+        all(feature = "request-query", feature = "storage-profile"),
         feature = "codec-response"
     )
 ))]
@@ -7264,7 +7264,7 @@ mod counted_publications {
 /// send resolves it through (`SessionLinkActions::with_outbound_mapping`).
 #[cfg(all(
     feature = "transport-stats",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     not(feature = "tx-lend-only")
 ))]

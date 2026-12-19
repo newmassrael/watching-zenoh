@@ -6838,11 +6838,17 @@ mod shared_decode_tests {
     test,
     feature = "transport-stats",
     feature = "alloc",
+    feature = "codec-frame",
     feature = "attachment-bytes",
     any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response"
+        all(feature = "codec-push", feature = "rx-push"),
+        all(
+            any(
+                feature = "codec-request",
+                all(feature = "codec-response", feature = "rx-response")
+            ),
+            any(feature = "rx-control", feature = "session-unicast", wz_group_frames)
+        )
     )
 ))]
 mod attachment_identity_tests {
