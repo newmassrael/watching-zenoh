@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ZEPHYR-coop (stage 3 of the one-engine ruling), design note: the zephyr admin node's eight image forms move onto the coop engine. The note names the second-engine bodies each form calls by file and line, the coop body that meets each of its jobs (D1, D2, D13 met; D3 to D12 and D14 not yet, by file and line), how its verdicts are made (the board table's nine rows: QEMU, hardware and built) and the command that re-obtains each on coop, the bodies its moves delete, and four steps (client image first, then the node over the Zephyr stack, the lwIP node after LWIP-coop, the secure channels last). Documents only; no code.
+'''
+changes = '''
+docs/design/coop-zephyr-admin-node.md (new); deploy/size-steps/register/ZEPHYR-coop.toml (new row, after LWIP-coop).
+'''
+verification = '''
+Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: static gates rc 0, cargo tree (the os-zephyr form reaches no wz-session-mcu). The four images link neither the image's code nor client_node, so their target is 0; the coop node, client and TLS images are recorded as not measured (no image yet).
+'''
+carry = '''
+ZEPHYR-coop steps 1 to 4.
+'''
