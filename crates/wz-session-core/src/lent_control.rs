@@ -2899,7 +2899,7 @@ mod tests {
             let write =
                 |sink: &mut crate::tx_buf::TxSink<'_>| InterestOf(&interest).write_wire(sink);
             let writer = crate::tx_buf::WireWrite::new(&write);
-            let bytes = written_by(&write).expect("written");
+            let bytes = written_by(write).expect("written");
             assert_eq!(bytes, interest.encode_to_vec());
             #[cfg(feature = "transport-tx-lend")]
             assert_eq!(crate::tx_buf::encoded_len(writer), bytes.len());
