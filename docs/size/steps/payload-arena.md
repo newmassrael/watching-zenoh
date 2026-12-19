@@ -405,23 +405,28 @@ its bit back and lets its share go; the channel lets its own share go at its rel
 goes back to the arena once the channel is gone and the program has dropped the last element it
 received.
 
-The default capacity (owner, 2026-12-19) is min(HELD_LARGE_PAYLOAD_BLOCKS, the most places of
-the default e whose reservation the build's arena takes while it holds nothing else), at least 1
-(`placed_channel.rs` `default_capacity`, worked out when the library is compiled from
-`process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`). The limits already state
-how many payloads of the largest size a program holds at once, so the default channel takes the
-largest blocks' share of the arena and leaves the small and middle blocks' share to the payloads
-the program owns; a channel of the default options is made in every profile, the smallest among
-them. No count in the limits divides the arena among several channels: a program with a second
+The default capacity (owner, 2026-12-19; at PA-5, coordinator 2026-12-20) is min(HELD_SAMPLES,
+the most places of the default e whose reservation the build's arena takes while it holds nothing
+else), at least 1 (`placed_channel.rs` `default_capacity`, worked out when the library is
+compiled from `process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`). Until PA-5
+the first term was HELD_LARGE_PAYLOAD_BLOCKS, the payloads of the largest size a program holds at
+once; that limit is retired with the block counts, and HELD_SAMPLES, the samples a program holds at
+once, states the same thing of what a channel holds until the program takes it, so the rule keeps
+its form; a channel of the default options is made in every profile, the smallest among them. No count in the limits divides the arena among several channels: a program with a second
 channel states its capacity or its e, as a zenoh-pico or zenoh-c program states every channel's
 capacity (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `if (capacity < 1) {`).
 Per profile, e = round16(message + key + 16) - 16 and the arena its counts state:
 
-| profile | e | arena (blocks' area) | admitted | HELD_LARGE | default capacity | arena left |
+| profile | e | arena (blocks' area) | admitted | HELD_SAMPLES | default capacity | before PA-5 |
 |---|---|---|---|---|---|---|
-| the limits' defaults | 4,352 | 136,784 | 31 | 20 | 20 | 49,056 |
-| host-peer-ext | 4,352 | 187,984 | 42 | 20 | 20 | 100,256 |
-| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 20 | 20 | 100,128 |
+| the limits' defaults | 4,352 | 136,784 | 31 | 18 | 18 | 20 |
+| host-peer, host-peer-ext, host-dtls | 4,352 | 187,984 | 42 | 800 | 42 | 20 |
+| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 800 | 20 | 20 |
+
+The limits' defaults hold two fewer, the samples they state; the hosts of a 4,096-byte message as
+many as their arena admits, which leaves a default channel's arena nothing else while it is full: a
+program that owns payloads beside a full default channel there states the channel's capacity.
+`placed_channel.rs` `each_named_profile_has_its_default_capacity` holds the three rows.
 
 ## 4. Every wz body the replacement deletes
 
@@ -681,14 +686,19 @@ over chains the same (`pubsub`); a key past the session's limit is not held (`he
 ### 5.5 PA-5: one limit
 
 `HELD_PAYLOAD_BYTES` (default 137,024) replaces the five limits of section 4 in Kconfig,
-`deploy/wz-config.toml`, the profiles, the Zephyr fragments and `main.c`'s assertion; a program's
-statement in the three block counts is accepted and read as bytes (each count times today's block
-size, summed), `payload_bytes` read as the arena's bytes; the object-pool report gains one kind in
-bytes (in use, reserved, high water, refused, largest free block) in place of the three; the
+`deploy/wz-config.toml`, the profiles, the Zephyr fragments and `main.c`'s assertion. The block
+counts are not read as bytes (coordinator, 2026-12-19: a finished replacement leaves no old path
+beside the new): a build that states one of the five is refused by name, naming
+`HELD_PAYLOAD_BYTES` (`[[retired_limit]]` in `deploy/wz-config.toml`), a config's limits key
+refuses the three held counts as names no limit has, and the counts struct loses its three members
+(`docs/abi/pending/payload-arena-bytes.toml`, a break); `payload_bytes` is read as the arena's
+bytes; the object-pool report gives one kind in bytes, `ZEXT_OBJECT_POOL_KIND_PAYLOAD` 24 (in use,
+reserved, high water, refused, and `largest_free_bytes` appended to the kind's report), in place of
+the three, and no size class reports the arena; the
 generator's output committed (`python3 scripts/lib/wz_config.py --write`); the ABI register moved
 with the header. Tests: a build of `HELD_PAYLOAD_BYTES` 0 refuses every copy with -78; a
-statement in block counts opens with their sum in bytes; a statement of more bytes than the
-build's is refused as a count past it is today; the report's in use, reserved and high water
+statement in a retired block count is refused; a statement of more bytes than the build's is
+refused as a count past it is today; the report's in use, reserved and high water
 follow a take, a reservation and their release. Estimate -100 to +150 in each image; RAM 0.
 
 ### 5.6 Completion, judged at PA-5
