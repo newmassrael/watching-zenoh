@@ -1,0 +1,9 @@
+title = "the cooperative engine with no allocator: every heap line a place reserved at the open, a fixed form, an adapter's or deleted"
+design = "docs/c-abi-no-heap-pools.md"
+section = "10"
+status = "not-started"
+families = ["heap"]
+cases = ["*"]
+owner = "nohp-pools-1219"
+estimate = [0, 200]
+deletes = ["CoopConfig::counted", "EndpointList for Vec<String>", "EndpointTextList::strings", "OpenSource for FnOnce() -> CoopConfig", "Session::listening", "Session::face_snapshots", "Telling::standing_faces", "GroupJoin::endpoint: String", "LookSockets::interface: Option<String>", "GroupRx<Vec<u8>>", "Promised::Owned(Box<OwnedPush>)", "program_port::PortLock box"]

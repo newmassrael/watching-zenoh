@@ -263,9 +263,11 @@ fn renumbered_open_ack(batch: &[u8], by: u64) -> Option<Vec<u8>> {
     let (_, lease) = read(body.get(1..)?)?;
     let at = 1 + lease;
     let (initial, taken) = read(body.get(at..)?)?;
-    let mut value = initial
-        .checked_sub(by)
-        .expect("an initial SN past the renumbering");
+    // A number on the ring: the link's ring divides the widest the build runs, so `by` before
+    // `initial` on the widest is the same residue on the link's. An origin below `by` wraps, as the
+    // 0 zenoh-pico's `open-initial-sn` announces does.
+    let ring = wz_session_core::sn::wire::mask_from_res(wz_session_core::sn::SN_RES_WIDEST);
+    let mut value = initial.wrapping_sub(by) & ring;
     let mut renumbered = body.get(..at)?.to_vec();
     loop {
         let byte = (value & 0x7f) as u8;

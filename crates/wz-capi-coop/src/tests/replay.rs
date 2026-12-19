@@ -1696,7 +1696,7 @@ fn a_replay_names_a_subscriber_by_its_own_declaration() {
                 keyexpr: key,
                 own: OwnPrefix::NonWild,
                 held: None,
-                announced_on: Some(WireKey::literal()),
+                announced: true,
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::EntityLinks::ANY,
                 order: wz_capi_port::EntityOrder::subscriber(

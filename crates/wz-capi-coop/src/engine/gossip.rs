@@ -321,8 +321,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face that is not up.
     fn send_gossip_on(&self, face: FaceId, send: &dyn SendTo<C, SinkOf<L>>) {
         let _ = self.planned_with(Some(send), |core, legs| {
-            let up = core.faces.placed_rows().find_map(|(at, place, row)| {
-                FaceRec::up_wire(place, row)
+            let up = core.faces.placed().find_map(|(at, place)| {
+                FaceRec::up_wire(place)
                     .filter(|_| place.id == face)
                     .map(|wire| (at, wire))
             });

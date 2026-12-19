@@ -3907,6 +3907,17 @@
 "wz-capi-pico:*:a05ceba3 session-step" = ""
 "wz-capi-pico:*:a05ceba3 time-base" = ""
 
+# The whole crate in the smallest form of the program's transport and the simulated world, with
+# none of the group keys, zenoh's rules or any other capability turned on: where the Open
+# announces zenoh-pico's 0, the endpoint reader stops at a key it does not read, and the doors of
+# the world's sessions answer as the reference build's. No other leg runs the crate in it.
+"wz-capi-pico:*:a9013344" = "wz-capi-pico|hook||"
+"wz-capi-pico:*:a9013344 app-transport" = ""
+"wz-capi-pico:*:a9013344 config-drive" = ""
+"wz-capi-pico:*:a9013344 connectivity" = ""
+"wz-capi-pico:*:a9013344 session-step" = ""
+"wz-capi-pico:*:a9013344 time-base" = ""
+
 # The declaration listener driven from C (`zext_declare_declaration_listener`): the unit tests
 # of the module and the target that watches a peer's subscriber, queryable and token come and
 # go over loopback

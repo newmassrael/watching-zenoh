@@ -1444,7 +1444,7 @@ impl PlainQueryable {
             Some(session.mode),
             keyexpr,
             existing,
-            None,
+            false,
             wz_capi_port::EntityOrder::queryable(
                 crate::locality::default_locality!("local-queryable"),
                 complete,
