@@ -20,7 +20,8 @@
 //!
 //! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), the pool's
 //! among them, and the account of a block whose pages are committed as its tables first reach
-//! them ([`late_commit`], `commit-rows`), which a table of chunks commits by.
+//! them ([`late_commit`], `commit-rows`), which a table of chunks commits by. And the one good-fit
+//! allocator over a span ([`tlsf`]), whose blocks are of any size the span holds.
 
 #![no_std]
 
@@ -35,6 +36,7 @@ pub mod chunks;
 #[cfg(feature = "commit-rows")]
 pub mod late_commit;
 pub mod pool;
+pub mod tlsf;
 
 pub use block::Block;
 

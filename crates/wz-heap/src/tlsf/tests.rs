@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+use super::*;
+use std::vec::Vec;
+
+/// A span of `bytes` bytes aligned to a granule, kept alive by the vector it lies in.
+pub(super) fn span(bytes: usize) -> (Vec<u128>, NonNull<u8>) {
+    let mut memory = std::vec![0u128; bytes.div_ceil(GRANULE)];
+    let at = NonNull::new(memory.as_mut_ptr().cast::<u8>()).expect("a vector's buffer");
+    (memory, at)
+}
+
+fn free_blocks<const SLI: u32, const SHIFT: u32>(tlsf: &Tlsf<SLI, SHIFT>) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    tlsf.each_free(|at, bytes| blocks.push((at, bytes)));
+    blocks.sort_unstable();
+    blocks
+}
+
+fn offset<const SLI: u32, const SHIFT: u32>(tlsf: &Tlsf<SLI, SHIFT>, place: NonNull<u8>) -> usize {
+    place.as_ptr() as usize - tlsf.area_start()
+}
+
+/// Turned red by a take that does not round to granules or a give that does not restore the
+/// one free block.
+#[test]
+fn a_take_and_its_give_leave_one_free_block() {
+    let (_memory, at) = span(4096);
+    // SAFETY: the span is the test's, alive to its end.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    assert_eq!(tlsf.free_bytes(), area);
+    let (place, bytes) = tlsf.take(100).expect("a block");
+    assert_eq!(bytes, 112);
+    assert_eq!(tlsf.free_bytes(), area - 112);
+    // SAFETY: a block this allocator handed out.
+    assert!(unsafe { tlsf.give(place) });
+    assert_eq!(tlsf.free_bytes(), area);
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+}
+
+/// Turned red by a give that joins the block after it, before it, or both, wrongly.
+#[test]
+fn a_give_joins_the_free_block_after_before_and_both() {
+    let (_memory, at) = span(4096);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let [a, b, c] = [64, 64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
+    // SAFETY: blocks this allocator handed out, each given once.
+    unsafe {
+        assert!(tlsf.give(b));
+        assert_eq!(free_blocks(&tlsf), [(64, 64), (192, area - 192)]);
+        assert!(tlsf.give(a));
+        assert_eq!(
+            free_blocks(&tlsf),
+            [(0, 128), (192, area - 192)],
+            "joined with the one after"
+        );
+        assert!(tlsf.give(c));
+    }
+    assert_eq!(
+        free_blocks(&tlsf),
+        [(0, area)],
+        "joined with the one before and the one after"
+    );
+}
+
+/// Turned red by a least block other than 32 bytes or a take of no bytes that takes one.
+#[test]
+fn the_least_block_is_32_bytes_and_no_bytes_take_nothing() {
+    let (_memory, at) = span(1024);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<2, 0>::new(at, 1024) }.expect("an allocator");
+    let free = tlsf.free_bytes();
+    assert_eq!(tlsf.take(0), None);
+    assert_eq!(tlsf.free_bytes(), free);
+    assert_eq!(tlsf.take(1).map(|(_, bytes)| bytes), Some(LEAST_BLOCK));
+}
+
+/// A block of the request's own class that holds it is found though the constant-time search
+/// skips that class, and a request no free block holds is refused with nothing changed. Turned
+/// red by a take that refuses without walking its own class's list.
+#[test]
+fn a_request_the_search_skips_is_taken_from_its_own_list() {
+    let (_memory, at) = span(8192);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 8192) }.expect("an allocator");
+    // 17 granules: class [16, 18), which a search for 17 skips for the class from 18.
+    let (lone, _) = tlsf.take(17 * GRANULE).expect("a block");
+    let (_guard, _) = tlsf.take(LEAST_BLOCK).expect("a block");
+    let rest = tlsf.free_bytes();
+    let (_rest, _) = tlsf.take(rest).expect("the rest, whole");
+    // SAFETY: a block this allocator handed out.
+    assert!(unsafe { tlsf.give(lone) });
+    assert_eq!(free_blocks(&tlsf), [(offset(&tlsf, lone), 17 * GRANULE)]);
+    assert_eq!(
+        tlsf.take(18 * GRANULE),
+        None,
+        "no free block holds 18 granules"
+    );
+    assert_eq!(tlsf.free_bytes(), 17 * GRANULE);
+    assert_eq!(tlsf.take(17 * GRANULE).map(|(place, _)| place), Some(lone));
+    assert_eq!(tlsf.free_bytes(), 0);
+}
+
+/// Turned red by a give that accepts a place that is no block's start, or a block given twice.
+#[test]
+fn a_give_of_no_block_or_of_a_free_one_changes_nothing() {
+    let (_memory, at) = span(2048);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 2048) }.expect("an allocator");
+    let (place, _) = tlsf.take(64).expect("a block");
+    let (_other, _) = tlsf.take(64).expect("a block");
+    let free = tlsf.free_bytes();
+    // SAFETY: places of the area, refused before they are read as blocks they are not.
+    unsafe {
+        let inside = NonNull::new_unchecked(place.as_ptr().add(8));
+        assert!(!tlsf.give(inside), "no granule's start");
+        assert!(tlsf.give(place));
+        assert!(!tlsf.give(place), "a block free already");
+    }
+    assert_eq!(tlsf.free_bytes(), free + 64);
+}
+
+/// The holder's bits of the size word are not read as size and are cleared on the way back.
+/// Turned red by a size mask that keeps the holder's bits.
+#[test]
+fn the_holders_bits_are_not_the_size() {
+    let (_memory, at) = span(2048);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 2048) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let (place, bytes) = tlsf.take(48).expect("a block");
+    let holder = 0b1011usize << (usize::BITS - HOLDER_BITS);
+    // SAFETY: the size word of a block this test holds.
+    unsafe {
+        let word = place.as_ptr().add(SIZE_WORD_AT).cast::<usize>();
+        assert_eq!(word.read(), bytes);
+        word.write(word.read() | holder);
+        assert!(tlsf.give(place));
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+}
+
+/// The control is carved from the span, in whole granules: what the design states for the
+/// default payload memory (`docs/size/steps/payload-arena.md` 3.3). Turned red by a control laid
+/// beside the span or sized otherwise.
+#[test]
+fn the_control_is_carved_from_the_span() {
+    assert_eq!(Tlsf::<3, 0>::control_bytes(137_024), 432);
+    assert_eq!(Tlsf::<2, 0>::control_bytes(137_024), 272);
+    assert_eq!(Tlsf::<3, 2>::control_bytes(137_024), 368);
+    assert_eq!(Tlsf::<3, 0>::control_bytes(1_040), 192);
+    let (_memory, at) = span(137_024);
+    // SAFETY: as above.
+    let tlsf = unsafe { Tlsf::<3, 0>::new(at, 137_024) }.expect("an allocator");
+    assert_eq!(tlsf.area_bytes(), 137_024 - 432);
+}
+
+/// A small generator of the tests' sequences: SplitMix64, the same numbers on every machine.
+pub(super) struct Draw(pub(super) u64);
+
+impl Draw {
+    pub(super) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub(super) fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+}
+
+/// Random takes and gives against a list of the blocks held: after each, the free bytes are the
+/// area less what is held, no free block overlaps a held one, no two free blocks touch, and a
+/// refusal means no free block holds the request.
+fn model_check<const SLI: u32, const SHIFT: u32>(seed: u64) {
+    const SPAN: usize = 64 * 1024;
+    let (_memory, at) = span(SPAN);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<SLI, SHIFT>::new(at, SPAN) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let mut held: Vec<(usize, usize, NonNull<u8>)> = Vec::new();
+    let mut draw = Draw(seed);
+    for _ in 0..3000 {
+        if held.is_empty() || draw.below(3) != 0 {
+            let most = if draw.below(8) == 0 { 6000 } else { 300 };
+            let asked = 1 + draw.below(most) as usize;
+            match tlsf.take(asked) {
+                Some((place, bytes)) => {
+                    assert!(bytes >= asked && bytes.is_multiple_of(GRANULE));
+                    held.push((offset(&tlsf, place), bytes, place));
+                }
+                None => {
+                    let need = asked.div_ceil(GRANULE).max(LEAST as usize) * GRANULE;
+                    assert!(
+                        free_blocks(&tlsf).iter().all(|&(_, bytes)| bytes < need),
+                        "refused {asked} with a free block that holds it"
+                    );
+                }
+            }
+        } else {
+            let (_, _, place) = held.swap_remove(draw.below(held.len() as u64) as usize);
+            // SAFETY: a block this allocator handed out, given once.
+            assert!(unsafe { tlsf.give(place) });
+        }
+        let free = free_blocks(&tlsf);
+        let held_bytes: usize = held.iter().map(|&(_, bytes, _)| bytes).sum();
+        assert_eq!(tlsf.free_bytes(), area - held_bytes);
+        assert_eq!(
+            free.iter().map(|&(_, bytes)| bytes).sum::<usize>(),
+            tlsf.free_bytes()
+        );
+        let mut all: Vec<(usize, usize, bool)> =
+            free.iter().map(|&(at, bytes)| (at, bytes, true)).collect();
+        all.extend(held.iter().map(|&(at, bytes, _)| (at, bytes, false)));
+        all.sort_unstable();
+        for pair in all.windows(2) {
+            assert_eq!(pair[0].0 + pair[0].1, pair[1].0, "blocks tile the area");
+            assert!(!(pair[0].2 && pair[1].2), "two free blocks touch");
+        }
+        assert_eq!(all.last().map(|&(at, bytes, _)| at + bytes), Some(area));
+    }
+}
+
+/// Turned red by any step of a take or a give that breaks the tiling, the count of free bytes,
+/// the joining of free blocks or the exactness of a refusal, for each shape the replay weighs.
+#[test]
+fn takes_and_gives_keep_the_blocks_tiled_and_joined() {
+    model_check::<2, 0>(1);
+    model_check::<2, 1>(2);
+    model_check::<2, 2>(3);
+    model_check::<3, 0>(4);
+    model_check::<3, 1>(5);
+    model_check::<3, 2>(6);
+}
