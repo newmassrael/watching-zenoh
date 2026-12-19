@@ -8,7 +8,7 @@
 //! its publishers' settings are read and changed under where a publisher keeps a record of them
 //! (`crate::publisher_record`).
 
-use core::ptr::{addr_of_mut, NonNull};
+use core::ptr::NonNull;
 
 use crate::last_timestamp::SessionTime;
 use crate::session::EngineHold;
@@ -24,24 +24,23 @@ pub(crate) struct SessionValue {
 }
 
 impl SessionValue {
-    /// The session's value, kept in its place in `engine`'s session for the session's life, no
-    /// time given yet. `None` when the session keeps no place for it, or keeps one already. The
-    /// value is made with no lock held, and kept once whole.
-    pub(crate) fn keep_in(engine: &EngineHold) -> Option<&Self> {
-        let session = EngineHold::as_ref(engine);
-        let place = session.with_places((), PicoPlaces::claim_value)?;
-        // SAFETY: the place is the session's, valid and aligned for one value, holding none, never
-        // moved while the session's places stand, which drop the value once it is kept; each field
-        // is made once, before the value is read.
-        unsafe {
-            addr_of_mut!((*place.as_ptr()).time).write(SessionTime::new());
+    /// A session's value with no time given yet: what its places make in its place
+    /// (`PicoPlaces::make_value`).
+    pub(crate) const fn new() -> Self {
+        Self {
+            time: SessionTime::new(),
             #[cfg(wz_publisher_record)]
-            addr_of_mut!((*place.as_ptr()).settings).write(wz_platform::sync::Lock::new(()));
+            settings: wz_platform::sync::Lock::new(()),
         }
-        session.with_places(place, PicoPlaces::keep_value);
-        // SAFETY: made just above; it stands while the session's places do, so while the engine
-        // `engine` holds does.
-        Some(unsafe { place.as_ref() })
+    }
+
+    /// The session's value, made and kept in its place in `engine`'s session for the session's
+    /// life. `None` when the session keeps no place for it, or keeps one already.
+    pub(crate) fn keep_in(engine: &EngineHold) -> Option<&Self> {
+        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::make_value)?;
+        // SAFETY: made in its place, which stands while the session's places do, so while the
+        // engine `engine` holds does.
+        Some(unsafe { at.as_ref() })
     }
 
     /// The value `engine`'s session keeps ([`Self::keep_in`]), borrowed while it is held.

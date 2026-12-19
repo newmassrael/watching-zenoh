@@ -204,13 +204,6 @@ impl OwnTable {
     }
 }
 
-/// The session's value: its place once claimed, and whether a value was made there.
-#[cfg(wz_session_value)]
-struct Value {
-    at: Option<NonNull<crate::session_value::SessionValue>>,
-    made: bool,
-}
-
 /// This ABI's places in one session: a table of each row ([`ROWS`]), and what was made in the
 /// session's own places.
 pub(crate) struct PicoPlaces {
@@ -219,8 +212,9 @@ pub(crate) struct PicoPlaces {
     /// an allocation of its own.
     #[cfg(feature = "tables-on-use")]
     handle: Option<NonNull<u8>>,
+    /// The session's value, once made in its place.
     #[cfg(wz_session_value)]
-    value: Value,
+    value: Option<NonNull<crate::session_value::SessionValue>>,
     /// The memory of the session's advanced caches, once one was made in its place.
     #[cfg(feature = "advanced")]
     cache: Option<NonNull<CacheMemory>>,
@@ -246,10 +240,7 @@ impl PicoPlaces {
             #[cfg(feature = "tables-on-use")]
             handle: None,
             #[cfg(wz_session_value)]
-            value: Value {
-                at: None,
-                made: false,
-            },
+            value: None,
             #[cfg(feature = "advanced")]
             cache: None,
             #[cfg(feature = "advanced")]
@@ -369,32 +360,28 @@ impl PicoPlaces {
         self.give_back_object((kind, at))
     }
 
-    /// The place of the session's value, once, for the value to be made in and then kept
-    /// ([`Self::keep_value`]): `None` when it was claimed, or the session holds none.
+    /// The session's value, made in its place once, no time given yet, and kept there for the
+    /// places' life: [`Self::value`] answers it from here, and the places drop it as they go.
+    /// `None` when it was made already, or the session holds no place for it.
     #[cfg(wz_session_value)]
-    pub(crate) fn claim_value(
+    pub(crate) fn make_value(
         &mut self,
         (): (),
     ) -> Option<NonNull<crate::session_value::SessionValue>> {
-        if self.value.at.is_some() {
+        if self.value.is_some() {
             return None;
         }
-        let at = self.claim(VALUE)?.cast();
-        self.value.at = Some(at);
+        let at = self
+            .claim(VALUE)?
+            .cast::<crate::session_value::SessionValue>();
+        // SAFETY: the place is the session's, valid and aligned for one value, holding none, never
+        // moved while the places stand, which drop the value once, as they go.
+        unsafe { at.as_ptr().write(crate::session_value::SessionValue::new()) };
+        self.value = Some(at);
         Some(at)
     }
 
-    /// Keep the value made at `at`, the place [`Self::claim_value`] answered: [`Self::value`]
-    /// answers it from here, and the places drop it as they go. A place they did not answer keeps
-    /// nothing.
-    #[cfg(wz_session_value)]
-    pub(crate) fn keep_value(&mut self, at: NonNull<crate::session_value::SessionValue>) {
-        if self.value.at == Some(at) {
-            self.value.made = true;
-        }
-    }
-
-    /// The session's value, which stands while the places do; `None` before it was kept.
+    /// The session's value, which stands while the places do; `None` before it was made.
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn value(&mut self, (): ()) -> Option<NonNull<crate::session_value::SessionValue>> {
         self.value_at()
@@ -403,7 +390,7 @@ impl PicoPlaces {
     /// [`Self::value`], read where the places are lent to read alone.
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn value_at(&self) -> Option<NonNull<crate::session_value::SessionValue>> {
-        self.value.at.filter(|_| self.value.made)
+        self.value
     }
 
     /// The memory the session's advanced caches keep their samples in and its advanced subscribers
@@ -492,8 +479,8 @@ impl Drop for PicoPlaces {
         // The value and the caches' memory first, then the places of the session's own that were
         // allocations of their own: every cache went with its publisher before the places.
         #[cfg(wz_session_value)]
-        if let (Some(value), true) = (self.value.at, self.value.made) {
-            // SAFETY: the value made at its place (`SessionValue::keep_in`), dropped once, here;
+        if let Some(value) = self.value {
+            // SAFETY: the value made at its place (`Self::make_value`), dropped once, here;
             // nothing reaches it once the session's state went.
             unsafe { core::ptr::drop_in_place(value.as_ptr()) };
         }
@@ -506,7 +493,7 @@ impl Drop for PicoPlaces {
             let _ = self.give_back(CACHE, memory.cast());
         }
         #[cfg(all(feature = "tables-on-use", wz_session_value))]
-        if let Some(value) = self.value.at.take() {
+        if let Some(value) = self.value.take() {
             let _ = self.give_back(VALUE, value.cast());
         }
         #[cfg(feature = "tables-on-use")]
@@ -667,15 +654,14 @@ mod tests {
         #[cfg(wz_session_value)]
         {
             #[cfg(feature = "publisher-settings")]
-            assert_eq!(one.value(()), None, "no value before one is kept");
-            assert!(one.claim_value(()).is_some(), "the value's place");
-            assert_eq!(one.claim_value(()), None, "one value's place");
+            assert_eq!(one.value(()), None, "no value before one is made");
+            let made = one.make_value(()).expect("the value's place");
+            assert_eq!(one.make_value(()), None, "one value's place");
             #[cfg(feature = "publisher-settings")]
-            assert_eq!(
-                one.value(()),
-                None,
-                "a place claimed holds no value until it is kept"
-            );
+            assert_eq!(one.value(()), Some(made), "the value made is kept");
+            // SAFETY: made just above, standing while `one` does.
+            let time = crate::session_value::TimeHold::of(unsafe { made.as_ref() });
+            assert_eq!(time.give(3), Some(3), "made with no time given");
         }
     }
 }

@@ -423,6 +423,8 @@ impl crate::object_slot::SessionEntity for AdvPubState {
 ///
 /// # Safety
 /// `state` is a live state handle, let go of once, its engine whole for the call.
+// Out of line: the refused declaration and the release let go of the publisher through one body.
+#[inline(never)]
 pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
     // SAFETY: the caller's.
     let engine = unsafe { crate::object_slot::entity_engine(state) };
