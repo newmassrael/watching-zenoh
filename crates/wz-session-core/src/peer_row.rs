@@ -1049,14 +1049,14 @@ mod tests {
         type Up = crate::face_table::FaceUp;
     }
 
-    /// A table of a links' range and a groups' range over rows of two kinds: each range's places
-    /// are the locked parts of its own rows, a place's number picks its range, a link is never
-    /// taken into a group's place nor a group past its range, and each range drops its own values,
-    /// as a group goes and as the table does. Turned red by a range picked by any other rule, by a
-    /// place that is not its row's locked part, or by a value dropped by the other range's kind.
+    /// A table over a store of faces' rows beside a store of groups' rows: a face's place is its
+    /// row's locked part, no face is taken past the faces' rows, and the groups' rows are reached
+    /// through the table and never dropped by it, as their owner keeps them. Turned red by a place
+    /// that is not its row's locked part, by a face taken past its rows, or by a group's row
+    /// dropped by the table.
     #[test]
-    fn a_table_of_two_ranges_holds_each_kind_in_its_own_rows() {
-        use crate::face_table::{FaceKind, FaceTable, PeerAt, PeerRanges};
+    fn a_table_holds_faces_in_their_rows_and_never_drops_the_groups_rows() {
+        use crate::face_table::{FaceKind, FaceTable};
         type Table = FaceTable<
             PeerLocked<Linked>,
             RowPlaces<Linked>,
@@ -1092,9 +1092,6 @@ mod tests {
             // SAFETY: as above.
             unsafe { PeerRow::locked_at(addr_of_mut!(links[1])) },
         ];
-        // SAFETY: as above.
-        let group_place: *const PeerLocked<Grouped> =
-            unsafe { PeerRow::locked_at(addr_of_mut!(groups[0])) };
         let mut table = MaybeUninit::<Table>::uninit();
         // SAFETY: the rows are this test's, an array's each a row apart, and only the table
         // reaches their locked parts until it is dropped, before them.
@@ -1115,13 +1112,6 @@ mod tests {
             );
             table.assume_init()
         };
-        let ranges = table.ranges();
-        assert_eq!(ranges, PeerRanges::new(2, 1));
-        assert_eq!(ranges.at(1), Some(PeerAt::Link(1)));
-        assert_eq!(ranges.at(2), Some(PeerAt::Group(0)));
-        assert_eq!(ranges.at(3), None);
-        assert_eq!(ranges.group_place(0), Some(2));
-        assert_eq!(ranges.group_place(1), None);
         let face = |id| {
             move |place: &mut MaybeUninit<PeerLocked<Linked>>, _: &mut ()| {
                 // SAFETY: the table hands out a place of a whole value to write.
@@ -1141,42 +1131,12 @@ mod tests {
         assert_eq!(table.get(1).map(|p| p.id), Some(11));
         // SAFETY: as above.
         let refused = unsafe { table.take(2, FaceKind::Taken, face(12)) }.is_some();
-        assert!(!refused, "a link is not taken into a group's place");
-        let group = |id| {
-            move |place: &mut MaybeUninit<PeerLocked<Grouped>>| {
-                // SAFETY: as a link's.
-                unsafe {
-                    PeerLocked::write_face(place.as_mut_ptr(), id, TIMES, LinkRole::Taken, 0);
-                    PeerLocked::write_parts(place.as_mut_ptr(), false);
-                }
-            }
-        };
-        // SAFETY: `group` writes the place whole.
-        let joined = unsafe { table.take_group(0, group(21)) }.map(|p| &*p as *const _);
-        assert_eq!(
-            joined,
-            Some(group_place),
-            "a group's place is its row's locked part"
-        );
-        // SAFETY: as above.
-        assert!(
-            unsafe { table.take_group(1, group(22)) }.is_none(),
-            "past the range"
-        );
-        assert_eq!(table.kind(2), Some(FaceKind::Group));
-        assert_eq!(table.group(0).map(|p| p.id), Some(21));
+        assert!(!refused, "no face is taken past the faces' rows");
         let row = table.group_store().row(0);
         assert_eq!(
             row,
             Some(NonNull::from(&groups[0])),
-            "a group's row is reached by its store"
-        );
-        assert_eq!(
-            table
-                .held_groups()
-                .map(|(at, _)| at)
-                .collect::<std::vec::Vec<_>>(),
-            [0]
+            "a group's row is reached by the table's groups' store"
         );
         assert_eq!(
             table
@@ -1189,12 +1149,6 @@ mod tests {
             LINK_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
             GROUP_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
         );
-        assert!(table.let_go_group(0));
-        assert!(table.group(0).is_none());
-        assert_eq!(
-            GROUP_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
-            groups_before + 1
-        );
         drop(table);
         assert_eq!(
             LINK_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
@@ -1203,7 +1157,8 @@ mod tests {
         );
         assert_eq!(
             GROUP_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
-            groups_before + 1
+            groups_before,
+            "the table drops nothing of a group's row"
         );
         assert_eq!(
             groups[0].group, 30,

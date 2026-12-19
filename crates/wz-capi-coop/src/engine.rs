@@ -8201,7 +8201,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     local: CoopLocalSet<C>,
     /// The rows of the session's groups, a row for each group the config states (`group`), each
     /// holding what a group alone has (its join, its member table): their one owner, which the
-    /// face table's groups' range reaches them through (`groups_of`). Dropped before
+    /// face table's groups' store reaches them through (`groups_of`). Dropped before
     /// `transport`, so each join lets go of its driver while the cells it was placed in and the
     /// stack its transport came from stand; the face table lets its places in them go before
     /// (`Session`'s drop).
@@ -8737,13 +8737,13 @@ impl UpFacts {
     }
 }
 
-/// The groups' range of the engine's table of faces: each place the locked part of a group's row
-/// (`group::GroupRec`), of the rows the open makes for the groups the config states.
+/// The groups' store of the engine's table of faces: each place a group's row (`group::GroupSlot`),
+/// of the rows the open makes for the groups the config states.
 #[cfg(feature = "group")]
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> registry::FaceGroups
     for FaceRec<C, L, Abi>
 {
-    type Place = PeerLocked<group::GroupRec<SinkOf<L>, C, GroupOf<L>, Abi>>;
+    type Place = group::GroupSlot<SinkOf<L>, C, GroupOf<L>, Abi>;
     type Store = group::GroupPlaces<SinkOf<L>, C, GroupOf<L>, Abi>;
 
     fn no_groups() -> Self::Store {
@@ -8751,7 +8751,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
     }
 }
 
-/// See the form that joins groups: a build that joins none has a groups' range of no place.
+/// See the form that joins groups: a build that joins none has a groups' store of no place.
 #[cfg(not(feature = "group"))]
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> registry::FaceGroups
     for FaceRec<C, L, Abi>
@@ -8863,7 +8863,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     }
 }
 
-/// The session's groups, as the face table's groups' range reaches them (`group::Groups`).
+/// The session's groups, as the face table's groups' store reaches them (`group::Groups`).
 #[cfg(feature = "group")]
 fn groups_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &FaceTable<FaceRec<C, L, Abi>>,
@@ -8879,11 +8879,11 @@ fn groups_of_mut<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 ) -> group::GroupsMut<'_, SinkOf<L>, C, GroupOf<L>, Abi> {
     let faces: &FaceTable<FaceRec<C, L, Abi>> = faces;
     // SAFETY: the table was borrowed unique for the view's life, and this shared borrow of its
-    // groups' range is made of that one.
+    // groups' store is made of that one.
     unsafe { group::GroupsMut::of(faces.group_store()) }
 }
 
-/// The key of the row of the face table's groups' range the group whose face lies at place `at`
+/// The key of the row of the face table's groups' store the group whose face lies at place `at`
 /// of `faces` holds: the place's kind says it is a group's, and the place names its row
 /// (`group::Groups::key_at`). No face record is read: a group's place holds none.
 #[cfg(feature = "group")]
@@ -8897,7 +8897,7 @@ fn group_key_at<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 }
 
 /// The group whose face lies at place `at` of `faces`, read in its row of the face table's
-/// groups' range by the key its place names (`group_key_at`).
+/// groups' store by the key its place names (`group_key_at`).
 // Out of line: one body for each of the reads that find a group by its face's place.
 #[cfg(feature = "group")]
 #[inline(never)]
@@ -15775,17 +15775,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (*addr_of_mut!((*transport).links)).take_over_links(takeover_answer(&policy));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
-            // The lend wrote the face table before the groups' rows were made, its groups' range
+            // The lend wrote the face table before the groups' rows were made, its groups' store
             // over none; it is laid over them now, before any group's face takes a place.
             #[cfg(feature = "group")]
-            {
-                let laid = (*addr_of_mut!((*at).faces))
-                    .replace_group_store((*core::ptr::addr_of!((*at).engine.groups)).places());
-                debug_assert!(
-                    laid.is_ok(),
-                    "no group's place is held before the groups' rows"
-                );
-            }
+            (*addr_of_mut!((*at).faces))
+                .replace_group_store((*core::ptr::addr_of!((*at).engine.groups)).places());
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*transport).admission).write(link_admission);
             addr_of_mut!((*transport).wire_zid).write(wire);

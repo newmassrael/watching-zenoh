@@ -1018,14 +1018,13 @@ impl<
 {
 }
 
-/// The groups' range of the session's table of faces, as the parts of its links' rows name it:
-/// what each of its places holds and where they lie ([`FaceTable`]'s groups' range). An engine
-/// that joins no group names a range of no place.
+/// The groups' store of the session's table of faces, as the parts of its links' rows name it:
+/// what each of its places holds and where they lie ([`FaceTable`]'s groups' store). An engine
+/// that joins no group names a store of no place.
 pub(super) trait FaceGroups {
-    /// What a group's place holds.
+    /// What a group's place holds: the group's row.
     type Place;
-    /// Where the groups' places lie: in the rows of the session's groups, each place the locked
-    /// part of its row.
+    /// Where the groups' rows lie, one after another, as their owner made them.
     type Store: wz_session_core::face_table::PlaceStore<Self::Place>;
 
     /// The store of no place, which the table is written over before the groups' rows are made

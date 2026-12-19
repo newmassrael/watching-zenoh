@@ -44,7 +44,7 @@ use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::face_read::{FaceRead, ReadInput};
-use wz_session_core::face_table::PlaceStore;
+use wz_session_core::face_table::{PlaceStore, Strided};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
@@ -76,7 +76,6 @@ use wz_session_core::multicast_tx::{
     )
 ))]
 use wz_session_core::owned_send::with_send;
-use wz_session_core::peer_row::{PeerParts, PeerRow, RowPlaces};
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
@@ -210,8 +209,8 @@ pub(crate) const GROUP_CHAINS: Option<usize> = wz_session_core::chain_staging::l
     <SessionReassembly as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
 );
 
-/// What a group alone has, the group part of its row of the face table's groups' range
-/// ([`GroupRec`], the rows [`GroupRows`] owns), made at the open for a group the config states and kept where it lies for the session's life: the group's current join, held
+/// What a group alone has, its row of the session's groups' rows ([`GroupRows`]), reached through
+/// the face table's groups' store ([`GroupPlaces`]), made at the open for a group the config states and kept where it lies for the session's life: the group's current join, held
 /// from its first and reached by the key its face's place names ([`GroupKey`]); the
 /// transport, transmit state and
 /// cells each join places in it ([`GroupRow`]); and the group's member table, which each join's
@@ -296,7 +295,7 @@ impl<
     }
 }
 
-/// The key of a group's row of the face table's groups' range, found from the place of the group's
+/// The key of a group's row of the face table's groups' store, found from the place of the group's
 /// face ([`Groups::key_at`]): how the face table, which holds what every face has, names what a
 /// group alone has. The row's join is reached through the range by its key ([`Groups::group`]),
 /// so a join is borrowed as the face table is.
@@ -423,60 +422,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
     }
 }
 
-/// The parts of a group's row of the face table's groups' range: what the group alone has, the
-/// row's group part ([`GroupSlot`]), and nothing of a link, whose parts are a link's row's alone.
-/// Named by type alone, never made.
-pub(super) struct GroupRec<K: ?Sized, C, G, Abi>(
-    core::convert::Infallible,
-    core::marker::PhantomData<RecOf<K, C, G, Abi>>,
-);
-
-/// The types a [`GroupRec`] names, held by none of its values.
-type RecOf<K, C, G, Abi> = fn() -> (*const K, C, G, Abi);
-
-impl<
-        K: ?Sized + DynSink + 'static,
-        C: ClockSource + 'static,
-        G: SplitGroup + 'static,
-        Abi: EngineCallbacks,
-    > PeerParts for GroupRec<K, C, G, Abi>
-{
-    type Row = ();
-    type Told = ();
-    type Placed = ();
-    type Made = core::convert::Infallible;
-    type Dial = ();
-    type Replay = ();
-    type Facts = ();
-    type Ingress = ();
-    type Lost = ();
-    type Slot = ();
-    type Words = ();
-    type Site = ();
-    type Session = ();
-    type Body = ();
-    type Group = GroupSlot<K, C, G, Abi>;
-    type Common = ();
-    /// A group's joins keep their own life (`JoinLife`), and its row's place holds no link.
-    type Life = ();
-    type Up = ();
-}
-
-/// One group's row of the face table's groups' range.
-pub(super) type GroupPeerRow<K, C, G, Abi> = PeerRow<GroupRec<K, C, G, Abi>>;
-
-/// The places of the face table's groups' range: each the locked part of a group's row, of the
-/// rows the session's groups' owner holds ([`GroupRows`]), whose whole row each place reaches
-/// (`RowPlaces::row`).
-pub(super) type GroupPlaces<K, C, G, Abi> = RowPlaces<GroupRec<K, C, G, Abi>>;
+/// The face table's groups' store: each place a group's row, of the rows the session's groups'
+/// owner holds ([`GroupRows`]), one after another.
+pub(super) type GroupPlaces<K, C, G, Abi> = Strided<GroupSlot<K, C, G, Abi>>;
 
 /// The groups' rows: lent by the arena at the open, or, where the tables take their memory on use,
 /// taken of the allocator at the open, all at once, as a counted table's first push takes its
 /// rows. A row never moves while the rows stand.
 #[cfg(not(wz_on_use))]
-type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupPeerRow<K, C, G, Abi>, { usize::MAX }, Lent>;
+type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, Lent>;
 #[cfg(wz_on_use)]
-type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupPeerRow<K, C, G, Abi>, { usize::MAX }, OnUse>;
+type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
 
 /// The groups' rows as the open's lend lent them, none made: each is made where it lies once the
 /// keys its member table hashes under are drawn (`GroupRows::over`).
@@ -486,7 +442,7 @@ pub(super) struct LentGroupRows<
     C: ClockSource + 'static,
     G: SplitGroup + 'static,
     Abi: EngineCallbacks,
->(UnmadeTable<GroupPeerRow<K, C, G, Abi>, { usize::MAX }>);
+>(UnmadeTable<GroupSlot<K, C, G, Abi>, { usize::MAX }>);
 
 /// No rows: what the open's hold keeps once the rows are made over what it held.
 #[cfg(not(wz_on_use))]
@@ -520,11 +476,11 @@ const _: () = {
 impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     super::Session<L, C, Abi>
 {
-    /// The bytes of one group's row of the face table's groups' range, a row the open lays out
-    /// where the arena holds it (`crate::arena::ArenaPlan::lay_group_rows`).
+    /// The bytes of one group's row of the session's groups' rows, a row the open lays out where
+    /// the arena holds it (`crate::arena::ArenaPlan::lay_group_rows`).
     #[cfg(not(wz_on_use))]
     pub(crate) const GROUP_ROW_BYTES: usize =
-        core::mem::size_of::<GroupPeerRow<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>();
+        core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>();
 
     /// The bytes of each holder of a group's state in this session's form, by name: first the
     /// three held apart (the group's row of the table of groups, its row of the read slots and its
@@ -541,7 +497,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     pub(crate) const GROUP_HELD_BYTES: [(&'static str, usize); 14] = [
         (
             "group row",
-            core::mem::size_of::<GroupPeerRow<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
+            core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
         ),
         (
             "read slot",
@@ -602,7 +558,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// The rows of the session's groups (`EngineHalf::groups`), a row for each group the config
 /// states, in the config's order, made at the open (`crate::arena::ArenaPlan::lay_group_rows`)
 /// and dropped before the session's transport, each row's group part holding what a group alone
-/// has. What owns the rows, and nothing more: they are read through the face table's groups' range
+/// has. What owns the rows, and nothing more: they are read through the face table's groups' store
 /// alone ([`Self::places`], [`Groups`]), so the session keeps no index of its groups beside its
 /// faces.
 pub(super) struct GroupRows<
@@ -617,7 +573,7 @@ pub(super) struct GroupRows<
 /// The endpoints of the session's groups, as written, by the config's row of each: what a member's
 /// row is reported by (`wz_session_core::face::RowTexts::endpoint`), read off the plan each
 /// group's joins are opened from, the session's one copy of the text. A trait so the faces' texts
-/// name the face table's groups' range with no type of its stack. Read by the connectivity reader alone.
+/// name the face table's groups' store with no type of its stack. Read by the connectivity reader alone.
 #[cfg(feature = "connectivity")]
 pub(super) trait GroupEndpoints {
     /// The endpoint of the config's group `row`, as written; empty where none is read.
@@ -674,7 +630,7 @@ impl<
         let made = Self::filled(BoundedVec::counted(rows), rows, chains, member_keys);
         if made.rows.len() < rows {
             return Err(ArenaRefused::NoMemory {
-                bytes: rows.saturating_mul(core::mem::size_of::<GroupPeerRow<K, C, G, Abi>>()),
+                bytes: rows.saturating_mul(core::mem::size_of::<GroupSlot<K, C, G, Abi>>()),
             });
         }
         Ok(made)
@@ -691,24 +647,8 @@ impl<
     ) -> Self {
         for _ in 0..rows.min(crate::arena::GROUP_FACES) {
             let keys = member_keys.clone();
-            let made = |row: &mut core::mem::MaybeUninit<GroupPeerRow<K, C, G, Abi>>| {
-                let at = row.as_mut_ptr();
-                // SAFETY: `at` is storage for one row: its locked part is left unwritten, as a
-                // row's is until a face takes its place, and each other part is written once, the
-                // group's where it lies (`GroupSlot::init_in`).
-                unsafe {
-                    core::ptr::addr_of_mut!((*at).slot).write(());
-                    core::ptr::addr_of_mut!((*at).site).write(());
-                    core::ptr::addr_of_mut!((*at).session).write(());
-                    core::ptr::addr_of_mut!((*at).body).write(());
-                    core::ptr::addr_of_mut!((*at).words).write(());
-                    GroupSlot::init_in(
-                        &mut *core::ptr::addr_of_mut!((*at).group)
-                            .cast::<core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>>(),
-                        chains,
-                        keys,
-                    );
-                }
+            let made = |row: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
+                GroupSlot::init_in(row, chains, keys);
             };
             // SAFETY: `made` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(made) }.is_none() {
@@ -718,37 +658,37 @@ impl<
         Self { rows: table }
     }
 
-    /// The places of the face table's groups' range over these rows: what an open lays the range
-    /// over once the rows are made (`FaceTable::replace_group_store`).
+    /// The face table's groups' store over these rows: what an open lays the table's store over
+    /// once the rows are made (`FaceTable::replace_group_store`).
     pub(super) fn places(&self) -> GroupPlaces<K, C, G, Abi> {
-        let rows: &[GroupPeerRow<K, C, G, Abi>] = &self.rows;
+        let rows: &[GroupSlot<K, C, G, Abi>] = &self.rows;
         // SAFETY: the rows lie one after another in the table's buffer, a row apart, which stays
-        // where it is while the rows stand; the face table that holds the store lets its places go
-        // before the rows (`Session`'s drop), and only it reaches a row's locked part.
+        // where it is while the rows stand; the face table that holds the store goes before the
+        // rows (`Session`'s drop), and reaches them through shared references alone.
         unsafe {
-            RowPlaces::over(
+            Strided::over(
                 core::ptr::NonNull::from(rows).cast(),
-                core::mem::size_of::<GroupPeerRow<K, C, G, Abi>>(),
+                core::mem::size_of::<GroupSlot<K, C, G, Abi>>(),
                 rows.len(),
             )
         }
     }
 
-    /// The places of no row: what the face table's groups' range is written over before the rows
+    /// The store of no row: what the face table's groups' store is written over before the rows
     /// are made.
     pub(super) fn no_places() -> GroupPlaces<K, C, G, Abi> {
         // SAFETY: a store of no row hands out no place.
         unsafe {
-            RowPlaces::over(
+            Strided::over(
                 core::ptr::NonNull::dangling(),
-                core::mem::size_of::<GroupPeerRow<K, C, G, Abi>>(),
+                core::mem::size_of::<GroupSlot<K, C, G, Abi>>(),
                 0,
             )
         }
     }
 }
 
-/// The session's groups as the face table's groups' range reaches them ([`GroupPlaces`]): each
+/// The session's groups as the face table's groups' store reaches them ([`GroupPlaces`]): each
 /// group's row by the config's row of the group, or by the key the place of the group's face
 /// names. Read through shared references alone.
 pub(super) struct Groups<
@@ -788,18 +728,18 @@ impl<
         Abi: EngineCallbacks,
     > Groups<'a, K, C, G, Abi>
 {
-    /// The groups the face table's groups' range `places` reaches.
+    /// The groups the face table's groups' store `places` reaches.
     pub(super) fn of(places: &'a GroupPlaces<K, C, G, Abi>) -> Self {
         Self(places)
     }
 
     /// The group part of the range's row `at`; `None` past the rows.
     fn at(self, at: usize) -> Option<&'a GroupSlot<K, C, G, Abi>> {
-        let row = self.0.row(at)?;
-        // SAFETY: a row the range names lies whole in the rows the open made (`GroupRows::filled`),
-        // which stand while the face table that holds the range does; its group part is reached
-        // through shared references alone.
-        Some(unsafe { &(*row.as_ptr()).group })
+        let row = self.0.made(at)?;
+        // SAFETY: a row the store names lies whole in the rows the open made (`GroupRows::filled`),
+        // which stand while the face table that holds the store does, and is reached through shared
+        // references alone.
+        Some(unsafe { row.as_ref() })
     }
 
     /// How many rows the range holds.
@@ -916,11 +856,11 @@ impl<
         Abi: EngineCallbacks,
     > GroupsMut<'a, K, C, G, Abi>
 {
-    /// The groups the face table's groups' range `places` reaches, to change.
+    /// The groups the face table's groups' store `places` reaches, to change.
     ///
     /// # Safety
     ///
-    /// The face table whose groups' range `places` is stays borrowed unique for `'a`, this
+    /// The face table whose groups' store `places` is stays borrowed unique for `'a`, this
     /// shared borrow of its range made of that one.
     pub(super) unsafe fn of(places: &'a GroupPlaces<K, C, G, Abi>) -> Self {
         Self(Groups(places))
@@ -7535,33 +7475,8 @@ mod place_tests {
         }
     }
 
-    /// A group's place in the face table's groups' range holds no life of a link and nothing a
-    /// life left of one, as its joins keep their own (`JoinLife`). CONTROL: a link's life and
-    /// what it left each take room. Turned red by a group's row whose `Life` or `Up` is a link's
-    /// (`GroupRec`'s parts).
-    #[test]
-    fn a_groups_place_lays_no_life_and_nothing_its_life_left_of_a_link() {
-        type Rec = GroupRec<
-            dyn wz_session_core::link::BoxedLinkDriver,
-            Frozen,
-            wz_runtime_coop::group_transport::NoGroup,
-            wz_capi_port::PortCallbacks,
-        >;
-        let place = core::mem::size_of::<wz_session_core::peer_row::PeerLocked<Rec>>();
-        let life = core::mem::size_of::<wz_session_core::link_life::FaceLife>();
-        let up = core::mem::size_of::<wz_session_core::face_table::FaceUp>();
-        assert!(
-            life > 0 && up > 0,
-            "CONTROL: a link's life and what it left take room"
-        );
-        assert!(
-            place < life && place < up,
-            "a group's place ({place} B) holds neither a life ({life} B) nor what one left ({up} B)"
-        );
-    }
-
     /// The session's groups' rows hold a row for each group its config states, made at the open,
-    /// holding no join until one is held in it, and the face table's groups' range over them
+    /// holding no join until one is held in it, and the face table's groups' store over them
     /// reaches each row's group part inside its row: a handle on a row reaches the row's member
     /// table, which no session built yet, and the row's one place of its session, which holds
     /// none; a row past them is none; the key a group's place names of a row reads no group before
@@ -7591,7 +7506,7 @@ mod place_tests {
             let bytes = Arena::stride_bytes(
                 2,
                 core::mem::size_of::<
-                    GroupPeerRow<
+                    GroupSlot<
                         dyn wz_session_core::link::BoxedLinkDriver,
                         Frozen,
                         wz_runtime_coop::group_transport::NoGroup,
@@ -7637,21 +7552,11 @@ mod place_tests {
         let places = table.places();
         let groups = Groups::of(&places);
         let first = groups.slot(0).expect("the first group's row");
-        let row = places.row(0).expect("the range reaches the first row");
-        let (row_at, slot_at) = (row.as_ptr() as usize, first.slot() as *const _ as usize);
-        assert!(
-            slot_at >= row_at
-                && slot_at
-                    < row_at
-                        + core::mem::size_of::<
-                            GroupPeerRow<
-                                dyn wz_session_core::link::BoxedLinkDriver,
-                                Frozen,
-                                wz_runtime_coop::group_transport::NoGroup,
-                                wz_capi_port::PortCallbacks,
-                            >,
-                        >(),
-            "the group's part lies inside its row of the range"
+        let row = places.made(0).expect("the store reaches the first row");
+        assert_eq!(
+            row.as_ptr().cast_const(),
+            core::ptr::from_ref(first.slot()),
+            "the group's handle reaches its row of the store"
         );
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(groups.slot(1).is_some(), "the second group's row");
@@ -7704,7 +7609,7 @@ mod place_tests {
             "no key at a place past the config's groups"
         );
         let none = Table::no_places();
-        assert!(none.row(0).is_none(), "a range over no row reaches none");
+        assert!(none.made(0).is_none(), "a store over no row reaches none");
         assert!(Groups::of(&none).slot(0).is_none());
     }
 

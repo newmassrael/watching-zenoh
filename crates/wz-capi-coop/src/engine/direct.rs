@@ -7066,7 +7066,7 @@ fn print_the_fields_of_a_face_row() {
     std::println!(
         "group row: {} B",
         size_of::<
-            super::group::GroupPeerRow<
+            super::group::GroupSlot<
                 SinkOf<crate::tests::HostLinks>,
                 wz_runtime_posix::host::Clock,
                 GroupOf<crate::tests::HostLinks>,
