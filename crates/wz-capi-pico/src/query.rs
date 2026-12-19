@@ -165,8 +165,10 @@ fn door_answer<'a>(
     payload: &'a [u8],
     attachment: Option<&'a [u8]>,
     parts: &'a SendParts,
-    timestamp: Option<&'a wz_session_core::sample::TimestampHint>,
-    source_info: Option<&'a wz_session_core::sample::SourceInfo>,
+    (timestamp, source_info): (
+        Option<&'a wz_session_core::sample::TimestampHint>,
+        Option<&'a wz_session_core::sample::SourceInfo>,
+    ),
     query_qos: wz_session_core::sample::QosLevel,
 ) -> QueryAnswer<'a> {
     let encoding = parts.encoding();
@@ -1781,8 +1783,7 @@ unsafe fn send_reply(
             payload,
             attachment,
             &parts,
-            timestamp.as_ref(),
-            source_info.as_ref(),
+            (timestamp.as_ref(), source_info.as_ref()),
             marshal.qos,
         ))
     })
@@ -2048,8 +2049,7 @@ mod tests {
                     &[1],
                     None,
                     &parts,
-                    timestamp.as_ref(),
-                    source_info.as_ref(),
+                    (timestamp.as_ref(), source_info.as_ref()),
                     qos,
                 );
                 assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2061,8 +2061,7 @@ mod tests {
                     &[],
                     None,
                     &parts,
-                    timestamp.as_ref(),
-                    source_info.as_ref(),
+                    (timestamp.as_ref(), source_info.as_ref()),
                     qos,
                 );
                 assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2075,8 +2074,7 @@ mod tests {
                 &[1],
                 None,
                 &parts,
-                timestamp.as_ref(),
-                source_info.as_ref(),
+                (timestamp.as_ref(), source_info.as_ref()),
                 query_qos,
             );
             assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2190,8 +2188,7 @@ mod tests {
                 &moved,
                 sent,
                 &parts,
-                timestamp.as_ref(),
-                source_info.as_ref(),
+                (timestamp.as_ref(), source_info.as_ref()),
                 qos,
             );
             assert_eq!(answer.write_to(&mut tap), Ok(()));
