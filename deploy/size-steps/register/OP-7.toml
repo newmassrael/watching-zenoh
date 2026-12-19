@@ -1,0 +1,11 @@
+title = "the node clock's epoch source inline in its place"
+design = "docs/size/steps/open-placement.md"
+section = "5"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "open-place-1219"
+# Replacement OP, step 7. Heap at open: -16 B, one block, each session.
+estimate = [-100, 50]
+deletes = ["build_clock (Box<dyn EpochSource>)"]
+after = ["OP-1"]

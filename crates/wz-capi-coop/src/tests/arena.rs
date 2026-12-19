@@ -3249,6 +3249,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the runtime's span out");
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    plan.lay_claims(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
     #[cfg(all(feature = "listen", not(wz_on_use)))]

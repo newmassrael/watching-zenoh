@@ -1,0 +1,11 @@
+title = "the session's watches of its time base as nodes in its place"
+design = "docs/size/steps/open-placement.md"
+section = "5"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "open-place-1219"
+# Replacement OP, step 5. Heap at open: s1 -288 B in three blocks, s2 -160 B in two.
+estimate = [-100, 50]
+deletes = ["clock_moves (Arc<TimeBaseMoves>)", "link_clock (Arc<TimeBaseLinkClock>)", "TimeBaseHold::reserve", "Sleepers::set_aside (table growth)"]
+after = ["OP-1"]
