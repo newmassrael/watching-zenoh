@@ -371,6 +371,22 @@ CAPABILITY_FEATURES = frozenset({
     # zenoh-c's value: what a session does with what it holds, no door and no type, so none moves an
     # axis.
     "zenoh-session-rules",
+    # The behaviours of a group the library carries (`deploy/wz-config.toml`), each turned on by
+    # the engine feature `os-host` and held by its policy where it has one: what a group's sockets
+    # do, no door and no type, so none moves an axis.
+    "multicast-send-hold",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
+    "group-join-retry",
+    # Behaviours of a link and of a get, each on in the default as zenoh-c's session runs it: a
+    # client's open held on the endpoint it retries, a keep-alive paced after the last send, a
+    # key expression told to a node once it asked, a get's legs ended by the face that owed them.
+    # No door and no type of the ABI, so none moves an axis.
+    "connect-holds-endpoint",
+    "keep-alive-after-send",
+    "keyexpr-declare-on-interest",
+    "get-legs-by-face",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
     # door and no type, so neither moves an axis.
