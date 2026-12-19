@@ -753,7 +753,7 @@ mod tests {
         let text = CString::new(segments).expect("no NUL");
         let values = CString::new("{}").expect("no NUL");
         let mut owned = zext_owned_transfer_sender_t {
-            handle: 0x10 as *mut c_void,
+            handle: core::ptr::without_provenance_mut::<c_void>(0x10),
         };
         let mut refusal: z_owned_string_t = core::mem::zeroed();
         let code = zext_transfer_sender_new(
@@ -1071,7 +1071,7 @@ mod tests {
             assert!(guard.handle.is_null(), "taken with a null slot");
 
             let mut owned = zext_owned_transfer_sender_t {
-                handle: 0x10 as *mut c_void,
+                handle: core::ptr::without_provenance_mut::<c_void>(0x10),
             };
             let code = zext_transfer_sender_new(
                 &mut owned,
@@ -1225,7 +1225,7 @@ mod tests {
                 Z_ERR_NULL
             );
             let mut owned = zext_owned_transfer_sender_t {
-                handle: 0x10 as *mut c_void,
+                handle: core::ptr::without_provenance_mut::<c_void>(0x10),
             };
             zext_internal_transfer_sender_null(&mut owned);
             assert!(owned.handle.is_null());

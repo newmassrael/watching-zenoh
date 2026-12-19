@@ -550,7 +550,8 @@ mod tests {
     }
 
     /// A stand-in for a live session: the kinds of these tests read only whether it is null.
-    const SESSION: *const z_loaned_session_t = 0x10 as *const z_loaned_session_t;
+    const SESSION: *const z_loaned_session_t =
+        core::ptr::without_provenance::<z_loaned_session_t>(0x10);
 
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
@@ -624,7 +625,7 @@ mod tests {
                         SESSION,
                         out.as_mut_ptr().cast(),
                         core::ptr::null(),
-                        0x20 as *mut c_void,
+                        core::ptr::without_provenance_mut::<c_void>(0x20),
                         core::ptr::null(),
                         links,
                     )
@@ -737,7 +738,7 @@ mod tests {
                     SESSION,
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    0x20 as *mut c_void,
+                    core::ptr::without_provenance_mut::<c_void>(0x20),
                     core::ptr::null(),
                 ),
                 declare(
@@ -772,7 +773,7 @@ mod tests {
                 SESSION,
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
-                0x20 as *mut c_void,
+                core::ptr::without_provenance_mut::<c_void>(0x20),
                 core::ptr::null(),
             )
         };
@@ -792,7 +793,7 @@ mod tests {
                 core::ptr::null(),
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
-                0x20 as *mut c_void,
+                core::ptr::without_provenance_mut::<c_void>(0x20),
                 core::ptr::null(),
             )
         };
@@ -879,7 +880,7 @@ mod tests {
         for (row, out) in [(&owned, true), (&background, false)] {
             let drops = CLOSURE_DROPS.get();
             let mut closure = crate::abi::ClosureBlock {
-                context: 0x30 as *mut c_void,
+                context: core::ptr::without_provenance_mut::<c_void>(0x30),
                 call: never_called as unsafe extern "C" fn() as *const c_void,
                 drop: Some(count_drop),
             };

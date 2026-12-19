@@ -2805,7 +2805,7 @@ mod tests {
             assert_eq!(at as usize, 0x6e, "what the let-go was given");
             ORDER.store(ORDER.load(Ordering::SeqCst) * 10 + 2, Ordering::SeqCst);
         }
-        let context = 0x5d_usize as *mut core::ffi::c_void;
+        let context = core::ptr::without_provenance_mut::<core::ffi::c_void>(0x5d_);
         // SAFETY: every function here reads only what it is handed, from any thread.
         let sink = unsafe {
             SubscriberSink::c(
@@ -2813,7 +2813,10 @@ mod tests {
                 Some(program),
                 context,
                 Some(dropped),
-                Some(LetGo::new(let_go, 0x6e_usize as *mut core::ffi::c_void)),
+                Some(LetGo::new(
+                    let_go,
+                    core::ptr::without_provenance_mut::<core::ffi::c_void>(0x6e_),
+                )),
             )
         };
         let sample = SampleRef::new("demo/c", b"", SampleKind::Put, Reliability::Reliable);
@@ -2934,7 +2937,7 @@ mod tests {
         unsafe fn note(_context: *mut core::ffi::c_void, _sample: &SampleRef<'_>) {}
         unsafe fn told(_context: *mut core::ffi::c_void, _matching: bool) {}
         unsafe fn heard(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
-        let context = 0x2a_usize as *mut core::ffi::c_void;
+        let context = core::ptr::without_provenance_mut::<core::ffi::c_void>(0x2a_);
         // SAFETY: no function is called, and no sink is given a drop.
         let subscriber = unsafe { SubscriberSink::raw(note, context, None) };
         // SAFETY: as above.
@@ -2978,7 +2981,7 @@ mod tests {
             assert_eq!(context as usize, 0x7a, "the sink's context");
             DROPPED.fetch_add(1, Ordering::SeqCst);
         }
-        let context = 0x7a_usize as *mut core::ffi::c_void;
+        let context = core::ptr::without_provenance_mut::<core::ffi::c_void>(0x7a_);
         // SAFETY: both functions read only what they are handed, from any thread.
         let sink = unsafe { SubscriberSink::raw(note, context, Some(dropped)) };
         let sample = SampleRef::new("demo/raw", b"", SampleKind::Put, Reliability::Reliable);
@@ -3014,7 +3017,7 @@ mod tests {
             DROPPED.fetch_add(1, Ordering::SeqCst);
         }
         type Sample = <PortCallbacks as AbiCallbacks>::Sample;
-        let context = 0x5c_usize as *mut core::ffi::c_void;
+        let context = core::ptr::without_provenance_mut::<core::ffi::c_void>(0x5c_);
         // SAFETY: both functions read only what they are handed, from any thread.
         let made = unsafe { <Sample as MadeSample>::raw(note, context, Some(dropped)) };
         let mut sample = SampleRef::new("demo/set", b"p", SampleKind::Put, Reliability::Reliable);
@@ -3089,7 +3092,7 @@ mod tests {
             keyexpr: "demo/live",
             token_id: 1,
         };
-        let context = 0x4c_usize as *mut core::ffi::c_void;
+        let context = core::ptr::without_provenance_mut::<core::ffi::c_void>(0x4c_);
         // SAFETY: every function here reads only what it is handed, from any thread.
         let called =
             unsafe { LivelinessSink::c(marshal, Some(program), context, Some(dropped), None) };
@@ -3169,7 +3172,7 @@ mod tests {
         unsafe fn then(_at: *mut core::ffi::c_void) {
             THEN_AT.store(ORDER.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         }
-        let context = 0x6d_usize as *mut core::ffi::c_void;
+        let context = core::ptr::without_provenance_mut::<core::ffi::c_void>(0x6d_);
         // SAFETY: every function here reads only what it is handed, from any thread.
         let called = unsafe {
             MatchingSink::c(

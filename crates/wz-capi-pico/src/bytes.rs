@@ -5032,7 +5032,7 @@ mod slice_from_tests {
                 Z_OK
             );
             // Written where a program would write it, through a write the compiler keeps.
-            core::ptr::write_volatile(source.as_mut_ptr(), b'x');
+            core::ptr::write_volatile(at, b'x');
             assert_eq!(payload_of(&bytes), b"xbc");
             assert_eq!(payload_of(&bytes_buf), b"xbc");
             assert_eq!(slice_of(&slice), b"xbc");

@@ -6674,7 +6674,7 @@ mod tests {
     #[test]
     fn a_subscriber_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once() {
         use core::sync::atomic::Ordering;
-        let context = 0x5b_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5b_);
         let closure = CClosure::uncounted(context, Some(row_call), Some(row_drop));
         let sink = subscriber_sink(closure, None);
         let view = HeldView {

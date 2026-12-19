@@ -536,7 +536,7 @@ mod tests {
                     &mut task,
                     std::ptr::null_mut(),
                     Some(body),
-                    0x5eed as *mut c_void
+                    core::ptr::without_provenance_mut::<c_void>(0x5eed)
                 ),
                 Z_OK
             );

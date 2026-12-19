@@ -4524,7 +4524,7 @@ mod listener_door_tests {
         };
         // SAFETY: a listener's null value is all zero bits; it is filled with stale words.
         let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
-        listener.handle = 0xAA as *mut c_void;
+        listener.handle = core::ptr::without_provenance_mut::<c_void>(0xAA);
         // SAFETY: a null session; a live block and closure of this frame.
         let rc = unsafe {
             z_declare_transport_events_listener(

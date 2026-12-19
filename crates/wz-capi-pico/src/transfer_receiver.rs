@@ -1310,7 +1310,7 @@ mod tests {
         let mut closure = told.map(closure_of);
         let text = alloc::ffi::CString::new(segments).expect("no NUL");
         let mut owned = zext_owned_transfer_receiver_t {
-            handle: 0x10 as *mut c_void,
+            handle: core::ptr::without_provenance_mut::<c_void>(0x10),
         };
         let mut refusal: z_owned_string_t = core::mem::zeroed();
         let code = zext_transfer_receiver_new_in(
@@ -1783,7 +1783,7 @@ mod tests {
             assert_eq!(code, Z_EINVAL);
 
             let mut owned = zext_owned_transfer_receiver_t {
-                handle: 0x10 as *mut c_void,
+                handle: core::ptr::without_provenance_mut::<c_void>(0x10),
             };
             let text = alloc::ffi::CString::new(SEGMENTS).expect("no NUL");
             let code = zext_transfer_receiver_new_in(

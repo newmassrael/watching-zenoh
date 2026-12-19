@@ -3811,7 +3811,8 @@ mod tests {
     /// block as it was.
     #[test]
     fn a_publisher_refused_for_its_statement_takes_its_encoding_and_leaves_its_block_null() {
-        const STALE: *mut core::ffi::c_void = 0xAA as *mut core::ffi::c_void;
+        const STALE: *mut core::ffi::c_void =
+            core::ptr::without_provenance_mut::<core::ffi::c_void>(0xAA);
         let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
         // SAFETY: a live encoding block and a NUL-terminated text.
         let made =

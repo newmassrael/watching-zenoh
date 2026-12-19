@@ -2775,7 +2775,7 @@ mod tests {
     /// sink that calls nothing, or one whose drop is not the closure's.
     #[test]
     fn a_queryable_rows_callback_calls_the_c_closure_and_drops_it_once() {
-        let context = 0x5a_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5a_);
         let closure = CQueryClosure::uncounted(context, Some(row_call), Some(row_drop));
         let sink = queryable_sink(closure, no_session(), None);
         let view = FakeQuery {

@@ -888,7 +888,11 @@ mod tests {
         }
 
         let sink = watch_sink(
-            WatchClosure::uncounted(0x5a as *mut c_void, Some(on_event), Some(on_drop)),
+            WatchClosure::uncounted(
+                core::ptr::without_provenance_mut::<c_void>(0x5a),
+                Some(on_event),
+                Some(on_drop),
+            ),
             DeclPlane::Queryables,
         );
         for _ in 0..2 {

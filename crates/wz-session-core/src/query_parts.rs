@@ -436,14 +436,14 @@ mod tests {
         assert_eq!(GetsOwner::of_filter(3), GetsOwner::of_filter(3));
         assert_ne!(GetsOwner::of_filter(3), GetsOwner::of_filter(4));
         assert_ne!(
-            GetsOwner::of_place(3usize as *const u8),
+            GetsOwner::of_place(core::ptr::without_provenance::<u8>(3)),
             GetsOwner::of_filter(3),
             "a place and a filter of the same number"
         );
         let top = 1usize << (usize::BITS - 1);
         assert_ne!(
             GetsOwner::of_place((top | 0x10) as *const u8),
-            GetsOwner::of_place(0x10usize as *const u8),
+            GetsOwner::of_place(core::ptr::without_provenance::<u8>(0x10)),
             "an address with its top bit"
         );
         let place = 7u32;

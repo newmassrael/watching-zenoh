@@ -1471,7 +1471,7 @@ mod declare_row_tests {
     };
     use crate::result::Z_ERR_NULL;
 
-    const STALE: *mut c_void = 0xAA as *mut c_void;
+    const STALE: *mut c_void = core::ptr::without_provenance_mut::<c_void>(0xAA);
 
     /// An owned encoding a refused door is handed moved.
     fn moved_encoding() -> crate::encoding::z_owned_encoding_t {

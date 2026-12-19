@@ -694,7 +694,7 @@ mod tests {
     /// the closure's.
     #[test]
     fn a_liveliness_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once() {
-        let context = 0x5c_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5c_);
         let closure = crate::pubsub::CClosure::uncounted(context, Some(noted), Some(dropped));
         let sink = liveliness_sink(closure, None);
         wz_session_core::callbacks::LivelinessCallback::hand(
