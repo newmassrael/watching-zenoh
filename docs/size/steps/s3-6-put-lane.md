@@ -570,5 +570,18 @@ put on.
 | D6 | the first bare put's take keeps the put itself (`HeldPuts::keep`), where a form keeps puts: no plan is made in the row for a second take to find (S3-6-1h). A hold that moves what any kept put stands on forgets them all, so the next bare put of each filter names its key once more and is kept again | the row's plan read, written and forgotten in pdef, api and ship (`planned_put`, `forget_plan`, `PlanInputs` kept in the engine), each inlined where it stood; nostd keeps it | measured: nostd +48 B, pdef -848 B, api -672 B, ship -1,520 B; a put's instructions not counted yet |
 | D7 | whether the session holds a transport is asked in one body, `transport_under`, out of line where ports or groups are read for it (S3-6-1i). It is not kept as a word: a port that finishes its open and a group that finishes its join move none of the counts a hold compares, so a kept "no transport" could refuse a put that has one | the copies in `has_transport`, `publish_verdicts_at`, `refuses_unlinked_step`, `declaration_prologue` and `decide_put` | measured: nostd +0 B, pdef -656 B, api -592 B, ship -496 B |
 
+Looked at after D7 and not taken:
+
+- The kept puts are forgotten at any declaration, not at one that meets the put's key. Narrowing it
+  is not measured: it would compare each kept put's key at every declaration received, and is of
+  worth only where declarations come often.
+- A send lock found held keeps its question of who holds it (`send_to_publish`, 154 B in api).
+  zenoh-pico drops at its failed try, but holds its transmit mutex for the write alone, where a
+  declaration here holds the send lock while it works the tables: dropping unasked would drop puts
+  zenoh-pico sends, under the same error value.
+- The window's door walks the links by the step's walk and, where a client's link is left owing,
+  by the session's. One walk for both made api 32 B larger (`batch_door` -741 B, the walk out of
+  line +760 B).
+
 Each step lands as it is ready, measured in its row (`S3-6-1d`); the whole is judged as section 8
 says.
