@@ -7084,10 +7084,14 @@ impl SendHere {
             !here.contains(&Some(at)),
             "the session's send lock is taken again on the thread that holds it"
         );
-        *here
-            .iter_mut()
-            .find(|held| held.is_none())
-            .expect("a mark for each send lock the thread holds") = Some(at);
+        let free = here.iter_mut().find(|held| held.is_none());
+        assert!(
+            free.is_some(),
+            "a thread holds more send locks than a debug build marks"
+        );
+        if let Some(held) = free {
+            *held = Some(at);
+        }
         SENDS_HERE.set(here);
         Self(at)
     }
