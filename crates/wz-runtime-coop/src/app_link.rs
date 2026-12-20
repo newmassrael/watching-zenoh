@@ -68,6 +68,7 @@
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;
+use core::cell::Cell;
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1086,6 +1087,27 @@ impl AppWaits {
         }
     }
 
+    /// What every wait over `on` makes first, what the drive thread owes the program (a wait is
+    /// made by a step, on the drive thread), and then the bound of the wait in the transport's
+    /// milliseconds: `None` for an empty `on`, which waits for nothing. An entry another stack
+    /// names bounds it at a look ([`LOOK_US`]).
+    fn settled_bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
+        self.transport.settle();
+        if on.is_empty() {
+            return None;
+        }
+        let foreign = on
+            .iter()
+            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
+        let timeout_us = if foreign {
+            timeout_us.min(LOOK_US)
+        } else {
+            timeout_us
+        };
+        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
+        Some(looked(&self.transport, timeout_us.div_ceil(1_000)))
+    }
+
     /// Whether `wait` already has what it waits for, keeping `waker` for each side it asks when it
     /// has not: input, room when it asks for it, a link whose handle names none any more, or bytes
     /// the link holds for a program that takes bytes again (it said it is writable, or another
@@ -1110,6 +1132,30 @@ impl AppWaits {
     }
 }
 
+/// A look for which of several waits of the transport's are ready ([`AppWaits::ready`]): each
+/// look asks every entry once and moves those ready to the front of `on`, `ready` of them, so the
+/// wait's last look leaves its answers there. The entries are the caller's, seen through cells.
+struct Found<'a> {
+    waits: &'a AppWaits,
+    on: &'a [Cell<LinkWait>],
+    ready: usize,
+}
+
+impl Look for Found<'_> {
+    fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
+        self.ready = 0;
+        for entry in self.on {
+            if self.waits.ready(entry.get(), waker) {
+                if let Some(front) = self.on.get(self.ready) {
+                    entry.swap(front);
+                }
+                self.ready = self.ready.saturating_add(1);
+            }
+        }
+        self.ready == 0
+    }
+}
+
 /// A look for any of several waits of the transport's being ready ([`AppWaits::ready`]).
 struct AnyReady<'a> {
     waits: &'a AppWaits,
@@ -1128,24 +1174,36 @@ impl LinkWaits for AppWaits {
     type Wake = StackWake;
 
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        // A wait is made by a step: what a thread that may not call the program left due is made
-        // first, on the drive thread.
-        self.transport.settle();
-        if on.is_empty() {
-            return;
+        if let Some(timeout_ms) = self.settled_bound(on, timeout_us) {
+            self.wake
+                .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
         }
-        let foreign = on
-            .iter()
-            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
-        let timeout_us = if foreign {
-            timeout_us.min(LOOK_US)
-        } else {
-            timeout_us
+    }
+
+    // The entries the wait's own looks found ready, each link asked once a look and its last
+    // look's answers kept: the step then reads only those, and asks only those ports for a
+    // connection. A socket or an event is not this transport's, so the wait cannot tell it ready,
+    // and it is answered ready, as a stack that cannot tell answers every entry.
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        let Some(timeout_ms) = self.settled_bound(on, timeout_us) else {
+            return 0;
         };
-        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
-        let timeout_ms = looked(&self.transport, timeout_us.div_ceil(1_000));
-        self.wake
-            .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
+        let mut found = Found {
+            waits: self,
+            on: Cell::from_mut(on).as_slice_of_cells(),
+            ready: 0,
+        };
+        self.wake.wait_while(timeout_ms, &mut found);
+        let Found { on, mut ready, .. } = found;
+        for entry in on {
+            if matches!(entry.get().on, WaitOn::Socket(_) | WaitOn::Event(_)) {
+                if let Some(front) = on.get(ready) {
+                    entry.swap(front);
+                }
+                ready = ready.saturating_add(1);
+            }
+        }
+        ready
     }
 
     // The room a sender outside the link's loop waits for is the room the link's own write asks
@@ -3643,6 +3701,34 @@ mod tests {
                 SocketAddr::from(([203, 0, 113, 7], 9))
             )))
         );
+    }
+
+    /// A wait that tells which entries are ready moves to the front the link whose input is there
+    /// and a socket another stack names, which it cannot tell, and leaves a quiet link behind, so
+    /// the step reads only what has something. The CONTROL is the same wait before any input: the
+    /// socket alone. Turned red by an answer of every entry ready, the trait's own body.
+    #[test]
+    fn a_wait_that_tells_ready_moves_only_the_links_with_input_to_the_front() {
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
+        let (quiet, fed) = (
+            quiet.held.as_ref().unwrap().handle,
+            fed.held.as_ref().unwrap().handle,
+        );
+        let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
+        let socket = LinkWait::input(WaitOn::Socket(3));
+        let mut on = [input(quiet), input(fed), socket];
+        assert_eq!(waits.wait_ready(&mut on, 0), 1, "CONTROL: the socket alone");
+        assert_eq!(on[0], socket);
+        transport
+            .received(fed, b"ten bytes!", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        let mut on = [input(quiet), input(fed), socket];
+        assert_eq!(waits.wait_ready(&mut on, 0), 2);
+        assert!(on[..2].contains(&input(fed)) && on[..2].contains(&socket));
+        assert_eq!(on[2], input(quiet), "the quiet link is left behind");
     }
 
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
