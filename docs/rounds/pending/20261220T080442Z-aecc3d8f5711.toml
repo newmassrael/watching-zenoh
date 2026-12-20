@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open places a session once, from what the program's configuration asks.
+'''
+changes = '''
+Step 4 of 8 of one session: the parts an open assembled and handed on are written where the session lies. A refusal of the memory an open takes is answered before the engine's place is written.
+'''
+verification = '''
+Against main the step takes 800 bytes off nostd, 2,716 off pdef, 1,776 off api and 1,752 off ship, with no change of RAM. Clippy of wz-capi-coop passes over all features and all targets, and its arena tests pass (70).
+'''
+carry = '''
+Step 5 has the engine trust the region its door checked.
+'''
