@@ -4609,7 +4609,7 @@ impl<
                 );
             }
             #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
-            leave_link_opening(engine, &link);
+            leave_link_opening(engine, &link, &mut wz_session_core::driver_loop::Unread);
 
             // Read while the link is still here to ask: a link is made once its stream's
             // handshake is done, so one that ends at a date knows it by now.

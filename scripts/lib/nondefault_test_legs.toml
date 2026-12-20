@@ -2588,6 +2588,12 @@
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 queryable" = ""
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 unixpipe-host" = ""
 
+# The host's `ws/` links as an ABI composes them (`ws-link-tests`): a listener's read waits past a
+# look between puts. A build of its own, as the WebSocket link keeps what its stream does not take.
+"wz-capi-coop:tests::host_ws:::38af93b7" = "wz-capi-coop|hook|tests::host_ws::|"
+"wz-capi-coop:tests::host_ws:::38af93b7 listen" = ""
+"wz-capi-coop:tests::host_ws:::38af93b7 ws-link-tests" = ""
+
 # The receive key plans of the cooperative engine (`rx-key-plans`): the turn of the count of
 # moves at a Push's lend forgets every face's plans, which only a build that keeps plans compiles.
 "wz-capi-coop:tests::in_place:::04c1d766" = "wz-capi-coop|hook|tests::in_place::|"
