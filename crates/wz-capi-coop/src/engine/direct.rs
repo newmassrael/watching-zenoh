@@ -4217,7 +4217,7 @@ impl Drop for RowStepping<'_> {
 // No row lent where a session has one reader. Where reads lead, what lends none does so in the
 // type of the leaders' (`leader_seat::NONE_LENT`), so each build holds one body of what is asked
 // with the rows lent.
-#[cfg(not(wz_leaders))]
+#[cfg(not(any(wz_leaders, wz_one_face_read)))]
 const NONE_LENT: wz_runtime_coop::faces::NoRowsLent = wz_runtime_coop::faces::NoRowsLent;
 
 /// What a read's wait leaves its turn of the rows (`Session::turn_rows`), what its wait found
