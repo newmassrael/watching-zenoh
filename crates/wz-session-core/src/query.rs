@@ -1533,10 +1533,6 @@ pub struct QueryResponder<'a> {
     /// `keyexpr_literal` itself, which always intersects itself, so they are
     /// deliberately not routed through the gate.
     accept: ReplyKeyExpr,
-    /// What is true of [`Self::keyexpr_literal`], read once where the query's key is made: a reply
-    /// keyed as its query (every reply of a node that answers under the key it was asked) is
-    /// admitted by these and not by a scan of the same text.
-    keyexpr_facts: crate::keyexpr_match::KeyFacts,
     /// R2594 — the QUERY's QoS, stamped onto every reply this responder
     /// stages. Upstream seeds `reply`, `reply_del` and `reply_err` alike from
     /// it (`zenoh/src/api/builders/reply.rs` @ `qos: query.inner.qos.into(),`),
@@ -1600,8 +1596,6 @@ pub struct AnswerOf<'q> {
     pub rid: crate::wire_id::RequestId,
     /// The query's key, which a reply that names no key of its own is staged under.
     pub keyexpr: &'q str,
-    /// What is true of `keyexpr`, read once where the query's key is made.
-    pub keyexpr_facts: crate::keyexpr_match::KeyFacts,
     /// Which replies the query accepts.
     pub accept: ReplyKeyExpr,
     /// The query's QoS, which a reply takes unless it overrides it.
@@ -1617,21 +1611,18 @@ pub struct AnswerOf<'q> {
 
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 impl<'q> AnswerOf<'q> {
-    /// The query of `rid` keyed `keyexpr`, of which `keyexpr_facts` are true, accepting
-    /// `accept` at `qos`: its replies carry no responder and no timestamp stack, and none is
+    /// The query of `rid` keyed `keyexpr`, accepting `accept` at `qos`: its replies carry no responder and no timestamp stack, and none is
     /// stamped. A caller names what its replies carry beyond that over this, so a build that
     /// carries more fields than the caller knows of leaves them as here.
     pub const fn new(
         rid: crate::wire_id::RequestId,
         keyexpr: &'q str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
         accept: ReplyKeyExpr,
         qos: QosLevel,
     ) -> Self {
         Self {
             rid,
             keyexpr,
-            keyexpr_facts,
             accept,
             qos,
             responder: None,
@@ -1659,14 +1650,11 @@ impl<'q> AnswerOf<'q> {
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 fn admit_reply(of: &AnswerOf<'_>, keyexpr: &str) -> Result<(), ReplyError> {
     let query = of.keyexpr;
-    // A reply keyed exactly as its query is the usual one: it intersects when the query's own key
-    // does, which the facts already say.
+    // A reply keyed exactly as its query is the usual one, and its key is one: a queryable is asked
+    // only a query whose key its own matched.
     let admitted = of.accept == ReplyKeyExpr::Any
-        || if keyexpr == query {
-            of.keyexpr_facts.intersects_itself(query)
-        } else {
-            crate::reply_acceptance::reply_keyexpr_intersects(query, keyexpr)
-        };
+        || keyexpr == query
+        || crate::reply_acceptance::reply_keyexpr_intersects(query, keyexpr);
     if admitted {
         return Ok(());
     }
@@ -1805,7 +1793,6 @@ impl<'a> QueryResponder<'a> {
     ) -> Self {
         Self {
             rid,
-            keyexpr_facts: crate::keyexpr_match::KeyFacts::of(&keyexpr_literal),
             keyexpr_literal: alloc::borrow::Cow::Owned(keyexpr_literal),
             replies,
             responder: crate::query_sink::HeldResponder::default(),
@@ -1818,8 +1805,8 @@ impl<'a> QueryResponder<'a> {
     }
 
     /// `Self::new` over a keyexpr borrowed for as long as the responder is: what a runtime that
-    /// hands a query its table holds to a callback after the dispatch builds, with nothing of the
-    /// key copied. `accept` and `qos` are required for the reasons `Self::new` gives.
+    /// hands a query its table holds to a callback after the dispatch builds, and what the registry's
+    /// own fan-out builds once per matched queryable, with nothing of the key copied. `accept` and `qos` are required for the reasons `Self::new` gives.
     pub fn borrowing(
         rid: crate::wire_id::RequestId,
         keyexpr: &'a str,
@@ -1827,43 +1814,8 @@ impl<'a> QueryResponder<'a> {
         qos: QosLevel,
         replies: &'a mut dyn StagesReplies,
     ) -> Self {
-        Self::over(
-            rid,
-            keyexpr,
-            crate::keyexpr_match::KeyFacts::of(keyexpr),
-            accept,
-            qos,
-            replies,
-        )
-    }
-
-    /// [`Self::borrowing`] over facts of `keyexpr` its caller found already
-    /// ([`crate::keyexpr_match::KeyFacts::of`]): what an engine builds for each reply a
-    /// callback makes, the facts found once for the call.
-    pub fn of_facts(
-        rid: crate::wire_id::RequestId,
-        keyexpr: &'a str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
-        accept: ReplyKeyExpr,
-        qos: QosLevel,
-        replies: &'a mut dyn StagesReplies,
-    ) -> Self {
-        Self::over(rid, keyexpr, keyexpr_facts, accept, qos, replies)
-    }
-
-    /// [`Self::new`] over a keyexpr borrowed for as long as the responder is:
-    /// what the registry's own fan-out builds, once per matched queryable.
-    fn over(
-        rid: crate::wire_id::RequestId,
-        keyexpr: &'a str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
-        accept: ReplyKeyExpr,
-        qos: QosLevel,
-        replies: &'a mut dyn StagesReplies,
-    ) -> Self {
         Self {
             rid,
-            keyexpr_facts,
             keyexpr_literal: literal_key(keyexpr),
             replies,
             responder: crate::query_sink::HeldResponder::default(),
@@ -1883,7 +1835,6 @@ impl<'a> QueryResponder<'a> {
         let of = AnswerOf {
             rid: self.rid,
             keyexpr: key_str(&self.keyexpr_literal),
-            keyexpr_facts: self.keyexpr_facts,
             accept: self.accept,
             qos: self.qos,
             responder: self.responder.parts(),
@@ -3973,8 +3924,7 @@ where
         // `query-selector-parameters`-gated projection, so a build that
         // cannot see parameters reads `MatchingQuery` — the guarantee,
         // never the opt-out — which is the safe direction.
-        let mut responder =
-            QueryResponder::over(rid, keyexpr, keyexpr_facts, accept_mode, qos, replies);
+        let mut responder = QueryResponder::borrowing(rid, keyexpr, accept_mode, qos, replies);
         // The record and the responder are handed over as their own types: a sink of one closed
         // type is called without a vtable (`ResponderSink`). The borrow of `replies` lives in
         // `responder` and ends when it drops at the end of this block, so the loop can borrow it
@@ -8188,7 +8138,6 @@ mod tests {
         let mut responder = QueryResponder {
             rid: 7,
             keyexpr_literal: "a/b".into(),
-            keyexpr_facts: crate::keyexpr_match::KeyFacts::of("a/b"),
             replies: &mut replies,
             responder: crate::query_sink::HeldResponder::default(),
             accept: ReplyKeyExpr::MatchingQuery,
@@ -8212,6 +8161,29 @@ mod tests {
             2,
             "the single shared reply_out accumulates both replies"
         );
+    }
+
+    /// A reply keyed as its query is admitted with no walk of the key, under a wildcard as under a
+    /// key without one; under another key it is admitted where the two share a key, and a query that
+    /// asked for any admits every one. Turned red by a gate that admits a key disjoint from its
+    /// query's, or that refuses the query's own.
+    #[test]
+    fn a_reply_keyed_as_its_query_is_admitted_and_a_disjoint_one_refused() {
+        let of = |keyexpr, accept| AnswerOf::new(7, keyexpr, accept, QosLevel::DEFAULT);
+        let matching = ReplyKeyExpr::MatchingQuery;
+        for (query, reply, accept, admitted) in [
+            ("a/b", "a/b", matching, true),
+            ("a/**", "a/**", matching, true),
+            ("a/**", "a/b", matching, true),
+            ("a/b", "a/c", matching, false),
+            ("a/b", "a/c", ReplyKeyExpr::Any, true),
+        ] {
+            assert_eq!(
+                admit_reply(&of(query, accept), reply).is_ok(),
+                admitted,
+                "{reply} to {query}"
+            );
+        }
     }
 
     /// A `Request(Query)` carrying a VALUE ext (id 0x03 ENC_ZBUF) whose body is

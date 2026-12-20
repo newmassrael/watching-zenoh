@@ -3063,8 +3063,8 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
 /// Every matching listener is declared by the one declaration, by where it listens: one on a
 /// filter asks nothing of its own, one on a key that counts the peers opens an Interest of its
 /// own, and one on a key that counts the session's own entities alone asks nothing; a build that
-/// keeps no filter of a listener on a key refuses one there as a full table, its callback handed
-/// back. Turned red by a key's listener taken as a filter's or the other way
+/// keeps no filter of a listener on a key refuses one there as a full table, its callback left in
+/// the caller's place. Turned red by a key's listener taken as a filter's or the other way
 /// (`SessionTables::declare_matching`).
 #[test]
 fn a_matching_listener_is_declared_by_where_it_listens() {
@@ -3105,13 +3105,15 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
     }
     #[cfg(not(feature = "key-matching-listener"))]
     {
+        let mut left = None;
         let refused = tables
-            .declare_matching(on_key(true), 2, &mut None)
+            .declare_matching(on_key(true), 2, &mut left)
             .map(|_| ())
             .expect_err("no filter of a key's listener");
-        assert_eq!(
-            (refused.why, refused.callback),
-            (RegisterError::TableFull, 2)
+        assert_eq!(refused, RegisterError::TableFull);
+        assert!(
+            matches!(left, Some(TakenRow::Matching(2))),
+            "its callback is left in the caller's place"
         );
     }
 }

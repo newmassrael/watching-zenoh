@@ -1252,7 +1252,7 @@ where
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,
     body: F,
-) -> Option<Thread> {
+) -> Result<Thread, ThreadRefused> {
     let number = role.next_number();
     spawn_fn(move || {
         role.name_this_thread(number);
@@ -1270,7 +1270,7 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     _role: &'static ThreadRole,
     body: F,
-) -> Option<Thread> {
+) -> Result<Thread, ThreadRefused> {
     spawn_fn(body)
 }
 
@@ -1439,17 +1439,26 @@ where
     thread
 }
 
+/// Why no thread was started, its body then dropped: a program short of memory and a system that
+/// gives no thread are two answers of a C ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadRefused {
+    /// The heap has no room for the thread's record.
+    NoRoom,
+    /// The system gave no thread, or the build is of one thread.
+    NoThread,
+}
+
 /// Run `body` on a thread of the system whose record lies in a block of the heap the record's
 /// last end gives back: FreeRTOS's `xTaskCreate` beside [`spawn_on`]'s `xTaskCreateStatic`, for a
 /// thread whose owner cannot keep its record until it ends (one that may drop the last hold of
-/// what it runs, or one dropped unjoined). The thread, or `None` when the heap has no room for the
-/// record or the system gave no thread, `body` then dropped here. A build of one thread refuses
-/// every thread.
+/// what it runs, or one dropped unjoined). The thread, or why there is none, `body` then dropped
+/// here. A build of one thread refuses every thread.
 #[cfg(all(
     any(unix, windows),
     any(feature = "alloc", feature = "std-thread", test)
 ))]
-pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
+pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Result<Thread, ThreadRefused> {
     spawn_in_heap(body, |record| {
         // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
         unsafe { start(record) }
@@ -1464,7 +1473,7 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     role: Option<&'static ThreadRole>,
     stack_bytes: usize,
     body: F,
-) -> Option<Thread> {
+) -> Result<Thread, ThreadRefused> {
     let start = move |record| {
         // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
         unsafe { start_sized(record, stack_bytes) }
@@ -1490,14 +1499,14 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     any(unix, windows),
     any(feature = "alloc", feature = "std-thread", test)
 ))]
-fn spawn_in_heap<F, S>(body: F, start: S) -> Option<Thread>
+fn spawn_in_heap<F, S>(body: F, start: S) -> Result<Thread, ThreadRefused>
 where
     F: FnOnce() + Send + 'static,
     S: FnOnce(NonNull<ThreadRecord>) -> Option<Thread>,
 {
     // SAFETY: a record's layout has a size.
     let block = unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<ThreadRecord>()) };
-    let record = NonNull::new(block.cast::<ThreadRecord>())?;
+    let record = NonNull::new(block.cast::<ThreadRecord>()).ok_or(ThreadRefused::NoRoom)?;
     // SAFETY: the block is the record's, aligned and sized for it, and no one else's.
     unsafe { record.as_ptr().write(ThreadRecord::new()) };
     // SAFETY: the record is free and lies in its own block, which only its give-back lets go.
@@ -1506,7 +1515,7 @@ where
         // SAFETY: no end held the record, so the block is this spawn's to give back.
         unsafe { given_back_to_the_heap(record) };
     }
-    thread
+    thread.ok_or(ThreadRefused::NoThread)
 }
 
 /// The give-back of a record [`spawn_fn`] laid in a block of the heap: the block goes back.
@@ -2428,7 +2437,9 @@ mod tests {
 
     /// The name the thread `spawn` starts reads for itself, joined before it is answered.
     #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
-    fn seen_on(spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Option<Thread>) -> [u8; 16] {
+    fn seen_on(
+        spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Result<Thread, ThreadRefused>,
+    ) -> [u8; 16] {
         let seen = Arc::new(Mutex::new([0u8; 16]));
         spawn(seen.clone()).expect("a host gives a thread").join();
         let mut name = [0u8; 16];
@@ -2769,6 +2780,20 @@ mod tests {
         assert_eq!(counted, (1, 1), "one block taken and given back");
     }
 
+    /// A heap with no room for a thread's record starts no thread and says it was the heap, the
+    /// body dropped. Turned red by the two refusals answered as one, or the body kept.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_heap_with_no_room_for_a_record_is_told_from_a_system_with_no_thread() {
+        let witness = Arc::new(());
+        let held = witness.clone();
+        REFUSING.with(|refusing| refusing.set(true));
+        let refused = spawn_fn(move || drop(held));
+        REFUSING.with(|refusing| refusing.set(false));
+        assert_eq!(refused.err(), Some(ThreadRefused::NoRoom));
+        assert_eq!(Arc::strong_count(&witness), 1, "the body was dropped");
+    }
+
     /// A body as large as the room reaches its thread whole: every byte it was made with. Turned
     /// red by a room that keeps less than `BODY_BYTES` or a move that copies less.
     #[cfg(not(feature = "one-thread"))]
@@ -2851,10 +2876,11 @@ mod tests {
     std::thread_local! {
         static COUNTING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
         static RELEASING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+        static REFUSING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     /// The test binary's allocator: the system's, counting on a thread that asked
-    /// ([`allocations`]).
+    /// ([`allocations`]) and refusing one that asked (`REFUSING`).
     struct Counting;
 
     // SAFETY: every call is the system allocator's; the count is a thread's own cell.
@@ -2865,6 +2891,9 @@ mod tests {
                     count.set(Some(seen.saturating_add(1)));
                 }
             });
+            if REFUSING.try_with(core::cell::Cell::get) == Ok(true) {
+                return core::ptr::null_mut();
+            }
             // SAFETY: the caller's.
             unsafe { std::alloc::System.alloc(layout) }
         }
@@ -2984,8 +3013,9 @@ mod tests {
         fn a_one_thread_build_refuses_a_thread_and_drops_its_body() {
             let witness = std::sync::Arc::new(());
             let held = witness.clone();
-            assert!(
-                spawn_fn(move || drop(held)).is_none(),
+            assert_eq!(
+                spawn_fn(move || drop(held)).err(),
+                Some(ThreadRefused::NoThread),
                 "a build of one thread starts no thread"
             );
             assert_eq!(
