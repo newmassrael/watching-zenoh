@@ -2051,14 +2051,6 @@
 "wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 filter-listeners" = ""
 "wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 filter-room" = ""
 
-# The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
-# crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
-# (`a_key_expression_no_link_could_carry_is_not_declared` reads the switch). NOT YET MEASURED.
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67" = "wz-capi-coop|hook|tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared|"
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 -default" = ""
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 std" = ""
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 threads" = ""
-
 # The crate over the host's own calls (`host-sys`: the port's `os-sys`, and the runtime's
 # critical sections taking no lock, `single-context`), the form the pico ABI's `os-host`
 # library runs in without `std`. Each value's lock is the host's one word (`wz-host-sync`) in
@@ -2749,7 +2741,6 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 listen" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 multicast-locator-keys" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 multicast-send-hold" = ""
-"wz-capi-coop:tests::listen_host:::c7670c96 outbound-key-canon" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 push" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 query" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 query-replies-with-final" = ""
@@ -3946,7 +3937,6 @@
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-loopback" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
-"wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
 "wz-capi-pico:*:24b1f6a5 peer-close-final" = ""
 "wz-capi-pico:*:24b1f6a5 prepared-group-puts" = ""
 "wz-capi-pico:*:24b1f6a5 push-runs" = ""
@@ -4054,12 +4044,7 @@
 # of the cooperative engine answers (`session::coop_open_refusal_tests::`, behind the engine the
 # default build does not name), an arena the memory cannot give pico's out of memory and a
 # session limit over the build's value an invalid value; the limits key recorded unread
-# (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
-# outbound key gate (`outbound-key-canon`), whose sessions hold no key to it whatever their
-# policy states, so a key not in canon form or one a zenoh-pico peer's canonizer aborts on is
-# declared, asked and sent as it is held
-# (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
-# a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
+# (`config::tests::`, gated `not(feature = "config-limits")`). The pools' door is left out,
 # as the whole-crate legs leave it, so the library is tested in the form that ships.
 # NOT YET MEASURED.
 "wz-capi-pico:*:c4075172" = "wz-capi-pico|hook||"
@@ -4145,7 +4130,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 multicast-locator-keys" = ""
 "wz-capi-pico:--test-target=it:80ccec16 multicast-send-hold" = ""
 "wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
-"wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
 "wz-capi-pico:--test-target=it:80ccec16 peer-close-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 prepared-group-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 push-runs" = ""
@@ -5212,8 +5196,8 @@
 "wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e object-pool" = ""
 "wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e time-base" = ""
 
-# The files of `it` that drive the doors in the same build without the outbound key gate, with
-# the pools' door the target requires: each reads the switch and holds the form the build has.
+# The files of `it` that drive the doors in the same build, with the pools' door the target
+# requires.
 # NOT YET MEASURED.
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7" = "wz-capi-pico|hook|files::noncanon_keys_refused::|"
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 -default" = ""
@@ -5267,33 +5251,6 @@
 "wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b object-pool" = ""
 "wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b time-base" = ""
 
-# A session's outbound key policy at its door and at its faces
-# (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
-# beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73" = "wz-capi-pico|lane|files::outbound_key_policy_faces::|"
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 -default" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 advanced" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 app-transport" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 config-drive" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 config-policy" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 connectivity" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 link-tcp" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 link-udp" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 liveliness" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 liveliness-get" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 multi-thread" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 multicast-transport" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 object-pool" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 os-host" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 outbound-key-canon" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 peer" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 query" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 queryable" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 scout" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 session-step" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
-
 # What a peer sees of the library's defaults, over the program's transport on the program's time:
 # no default leg builds the four doors its world steps by.
 "wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
@@ -5334,7 +5291,6 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de multicast-transport" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de object-pool" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de os-host" = ""
-"wz-capi-pico:files::replay_cache_doors:::875ca7de outbound-key-canon" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de peer" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de query" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de queryable" = ""
@@ -8513,44 +8469,6 @@
 "wz-session-core:multicast_member_scope:::1983b24d rx-in-place" = ""
 "wz-session-core:multicast_member_scope:::1983b24d session-multicast" = ""
 
-# The outbound key gate left out (`outbound-key-canon`, contract switch C32, a default of the
-# crate), in the same build as the row above, which the zenoh-pico preset's session core is: a
-# row keeps no judgement of its key and every key a send names passes as it is held
-# (`named_key::tests::without_the_outbound_gate_every_key_passes`,
-# `session_tables::tests::without_the_outbound_gate_a_rows_key_is_sent_as_held`), each
-# leg the whole test module of one, a module path covering its tests by construction.
-# NOT YET MEASURED.
-"wz-session-core:named_key::tests:::08f80a50" = "wz-session-core|hook|named_key::tests::|"
-"wz-session-core:named_key::tests:::08f80a50 -default" = ""
-"wz-session-core:named_key::tests:::08f80a50 alloc" = ""
-"wz-session-core:named_key::tests:::08f80a50 codec-close" = ""
-"wz-session-core:named_key::tests:::08f80a50 codec-frame" = ""
-"wz-session-core:named_key::tests:::08f80a50 codec-init-body" = ""
-"wz-session-core:named_key::tests:::08f80a50 codec-keep-alive" = ""
-"wz-session-core:named_key::tests:::08f80a50 codec-open-body" = ""
-"wz-session-core:named_key::tests:::08f80a50 codec-push" = ""
-"wz-session-core:named_key::tests:::08f80a50 interest-answer" = ""
-"wz-session-core:named_key::tests:::08f80a50 keyexpr-dollar-star" = ""
-"wz-session-core:named_key::tests:::08f80a50 keyexpr-includes" = ""
-"wz-session-core:named_key::tests:::08f80a50 keyexpr-wildcard-double" = ""
-"wz-session-core:named_key::tests:::08f80a50 keyexpr-wildcard-single" = ""
-"wz-session-core:named_key::tests:::08f80a50 log" = ""
-"wz-session-core:named_key::tests:::08f80a50 policy-selection" = ""
-"wz-session-core:named_key::tests:::08f80a50 pubsub-put" = ""
-"wz-session-core:named_key::tests:::08f80a50 request-put-del" = ""
-"wz-session-core:named_key::tests:::08f80a50 session-unicast" = ""
-"wz-session-core:named_key::tests:::08f80a50 session-unicast-accept" = ""
-"wz-session-core:named_key::tests:::08f80a50 session-unicast-open" = ""
-"wz-session-core:named_key::tests:::08f80a50 south-subregions" = ""
-"wz-session-core:named_key::tests:::08f80a50 transport-batching" = ""
-"wz-session-core:named_key::tests:::08f80a50 transport-fragmentation" = ""
-"wz-session-core:named_key::tests:::08f80a50 transport-keepalive" = ""
-"wz-session-core:named_key::tests:::08f80a50 tx-lend-only" = ""
-"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de" = "wz-session-core|hook|network_message::record_walk_tests::a_push_is_skipped|"
-"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-frame" = ""
-"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-push" = ""
-"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de rx-control" = ""
-
 # The same build's Request reader: a crossed Query is read past to the record's end and its
 # verdict is the envelope chain's, then unjudged.
 "wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba" = "wz-session-core|hook|network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged|"
@@ -8639,7 +8557,6 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-declarations" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-loopback" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-send-hold" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-outbound-key-canon" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-query-replies-with-final" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-reassembly-router" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-group-socket" = ""
@@ -8875,53 +8792,15 @@
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 session-unicast" = ""
 
-# The same without the gate (`outbound-key-canon`), every other default spelled out: no key is
-# refused under either value. NOT YET MEASURED.
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b" = "wz-session-core|hook|session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate|"
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b -default" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b accept-cookie" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b alloc" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b codec-close" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b codec-init-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b codec-open-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b declaration-sync-watch" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b declare-token" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b ext-body-rules" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b handshake-regions" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b interest-answer" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b interest-future" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b key-matching-listener" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b keyexpr-dollar-star" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b keyexpr-includes" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b keyexpr-wildcard-double" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b keyexpr-wildcard-single" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b link-admission" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b link-wire-reports" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b log" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b multicast-locator-keys" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b policy-selection" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b publish-statements" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b query-replies-with-final" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b request-put-del" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b rx-in-place" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b scouting-ext-read-past" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b session-unicast" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b shared-application-half" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b south-subregions" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b tx-expiry-run" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b tx-fragment-credit" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b tx-held-wait" = ""
-
-# A session's outbound key gate as it states it (`SessionInitParams::key_gate`), over the bundle
-# with the token declaration (`declare-token`): a key refused only under `Canon`. NOT YET
-# MEASURED.
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a" = "wz-session-core|hook|session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate|"
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a codec-close" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a codec-init-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a codec-open-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a declare-token" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a rx-in-place" = ""
-"wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a session-unicast" = ""
+# A session's token declarations as they are handed to it (`declare-token`): each key is
+# declared whatever its form. NOT YET MEASURED.
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8" = "wz-session-core|hook|session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it|"
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 codec-close" = ""
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 declare-token" = ""
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 session-unicast" = ""
 
 # The same build form as the rows of `c2f259c3` below, which has no `tcp-mss-batch` (a default
 # left out with the others): the batch a TCP link is advertised with is the configured one, as

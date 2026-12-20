@@ -140,7 +140,6 @@ impl IntoArguments for OpenPlan {
                 runtime_limits: self.runtime_limits,
                 // A plan is read for the ABIs of zenoh's API, which refuse a key not in canon form
                 // where it is made.
-                key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
                 // zenoh's API holds as many gets pending as the heap holds.
                 pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
                 // A plan reads a zenoh configuration document, which names no transport of the

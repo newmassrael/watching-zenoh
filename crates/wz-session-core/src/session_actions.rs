@@ -14870,7 +14870,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The frame of a keyexpr declaration, gated and dispatched — the part
+    /// The frame of a keyexpr declaration, dispatched — the part
     /// [`Self::send_declare_keyexpr`] and [`Self::resend_declare_keyexpr`]
     /// share, so a declaration the second sends is byte for byte what the first
     /// did.
@@ -14881,21 +14881,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         suffix: &str,
         interest: Option<u64>,
     ) -> Result<(), SendDeclareError> {
-        // R300 — pre-emit gate. Both checks run BEFORE any wire
-        // bytes leave or any mapping-table side effect; on Err
-        // the session-link state is unchanged.
+        // Refused before any wire bytes leave or any mapping-table side effect, so the
+        // session-link state is unchanged.
         let Some(declared) = core::num::NonZero::new(mapping_id) else {
             return Err(SendDeclareError::ReservedMappingIdZero);
         };
         // The upper end of the id space is the type: a mapping id is an
         // `ExprId`, as zenoh's `DeclareKeyExpr.id` is and zenoh-pico's
         // `uint16_t _id` is, so no id a caller can name is too wide for the wire.
-        // The key's own judgement is the outbound key gate's, where the session holds its keys
-        // to it in a build that has it; otherwise the suffix is sent as it is held, as zenoh-pico
-        // sends it.
-        #[cfg(feature = "outbound-key-canon")]
-        self.params.key_gate.judge(suffix)?;
-        // After the key gate, so a key it refuses is refused whatever the link's form.
+        // The suffix is sent as it is held: a key is judged where it is made.
         if self.withholds_declaration(declared.get(), suffix) {
             return Ok(());
         }
@@ -15147,8 +15141,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Declare the entity `id` of `kind` on `key` over the link, a queryable answering for the
     /// whole of its key when `complete`: the one send of every entity's declaration. It is written
-    /// from its parts into the lent slot, after the outbound key gate, and recorded for the
-    /// reconnect replay where the build keeps one; a session whose namespace decorates the key
+    /// from its parts into the lent slot and recorded for the reconnect replay where the build keeps one; a session whose namespace decorates the key
     /// sends its kind's owned declaration. `Err(FeatureDisabled)` is its kind's send's.
     #[cfg(any(
         feature = "declare-subscriber",
@@ -15186,7 +15179,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.declaration_refused(kind, key) {
             return Ok(());
         }
-        key.check_outbound(self.params.key_gate)?;
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         let what = kind.declared(u64::from(id), mapping_id, suffix, complete);
         let written = what.written_as(self.declare_form()).in_interest(interest);
@@ -15410,12 +15402,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311g1 — signature-stability: body cfg, signature stable.
     /// `Err(FeatureDisabled)` when `declare-token` off.
     ///
-    /// R311mw (Level B, B5b-2b-3) — the build half (resolve + R300 gate +
+    /// R311mw (Level B, B5b-2b-3) — the build half (the
     /// envelope assembly) is now `Self::prepare_declare_token`; this wrapper
     /// keeps the dispatch + reconnect-cache half. The seam-routed
     /// `Session::declare_token` shares the same `prepare_declare_token` SSOT
     /// and routes the emit through the transport send seam instead, so the two
-    /// paths cannot diverge on the pico-safety gate. The wrapper survives for
+    /// paths cannot diverge on the bytes. The wrapper survives for
     /// its byte-stable-wire-shape callers (the session_glue tests + the
     /// wz-ap-demo task).
     pub fn send_declare_token(
@@ -15437,27 +15429,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R311mw (Level B, B5b-2b-3) — the BUILD half of
-    /// [`Self::send_declare_token`]: resolve the keyexpr from
-    /// `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300 outbound
-    /// pico-safety gate, and assemble the `Declare(DeclToken)` envelope.
-    /// Returns the built
+    /// [`Self::send_declare_token`]: assemble the
+    /// `Declare(DeclToken)` envelope. Returns the built
     /// [`DeclareOwned`](crate::transport_profile::owned::DeclareOwned) for the caller to hand to the
     /// transport send seam
     /// ([`Session::send_network_message`](../../wz_runtime_tokio/session/struct.Session.html)),
     /// mirroring how `request_build::build_request_query_with_meta` is the
-    /// build half the seam-routed z_get shares with `send_request_query`. The
-    /// pico-safety gate stays SSOT here — both the seam-routed
-    /// `Session::declare_token` and the `send_declare_token` wrapper call this,
-    /// so the validation is authored exactly once.
+    /// build half the seam-routed z_get shares with `send_request_query`: both the
+    /// seam-routed `Session::declare_token` and the `send_declare_token` wrapper call this.
     #[cfg(all(feature = "declare-token", feature = "alloc"))]
     pub fn prepare_declare_token(
         &self,
         token_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        // R300 — same gate shape as `send_declare_subscriber`, on the key's whole text, which
-        // the caller holds with the form that names it.
-        key.check_outbound(self.params.key_gate)?;
         Ok(DeclaredKind::Token
             .declared(
                 u64::from(token_id),
@@ -15470,9 +15455,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R311ou — the BUILD half of [`Self::send_declare_subscriber`], mirroring
-    /// `Self::prepare_declare_token`: resolve the keyexpr from
-    /// `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300 outbound
-    /// pico-safety gate, and assemble the `Declare(DeclSubscriber)` envelope.
+    /// `Self::prepare_declare_token`: assemble the `Declare(DeclSubscriber)` envelope.
     /// Returns the built
     /// [`DeclareOwned`](crate::transport_profile::owned::DeclareOwned) for the caller to route through the
     /// transport send seam
@@ -15482,15 +15465,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// subscriber that pico's `_z_register_subscriber` emits when
     /// `allowed_origin` allows remote, `vendor/zenoh-pico/src/net/primitives.c:235`)
     /// and the `send_declare_subscriber` wrapper both call this, so the
-    /// pico-safety gate + envelope assembly stay authored exactly once (build
-    /// SSOT). Mirror of the declare-token split landed in R311mw (B5b-2b-3).
+    /// envelope assembly stays authored exactly once (build SSOT). Mirror of the declare-token split landed in R311mw (B5b-2b-3).
     #[cfg(all(feature = "declare-subscriber", feature = "alloc"))]
     pub fn prepare_declare_subscriber(
         &self,
         subscriber_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        key.check_outbound(self.params.key_gate)?;
         Ok(DeclaredKind::Subscriber
             .declared(
                 u64::from(subscriber_id),
@@ -15597,10 +15578,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R311ow — the BUILD half of [`Self::send_declare_queryable`], the
-    /// queryable sibling of [`Self::prepare_declare_subscriber`]: resolve the
-    /// keyexpr from `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300
-    /// outbound pico-safety gate, and assemble the `Declare(DeclQueryable)`
-    /// envelope. Returns the built
+    /// queryable sibling of [`Self::prepare_declare_subscriber`]: assemble the
+    /// `Declare(DeclQueryable)` envelope. Returns the built
     /// [`DeclareOwned`](crate::transport_profile::owned::DeclareOwned) for the caller to route
     /// through the transport send seam
     /// ([`Session::send_network_message`](../../wz_runtime_tokio/session/struct.Session.html)).
@@ -15608,8 +15587,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The seam-routed `Session::declare_queryable` (R311ow — the routed
     /// queryable that pico's `_z_register_queryable` emits when `allowed_origin`
     /// allows remote, `vendor/zenoh-pico/src/net/primitives.c:348`) and the
-    /// `send_declare_queryable` wrapper both call this, so the pico-safety gate
-    /// and envelope assembly stay authored exactly once (build SSOT). Mirror of
+    /// `send_declare_queryable` wrapper both call this, so the envelope assembly
+    /// stays authored exactly once (build SSOT). Mirror of
     /// the declare-subscriber split landed in R311ou.
     #[cfg(all(feature = "declare-queryable", feature = "alloc"))]
     pub fn prepare_declare_queryable(
@@ -15618,7 +15597,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        key.check_outbound(self.params.key_gate)?;
         Ok(DeclaredKind::Queryable
             .declared(
                 u64::from(queryable_id),
@@ -16318,15 +16296,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.adopted_lease_ms().min(self.own_lease_ms())
     }
 
-    /// R300 — reconstruct the full literal keyexpr that the peer
-    /// will canonize on the receive side from the wire's
-    /// `(mapping_id, suffix)` carrier shape. The reconstruction
-    /// feeds [`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`]: the SIGABRT-
-    /// prone shape (`**` + literal + `*`-shape) can straddle the
-    /// prefix / suffix boundary (e.g. prefix=`"**"` registered via
-    /// an earlier [`Self::send_declare_keyexpr`], suffix=`"/c/*"`
-    /// passed to [`Self::send_declare_subscriber`]), so a suffix-
-    /// only check would miss it.
+    /// Reconstruct the full literal keyexpr that the peer reads from the wire's
+    /// `(mapping_id, suffix)` carrier shape.
     ///
     /// Shape map (mirrors the four wire forms enumerated in
     /// `send_declare_subscriber` doc):
@@ -18864,9 +18835,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// chokepoint (fresh frame SN per R311jq — pico re-sends the cached
     /// *network* message through `_z_send_n_msg`, which also mints a
     /// fresh transport SN). Deliberately does NOT re-run the caching
-    /// hooks (the entries are already cached) nor the R300 outbound
-    /// gates / mapping-table insert (both ran at original declare time;
-    /// the mapping table survives [`Self::reset_for_reopen`]).
+    /// hooks (the entries are already cached) nor the mapping-table
+    /// insert (it ran at original declare time; the mapping table
+    /// survives [`Self::reset_for_reopen`]).
     ///
     /// Returns the number of replayed entries. `Err` wraps a builder
     /// reject — an invariant breach for arguments that already built

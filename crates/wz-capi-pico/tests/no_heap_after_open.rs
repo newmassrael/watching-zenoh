@@ -2208,8 +2208,6 @@ unsafe fn behaviours(config: &mut wz_capi_pico::z_owned_config_t) {
     state_policy(config, c"link-admission", c"on");
     #[cfg(feature = "multicast-send-hold")]
     state_policy(config, c"multicast-send-hold", c"on");
-    #[cfg(feature = "outbound-key-canon")]
-    state_policy(config, c"outbound-key-canon", c"on");
     #[cfg(feature = "query-replies-with-final")]
     state_policy(config, c"query-replies-with-final", c"on");
     #[cfg(feature = "reassembly-router")]
@@ -7599,7 +7597,6 @@ static LINK_SETS: [wz_capi_pico::link_sets::zext_link_set_t; 1] =
         feature = "interest-future",
         feature = "link-admission",
         feature = "multicast-send-hold",
-        feature = "outbound-key-canon",
         feature = "query-replies-with-final",
         feature = "reassembly-router",
         feature = "scout-group-socket",

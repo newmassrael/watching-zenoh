@@ -7396,68 +7396,6 @@ fn a_minted_id_passes_over_every_id_of_the_builds_table() {
     );
 }
 
-/// A row's key is judged by the wire's pre-emit gate once, when the row is made, and the key the
-/// tables name for each send carries that judgement: proven for a key the gate admits, unproven
-/// for one it refuses, which each send then judges and refuses. A key the program names by an id
-/// is no row's and is not proven. Turned red by a row that keeps its key proven without the
-/// gate's judgement, or by `named` leaving the row's judgement off the key it names.
-#[cfg(all(feature = "storage-profile", feature = "outbound-key-canon"))]
-#[test]
-fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
-    let mut tables = of_build::<Calls>();
-    let form = || KeyForm {
-        prefix: None,
-        own: None,
-        retraction: Retraction::ById,
-    };
-    let admitted = tables.declare_token("demo/x", form()).unwrap();
-    let refused = tables.declare_token("**/c/*", form()).unwrap();
-    let admitted = tables.tokens().get(admitted.handle).unwrap().key();
-    let named = tables.named(admitted, Telling::AsMade).unwrap();
-    assert!(named.is_proven());
-    assert!(named
-        .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
-        .is_ok());
-    let refused = tables.tokens().get(refused.handle).unwrap().key();
-    let named = tables.named(refused, Telling::AsMade).unwrap();
-    assert!(!named.is_proven());
-    assert!(
-        named
-            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
-            .is_err(),
-        "each send judges it and refuses it"
-    );
-    assert_eq!(
-        named.check_outbound(crate::session_init_params::OutboundKeyGate::AsHeld),
-        Ok(()),
-        "a session that sends keys as held sends it"
-    );
-    assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
-}
-
-/// Without the outbound key gate a row keeps no judgement of its key, and the key the tables name
-/// for each send passes as it is held, the family a zenoh-pico peer's canonizer aborts on included.
-/// Turned red by a send that judges a row's key in a build without the gate.
-#[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
-#[test]
-fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
-    let mut tables = of_build::<Calls>();
-    let form = KeyForm {
-        prefix: None,
-        own: None,
-        retraction: Retraction::ById,
-    };
-    let declared = tables.declare_token("**/c/*", form).unwrap();
-    let key = tables.tokens().get(declared.handle).unwrap().key();
-    assert_eq!(
-        tables
-            .named(key, Telling::AsMade)
-            .unwrap()
-            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon),
-        Ok(())
-    );
-}
-
 #[test]
 fn ids_handed_out_apart_from_any_row_come_from_the_same_space() {
     let mut tables = of_build::<Calls>();
@@ -15063,38 +15001,17 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     );
 }
 
-/// A new key the session's outbound gate refuses is not declared, nothing left of it; a key held
-/// once more is told once, and a declaration's id skips each one the shared ids hold. Under
-/// `redeclared-key-announce` `again` a told key held once more is answered to be told again.
-/// Turned red by a refused key left in the table, a gate read off anything but the rules the
-/// session stated, or an id the usable ids refuse (`SessionTables::declare_own`).
+/// A key held once more is told once, and a declaration's id skips each one the shared ids hold.
+/// Under `redeclared-key-announce` `again` a told key held once more is answered to be told again.
+/// Turned red by an id the usable ids refuse, or a held key told as a new one
+/// (`SessionTables::declare_own`).
 #[test]
-fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
+fn a_key_step_skips_the_shared_ids_and_tells_a_held_key_once() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     let mut tables = of_build::<Calls>();
-    #[cfg(all(
-        feature = "outbound-key-canon",
-        feature = "storage-profile",
-        feature = "carries-outbound-key-canon"
-    ))]
-    {
-        use crate::session_tables::own_key::Unnamed;
-        let mut policy = upstream_policy();
-        policy
-            .select_outbound_key_canon(crate::policy::OutboundKeyCanon::On)
-            .expect("the build carries the outbound key gate");
-        tables.rule(&policy);
-        let (refused, told) = own_declared(&mut tables, "**/c/*", |_| true);
-        assert_eq!(
-            (refused.map(|_| ()), told.evicted),
-            (Err(Unnamed::Outbound), None)
-        );
-        assert!(tables.keyexprs().is_empty(), "nothing declared");
-    }
-
     let made = own_declared(&mut tables, "demo/ok", |id| id != 1)
         .0
-        .expect("CONTROL: a key the gate admits");
+        .expect("a key with room");
     assert_eq!(made.id, 2, "the shared id 1 is not taken");
     let (again, told) = own_declared(&mut tables, "demo/ok", |_| true);
     assert!(!again.expect("a held key once more").new);

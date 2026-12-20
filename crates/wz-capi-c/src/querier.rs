@@ -32,7 +32,7 @@ use crate::matching::{
     CMatchClosure, MatchingHold,
 };
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
@@ -358,9 +358,6 @@ pub(crate) unsafe fn declare_querier_stated(
         }) else {
             return Z_ENULL;
         };
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
-            return Z_EINVAL;
-        }
 
         let base = if options.is_null() {
             QueryOptions::default()

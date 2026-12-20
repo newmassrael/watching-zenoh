@@ -664,7 +664,6 @@ pub(crate) fn open_router_blocking(
         session_policy,
         session_limits,
         runtime_limits,
-        key_gate,
         link_defaults,
         ..
     } = stance;
@@ -705,7 +704,6 @@ pub(crate) fn open_router_blocking(
         accept,
         policy: session_policy,
         limits: session_limits,
-        key_gate,
     };
     // The node's id is chosen as a session's is: stated, drawn, or derived under
     // `zid-derivation = address-ports` from its stated address and its listeners.

@@ -2512,6 +2512,27 @@ mod tests {
         }
     }
 
+    /// The retired `outbound-key-canon` is a name no policy has: the policy door refuses it with
+    /// the code it gives any unknown policy and records nothing. The CONTROL is the same of a name no policy ever had. Turned red by a
+    /// policy brought back under the name.
+    #[test]
+    fn a_retired_policy_is_refused_as_an_unknown_one() {
+        assert!(POLICIES
+            .iter()
+            .all(|entry| entry.id() != "outbound-key-canon"));
+        for name in ["outbound-key-canon", "no-such-policy"] {
+            for value in ["on", "off"] {
+                let mut config = Config::new();
+                assert_eq!(
+                    config.policy(name, value),
+                    Z_ERR_CONFIG_INVALID_VALUE,
+                    "{name}"
+                );
+                assert_eq!(config.state().policies.api.len(), 0, "{name}");
+            }
+        }
+    }
+
     /// The policy door refuses what the build refuses, by the same code, and a refused statement
     /// leaves the earlier one standing.
     #[test]

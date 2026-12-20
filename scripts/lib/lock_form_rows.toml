@@ -127,7 +127,6 @@
 "class negotiated-axes" = "none"
 "class node-clock" = "none"
 "class open-plan" = "none"
-"class outbound-key-canon" = "none"
 "class peer-cert-names" = "none"
 "class peer-close-final" = "none"
 "class prepared-group-puts" = "wire"

@@ -594,7 +594,6 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessToken<R, T> {
 #[cfg(feature = "liveliness-token")]
 pub(super) fn token_declare_error(e: SendDeclareError) -> LivelinessAliasError {
     match e {
-        SendDeclareError::Keyexpr(inner) => LivelinessAliasError::InvalidKeyexpr(inner),
         // W3 — reconstructed keyexpr over MAX_KEYEXPR_BYTES is a
         // reachable caller-data condition projecting to the
         // typed public reject. The reassembly-cap refusal joins
@@ -791,27 +790,21 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessTokenAnnouncement<R, T
 /// [`QueryAliasError`] / [`PublishAliasError`] on the liveliness
 /// token side.
 ///
-/// R311o — unified error for both literal and aliased declare paths.
-/// Previously `declare_token` returned `Result<_, OutboundKeyexprError>`
-/// directly; the aliased form already returned this enum. The
-/// non-aliased form now wraps its keyexpr-gate rejection in
-/// [`Self::InvalidKeyexpr`] for symmetry with the aliased form and so
-/// the [`Self::FeatureDisabled`] variant (R311o type-ungating cascade)
-/// covers both call sites uniformly.
+/// R311o — unified error for both literal and aliased declare paths, so
+/// [`Self::InvalidKeyexpr`] and [`Self::FeatureDisabled`] cover both call
+/// sites uniformly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LivelinessAliasError {
     /// No prior `send_declare_keyexpr` registered this id on the
     /// outbound mapping table (or a later `send_undeclare_kexpr`
     /// retracted it before the declare_token_aliased call).
     UnknownMapping(wz_session_core::wire_id::ExprId),
-    /// R300 — the keyexpr (literal for [`Session::declare_token`], or
+    /// The text (literal for [`Session::declare_token`], or
     /// reconstructed `outbound_mapping[id] || inline_suffix` for
-    /// [`Session::declare_token_aliased`]) failed the outbound
-    /// pico-safety gate ([`OutboundKeyexprError`]). Either non-canonical
-    /// per the zenoh keyexpr grammar OR matching the R299 bug #3 SIGABRT
-    /// pattern family (`**` chunk + non-`*` chunk + `*`-shape chunk).
-    /// The wire emit was suppressed pre-send.
-    InvalidKeyexpr(OutboundKeyexprError),
+    /// [`Session::declare_token_aliased`]) is no key expression in canon
+    /// form. The door makes the key of it, so it is judged there, before
+    /// the token takes an id or a place.
+    InvalidKeyexpr(KeyexprRefusal),
     /// R311o — the `liveliness-token` feature was disabled at the
     /// `wz-runtime-tokio` crate level so no LivelinessToken instance
     /// can be constructed. Signature-stability per
@@ -868,7 +861,7 @@ impl std::fmt::Display for LivelinessAliasError {
             ),
             LivelinessAliasError::InvalidKeyexpr(inner) => write!(
                 f,
-                "LivelinessAliasError: keyexpr failed outbound gate — {inner}"
+                "LivelinessAliasError: the text is no key expression: {inner}"
             ),
             LivelinessAliasError::FeatureDisabled => write!(
                 f,

@@ -36,7 +36,6 @@ use wz_session_core::policy_binding::{Bound, PolicyValue};
 /// that value's.
 pub(crate) type EntityKeys =
     Bound<EntityKeyDeclaration, { <EntityKeyDeclaration as PolicyValue>::HELD }>;
-use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
 #[cfg(any(feature = "connectivity", wz_session_value))]
@@ -123,12 +122,6 @@ pub(crate) struct PicoSessionExt {
     /// ([`crate::advanced_block::reads_time_grammar`]).
     #[cfg(feature = "advanced")]
     pub(crate) time_grammar: bool,
-    /// What the session holds a key a door declares, asks or sends to, as its
-    /// `outbound-key-canon` policy says ([`OutboundKeyGate::of_policy`]); the open states the
-    /// same gate in the session's parameters, so a door and the session's per face judge a key
-    /// alike. A build without the gate holds none.
-    #[cfg(feature = "outbound-key-canon")]
-    key_gate: OutboundKeyGate,
     /// The session's `entity-key-declaration`, which every door that declares an entity reads
     /// (`crate::door::EntityFacts::key_rule`): held in no byte where the build's domain of the
     /// policy is one value.
@@ -255,8 +248,6 @@ impl PicoSessionExt {
         let sweeps_sources = crate::advanced::sweeps_sources(&policy);
         #[cfg(feature = "advanced")]
         let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
-        #[cfg(feature = "outbound-key-canon")]
-        let key_gate = OutboundKeyGate::of_policy(&policy);
         // A snapshot's value is inside the build's domain, so the build default is never taken.
         let entity_keys = Bound::select(policy.entity_key_declaration()).unwrap_or_default();
         // Every field named, so a field added to the state and not written here does not compile.
@@ -311,8 +302,6 @@ impl PicoSessionExt {
                     sweeps_sources: _,
                 #[cfg(feature = "advanced")]
                     time_grammar: _,
-                #[cfg(feature = "outbound-key-canon")]
-                    key_gate: _,
                 entity_keys: _,
             } = ext;
         };
@@ -370,8 +359,6 @@ impl PicoSessionExt {
             addr_of_mut!((*at).sweeps_sources).write(sweeps_sources);
             #[cfg(feature = "advanced")]
             addr_of_mut!((*at).time_grammar).write(time_grammar);
-            #[cfg(feature = "outbound-key-canon")]
-            addr_of_mut!((*at).key_gate).write(key_gate);
             addr_of_mut!((*at).entity_keys).write(entity_keys);
         }
         Ok(())
@@ -381,20 +368,6 @@ impl PicoSessionExt {
     /// entity's key by.
     pub(crate) const fn entity_keys(&self) -> EntityKeys {
         self.entity_keys
-    }
-
-    /// The gate the session holds a key a door declares, asks or sends to: its policy's where the
-    /// build has the gate, and [`OutboundKeyGate::AsHeld`], every key as it is held, where it has
-    /// not.
-    pub(crate) fn key_gate(&self) -> OutboundKeyGate {
-        #[cfg(feature = "outbound-key-canon")]
-        {
-            self.key_gate
-        }
-        #[cfg(not(feature = "outbound-key-canon"))]
-        {
-            OutboundKeyGate::AsHeld
-        }
     }
 
     /// The session was closed: let go of its connectivity listeners, which runs their closures'

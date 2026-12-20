@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key's form is checked once, where the key is made; the capability and the policy outbound-key-canon are retired.
+'''
+changes = '''
+wz-session-core, wz-capi-coop, wz-capi-pico and the declaration: the second check on the way out and its selection are deleted. Two test files name the entropy a session's links draw from, which main's own landing had left uncompiled with every feature on.
+'''
+verification = '''
+The api image shrinks 2224 B, RAM unchanged. capi-coop's tests compile with every feature on the merge with the queue. wz_config, the feature model and the merge gate rc 0.
+'''
+carry = '''
+The landed sha goes to the package session for its pin.
+'''
