@@ -2084,7 +2084,7 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             && read_for.actions.is_established()
             && failing_event(&read_for.actions.params, true, event) != event
         {
-            crate::driver_loop::EventSink::sends(&mut sink, &mut || {
+            crate::driver_loop::EventSink::sends(&mut sink, true, &mut || {
                 read_for.actions.answer_peer_close();
             });
         }
@@ -3436,6 +3436,12 @@ impl KeepaliveDeadlines {
         }
         self.link
     }
+
+    /// Whether the link's own tick has ended by `now_ms`, which its judge moves on whatever became
+    /// of the KeepAlive. A companion's deadline stands until its line is written.
+    pub(crate) fn ends_tick(self, now_ms: u64) -> bool {
+        self.link.is_some_and(|at| now_ms >= at)
+    }
 }
 
 /// [`KeepaliveDeadlines`] of `actions`' link, `None` while its keepalive worker
@@ -3570,8 +3576,9 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
 /// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
 /// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
-/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]): a tick the line spoke in waits for no
-/// other send.
+/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]), which a tick the line spoke in does
+/// not ask for, and which it tries and does not wait for: one that finds it held is owed, as one its
+/// link had no room for.
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -3595,7 +3602,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
             .tx
             .transmitted
             .end_tick(|| refused = actions.send_keep_alive(sink).err());
-        // A KeepAlive its link had no room for stays owed to the link's next turn
+        // A KeepAlive its link had no room for, or found held, stays owed to a later turn
         // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
         // sent owes none.
         crate::runtime_cell::FlagCell::store(
@@ -3609,7 +3616,8 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
-        sink.sends(&mut || {
+        // Tried, as the link's own is: a companion's that found the link held is due still.
+        sink.sends(false, &mut || {
             emitted |= actions
                 .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
                 .is_ok();
@@ -3705,7 +3713,7 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
-    sink.sends(&mut || {
+    sink.sends(true, &mut || {
         if let Some((cause, peer_close)) = end_cause_of(event) {
             engine.policy().actions().note_end(cause, peer_close);
         }

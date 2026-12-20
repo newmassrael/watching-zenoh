@@ -8795,10 +8795,11 @@ mod link_stamps {
         impl EventSink for Holds<'_> {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn sends(&mut self, step: &mut dyn FnMut()) {
+            fn sends(&mut self, _waits: bool, step: &mut dyn FnMut()) -> bool {
                 let before = self.0.written.load(Ordering::SeqCst);
                 step();
                 self.1.push(self.0.written.load(Ordering::SeqCst) - before);
+                true
             }
 
             fn runs_on(&mut self) -> bool {
@@ -8823,6 +8824,81 @@ mod link_stamps {
         actions.link.tx.transmitted.mark();
         timers.fire_due(&mut engine, &*actions, 2 * interval, &mut sink);
         assert_eq!(sink.1, [1], "a tick the line spoke in holds nothing");
+    }
+
+    /// A KeepAlive due while another send holds the link is not waited for: the turn ends with
+    /// none sent and one owed, the link is due again a pace on and not at the next tick, and the
+    /// first turn after the link is let go of sends it. CONTROL: the turn that found the link held
+    /// asked for it. Turned red by a KeepAlive asked to wait, by one refused and not owed, or by an
+    /// owed one no due is held for.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_that_finds_its_link_held_is_owed_and_tried_again_at_a_pace() {
+        use crate::driver_loop::{EventSink, IterationEvent};
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+        /// A host whose link another send holds while `held`, and the steps asked of it.
+        struct Held {
+            held: bool,
+            asked: usize,
+        }
+
+        impl EventSink for Held {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+                self.asked += 1;
+                assert!(!waits || !self.held, "a step waits for the send");
+                if !self.held {
+                    step();
+                }
+                !self.held
+            }
+
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let pace = crate::caps::PICO_SOCKET_TIMEOUT_MS as u64;
+        let (actions, link, interval) = keeping_alive();
+        assert!(
+            pace < interval,
+            "CONTROL: a pace comes before the next tick"
+        );
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut sink = Held {
+            held: true,
+            asked: 0,
+        };
+        let before = link.written.load(Ordering::SeqCst);
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert!(sink.asked > 0, "CONTROL: the link was asked for");
+        assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
+        // The turn that ended the tick has the deadlines read anew at once.
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert_eq!(
+            timers.due_ms(&mut engine, &*actions, interval),
+            Some(interval + pace),
+            "tried again a pace on"
+        );
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before,
+            "nothing is written beside the send"
+        );
+        sink.held = false;
+        timers.fire_due(&mut engine, &*actions, interval + pace, &mut sink);
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before + 1,
+            "one KeepAlive once the link is let go of"
+        );
+        assert!(!actions.owes_keep_alive(), "and none owed");
     }
 
     /// The bundle the timers are handed, and the machine over it.

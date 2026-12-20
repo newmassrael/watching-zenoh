@@ -12174,7 +12174,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_link_keeps)]
         let owed = owed || self.tx.conduits.kept();
         if owed {
-            sink.sends(&mut || self.offer_kept());
+            sink.sends(true, &mut || self.offer_kept());
         }
     }
 
@@ -18121,8 +18121,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
-            let mut sent = Ok(());
-            sink.sends(&mut || {
+            // Tried: the send that holds the link may wait for a peer whose own read waits likewise.
+            let mut sent = Err(SendWireError::NoRoom);
+            sink.sends(false, &mut || {
                 #[cfg(feature = "transport-batching")]
                 self.flush_open_batch();
                 sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
@@ -18136,7 +18137,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Whether a KeepAlive whose tick ended while the link had no room for it is still owed
+    /// Whether a KeepAlive whose tick ended while the link had no room for it, or was held, is owed
     /// ([`Self::send_owed_keep_alive`]).
     #[cfg(feature = "transport-keepalive")]
     pub fn owes_keep_alive(&self) -> bool {

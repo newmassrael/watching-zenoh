@@ -295,8 +295,8 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.hold();
     }
 
-    fn sends(&mut self, step: &mut dyn FnMut()) {
-        self.0.sends(step);
+    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+        self.0.sends(waits, step)
     }
 
     fn room_for_member(&self) -> bool {
@@ -1595,9 +1595,12 @@ mod tests {
                 self.0 += 1;
             }
 
-            fn sends(&mut self, step: &mut dyn FnMut()) {
+            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
                 self.1 += 1;
-                step();
+                if waits {
+                    step();
+                }
+                waits
             }
 
             // A test hand: each unit is a take of its own.
@@ -1611,9 +1614,13 @@ mod tests {
         let mut asked = Asked(0, 0);
         let mut stepped = 0;
         Around(&mut asked).hold();
-        Around(&mut asked).sends(&mut || stepped += 1);
-        assert_eq!((asked.0, asked.1), (1, 1));
-        assert_eq!(stepped, 1, "the step is run once");
+        assert!(Around(&mut asked).sends(true, &mut || stepped += 1));
+        assert!(
+            !Around(&mut asked).sends(false, &mut || stepped += 1),
+            "a step the hand did not run is told so"
+        );
+        assert_eq!((asked.0, asked.1), (1, 2));
+        assert_eq!(stepped, 1, "the step that waits is run once");
     }
 
     /// A take of whole units through a wrapping read runs on and begins and ends as the hand the

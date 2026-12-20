@@ -17891,8 +17891,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     }
 
     // What the read writes on its link it writes under the engine's own sends' hold.
-    fn sends(&mut self, step: &mut dyn FnMut()) {
-        self.host.sends(step);
+    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+        self.host.sends(waits, step)
     }
 }
 
@@ -18361,9 +18361,12 @@ mod tests {
         impl wz_session_core::driver_loop::EventSink for Holds {
             fn event(&mut self, _: IterationEvent<'_, '_>) {}
 
-            fn sends(&mut self, step: &mut dyn FnMut()) {
+            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
                 self.0 += 1;
-                step();
+                if waits {
+                    step();
+                }
+                waits
             }
 
             // A test hand: each unit is a take of its own.
@@ -18378,9 +18381,10 @@ mod tests {
         let mut host = Holds(0);
         let mut stepped = 0;
         crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(0), &mut host, &mut |hand| {
-            hand.sends(&mut || stepped += 1);
+            assert!(hand.sends(true, &mut || stepped += 1));
+            assert!(!hand.sends(false, &mut || stepped += 1));
         });
-        assert_eq!((host.0, stepped), (1, 1));
+        assert_eq!((host.0, stepped), (2, 1));
     }
 
     #[test]
