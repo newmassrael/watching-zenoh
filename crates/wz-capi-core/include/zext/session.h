@@ -176,7 +176,11 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the
  *                application's; a send another thread makes is held and
- *                written at the next step. A step, zext_session_step, and
+ *                written at the next step. A close or a drained that work
+ *                on another thread makes due is made by the next step that
+ *                runs, however it ends; next_due_ms does not count it, so a
+ *                program that wants it made sooner wakes its drive thread
+ *                to step, as for a send. A step, zext_session_step, and
  *                z_close are refused on any other thread with
  *                ZEXT_ERR_NOT_DRIVE_THREAD, and a step from inside a step or
  *                a transport call with ZEXT_ERR_STEP_REENTERED. Drop the

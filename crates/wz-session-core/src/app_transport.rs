@@ -38,6 +38,7 @@ use alloc::boxed::Box;
 #[cfg(target_has_atomic = "ptr")]
 use alloc::sync::Arc;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Waker;
 
 use wz_platform::sync::Lock;
@@ -109,6 +110,12 @@ pub struct AppTransport {
     /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
     /// transport that is never bound.
     thread: Option<fn() -> usize>,
+    /// Whether the table owes the program a close or a drained ([`AppLinkTable::owes_calls`]),
+    /// written in [`Self::with`] alone, under the lock, as the hold that changed it ends: what
+    /// [`Self::settle`] reads without the lock, so a step that owes nothing takes none. A settle
+    /// that reads it just before a hold sets it leaves the call to the next settle, as one made
+    /// just before that hold would.
+    calls_owed: AtomicBool,
 }
 
 impl AppTransport {
@@ -118,6 +125,7 @@ impl AppTransport {
             table: Lock::new(table),
             port,
             thread: None,
+            calls_owed: AtomicBool::new(false),
         }
     }
 
@@ -214,7 +222,7 @@ impl AppTransport {
     /// may not left due ([`Self::perform`]). The drive thread settles at each step; on any other
     /// thread, and on a transport that is never bound, this does nothing.
     pub fn settle(&self) {
-        if self.thread.is_none() {
+        if self.thread.is_none() || !self.calls_owed.load(Ordering::Relaxed) {
             return;
         }
         let word = self.caller();
@@ -226,7 +234,12 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        self.table.with(f)
+        self.table.with(|table| {
+            let answer = f(table);
+            // Relaxed: a settle that reads it set takes the lock, which orders the table for it.
+            self.calls_owed.store(table.owes_calls(), Ordering::Relaxed);
+            answer
+        })
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -922,6 +935,39 @@ mod tests {
             calls.closes.lock().unwrap().as_slice(),
             [unbound, link],
             "made once"
+        );
+        transport.release_drive(word);
+    }
+
+    /// What a settle reads without the lock follows the table at the end of every hold: set by the
+    /// hold that leaves a close due, so a settle that read it clear before that hold leaves the
+    /// close to the next settle, which makes it, and clear once it is made. Turned red by a hold
+    /// that leaves it unwritten, and by one that writes it as anything but the table's due.
+    #[test]
+    fn the_unlocked_due_follows_the_table_at_each_hold() {
+        let (calls, transport) = bindable();
+        let link = open(&transport);
+        let word = transport
+            .bind_drive()
+            .expect("the opener binds the transport");
+        transport.settle();
+        assert!(
+            !transport.calls_owed.load(Ordering::Relaxed),
+            "CONTROL: nothing due"
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| transport.release(link));
+        });
+        assert!(
+            transport.calls_owed.load(Ordering::Relaxed),
+            "the hold that left the close due set it"
+        );
+        assert!(calls.closes.lock().unwrap().is_empty());
+        transport.settle();
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert!(
+            !transport.calls_owed.load(Ordering::Relaxed),
+            "clear once made"
         );
         transport.release_drive(word);
     }
