@@ -98,6 +98,7 @@ import argparse
 import io
 import json
 import re
+import functools
 import subprocess
 import sys
 import time
@@ -129,6 +130,10 @@ REUSED = "reused"
 TRANSIENT = re.compile(r"\bHTTP (5[0-9][0-9]|429)\b")
 GH_ATTEMPTS = 4
 GH_FIRST_WAIT = 2.0
+#: The flag a newer `gh api` prints a response holding terminal escape sequences with (a job's log
+#: holds them: the runner colours it) and refuses that response without; an older `gh` knows no
+#: such flag and refuses the flag instead.
+GH_ESCAPES_FLAG = "--allow-escape-sequences"
 ANSWERED, UNREADABLE, USAGE = 0, 4, 2
 #: A job's name as written, which GitHub keeps for a job it skipped whole.
 EXPRESSION = "${{"
@@ -592,13 +597,29 @@ def only(answer: dict, workflows: list[str] | None, lanes: list[str] | None) -> 
 # -- reading ---------------------------------------------------------------------------------------
 
 
+def gh_api_flags(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> tuple[str, ...]:
+    """The flags this machine's `gh api` is asked with: `GH_ESCAPES_FLAG` where it knows the flag.
+    The probe asks for the help with the flag, which sends no request: a `gh` that knows the flag
+    prints its help, one that does not refuses the flag before it reads `--help`."""
+    done = run(["gh", "api", GH_ESCAPES_FLAG, "--help"], capture_output=True)
+    return (GH_ESCAPES_FLAG,) if done.returncode == 0 else ()
+
+
+@functools.lru_cache(maxsize=1)
+def _probed_api_flags() -> tuple[str, ...]:
+    """`gh_api_flags` of this machine's `gh`, probed once a process."""
+    return gh_api_flags()
+
+
 def gh_fetch(path: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-             sleep: Callable[[float], None] = time.sleep) -> bytes:
-    """`gh api <path>`'s output; a transient failure (`TRANSIENT`) is asked again after a wait that
-    doubles, `GH_ATTEMPTS` asks in all."""
+             sleep: Callable[[float], None] = time.sleep,
+             flags: Callable[[], tuple[str, ...]] = _probed_api_flags) -> bytes:
+    """`gh api <path>`'s output, asked with `flags()` (`gh_api_flags`), so a job's log is read by
+    an older `gh` and a newer one alike; a transient failure (`TRANSIENT`) is asked again after a
+    wait that doubles, `GH_ATTEMPTS` asks in all."""
     wait = GH_FIRST_WAIT
     for attempt in range(1, GH_ATTEMPTS + 1):
-        done = run(["gh", "api", path], capture_output=True)
+        done = run(["gh", "api", *flags(), path], capture_output=True)
         if done.returncode == 0:
             return done.stdout
         said = done.stderr.decode("utf-8", "replace").strip()
@@ -1720,14 +1741,54 @@ def selftest() -> int:
             return subprocess.CompletedProcess(argv, 1, b"", b"HTTP 502: Bad Gateway")
         return subprocess.CompletedProcess(argv, 0, b"{}", b"")
 
-    expect("a transient failure of gh is asked again", gh_fetch("x", flaky_gh, lambda _s: None) == b"{}"
-           and len(calls) == 2, calls)
+    expect("a transient failure of gh is asked again",
+           gh_fetch("x", flaky_gh, lambda _s: None, lambda: ()) == b"{}" and len(calls) == 2, calls)
     try:
         gh_fetch("x", lambda argv, capture_output: subprocess.CompletedProcess(argv, 1, b"", b"HTTP 404"),
-                 lambda _s: None)
+                 lambda _s: None, lambda: ())
         expect("a lasting failure of gh is unreadable", False, "returned")
     except Unreadable:
         expect("a lasting failure of gh is unreadable", True)
+
+    # gh: a job's log, which holds terminal escape sequences, is read by a newer gh only with the
+    # flag, and an older gh is never asked with it. Red if gh_fetch asks without the probe's flags,
+    # or the probe answers the flag where gh refused it.
+    def newer_gh(argv, capture_output):  # noqa: ARG001 -- the signature of subprocess.run
+        if argv[-1] == "--help":
+            return subprocess.CompletedProcess(argv, 0, b"Usage:  gh api <endpoint> [flags]", b"")
+        if GH_ESCAPES_FLAG in argv:
+            return subprocess.CompletedProcess(argv, 0, b"\x1b[36;1mlog\x1b[0m", b"")
+        return subprocess.CompletedProcess(argv, 1, b"", b"the response contains terminal escape sequences; "
+                                           b"pass --allow-escape-sequences to output it anyway")
+
+    def older_gh(argv, capture_output):  # noqa: ARG001 -- the signature of subprocess.run
+        if GH_ESCAPES_FLAG in argv:
+            return subprocess.CompletedProcess(argv, 1, b"", b"unknown flag: --allow-escape-sequences")
+        return subprocess.CompletedProcess(argv, 0, b"\x1b[36;1mlog\x1b[0m", b"")
+
+    asked: list[list[str]] = []
+
+    def probe_seen(gh):
+        def run(argv, capture_output):
+            asked.append(list(argv))
+            return gh(argv, capture_output)
+        return run
+
+    newer_flags = gh_api_flags(probe_seen(newer_gh))
+    older_flags = gh_api_flags(probe_seen(older_gh))
+    expect("the probe names the flag where gh knows it and none where gh refuses it, asking only for help",
+           newer_flags == (GH_ESCAPES_FLAG,) and older_flags == ()
+           and all(a[-1] == "--help" for a in asked), (newer_flags, older_flags, asked))
+    log = "repos/o/r/actions/jobs/7/logs"
+    expect("a log a newer gh holds back without the flag is read with the probe's flags",
+           gh_fetch(log, newer_gh, lambda _s: None, lambda: newer_flags) == b"\x1b[36;1mlog\x1b[0m")
+    expect("an older gh reads the log asked with the probe's flags, which are none",
+           gh_fetch(log, older_gh, lambda _s: None, lambda: older_flags) == b"\x1b[36;1mlog\x1b[0m")
+    try:
+        gh_fetch(log, newer_gh, lambda _s: None, lambda: ())
+        expect("a newer gh asked without the flag holds the log back", False, "returned")
+    except Unreadable as err:
+        expect("a newer gh asked without the flag holds the log back", "escape sequences" in str(err), str(err))
 
     no_night = [k for k in kinds if k[0] != "CI night"]
     expect("a unit of a night the table does not name is a finding, and one it names is not",
