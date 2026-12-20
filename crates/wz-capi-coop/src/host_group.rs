@@ -519,7 +519,7 @@ mod tests {
             .and_then(|probe| probe.local_addr())
             .expect("a free port")
             .port();
-        let endpoint = format!("udp/239.255.77.11:{port}");
+        let endpoint = format!("udp/239.255.77.11:{port}#iface=lo");
         let joiner = looped();
         let group = read(&endpoint);
         let GroupHalves {
@@ -622,9 +622,8 @@ mod tests {
             "WZ_TEST_GROUP_IFACE names a loopback interface, where a group that loops nothing \
              back is heard all the same: name one that is not"
         );
-        let iface = named
-            .map(|iface| format!("#iface={iface}"))
-            .unwrap_or_default();
+        // The device of the network the test entered, which is no loopback.
+        let iface = named.as_deref().unwrap_or("wzhost0");
         for (address, stated, comes_back) in [
             ("239.255.77.41", MulticastLoopback::Off, false),
             ("239.255.77.42", MulticastLoopback::On, true),
@@ -635,7 +634,7 @@ mod tests {
                 loopback: Loopback::On,
                 ..groups()
             };
-            let group = read(&format!("udp/{address}:{}{iface}", free()));
+            let group = read(&format!("udp/{address}:{}#iface={iface}", free()));
             let own = GroupOptions {
                 loopback: Some(stated),
             };

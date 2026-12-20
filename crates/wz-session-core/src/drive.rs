@@ -301,7 +301,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     {
         if !read_for
             .actions
-            .init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size))
+            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
         {
             return refuse_awaited(
                 E::FramingError,
@@ -2151,11 +2151,6 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     // R2825 — one transport message read off the front of the unit.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(read_for.actions);
-    let used = if used > 0 {
-        used.min(unit.len())
-    } else {
-        unit.len()
-    };
     // Read for its length alone. One whose extension chain must be refused ended the read above,
     // and with it the session, as any message's does.
     if passed_over {

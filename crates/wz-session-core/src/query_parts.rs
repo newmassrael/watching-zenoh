@@ -387,8 +387,9 @@ pub struct GetParts<'a> {
     pub rid: crate::wire_id::RequestId,
     /// The key the query asks about, as the wire names it.
     pub key: WireKey<'a>,
-    /// What the query asks.
-    pub query: QueryParts<'a>,
+    /// What the query asks, lent: every link's request and every layer it goes through reads the
+    /// one description.
+    pub query: &'a QueryParts<'a>,
 }
 
 #[cfg(all(feature = "alloc", feature = "request-query"))]

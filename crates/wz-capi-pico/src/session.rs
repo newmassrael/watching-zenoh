@@ -3609,8 +3609,7 @@ mod dial_set_tests {
 /// The unicast endpoints the open writes, where the door keeps them: `dial`, the endpoints the
 /// config states to connect to, in the order they are dialled ([`stated_dials`]), and `listen`,
 /// the one it states to listen on, each as the program wrote it: the engine writes of it what its
-/// one reading reads (`wz_capi_coop::locator_text::endpoint_extent`, judged at `read_open`),
-/// as it writes each locator a lookup finds where the config states none to connect to.
+/// row holds (`wz_capi_coop::open_source::row_text`, judged at `read_open`).
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,

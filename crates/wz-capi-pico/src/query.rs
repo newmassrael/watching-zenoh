@@ -55,10 +55,12 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_port::{QueryRow, Refusal};
+use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{
-    AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyFrom, ReplyMeta,
+    AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyFrom,
 };
+use wz_session_core::reply_stage::TimestampParts;
 
 use crate::abi::{impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::{guarded, CClosure as FfiClosure};
@@ -183,19 +185,20 @@ fn door_answer<'a>(
         };
         return ErrParts::new(id, schema, payload).into();
     }
-    // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
-    // in one place with the kind beside it.
-    let meta = ReplyMeta::new()
-        .with_encoding(encoding)
-        .with_timestamp(timestamp)
-        .with_source_info(source_info)
-        .with_attachment(attachment)
-        .with_qos(Some(query_qos.with_express(parts.is_express())));
-    if kind == ReplyKind::Put {
-        AnswerParts::keyed_meta(keyexpr, payload, meta).into()
+    // A Del's body declares no encoding. The fields are laid over the answer where it lies, so a
+    // Put and a Del are made by one write of each.
+    let mut answer = if kind == ReplyKind::Put {
+        AnswerParts::keyed_encoded(keyexpr, payload, encoding)
     } else {
-        AnswerParts::keyed_del_meta(keyexpr, meta).into()
-    }
+        AnswerParts::keyed_del(keyexpr)
+    };
+    // Sent as its options state it: no clock stamps it where they state no timestamp.
+    answer.auto_stamp = false;
+    answer.timestamp = timestamp.map(TimestampParts::of);
+    answer.source_info = source_info;
+    answer.attachment = attachment.map(ReplyRun::of);
+    answer.qos = Some(query_qos.with_express(parts.is_express()));
+    answer.into()
 }
 
 /// The code `z_query_reply` / `z_query_reply_del` answer for a reply the session's responder
@@ -232,48 +235,6 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
 struct EscapedParts {
     block: crate::bytes::Block,
     starts: [*const u8; 5],
-}
-
-/// What a marshal shows of a query: the bytes its accessors lend, read where they lie, and what it
-/// holds of the rest. The dispatch reads it off the engine's view ([`Self::of`]), a kept copy off
-/// the block its bytes were laid into (`QueryMarshal::write_kept`); one body writes the marshal of
-/// either ([`QueryMarshal::write_at`]).
-struct QueryShown<'a> {
-    keyexpr: &'a str,
-    parameters: &'a [u8],
-    /// The value payload, EMPTY when the query carried none, as pico's accessor hands one.
-    payload: &'a [u8],
-    /// The attachment, EMPTY when the query carried none.
-    attachment: &'a [u8],
-    encoding: Option<(u32, Option<&'a [u8]>)>,
-    source_info: Option<crate::pubsub::z_source_info_t>,
-    #[cfg(feature = "query-request-id")]
-    request_id: Option<wz_session_core::wire_id::RequestId>,
-    qos: wz_session_core::sample::QosLevel,
-    #[cfg(feature = "link-peer")]
-    link_peer: Option<wz_session_core::session_zid::SessionZid>,
-}
-
-impl<'a> QueryShown<'a> {
-    /// What the engine's `view` shows, read where it holds it for the call. Absence collapses to
-    /// EMPTY, not to a flag: the accessors hand C a pointer either way.
-    fn of(view: &QueryRef<'a>) -> Self {
-        Self {
-            keyexpr: view.keyexpr,
-            parameters: view.parameters.unwrap_or_default(),
-            payload: view.payload.unwrap_or_default(),
-            attachment: view.attachment.unwrap_or_default(),
-            encoding: view.encoding,
-            // R311y559 — carried through the SAME projection the sample plane uses, so a
-            // `(zid, eid, sn)` read off a query and one read off a sample cannot render differently.
-            source_info: view.source_info.map(crate::pubsub::source_info_of),
-            #[cfg(feature = "query-request-id")]
-            request_id: (!view.is_local).then_some(view.rid),
-            qos: view.qos,
-            #[cfg(feature = "link-peer")]
-            link_peer: view.link_peer,
-        }
-    }
 }
 
 /// A query kept past its dispatch: the row of the engine's keep, released once, at the drop, and
@@ -424,33 +385,36 @@ pub(crate) struct QueryMarshal {
 }
 
 impl QueryMarshal {
-    /// The marshal showing `shown`, answered by `call` while a callback runs or by `deferred`
-    /// once kept, its own key judged `own_verdict`, holding `block` where a kept copy's bytes lie.
+    /// The marshal showing `view`, its bytes read where the view holds them, answered by `call`
+    /// while a callback runs or by `deferred` once kept, its own key judged `own_verdict`, holding `block` where a kept copy's bytes lie.
     /// Its cached views are UNBOUND: [`Self::bind`] runs once the value lies at its final address,
     /// which [`Self::write_at`] is.
     ///
     /// # Safety
-    /// What `shown` borrows outlives the marshal.
+    /// What `view` borrows outlives the marshal.
     #[inline(always)]
     unsafe fn showing(
-        shown: &QueryShown<'_>,
+        view: &QueryRef<'_>,
         call: Option<Route>,
         deferred: Option<Deferred>,
         own_verdict: KeyVerdict,
         block: Option<crate::bytes::Block>,
     ) -> Self {
         Self {
-            keyexpr: shown.keyexpr as *const str,
-            parameters: shown.parameters as *const [u8],
+            keyexpr: view.keyexpr as *const str,
+            // Absence collapses to EMPTY, not to a flag: the accessors hand C a pointer either way.
+            parameters: view.parameters.unwrap_or_default() as *const [u8],
             // SAFETY (each): the bytes outlive the marshal, the view's for the call or the block's
-            // it holds (`QueryShown`).
-            payload: unsafe { crate::bytes::ByteBuf::lent(shown.payload) },
-            attachment: unsafe { crate::bytes::ByteBuf::lent(shown.attachment) },
-            encoding: shown.encoding.map(|(packed_id, schema)| {
+            // it holds.
+            payload: unsafe { crate::bytes::ByteBuf::lent(view.payload.unwrap_or_default()) },
+            attachment: unsafe { crate::bytes::ByteBuf::lent(view.attachment.unwrap_or_default()) },
+            encoding: view.encoding.map(|(packed_id, schema)| {
                 // SAFETY: as the payload's.
                 unsafe { crate::encoding::EncodingState::lent(packed_id, schema) }
             }),
-            source_info: shown.source_info,
+            // R311y559 — carried through the SAME projection the sample plane uses, so a
+            // `(zid, eid, sn)` read off a query and one read off a sample cannot render differently.
+            source_info: view.source_info.map(crate::pubsub::source_info_of),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -462,11 +426,11 @@ impl QueryMarshal {
             },
             loaned_encoding: crate::encoding::z_loaned_encoding_t::unbound(),
             #[cfg(feature = "query-request-id")]
-            request_id: shown.request_id,
-            qos: shown.qos,
+            request_id: (!view.is_local).then_some(view.rid),
+            qos: view.qos,
             call,
             #[cfg(feature = "link-peer")]
-            link_peer: shown.link_peer,
+            link_peer: view.link_peer,
             deferred,
             own_verdict: Cell::new(own_verdict),
             _block: block,
@@ -478,12 +442,12 @@ impl QueryMarshal {
     /// this one body, so neither is moved nor patched after.
     ///
     /// # Safety
-    /// `at` is valid for writes of a `Self`, aligned for one and holds none; what `shown`
+    /// `at` is valid for writes of a `Self`, aligned for one and holds none; what `view`
     /// borrows outlives the marshal.
     #[inline(never)]
     unsafe fn write_at(
         at: *mut Self,
-        shown: &QueryShown<'_>,
+        view: &QueryRef<'_>,
         call: Option<Route>,
         deferred: Option<Deferred>,
         own_verdict: KeyVerdict,
@@ -491,7 +455,7 @@ impl QueryMarshal {
     ) {
         // SAFETY: the caller's.
         unsafe {
-            at.write(Self::showing(shown, call, deferred, own_verdict, block));
+            at.write(Self::showing(view, call, deferred, own_verdict, block));
             (*at).bind();
         }
     }
@@ -504,13 +468,13 @@ impl QueryMarshal {
     #[cfg(test)]
     unsafe fn new(view: &QueryRef<'_>) -> Self {
         // SAFETY: the caller's.
-        unsafe { Self::showing(&QueryShown::of(view), None, None, KeyVerdict::Unread, None) }
+        unsafe { Self::showing(view, None, None, KeyVerdict::Unread, None) }
     }
 
     /// The query's key.
     fn key_text(&self) -> &str {
         // SAFETY: the key lies where the view holds it for as long as the marshal lives, or in the
-        // block a kept copy holds (`QueryShown`).
+        // block a kept copy holds.
         unsafe { &*self.keyexpr }
     }
 
@@ -614,31 +578,34 @@ impl QueryMarshal {
                 view.schema.map(|schema| at_block(schema_at, schema.len())),
             )
         });
-        let shown = QueryShown {
-            // SAFETY: as `at_block`'s: a copy of the key's bytes.
-            keyexpr: unsafe { core::str::from_utf8_unchecked(at_block(key_at, key.len())) },
-            parameters: at_block(parameters_at, self.parameter_bytes().len()),
-            payload: at_block(payload_at, self.payload.len()),
-            attachment: at_block(attachment_at, self.attachment.len()),
+        // SAFETY: as `at_block`'s: a copy of the key's bytes.
+        let key = unsafe { core::str::from_utf8_unchecked(at_block(key_at, key.len())) };
+        let view = QueryRef {
+            parameters: Some(at_block(parameters_at, self.parameter_bytes().len())),
+            payload: Some(at_block(payload_at, self.payload.len())),
+            attachment: Some(at_block(attachment_at, self.attachment.len())),
             encoding,
-            source_info: self.source_info,
-            #[cfg(feature = "query-request-id")]
-            request_id: self.request_id,
-            qos: self.qos,
             #[cfg(feature = "link-peer")]
             link_peer: self.link_peer,
+            ..QueryRef::new(0, key, self.qos)
         };
-        // SAFETY: the caller's; the bytes `shown` reads lie in the block the copy holds. The call
+        // SAFETY: the caller's; the bytes `view` reads lie in the block the copy holds. The call
         // was lent for the callback alone; the copy answers by the keep it carries.
         unsafe {
             Self::write_at(
                 at,
-                &shown,
+                &view,
                 None,
                 Some(held),
                 self.own_verdict.get(),
                 Some(block),
             );
+            // Held in the form C reads them in, so they go to the copy as they are.
+            (*at).source_info = self.source_info;
+            #[cfg(feature = "query-request-id")]
+            {
+                (*at).request_id = self.request_id;
+            }
         }
     }
 
@@ -832,7 +799,7 @@ pub(crate) unsafe fn marshal_query(
     unsafe {
         QueryMarshal::write_at(
             marshal.as_mut_ptr(),
-            &QueryShown::of(view),
+            view,
             Some(route),
             None,
             KeyVerdict::Unread,
@@ -1673,7 +1640,8 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 /// reply's QoS from it and the query's congestion control and priority
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_qos_create(is_express,`).
 /// It stood here as a NAMED DIVERGENCE ("wz's `ReplyOut` has no express arm on
-/// any reply form"), which stopped being true when [`ReplyMeta::with_qos`] landed
+/// any reply form"), which stopped being true when an answer's own QoS
+/// ([`AnswerParts::qos`](wz_session_core::query_sink::AnswerParts::qos)) landed
 /// for the advanced cache's replies, and nothing struck the sentence.
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply(
@@ -2518,8 +2486,8 @@ mod tests {
 
     /// A query names the node at the far end of its link where its engine stated one, and a copy
     /// kept past its callback keeps it; a query its engine stated none for is answered as one of no
-    /// link. Turned red by a marshal that does not read it off its view (`QueryShown::of`) or a
-    /// kept copy that drops it (`QueryMarshal::write_kept`).
+    /// link. Turned red by a marshal that does not read it off its view
+    /// (`QueryMarshal::showing`) or a kept copy that drops it (`QueryMarshal::write_kept`).
     #[cfg(feature = "link-peer")]
     #[test]
     fn a_query_and_its_kept_copy_name_the_link_peer() {

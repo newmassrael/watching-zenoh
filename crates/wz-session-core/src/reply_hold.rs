@@ -20,9 +20,7 @@
 //! [`flush_latest`]: crate::reply_hold::flush_latest
 //! [`HeldReplies`]: crate::reply_hold::HeldReplies
 
-use crate::bounded::{
-    BoundedVec, Profile, SeqBacking, SeqGrow, SeqsGrow, Storage, VecColumn, VecRows,
-};
+use crate::bounded::{BoundedVec, Profile, SeqBacking, SeqGrow, Storage, VecColumn, VecRows};
 use crate::byte_run::ReplyRun;
 use crate::caps;
 use crate::policy::{ConsolidationTie, HeldRepliesAtDeadline};
@@ -32,15 +30,16 @@ use crate::reply_stage::TimestampParts;
 use crate::sample::{QosLevel, SourceInfo};
 use core::ptr::NonNull;
 
-/// The row one held reply keeps its bytes in: its key and its payload, and with them its encoding
-/// schema and its attachment, which share the room.
+/// The row one held reply keeps its bytes in: the ids its stamp and its responder name, its key and
+/// its payload, and with them its encoding schema and its attachment, which share the room.
 type HoldRow<S> = BoundedVec<
     u8,
     {
+        let ids = ZID_BYTES * 2;
         let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
         let key = caps::MAX_KEYEXPR_BYTES;
         match payload.checked_add(key) {
-            Some(bytes) => bytes,
+            Some(bytes) => bytes.saturating_add(ids),
             None => usize::MAX,
         }
     },
@@ -53,13 +52,22 @@ pub const HOLD_ROW_BYTES: usize = HoldRow::<crate::bounded::Static>::ROWS;
 /// The longest id a timestamp or a responder names on the wire.
 const ZID_BYTES: usize = 16;
 
+/// The runs of bytes a held reply keeps, one after another in its row: its key, the ids of its
+/// stamp and its responder, its payload, its schema and its attachment.
+const RUNS: usize = 6;
+const KEY: usize = 0;
+const STAMP_ID: usize = 1;
+const RESPONDER_ID: usize = 2;
+const PAYLOAD: usize = 3;
+const SCHEMA: usize = 4;
+const ATTACHMENT: usize = 5;
+
 /// Why a reply was not held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldRefused {
     /// Every row of the hold is taken.
     Full,
-    /// The reply's key, payload, schema and attachment together are more than a row keeps, or an
-    /// id is longer than a timestamp or a responder carries.
+    /// The reply's key, ids, payload, schema and attachment together are more than a row keeps.
     TooLarge,
 }
 
@@ -226,8 +234,8 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
     }
 }
 
-/// One held reply, read as a reply: the row after it in its chain, what it is, and its bytes (key,
-/// payload, schema, attachment, in that order) in the row. It is delivered from the row where it
+/// One held reply, read as a reply: the row after it in its chain, what it is, and its bytes (the
+/// [`RUNS`] of it, one after another) in the row. It is delivered from the row where it
 /// lies, its get's chain lent out whole ([`HeldView::lend_chain`]), so it is handed on with no lock
 /// on the hold and no copy of it.
 pub struct HeldReply<P: Storage> {
@@ -237,14 +245,16 @@ pub struct HeldReply<P: Storage> {
     kind: ReplyKind,
     whole: bool,
     qos: Option<QosLevel>,
-    stamp: Option<(u64, BoundedVec<u8, ZID_BYTES, P::Scratch>)>,
-    responder: Option<(BoundedVec<u8, ZID_BYTES, P::Scratch>, u32)>,
+    /// The stamp's time, where the row keeps its id.
+    time: u64,
+    /// The responder's entity, where the row keeps its id.
+    eid: u32,
     source_info: Option<SourceInfo>,
     encoding: Option<u32>,
-    key_len: usize,
-    payload_len: usize,
-    schema_len: Option<usize>,
-    attachment_len: Option<usize>,
+    /// Which of the runs the reply carries, a bit each by its place.
+    carried: u8,
+    /// Where each run ends in the row.
+    ends: [usize; RUNS],
     #[cfg(feature = "pubsub-ts-stack")]
     ts_stack: Option<crate::ts_stack::TsStack>,
     #[cfg(feature = "pubsub-ts-stack")]
@@ -262,22 +272,6 @@ pub struct HeldReply<P: Storage> {
     bytes: HoldRow<P::Scratch>,
 }
 
-/// Append `part` to `bytes`, whole or refused, and answer its length.
-// Out of line: a held reply's key, payload, schema and attachment are appended through this one
-// body.
-#[inline(never)]
-fn append<const N: usize, S: SeqsGrow>(
-    bytes: &mut BoundedVec<u8, N, S>,
-    part: ReplyRun<'_>,
-) -> Result<usize, HoldRefused> {
-    let len = part.len();
-    let into = bytes
-        .grow_for_fill(len)
-        .map_err(|_| HoldRefused::TooLarge)?;
-    part.copy_into(into);
-    Ok(len)
-}
-
 impl<P: Storage> HeldReply<P> {
     /// An empty row, in no chain, filled by [`Self::fill`].
     fn empty() -> Self {
@@ -286,14 +280,12 @@ impl<P: Storage> HeldReply<P> {
             kind: ReplyKind::Put,
             whole: false,
             qos: None,
-            stamp: None,
-            responder: None,
+            time: 0,
+            eid: 0,
             source_info: None,
             encoding: None,
-            key_len: 0,
-            payload_len: 0,
-            schema_len: None,
-            attachment_len: None,
+            carried: 0,
+            ends: [0; RUNS],
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -318,9 +310,7 @@ impl<P: Storage> HeldReply<P> {
     /// Make the row `reply`, written where it lies; `TooLarge` leaves it to be let go of. Its
     /// chain is the caller's to keep.
     fn fill(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
-        let key = reply.keyexpr.as_bytes();
         let encoding = reply.encoding;
-        let schema = encoding.and_then(|(_, schema)| schema);
         let payload = if whole {
             reply.payload
         } else {
@@ -339,29 +329,33 @@ impl<P: Storage> HeldReply<P> {
         let attachment = if whole { reply.attachment } else { None };
         self.release();
         self.bytes.clear();
-        // The row holds no key until the key is copied whole, so a refused fill leaves none.
-        self.key_len = 0;
-        append(&mut self.bytes, ReplyRun::of(key))?;
-        let payload_len = append(&mut self.bytes, payload)?;
-        let schema_len = append(&mut self.bytes, schema.unwrap_or(ReplyRun::EMPTY))?;
-        let attachment_len = append(&mut self.bytes, attachment.unwrap_or(ReplyRun::EMPTY))?;
-        self.stamp = match reply.timestamp {
-            Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),
-            None => None,
-        };
-        self.responder = match reply.responder {
-            Some((id, eid)) => Some((zid(id)?, eid)),
-            None => None,
-        };
+        // The row carries a run once it is copied whole, so a refused fill leaves no part of a key.
+        self.carried = 0;
+        let mut runs = [None; RUNS];
+        runs[KEY] = Some(ReplyRun::of(reply.keyexpr.as_bytes()));
+        runs[STAMP_ID] = reply.timestamp.map(|stamp| ReplyRun::of(stamp.zid));
+        runs[RESPONDER_ID] = reply.responder.map(|(id, _)| ReplyRun::of(id));
+        runs[PAYLOAD] = Some(payload);
+        runs[SCHEMA] = encoding.and_then(|(_, schema)| schema);
+        runs[ATTACHMENT] = attachment;
+        for (at, (run, end)) in runs.iter().zip(&mut self.ends).enumerate() {
+            if let Some(run) = run {
+                Self::keep(&mut self.bytes, run)?;
+                self.carried |= 1 << at;
+            }
+            *end = self.bytes.len();
+        }
+        if let Some(stamp) = reply.timestamp {
+            self.time = stamp.time;
+        }
+        if let Some((_, eid)) = reply.responder {
+            self.eid = eid;
+        }
         self.kind = reply.kind;
         self.whole = whole;
         self.qos = reply.qos;
         self.source_info = reply.source_info.cloned();
         self.encoding = encoding.map(|(id, _)| id);
-        self.key_len = key.len();
-        self.payload_len = payload_len;
-        self.schema_len = schema.map(|_| schema_len);
-        self.attachment_len = attachment.map(|_| attachment_len);
         #[cfg(feature = "pubsub-ts-stack")]
         {
             self.ts_stack = reply.ts_stack.cloned();
@@ -378,6 +372,29 @@ impl<P: Storage> HeldReply<P> {
         Ok(())
     }
 
+    /// Keep `run` in `bytes`, after the runs before it.
+    // Out of line: in the loop of `Self::fill` its copy would be written once for each run.
+    #[inline(never)]
+    fn keep(bytes: &mut HoldRow<P::Scratch>, run: &ReplyRun<'_>) -> Result<(), HoldRefused> {
+        let mut kept = true;
+        run.each(&mut |slice| kept = kept && bytes.extend_from_slice(slice).is_ok());
+        kept.then_some(()).ok_or(HoldRefused::TooLarge)
+    }
+
+    /// The row's run `at`; `None` for one its reply did not carry.
+    // Out of line: each of a held reply's runs is read through this one body.
+    #[inline(never)]
+    fn run(&self, at: usize) -> Option<&[u8]> {
+        if self.carried & (1 << at) == 0 {
+            return None;
+        }
+        let start = match at.checked_sub(1) {
+            Some(before) => *self.ends.get(before)?,
+            None => 0,
+        };
+        self.bytes.get(start..*self.ends.get(at)?)
+    }
+
     /// The payload of the reply the row holds: the chunk it holds a reference to, else its bytes
     /// in the row.
     fn payload(&self) -> &[u8] {
@@ -385,43 +402,21 @@ impl<P: Storage> HeldReply<P> {
         if let Some(shared) = &self.shared {
             return shared.as_slice();
         }
-        self.part(self.after_key(), self.payload_len)
-    }
-
-    /// The bytes of the row from `start`, `len` long; none past what the row holds.
-    // Out of line: a row's key, payload, schema and attachment are each cut through this one body.
-    #[inline(never)]
-    fn part(&self, start: usize, len: usize) -> &[u8] {
-        start
-            .checked_add(len)
-            .and_then(|end| self.bytes.get(start..end))
-            .unwrap_or(&[])
+        self.run(PAYLOAD).unwrap_or(&[])
     }
 
     fn key(&self) -> &str {
-        // SAFETY: the row's first `key_len` bytes are a key's text copied whole from a `&str`
-        // (`Self::fill`, which keeps `key_len` at zero until the copy is made), and `part`
-        // answers those bytes or none, so they are UTF-8 and were checked when they were decoded.
-        unsafe { core::str::from_utf8_unchecked(self.part(0, self.key_len)) }
-    }
-
-    fn after_key(&self) -> usize {
-        self.key_len
-    }
-
-    fn after_payload(&self) -> usize {
-        self.key_len.saturating_add(self.payload_len)
-    }
-
-    fn after_schema(&self) -> usize {
-        self.after_payload()
-            .saturating_add(self.schema_len.unwrap_or(0))
+        // SAFETY: the row's run `KEY` is a key's text copied whole from a `&str` (`Self::fill`,
+        // which carries none until the copy is made), and `run` answers that run or none, so it
+        // is UTF-8 and was checked when it was decoded.
+        unsafe { core::str::from_utf8_unchecked(self.run(KEY).unwrap_or(&[])) }
     }
 
     fn stamp(&self) -> Option<TimestampParts<'_>> {
-        self.stamp
-            .as_ref()
-            .map(|(time, zid)| TimestampParts { time: *time, zid })
+        self.run(STAMP_ID).map(|zid| TimestampParts {
+            time: self.time,
+            zid,
+        })
     }
 
     /// The reply the row holds, as the record a get's sink is handed: every field borrowed from
@@ -431,23 +426,17 @@ impl<P: Storage> HeldReply<P> {
         // A Del's body carries no encoding on the wire, so a row of one names none.
         let encoding = match self.kind {
             ReplyKind::Del => None,
-            ReplyKind::Put | ReplyKind::Err => self.encoding.map(|id| {
-                (
-                    id,
-                    self.schema_len
-                        .map(|len| ReplyRun::of(self.part(self.after_payload(), len))),
-                )
-            }),
+            ReplyKind::Put | ReplyKind::Err => self
+                .encoding
+                .map(|id| (id, self.run(SCHEMA).map(ReplyRun::of))),
         };
         ReplyRef {
             encoding,
-            attachment: self
-                .attachment_len
-                .map(|len| ReplyRun::of(self.part(self.after_schema(), len))),
+            attachment: self.run(ATTACHMENT).map(ReplyRun::of),
             source_info: self.source_info.as_ref(),
             timestamp: self.stamp(),
             qos: self.qos,
-            responder: self.responder.as_ref().map(|(id, eid)| (&**id, *eid)),
+            responder: self.run(RESPONDER_ID).map(|id| (id, self.eid)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.ts_stack.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -459,14 +448,6 @@ impl<P: Storage> HeldReply<P> {
             ..ReplyRef::new(rid, self.key(), self.kind, self.payload())
         }
     }
-}
-
-/// `id` held in a row, refused past the bytes a timestamp or a responder carries.
-fn zid<P: SeqsGrow>(id: &[u8]) -> Result<BoundedVec<u8, ZID_BYTES, P>, HoldRefused> {
-    let mut held = BoundedVec::default();
-    held.extend_from_slice(id)
-        .map_err(|_| HoldRefused::TooLarge)?;
-    Ok(held)
 }
 
 /// No row: the end of a chain. A link names a row counted from one, so a hold and a chain of all
@@ -1439,8 +1420,8 @@ mod tests {
     }
 
     /// A row reads back the key it was filled with, and a fill refused part way leaves the row
-    /// with no key rather than the part of one. Turned red by a fill that leaves the earlier
-    /// key's length in place while the new key's bytes are written.
+    /// with the new key whole or with none, never the part of one. Turned red by a fill that leaves
+    /// the earlier key's length in place while the new key's bytes are written.
     #[test]
     fn a_refused_fill_leaves_the_row_no_key() {
         let mut row = HeldReply::<Static>::empty();
@@ -1449,6 +1430,16 @@ mod tests {
         let big = std::vec![0u8; HOLD_ROW_BYTES];
         let too_large = stated("bb", ReplyKind::Put, &big, Some(1));
         assert_eq!(row.fill(&too_large, true), Err(HoldRefused::TooLarge));
+        assert_eq!(
+            row.key(),
+            "bb",
+            "the payload was refused, its key held whole"
+        );
+        let long = std::string::String::from_utf8(std::vec![b'k'; HOLD_ROW_BYTES + 1]).unwrap();
+        assert_eq!(
+            row.fill(&put(&long, b"x", 1), true),
+            Err(HoldRefused::TooLarge)
+        );
         assert_eq!(row.key(), "", "no part of a key is read");
     }
 

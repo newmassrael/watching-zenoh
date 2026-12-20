@@ -6488,6 +6488,171 @@
       "carry_forward_bullets": [
         "Two listening peers dialling each other by gossip at once can still hold two faces: upstream refuses a second transport per zid in its transport layer, which the coop engine lacks."
       ]
+    },
+    "Round 6616": {
+      "decision_summary": "A Reply's extension chain is refused by the rule the build states, as every other chain is.",
+      "changes_bullets": [
+        "wz-session-core: the rule is asked of the view the codec gives; the hook's arm nothing reached is deleted."
+      ],
+      "verification_bullets": [
+        "The admission test expects a Reply's chain by the build's rule and was red before the fix. The policy of refusal had no effect on receive. The api image grows 144 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6617": {
+      "decision_summary": "A get takes back its own leg only where the issue owed one.",
+      "changes_bullets": [
+        "wz-capi-coop: engine.rs, where a get no group is asked of took a leg off the count."
+      ],
+      "verification_bullets": [
+        "The listen_host test reads a reply of the second face after the first face refused its leg; it was lost before. The api image shrinks 64 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6618": {
+      "decision_summary": "A payload that lies in one piece is copied without a walk over its pieces.",
+      "changes_bullets": [
+        "wz-capi-pico: copy_range of bytes.rs."
+      ],
+      "verification_bullets": [
+        "Instructions of the tree against its own base, net: get 13357.5 against 13362.0, its peer 11433.2 against 11533.2, put 2344.9 against 2344.6. One test copies each range of one piece and of a chain alike."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6619": {
+      "decision_summary": "A get's legs are owed from one set of places, and a held reply is read where it lies, once.",
+      "changes_bullets": [
+        "wz-session-core, wz-capi-coop, wz-capi-pico: the held reply's runs, the query's marshal, the reply and Err writer, the issue of a get; an open's arena is laid out under the policy it is handed."
+      ],
+      "verification_bullets": [
+        "The api image shrinks 4587 B. Instructions of the step's counted tree against main 00ab254105, net: get 13318.7 against 13695.6, its peer 11504.8 against 11637.7, put 2394.8 against 2395.0. Clippy of the crates on the merged queue rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A get still costs more instructions than zenoh-pico's 10394. Repaid by the lanes of the reply and of the drive."
+      ]
+    },
+    "Round 6620": {
+      "decision_summary": "A read of held input is counted as no quiet wait, and a link's slot is named by the row it came from.",
+      "changes_bullets": [
+        "wz-capi-coop tests, the links header of wz-capi-core, text only beside the test."
+      ],
+      "verification_bullets": [
+        "The udp source test counts as the engine does. No image's code changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6621": {
+      "decision_summary": "A tls endpoint's row holds its text without the keys of its material, so the length bound measures the locator.",
+      "changes_bullets": [
+        "wz-capi-coop open_source.rs, wz-capi-pico endpoint.rs, session.rs, tls_config.rs."
+      ],
+      "verification_bullets": [
+        "An endpoint with long certificate paths was refused as out of memory and now opens. 14 end to end tests pass with each of the two TLS stacks; two endpoints that differ only in material each take their own keys. Images without TLS are unchanged, the ship image grows 920 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 920 B are the body that writes the text without the material and its four callers. A smaller form is being measured."
+      ]
+    },
+    "Round 6622": {
+      "decision_summary": "A link's two texts lie in the payload pools as a string does, and a clone shares them.",
+      "changes_bullets": [
+        "wz-capi-pico: bytes.rs, connectivity.rs."
+      ],
+      "verification_bullets": [
+        "The no-heap sweep reads the same 117 rows on the tip and on its base, rc 0 on both."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build with link-history-gate stops while an advanced entity is declared, on main as on this tip: three threads wait and none wakes. It is being traced to its cause in its own item."
+      ]
+    },
+    "Round 6623": {
+      "decision_summary": "The host group tests name the interface they join on, which a build asks for by default.",
+      "changes_bullets": [
+        "wz-capi-coop tests: host_group.rs."
+      ],
+      "verification_bullets": [
+        "The two legs of the host group run 6 and 3 tests, all passed. No image's source changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One test of a face and a group in one run is not compiled by a form that builds on main."
+      ]
+    },
+    "Round 6624": {
+      "decision_summary": "A chain holds the buffer it is staged in, and a group's member is named by the zid its row holds.",
+      "changes_bullets": [
+        "wz-session-core and the crates that build a session: the length bound of a read message, an Init's size pair, the type of a member's facts."
+      ],
+      "verification_bullets": [
+        "The api image shrinks 4464 B. Instructions of the counted tree against main 00ab254105, net: get 13677.0 against 13695.6, its peer 11494.3 against 11637.7, put 2395.0 in both."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6625": {
+      "decision_summary": "A wait of a millisecond or less ends by the host's clock, so it ends while the program's clock stands.",
+      "changes_bullets": [
+        "wz-runtime-coop app_link.rs: Deadline::after_ms."
+      ],
+      "verification_bullets": [
+        "A build with app-transport and time-base stopped for good while a put looked for room and the program's clock stood still. The model test is red without the fix, a deadlock, and green with it; 600 opens of the failing test end, which stopped at the 1st, 56th and 76th before. The api image and RAM are unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The same short wait stands at a session's close and at a link's look for input; the one line repairs each, and neither stop was reproduced."
+      ]
+    },
+    "Round 6626": {
+      "decision_summary": "A query's fan-out is built where a query is read, and in no other build.",
+      "changes_bullets": [
+        "wz-session-core query.rs: the condition of fire_record is its caller's."
+      ],
+      "verification_bullets": [
+        "Clippy of the form that refused the queue's batch is rc 0, and of the same form with request-query rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

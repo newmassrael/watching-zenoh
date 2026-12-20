@@ -1482,7 +1482,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_params.rs` | S1 | |
-| `crates/wz-session-core/src/multicast_peer_arrived.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_peer_lost.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_peer_rows.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_reply_sink.rs` | S1, S2 | |

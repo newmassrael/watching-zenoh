@@ -7527,7 +7527,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn install_accept_head(&self, head: Option<&crate::accept_cookie::AcceptCookieState>) {
         let zid = head.map(|h| h.peer_zid);
         let whatami = head.map(|h| h.peer_whatami);
-        let caps = head.map(|h| PeerInitCaps::from_init_body(Some(h.sn_res), Some(h.batch_size)));
+        let caps = head.map(|h| PeerInitCaps::from_init_body(Some((h.sn_res, h.batch_size))));
         self.with_facts(|f| {
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
@@ -10157,8 +10157,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // ([`Self::negotiated_sn_mask`]); R121d — the acceptor holds the InitSyn's, so
         // `init_ack_params` enforces the wire-spec `InitAck.size <= InitSyn.size` rule on its
         // InitAck (zenoh-pico unicast/transport.c:123-140 rejection condition).
-        let caps =
-            PeerInitCaps::from_init_body(init.s.map(|s| s.sn_res), init.s.map(|s| s.batch_size));
+        let caps = PeerInitCaps::from_init_body(init.s.map(|s| (s.sn_res, s.batch_size)));
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
         let caps = if init.is_ack {
             caps
@@ -10684,11 +10683,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// conforming literal 0 into exactly the enlargement this guard
     /// rejects.
     #[cfg(feature = "codec-init-body")]
-    pub fn init_ack_caps_acceptable(
-        &self,
-        sn_res_byte: Option<u8>,
-        batch_size: Option<u16>,
-    ) -> bool {
+    pub fn init_ack_caps_acceptable(&self, s: Option<(u8, u16)>) -> bool {
         !crate::peer_init_caps::init_ack_exceeds_advertisement(
             self.params.seq_num_res.wire_code(),
             self.params.req_id_res,
@@ -10697,8 +10692,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // unset never reaches the wire), link-capped as it was sent.
             self.own_batch_advertisement(),
             self.params.link_rx.wider_init_ack_batch,
-            sn_res_byte,
-            batch_size,
+            s,
         )
     }
 
@@ -17267,7 +17261,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.send_get_parts(crate::query_parts::GetParts {
                 rid,
                 key,
-                query: crate::query_parts::QueryParts::PLAIN,
+                query: &crate::query_parts::QueryParts::PLAIN,
             })
         }
         #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
@@ -17312,6 +17306,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reply nor Final of it will come. One the gate gives a QoS of its own is written with
         // it, and routed by it.
         #[cfg(wz_egress_qos)]
+        let overwritten;
+        #[cfg(wz_egress_qos)]
         let mut parts = parts;
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
@@ -17329,7 +17325,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 EgressVerdict::Refuse => return Err(SendWireError::EgressRefused),
                 EgressVerdict::Admit => {}
                 #[cfg(wz_egress_qos)]
-                EgressVerdict::AdmitWith(qos) => parts.query.qos = qos,
+                EgressVerdict::AdmitWith(qos) => {
+                    overwritten = crate::query_parts::QueryParts {
+                        qos,
+                        ..*parts.query
+                    };
+                    parts.query = &overwritten;
+                }
             }
         }
         if self.rewrites_originated_keys() {
@@ -17413,7 +17415,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.send_get_parts(crate::query_parts::GetParts {
                 rid,
                 key,
-                query: crate::query_parts::QueryParts::of_metadata(meta),
+                query: &crate::query_parts::QueryParts::of_metadata(meta),
             })
         }
         #[cfg(not(feature = "request-query"))]
