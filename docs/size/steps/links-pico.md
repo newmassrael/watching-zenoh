@@ -322,7 +322,7 @@ Where an answer of a send is thrown away on the send path (`let _ =`, read in th
 | site | what is lost |
 |---|---|
 | `send_response_final` (`session_actions.rs`) | a Final not sent; no caller, as zenoh-pico |
-| `send_written_reply` (same) | a reply kept above the link and sent later; its program heard `Ok` as it was kept. `reader-never-waits` and one-lock forms only |
+| `send_written_reply` (same) | nothing now: a reply kept above the link, heard `Ok` as it was kept, that its wait let go of marks its query short, which sends no Final and refuses its later replies. `reader-never-waits` and one-lock forms only |
 | `send_response`, `ResponseSink::send_reply_parts` (same) | a reply by a sink with no error to give; the engine's C reply does not use it |
 | `end_burst` (same) | a drain of a burst's window; each message was answered as it joined |
 | `run_block_first_job`, `send_deferred` (same) | a message queued and answered before its send |
@@ -349,7 +349,9 @@ Run from `crates/`, at `d999d1e444`:
       --features connectivity,push,query,queryable,std,threads --lib tests::
 
 725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. The same at `03c4f74667`, by name, so the
-reply's correction changes none of them. The 13, of both:
+reply's correction changes none of them. Since `36c441acc4` 14 and 21: the one more of both,
+`queryable::no_final_follows_a_held_reply_its_wait_let_go_of`, has the same root, its link keeping no
+frame where the test reads the one it keeps. The 13, of both:
 
 - `close_drain::a_close_writes_the_puts_it_accepted_in_either_dialect`
 - `queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
