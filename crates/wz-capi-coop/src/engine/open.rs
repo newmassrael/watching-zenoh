@@ -160,11 +160,11 @@ pub(in crate::engine) struct Lent<
 
 /// Lend `links` the one wake their waits park on, at `place` (`SessionLinks::lend_wake`): before
 /// the session's waits are taken, so the waits, the session's wake made of them and every waiter
-/// on the links park on it. Links that have no room of the heap for a wake refuse the open.
+/// on the links park on it.
 ///
 /// # Safety
 /// As `SessionLinks::lend_wake`'s, for `place`.
-#[cfg(feature = "app-transport")]
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
 #[inline(always)]
 pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
     links: &mut L,

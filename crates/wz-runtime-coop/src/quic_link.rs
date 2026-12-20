@@ -453,6 +453,11 @@ where
         unsafe { self.links.lend_wake(place) }
     }
 
+    #[cfg(feature = "app-link")]
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        self.links.lend_heap_wake()
+    }
+
     // A `quic/` dial is the stack's own; the IP links it wraps are told.
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {

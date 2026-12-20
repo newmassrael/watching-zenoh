@@ -5579,7 +5579,7 @@ impl SessionArena {
         &self,
         at: NonNull<u8>,
     ) -> wz_runtime_coop::session_drive::WakePlace {
-        wz_runtime_coop::session_drive::WakePlace::At {
+        wz_runtime_coop::session_drive::WakePlace {
             at,
             memory: self.hold.clone(),
         }

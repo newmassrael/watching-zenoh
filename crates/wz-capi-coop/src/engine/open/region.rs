@@ -176,20 +176,15 @@ pub(in crate::engine) fn lend_session<
     let laid = unsafe { arena.laid() };
     // The links' one wake, in the place the plan laid out for it, lent before the session's waits
     // are taken: the waits, the session's wake made of them and every waiter on the links park on
-    // it, and the image holds it.
+    // it, and the image holds it. A plan laid out for links that make no wake lays no place, and
+    // these, the same stack or the stack of these the config chose (`OpenFrom::Region`), have none
+    // to lend.
     #[cfg(feature = "app-transport")]
-    {
-        let place = match plan.places().links_wake_from(&laid) {
-            // SAFETY: the plan laid the span out for the wake alone.
-            Some(at) => unsafe { arena.wake_place(at) },
-            // A plan whose links make no wake lays no place: links that make one anyway take it
-            // of the heap.
-            None => wz_runtime_coop::session_drive::WakePlace::Heap,
-        };
+    if let Some(at) = plan.places().links_wake_from(&laid) {
         // SAFETY: the span is the wake's alone, of the layout of the links the plan was laid out
-        // for, which are these or the stack of these the config chose (`OpenFrom::Region`), on an
-        // arena's alignment (`ArenaPlan::lay_links_wake`), in the block the place's count is of.
-        unsafe { lend_wake(links, place) }?;
+        // for, on an arena's alignment (`ArenaPlan::lay_links_wake`), in the block the place's
+        // count is of.
+        unsafe { lend_wake(links, arena.wake_place(at)) }?;
     }
     let waits = session_waits(links, handles)?;
     // Held whole to the end, as the value handed back holds it.

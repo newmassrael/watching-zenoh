@@ -118,9 +118,10 @@ pub(in crate::engine) fn lend_session<
     } = crate::image::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(memory)?;
     // The links' one wake, of the heap, as every part of a session whose tables take their memory
     // on use, lent before the session's waits are taken (`session_waits`).
-    // SAFETY: the heap's place is the links' own.
     #[cfg(feature = "app-transport")]
-    unsafe { lend_wake(links, wz_runtime_coop::session_drive::WakePlace::Heap) }?;
+    links
+        .lend_heap_wake()
+        .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
     let waits = session_waits(links, handles)?;
     let transport = plan.transport().counted()?;
     // What the open fills or keeps once nothing after it refuses, each taken of the allocator

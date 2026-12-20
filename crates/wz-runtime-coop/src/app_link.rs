@@ -183,93 +183,77 @@ mod wait_parked {
                 beside.wake_by_ref();
             }
         }
-
-        /// The stack's wake ([`Waits::stack_waker`]): marked woken before the waiters are woken,
-        /// so a wait that begins after the wake still finds it, as a descriptor stays readable until
-        /// it is read.
-        fn stack_wake(&self) {
-            self.woken.store(true, Ordering::Release);
-            self.wake();
-        }
     }
 
-    /// The wakers of a wake: each holds a count of it, as `Arc`'s waker holds its value, so a
-    /// waker the program keeps past the session keeps the wake and the memory it lies in. The
-    /// links' waker wakes the waiters; the stack's marks the wake woken first.
-    const LINK: RawWakerVTable =
-        RawWakerVTable::new(clone_link, wake_link, wake_link_by_ref, let_go);
-    const STACK: RawWakerVTable =
-        RawWakerVTable::new(clone_stack, wake_stack, wake_stack_by_ref, let_go);
+    /// The table of a wake's wakers: each holds a count of the wake, as `Arc`'s waker holds its
+    /// value, so a waker the program keeps past the session keeps the wake and the memory it lies
+    /// in. The stack's waker is a word of the same wake with [`STACK_BIT`] set, which marks the
+    /// wake woken before it wakes the waiters: one table, and one body of each call, for both.
+    const WAKER: RawWakerVTable =
+        RawWakerVTable::new(clone_word, wake_word, wake_word_by_ref, let_go);
 
-    /// A waker of `wake` that runs `table`, holding a count of its own.
-    fn waker_of(wake: &Shared<LinkWake>, table: &'static RawWakerVTable) -> Waker {
+    /// The bit of a waker's word that makes it the stack's: clear in every wake's place, which is
+    /// aligned past it.
+    const STACK_BIT: usize = 1;
+
+    const _: () = assert!(core::mem::align_of::<LinkWake>() > STACK_BIT);
+
+    /// A waker of `wake`, the stack's where `stack`, holding a count of its own.
+    fn waker_of(wake: &Shared<LinkWake>, stack: bool) -> Waker {
         let at = Shared::into_raw(wake.clone())
             .as_ptr()
             .cast_const()
             .cast::<()>();
-        // SAFETY: the word is a wake's place with a count of it handed over, which each function
-        // of the table reads as such and gives back once.
-        unsafe { Waker::from_raw(RawWaker::new(at, table)) }
+        let word = if stack {
+            at.map_addr(|addr| addr | STACK_BIT)
+        } else {
+            at
+        };
+        // SAFETY: the word is a wake's place, its stack bit aside, with a count of it handed over,
+        // which each call of the table reads as such and gives back once.
+        unsafe { Waker::from_raw(RawWaker::new(word, &WAKER)) }
     }
 
     /// The wake a waker's word names.
     ///
     /// # Safety
-    /// `at` is a word [`waker_of`] made, whose count is still held.
-    unsafe fn wake_at(at: *const ()) -> NonNull<LinkWake> {
-        // SAFETY: the caller's: the word is a wake's place, which is not null.
+    /// `word` is a word [`waker_of`] made, whose count is still held.
+    unsafe fn wake_at(word: *const ()) -> NonNull<LinkWake> {
+        let at = word.map_addr(|addr| addr & !STACK_BIT);
+        // SAFETY: the caller's: the word is a wake's place, which is not null, its stack bit cleared.
         unsafe { NonNull::new_unchecked(at.cast_mut().cast::<LinkWake>()) }
     }
 
-    /// Another count of the wake at `at`, as a word of `table`.
-    ///
-    /// # Safety
-    /// As [`wake_at`]'s.
-    unsafe fn another(at: *const (), table: &'static RawWakerVTable) -> RawWaker {
-        // SAFETY: the caller's: the waker being cloned holds a count for this call.
-        let held = unsafe { Shared::another_of(wake_at(at)) };
-        RawWaker::new(Shared::into_raw(held).as_ptr().cast_const().cast(), table)
+    unsafe fn clone_word(word: *const ()) -> RawWaker {
+        // SAFETY: the waker being cloned holds a count for this call; the count taken here is the
+        // clone's, which names the same wake by the same word.
+        let held = unsafe { Shared::another_of(wake_at(word)) };
+        let _ = Shared::into_raw(held);
+        RawWaker::new(word, &WAKER)
     }
 
-    unsafe fn clone_link(at: *const ()) -> RawWaker {
-        // SAFETY: the table's caller hands a word of this table.
-        unsafe { another(at, &LINK) }
-    }
-
-    unsafe fn clone_stack(at: *const ()) -> RawWaker {
-        // SAFETY: as `clone_link`'s.
-        unsafe { another(at, &STACK) }
-    }
-
-    unsafe fn wake_link_by_ref(at: *const ()) {
+    // Out of line, so the call that consumes its waker wakes by this one body.
+    #[inline(never)]
+    unsafe fn wake_word_by_ref(word: *const ()) {
         // SAFETY: the waker's count holds the wake for this call.
-        unsafe { wake_at(at).as_ref() }.wake();
+        let wake = unsafe { wake_at(word).as_ref() };
+        if word.addr() & STACK_BIT != 0 {
+            wake.woken.store(true, Ordering::Release);
+        }
+        wake.wake();
     }
 
-    unsafe fn wake_stack_by_ref(at: *const ()) {
-        // SAFETY: as `wake_link_by_ref`'s.
-        unsafe { wake_at(at).as_ref() }.stack_wake();
-    }
-
-    unsafe fn wake_link(at: *const ()) {
+    unsafe fn wake_word(word: *const ()) {
         // SAFETY: the waker is consumed: woken under its count, then the count given back.
         unsafe {
-            wake_link_by_ref(at);
-            let_go(at);
+            wake_word_by_ref(word);
+            let_go(word);
         }
     }
 
-    unsafe fn wake_stack(at: *const ()) {
-        // SAFETY: as `wake_link`'s.
-        unsafe {
-            wake_stack_by_ref(at);
-            let_go(at);
-        }
-    }
-
-    unsafe fn let_go(at: *const ()) {
-        // SAFETY: the waker's count, handed out by `waker_of` or `another`, is taken back once.
-        drop(unsafe { Shared::from_raw(wake_at(at)) });
+    unsafe fn let_go(word: *const ()) {
+        // SAFETY: the waker's count, handed out by `waker_of` or `clone_word`, is taken back once.
+        drop(unsafe { Shared::from_raw(wake_at(word)) });
     }
 
     /// The lock, taken as a panic left it: a count has no state a panic can leave half made.
@@ -360,39 +344,42 @@ mod wait_parked {
         #[cfg(test)]
         pub(super) fn heap() -> Self {
             let mut waits = Self::new();
-            // SAFETY: the heap's place is the waits' own.
-            if unsafe { waits.lend(WakePlace::Heap) }.is_err() {
+            if waits.lend_heap().is_err() {
                 alloc::alloc::handle_alloc_error(Self::LAYOUT);
             }
             waits
         }
 
         /// Make the wake in `place`, which the waits and each clone made of them from now on wait
-        /// on, its moves of the session's clock among what wakes it. `Err` with the bytes the
-        /// wake takes when the heap has no room for it, the waits as they were.
+        /// on.
         ///
         /// # Safety
-        /// A place `WakePlace::At` names is aligned and valid for writes of [`Self::LAYOUT`],
-        /// and used by nothing else while a count of its memory is held.
-        pub(super) unsafe fn lend(&mut self, place: WakePlace) -> Result<(), usize> {
-            let wake = match place {
-                // SAFETY: the caller's.
-                WakePlace::At { at, memory } => unsafe {
-                    Shared::placed(at, LinkWake::new(), &memory)
-                },
-                // Waits that have a wake keep it where the session has no place for one: a second
-                // of the heap would be the same wake.
-                WakePlace::Heap if self.wake.is_some() => return Ok(()),
-                WakePlace::Heap => {
-                    Shared::try_boxed(LinkWake::new()).map_err(|_| Self::LAYOUT.size())?
-                }
-            };
-            let waker = waker_of(&wake, &LINK);
+        /// `place.at` is aligned and valid for writes of [`Self::LAYOUT`], and used by nothing
+        /// else while a count of its memory is held.
+        pub(super) unsafe fn lend(&mut self, place: WakePlace) {
+            // SAFETY: the caller's.
+            let wake = unsafe { Shared::placed(place.at, LinkWake::new(), &place.memory) };
+            self.keep(wake);
+        }
+
+        /// Make the wake of the heap, as [`Self::lend`] makes it in a place: `Err` with the bytes
+        /// it takes when the heap has no room for it, the waits as they were. Waits that have a
+        /// wake keep it: a second of the heap would be the same wake.
+        pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
+            if self.wake.is_none() {
+                let wake = Shared::try_boxed(LinkWake::new()).map_err(|_| Self::LAYOUT.size())?;
+                self.keep(wake);
+            }
+            Ok(())
+        }
+
+        /// Wait on `wake` from now on, its moves of the session's clock among what wakes it.
+        fn keep(&mut self, wake: Shared<LinkWake>) {
+            let waker = waker_of(&wake, false);
             if let Some(clock) = &self.clock {
                 clock.watch_moves(waker.clone());
             }
             self.wake = Some(LentWake { wake, waker });
-            Ok(())
         }
 
         /// Count every bounded wait on these, and on each clone made of them from now on, on
@@ -409,7 +396,7 @@ mod wait_parked {
         /// The stack's wake of these: a waker of its own, made when asked, that ends a wait on
         /// them from any thread, and is taken by the wait that finds it ([`Self::take_woken`]).
         pub(super) fn stack_waker(&self) -> Option<Waker> {
-            self.wake.as_ref().map(|lent| waker_of(&lent.wake, &STACK))
+            self.wake.as_ref().map(|lent| waker_of(&lent.wake, true))
         }
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
@@ -493,10 +480,10 @@ mod wait_turns {
         ///
         /// # Safety
         /// None: the place is not written.
-        pub(super) unsafe fn lend(
-            &mut self,
-            _place: crate::session_drive::WakePlace,
-        ) -> Result<(), usize> {
+        pub(super) unsafe fn lend(&mut self, _place: crate::session_drive::WakePlace) {}
+
+        /// Nothing to make, of the heap or anywhere: an image's waits park on no wake.
+        pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
             Ok(())
         }
 
@@ -2128,7 +2115,12 @@ where
 
     unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
         // SAFETY: the caller's, which is the waits' own.
-        unsafe { self.waits.wake.lend(place) }
+        unsafe { self.waits.wake.lend(place) };
+        Ok(())
+    }
+
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        self.waits.wake.lend_heap()
     }
 
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
@@ -2432,8 +2424,7 @@ mod tests {
         /// The links with a wake of the heap, as a session whose tables take their memory on use
         /// lends them at its open: what the links a test drives with no session park on.
         fn woken(mut self) -> Self {
-            // SAFETY: the heap's place is the links' own.
-            assert_eq!(unsafe { self.lend_wake(WakePlace::Heap) }, Ok(()));
+            assert_eq!(self.lend_heap_wake(), Ok(()));
             self
         }
     }
@@ -4098,8 +4089,7 @@ mod tests {
             place.assume_init()
         };
         // The wake a session lends links made where they lie at its open.
-        // SAFETY: the heap's place is the links' own.
-        assert_eq!(unsafe { made.lend_wake(WakePlace::Heap) }, Ok(()));
+        assert_eq!(made.lend_heap_wake(), Ok(()));
         assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
         assert_eq!(made.datagram_rx, built.datagram_rx);
         assert!(made.place.owner_waits && built.place.owner_waits);
@@ -4195,7 +4185,7 @@ mod tests {
         // SAFETY: the room is aligned and large enough for the wake, the test's alone, and stands
         // past every holder of the wake, dropped below before it.
         let lent = unsafe {
-            made.lend_wake(WakePlace::At {
+            made.lend_wake(WakePlace {
                 at,
                 memory: hold.clone(),
             })
@@ -4212,7 +4202,23 @@ mod tests {
         assert!(!made.waits.wake.take_woken());
         stack.wake_by_ref();
         assert!(made.waits.wake.take_woken(), "the stack's waker marks it");
+        waker.wake_by_ref();
+        assert!(
+            !made.waits.wake.take_woken(),
+            "the links' waker marks nothing"
+        );
+        let again = stack.clone();
         drop(stack);
+        again.wake();
+        assert!(
+            made.waits.wake.take_woken(),
+            "a clone of the stack's is the stack's"
+        );
+        assert_eq!(
+            holders(),
+            2,
+            "the wakers count the wake, which counts the memory once"
+        );
         drop(made);
         assert_eq!(holders(), 2, "a waker kept past the links keeps the wake");
         waker.wake();

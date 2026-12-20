@@ -149,21 +149,6 @@ const fn holds(place: core::alloc::Layout, value: core::alloc::Layout) -> bool {
     place.size() >= value.size() && place.align() >= value.align()
 }
 
-/// The place of a stack's wake whose layout is `wake`, of the session's place of the layout
-/// `laid`: that place where it holds the wake, else the heap.
-#[cfg(feature = "app-link")]
-fn place_for(
-    place: crate::session_drive::WakePlace,
-    laid: core::alloc::Layout,
-    wake: core::alloc::Layout,
-) -> crate::session_drive::WakePlace {
-    if holds(laid, wake) {
-        place
-    } else {
-        crate::session_drive::WakePlace::Heap
-    }
-}
-
 /// The session's wake of `counted`: named as its stack names it, written through a waker that
 /// holds it.
 fn session_wake<K: SessionWake + 'static>(counted: &Arc<Counted<K>>) -> StackWake {
@@ -794,19 +779,33 @@ where
         // SAFETY: the caller's, for the stack the place goes to, whose wake it holds.
         unsafe {
             match self {
-                Self::Left(links) => links.lend_wake(place_for(place, laid, A::WAKE_LAYOUT)),
-                Self::Right(links) => links.lend_wake(place_for(place, laid, B::WAKE_LAYOUT)),
+                Self::Left(links) if holds(laid, A::WAKE_LAYOUT) => links.lend_wake(place),
+                Self::Left(links) => links.lend_heap_wake(),
+                Self::Right(links) if holds(laid, B::WAKE_LAYOUT) => links.lend_wake(place),
+                Self::Right(links) => links.lend_heap_wake(),
                 #[cfg(feature = "link-settings")]
                 Self::Both(both) => {
                     if holds(A::WAKE_LAYOUT, B::WAKE_LAYOUT) {
                         both.system.lend_wake(place)?;
-                        both.program
-                            .lend_wake(crate::session_drive::WakePlace::Heap)
+                        both.program.lend_heap_wake()
                     } else {
                         both.program.lend_wake(place)?;
-                        both.system.lend_wake(crate::session_drive::WakePlace::Heap)
+                        both.system.lend_heap_wake()
                     }
                 }
+            }
+        }
+    }
+
+    #[cfg(feature = "app-link")]
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        match self {
+            Self::Left(links) => links.lend_heap_wake(),
+            Self::Right(links) => links.lend_heap_wake(),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.lend_heap_wake()?;
+                both.program.lend_heap_wake()
             }
         }
     }
@@ -1264,61 +1263,28 @@ mod tests {
         }
     }
 
-    /// The waits of a session over either stack alone register a link's wait with that stack's
-    /// waits: a socket with the system's, a link of the program's with the program's. Turned red
-    /// by joined waits that leave `attach` to the provided form, which registers nothing, or that
-    /// route a link to the other stack.
-    /// A place holds a wake no longer and no more strictly aligned than its own layout, and a
-    /// stack whose wake the session's place does not hold takes its own of the heap. Turned red by
-    /// a place lent to a wake longer, or more strictly aligned, than the place.
+    /// A place holds a wake no longer and no more strictly aligned than its own layout: a stack
+    /// whose wake the session's place does not hold takes its own of the heap. Turned red by a
+    /// place lent to a wake longer, or more strictly aligned, than the place.
     #[cfg(feature = "app-link")]
     #[test]
     fn a_wake_takes_the_place_only_where_the_place_holds_it() {
-        use crate::session_drive::WakePlace;
         use core::alloc::Layout;
         let place = Layout::new::<[u64; 3]>();
         assert!(holds(place, Layout::new::<[u8; 24]>()));
         assert!(holds(place, Layout::new::<()>()));
+        assert!(holds(place, place), "a wake of the place's own layout");
         assert!(!holds(place, Layout::new::<[u8; 25]>()), "a longer wake");
         assert!(
             !holds(Layout::new::<[u8; 24]>(), Layout::new::<u64>()),
             "a wake more strictly aligned"
         );
-        let heap = |given: WakePlace| matches!(given, WakePlace::Heap);
-        assert!(heap(place_for(
-            WakePlace::Heap,
-            place,
-            Layout::new::<[u8; 25]>()
-        )));
-        let mut room = core::mem::MaybeUninit::<[u64; 3]>::uninit();
-        let at = core::ptr::NonNull::from(&mut room).cast::<u8>();
-        let memory = core::ptr::NonNull::from(alloc::boxed::Box::leak(alloc::boxed::Box::new(
-            crate::kept::Kept::new(no_last),
-        )));
-        // SAFETY: the count of one holder made just above is the test's, handed over once.
-        let hold = unsafe { crate::kept::KeptHold::of(memory) };
-        let given = place_for(
-            WakePlace::At {
-                at,
-                memory: hold.clone(),
-            },
-            place,
-            Layout::new::<u64>(),
-        );
-        assert!(matches!(given, WakePlace::At { at: given_at, .. } if given_at == at));
-        drop(given);
-        let refused = place_for(
-            WakePlace::At { at, memory: hold },
-            place,
-            Layout::new::<[u64; 4]>(),
-        );
-        assert!(heap(refused), "the heap for a wake the place does not hold");
     }
 
-    /// What the test's memory's last count does: nothing, the memory being leaked.
-    #[cfg(feature = "app-link")]
-    unsafe fn no_last(_memory: core::ptr::NonNull<crate::kept::Kept>) {}
-
+    /// The waits of a session over either stack alone register a link's wait with that stack's
+    /// waits: a socket with the system's, a link of the program's with the program's. Turned red
+    /// by joined waits that leave `attach` to the provided form, which registers nothing, or that
+    /// route a link to the other stack.
     #[test]
     fn either_stacks_waits_register_a_link_with_the_chosen_side() {
         use core::sync::atomic::Ordering;

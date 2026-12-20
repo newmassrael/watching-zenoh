@@ -2869,19 +2869,15 @@ where
 #[cfg(all(feature = "app-link", not(feature = "session-slot")))]
 pub type LentRows = wz_session_core::app_link_table::KeptQueues<crate::kept::KeptHold>;
 
-/// Where a stack's one wake is made ([`SessionLinks::lend_wake`]).
+/// Where a stack's one wake is made ([`SessionLinks::lend_wake`]): in memory `memory` keeps, the
+/// session's image, of which the wake and every waker of it hold a count, so a waker the program
+/// keeps past the session keeps the memory.
 #[cfg(all(feature = "app-link", not(feature = "session-slot")))]
-pub enum WakePlace {
-    /// At `at`, in memory `memory` keeps: the session's image, of which the wake and every
-    /// waker of it hold a count, so a waker the program keeps past the session keeps the memory.
-    At {
-        /// The wake's place.
-        at: core::ptr::NonNull<u8>,
-        /// A count of the memory the place lies in.
-        memory: crate::kept::KeptHold,
-    },
-    /// In memory of the heap: a session whose tables take their memory on use.
-    Heap,
+pub struct WakePlace {
+    /// The wake's place.
+    pub at: core::ptr::NonNull<u8>,
+    /// A count of the memory the place lies in.
+    pub memory: crate::kept::KeptHold,
 }
 
 /// What a network stack gives a session shell that is written once for all of
@@ -3090,15 +3086,24 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     const WAKE_LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
 
     /// Make the stack's wake in `place`, which every link the stack opens from now on and every
-    /// waiter on its links waits on: `Err` with the bytes the wake takes when the heap has no room
-    /// for it. The default makes none, as a stack that makes no wake of its own.
+    /// waiter on its links waits on: `Err` with the bytes a wake of the heap takes when a stack
+    /// that makes one there has no room for it. The default makes none, as a stack that makes no
+    /// wake of its own.
     ///
     /// # Safety
-    /// A place `WakePlace::At` names is aligned and valid for writes of [`Self::WAKE_LAYOUT`],
-    /// and used by nothing else while a count of its memory is held.
+    /// `place.at` is aligned and valid for writes of [`Self::WAKE_LAYOUT`], and used by nothing
+    /// else while a count of its memory is held.
     #[cfg(feature = "app-link")]
     unsafe fn lend_wake(&mut self, place: WakePlace) -> Result<(), usize> {
         let _ = place;
+        Ok(())
+    }
+
+    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of a
+    /// session whose tables take their memory on use. `Err` with the bytes the wake takes when
+    /// the heap has no room for it. The default makes none.
+    #[cfg(feature = "app-link")]
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
         Ok(())
     }
 
