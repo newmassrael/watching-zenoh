@@ -4640,6 +4640,10 @@ mod tests {
     /// it and a name outside ASCII included. Turned red by a file door with a reader of its own.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the interpreter keeps from its run"
+    )]
     fn a_file_is_read_as_its_text_is() {
         let file = TestFile::new("every.json5", EVERY_MEMBER.as_bytes());
         let mut config = Config::new();
