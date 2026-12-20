@@ -445,17 +445,22 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
                 router.seen(|s| s.subscribers.contains(&id))
             });
         };
+        // Read of the session's declarations: a key declared on a set is lent as its text alone.
+        let declared = |key: &str| {
+            let (id, _) = engine
+                .keyexpr_declarations()
+                .into_iter()
+                .find(|(_, text)| text == key)
+                .expect("the publisher's key is a declaration of its own");
+            u64::from(id)
+        };
         fence("demo/fence/0");
         let before = router.seen(|s| s.interests);
 
         let away =
             publisher_on_set(&engine, "demo/pub/away", slots([AWAY])).expect("declared on its set");
         fence("demo/fence/1");
-        let away_key = u64::from(super::lent_id(away.1));
-        assert_ne!(
-            away_key, 0,
-            "the publisher's key is a declaration of its own"
-        );
+        let away_key = declared("demo/pub/away");
         assert!(
             !router.seen(|s| s.keyexprs.contains(&away_key)),
             "the key of the publisher on a port's slot is not declared to the dial role's face"
@@ -469,7 +474,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
         let here = publisher_on_set(&engine, "demo/pub/here", slots([DIALLED]))
             .expect("declared on its set");
         fence("demo/fence/2");
-        let here_key = u64::from(super::lent_id(here.1));
+        let here_key = declared("demo/pub/here");
         assert!(
             router.seen(|s| s.keyexprs.contains(&here_key)),
             "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"
