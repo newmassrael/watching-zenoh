@@ -3,7 +3,8 @@
 Status: design, 2026-12-20, branch `group-session-note-1220`. Kind: **structural replacement
 ONE-group, the design tip**. Cell: the group's session in `pico-api-coop-nostd`. It takes the
 place of the targets and of the step order of `group-one-face.md`, which stays as the record of
-what was read before. Step 1 is written (register row `ONE-group-1`); the steps after it are not.
+what was read before. Step 1 is written (register row `ONE-group-1`) and the send half of step 2
+(`ONE-group-2a`, section 4.1); the receive half of step 2 and the steps after it are not.
 
 Every wz byte is a whole symbol of the size verdict's receipt of `bc7647560a` merged with main
 `c8ba9d124d` (api 479,224 B, 9,353 under that main; nostd +0, RAM +0). Every zenoh-pico byte is a whole symbol of the explain
@@ -201,6 +202,46 @@ left of the turn (4,090 to 200) and the record's part above (4,799 to the 1,100 
 is done when `join_group`, `GroupPlace::open`, `GroupRow::place`, `GroupPump` and `GroupRows`
 are in no image, and the group's row takes 10,968 B or less on the host.
 
+### 4.1 The two halves of step 2
+
+The send half lands first (`ONE-group-2a`). A group's row holds a link's record in the place of the
+group's own transmit state: `SessionLinkActions` over the stack's datagram link, or over a datagram
+socket where the device is another (raw Ethernet, a program's link). `GroupTxCore`, `TxWire`,
+`GroupDriver`, `GroupSide`, the second batch buffer and the three clocks of a wait are gone from this
+engine. No sender is written for a group; what is named for it calls the bodies a link has:
+
+| of the group | calls, of the link |
+|---|---|
+| `send_join` | `advertise` for the sequence numbers, `send_unframed` for the message |
+| `send_message` | `dispatch_network_message_in`, `flush_express` |
+| `end_behind` | `flush_open_batch`, `send_unframed` of a Close, `leave_established` |
+| `count_link_as` | `TransportMetrics::open_link` |
+| `end_auto_batching` | `close_and_drain`, `flush_open_batch` |
+
+One stage was added to `DispatchStage`, `OfGroup`: a group is offered each message of a session
+where a link is sent its own, and its sender waits for the link's room where it stands, the group
+having no peer whose acknowledgement ends the wait.
+
+Read at `bb1e00ce7f` over main `07d0b7c3b7`: api -1,013, pdef -366, nostd -16, RAM +0 in each. The
+bodies of `GroupTxCore` and its driver took 2,722 of the api. `GroupTx` grew by 1,310, most of it
+`join_at_once` 1,170, into which the JOIN's encoding went; `place_group_link` takes 1,038, `place_actions`
+697 and `dispatch_network_message_in` 690 as bodies of their own, which the session's one caller
+held inlined before. nostd has no group: its 16 B are `dispatch_network_message_in` alone, where the
+one changed line it compiles is the route bound by name before the push on it.
+
+The receive half is what is left. In the api at `bb1e00ce7f`:
+
+| part | B now | target |
+|---|---:|---:|
+| the receive: `StepReads` 5,970, `meet_join_seated` 1,067, `RejoinPair` and `RejoinBuf` 795, the member's lookup, leave and duties 1,421 | 9,253 | 2,390 |
+| the turn: `step_group` 2,739, `group_step`, `group_turn`, `read_group`, `let_group_go`, `leave_group_row`, `write_own`, `own_sends` | 3,757 | 200 |
+| the record: `TransportState::open_group` 2,069, `place_group_link` 1,038, `GroupRows::over` 579, `group_at` 63 | 3,749 | 1,100 |
+| **the receive half** | **16,759** | **3,690** |
+
+It deletes the five names the step is done by: `join_group`, `GroupPlace::open`, `GroupRow::place`,
+`GroupPump` and `GroupRows`. It also takes the copy of the group's parameters out of the row: the row
+is 11,224 B on the host with it and 10,968 or less is asked.
+
 The member table and its rows stay, as zenoh-pico's list does. No type is added: the group's
 sockets are a kind of the link's placed sockets, and its session is the link's record placed at the
 established state. That placing is one transition of `session_fsm_unicast`, from its first state,
@@ -239,7 +280,7 @@ the bodies above, so a switch would give back no more than these.
 |---|---|---|
 | `engine/direct.rs` | `row_turn`, `look`: the group's arms gone; `seat_wait` and `session_turn` not changed | the drive's |
 | `drive.rs`, `session_actions.rs` | `ReadFor`'s peer by the source; JOIN in `control_unit`; the member arm of `lease_deadlines` | the receive's |
-| `erased_socket.rs`, `stream_link.rs` | a placed socket that gives a source and sends by a second socket | the link's |
-| `transport_tx.rs`, `send_place.rs` | the JOIN's sequence numbers read off the link's sender | the sender's |
+| `erased_socket.rs`, `stream_link.rs` | done in the send half: a group's link is a datagram link over a socket that sends to one address. A socket that gives a source is the receive half's | the link's |
+| `session_actions.rs` | done in the send half: `advertise`, `send_unframed`, the stage `OfGroup` | the sender's |
 | `DirectSink::retract_member` | called as today | the declarations' |
 | `app_link_table.rs`, `app_transport.rs`, `app_link.rs` | not changed; `parse_group_locator` keeps its signature | the application link's |
