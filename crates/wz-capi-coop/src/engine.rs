@@ -2038,7 +2038,10 @@ fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 /// ABI's door for one is a key of its own. Read by an open laid out from its config
 /// (`runtime-plan`) and by the shape of a session that takes faces in the one-lock form
 /// (`arena::PlanShape::of`).
-#[cfg(any(test, all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+#[cfg(any(
+    all(test, feature = "std"),
+    all(wz_one_lock, any(feature = "listen", feature = "group"))
+))]
 pub(crate) fn resolve_policy(_config: &CoopConfig) -> SessionPolicy {
     SessionPolicy::defaults()
 }
@@ -2726,7 +2729,7 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
 /// open refuses none this way.
 #[cfg(any(
     wz_on_use,
-    test,
+    all(test, feature = "std"),
     feature = "udp-listen",
     feature = "group",
     feature = "app-transport"
