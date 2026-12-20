@@ -186,6 +186,13 @@ impl DriveThread {
         self.stepping.store(true, Ordering::Release);
         let _stepping = Stepping(&self.stepping);
         let stepped = step();
+        // What another thread left due on the program's transport (a close, a drained) is made
+        // here, on the drive thread with nothing of the session held, whatever path the step
+        // took, so a program that sleeps for the report's due owes no call it was not told of.
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.transport.as_ref() {
+            transport.settle();
+        }
         // The step is over and the drive thread holds nothing of the session: what it told the
         // library's log is handed on here, inside the step's mark, so a sink that steps the
         // session from its `write` is refused as a step inside a step.
@@ -1010,5 +1017,68 @@ mod world_tests {
             unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
             world.end([driven, listening]);
         }
+    }
+}
+
+#[cfg(all(test, feature = "app-transport", feature = "session-step"))]
+mod settle_tests {
+    use std::sync::{Arc, Mutex};
+    use std::vec::Vec;
+
+    use wz_session_core::app_link_table::{
+        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    };
+    use wz_session_core::app_transport::{AppPort, AppTransport};
+    use wz_session_core::limit_binding::Quota;
+
+    use super::*;
+
+    /// A program that takes every open and send, and keeps the links it was told to close.
+    #[derive(Default)]
+    struct Closes(Mutex<Vec<LinkHandle>>);
+
+    struct Port(Arc<Closes>);
+
+    impl AppPort for Port {
+        fn open(&self, _link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            ProgramOpen::Up
+        }
+
+        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            ProgramSend::Wrote(bytes.len())
+        }
+
+        fn close(&self, link: LinkHandle) {
+            self.0 .0.lock().expect("closes").push(link);
+        }
+    }
+
+    /// A close another thread leaves due is made by the drive thread's next step, whatever the
+    /// step did, and once. Turned red by a step that leaves it to a wait of the links, which a step
+    /// of no wait or a refused one does not make.
+    #[test]
+    fn a_step_makes_the_close_another_thread_left_due() {
+        let closes = Arc::new(Closes::default());
+        let transport = Arc::new(
+            AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&closes))))
+                .with_thread_reader(wz_platform::os::current_word),
+        );
+        let link = transport.begin_open(
+            AppLinkKind::StreamDial,
+            "tcp/192.0.2.1:7447",
+            Quota::at_most(64),
+        );
+        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+        std::thread::scope(|scope| {
+            scope.spawn(|| transport.release(link));
+        });
+        assert!(
+            closes.0.lock().expect("closes").is_empty(),
+            "CONTROL: another thread may not call the program"
+        );
+        drive.step(|| ());
+        assert_eq!(*closes.0.lock().expect("closes"), [link]);
+        drive.step(|| ());
+        assert_eq!(closes.0.lock().expect("closes").len(), 1, "made once");
     }
 }
