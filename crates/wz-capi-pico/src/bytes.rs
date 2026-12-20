@@ -4724,7 +4724,8 @@ pub(crate) mod block_tests {
             z_bytes_drop(z_bytes_move(&mut bytes));
 
             assert_eq!(z_slice_copy_from_buf(&mut slice, b"def".as_ptr(), 3), Z_OK);
-            let block = (*at.cast::<ByteBuf>())
+            // Read again: the moves above took the slice whole, which ended what `at` reached.
+            let block = (*core::ptr::from_ref(&slice).cast::<ByteBuf>())
                 .block
                 .as_ref()
                 .and_then(Block::share)
