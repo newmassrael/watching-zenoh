@@ -1451,7 +1451,7 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// transfer repairs what it missed. The link's writer is lost (`Sim::lose_writes_to`): the first
 /// retraction's write is dropped, which closes the session's gate, and the second retraction is
 /// refused at it. The CONTROL is the link standing after the first retraction. Turned red by a
-/// refused retraction that leaves the link up: `at_once::retracted`'s exclusion where each change
+/// refused retraction that leaves the link up: `at_once::tell`'s exclusion where each change
 /// is told as it is made, `exclude_refusing` where the faces are owed what they were not told.
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
 #[test]
@@ -1993,7 +1993,6 @@ fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
 /// answered past the filter (`gone`).
 #[test]
 fn a_filters_row_keeps_its_entitys_schema_and_words() {
-    use wz_session_core::session_tables::FILTER_FACTS_WORDS;
     let schema = [0xff_u8, 0x00, 0xc3, 0x28];
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2021,7 +2020,6 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
         assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
         assert!(engine.filter_schema(plain).is_none(), "CONTROL");
         let loan = engine.filter_key_loan(filter).expect("the filter's words");
-        let facts = engine.filter_facts(filter).expect("the filter's facts");
         // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
         unsafe {
             let words = *loan.as_ptr();
@@ -2032,8 +2030,8 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             );
             assert_eq!(words[3], 0, "no owner yet");
             assert_eq!(
-                *facts.as_ptr(),
-                [0; FILTER_FACTS_WORDS],
+                wz_session_core::session_tables::FilterFacts::beside_loan(loan).entity(),
+                0,
                 "zero when declared"
             );
         }
@@ -2072,7 +2070,6 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             assert_eq!(engine.reserved_matching_listeners(filter), 0, "gone");
         }
         assert_eq!(engine.filter_key_loan(filter), None, "gone");
-        assert_eq!(engine.filter_facts(filter), None, "gone");
         assert!(engine.filter_schema(filter).is_none(), "gone");
     });
 }

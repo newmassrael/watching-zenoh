@@ -39,6 +39,7 @@ use tokio::sync::Notify;
 
 use wz_host_sync::ThreadRole;
 use wz_routing_graph::{AutoConnect, Zid};
+use wz_runtime_core::TimeSource;
 use wz_runtime_tokio::accept_loop::DialIntentSender;
 use wz_runtime_tokio::policy::SessionPolicy;
 use wz_runtime_tokio::runtime_impl::TokioTime;
@@ -49,7 +50,7 @@ use wz_runtime_tokio::scouting_fanout::{
 use wz_runtime_tokio::scouting_glue::{
     drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
 };
-use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
+use wz_runtime_tokio::{LinkDriver, McastSocketConfig, UdpDriver};
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
 
@@ -258,39 +259,61 @@ impl ScoutLink {
         what: u8,
         asker: Option<SessionZid>,
         clock: TokioTime,
-        mut each: impl FnMut(Delivery<'_>) -> bool,
+        each: impl FnMut(Delivery<'_>) -> bool,
     ) {
-        // Told when `each` declines, so the window it declined in is let go of at once.
-        let declined = Notify::new();
-        let mut window_ms = SCOUT_INITIAL_PERIOD_MS;
-        let mut window = 0u64;
-        loop {
-            let mut scout = ScoutWindow::new(ScoutParams {
-                what,
-                zid: asker,
-                timeout_ms: window_ms,
-                // The survey arm: every responder of the window, not the first (upstream's
-                // callback returns `Loop::Continue` always).
-                exit_on_first: false,
-            });
-            let mut record = Handing::new(what, window, &mut each, &declined);
-            let outcome = tokio::select! {
-                outcome = drive_window(
-                    &mut self.driver,
-                    &mut scout,
-                    &mut record,
-                    &clock,
-                    None,
-                    SCOUT_TICK_MS,
-                ) => outcome,
-                () = declined.notified() => return,
-            };
-            if record.declined() || matches!(outcome, Some(ScoutOutcome::LinkLost(_))) {
-                return;
-            }
-            window_ms = (window_ms * 2).min(SCOUT_MAX_PERIOD_MS);
-            window += 1;
+        scout_windows(&mut self.driver, what, asker, &clock, each).await;
+    }
+}
+
+/// [`ScoutLink::scout_each`] over any link: window after window until `each` declines or the link
+/// is lost.
+///
+/// A window whose Scout could not leave by any socket is waited out before the next asks, as
+/// upstream sleeps its delay whether or not its sends went out
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `tokio::time::sleep(delay).await;`): a node whose
+/// network is down asks again at the same cadence, and not as fast as its sends fail.
+async fn scout_windows<D: LinkDriver>(
+    driver: &mut D,
+    what: u8,
+    asker: Option<SessionZid>,
+    clock: &TokioTime,
+    mut each: impl FnMut(Delivery<'_>) -> bool,
+) {
+    // Told when `each` declines, so the window it declined in is let go of at once.
+    let declined = Notify::new();
+    let mut window_ms = SCOUT_INITIAL_PERIOD_MS;
+    let mut window = 0u64;
+    loop {
+        let ends = clock.now_monotonic_ms().saturating_add(window_ms);
+        let mut scout = ScoutWindow::new(ScoutParams {
+            what,
+            zid: asker,
+            timeout_ms: window_ms,
+            // The survey arm: every responder of the window, not the first (upstream's
+            // callback returns `Loop::Continue` always).
+            exit_on_first: false,
+        });
+        let mut record = Handing::new(what, window, &mut each, &declined);
+        let outcome = tokio::select! {
+            outcome = drive_window(
+                driver,
+                &mut scout,
+                &mut record,
+                clock,
+                None,
+                SCOUT_TICK_MS,
+            ) => outcome,
+            () = declined.notified() => return,
+        };
+        if record.declined() || matches!(outcome, Some(ScoutOutcome::LinkLost(_))) {
+            return;
         }
+        let left = ends.saturating_sub(clock.now_monotonic_ms());
+        if left > 0 {
+            clock.sleep(left).await;
+        }
+        window_ms = (window_ms * 2).min(SCOUT_MAX_PERIOD_MS);
+        window += 1;
     }
 }
 
@@ -491,6 +514,8 @@ mod tests {
     use super::*;
     use wz_runtime_tokio::session_glue::WhatAmI as Role;
     use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+    use wz_session_core::link::{LinkEvent, TxFrame};
+    use wz_session_core::reliability::Reliability;
 
     fn resolved(node: &ZenohNodeConfig, role: Role) -> ScoutingPlan {
         ScoutingPlan::resolve(node, role)
@@ -524,6 +549,61 @@ mod tests {
             took < std::time::Duration::from_secs(5),
             "returned after {took:?}"
         );
+    }
+
+    /// A link whose every send fails at once, as a host with no multicast route answers, and which
+    /// nothing arrives on. It refuses to be asked more often than `allowed`.
+    struct NoRoute {
+        clock: TokioTime,
+        asked_at: Vec<u64>,
+        allowed: usize,
+    }
+
+    impl LinkDriver for NoRoute {
+        async fn open(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        async fn send(&mut self, _: &TxFrame<'_>, _: Reliability) -> io::Result<()> {
+            self.asked_at.push(self.clock.now_monotonic_ms());
+            assert!(
+                self.asked_at.len() <= self.allowed,
+                "a scout whose sends fail asked at {:?}",
+                self.asked_at
+            );
+            Err(io::Error::from(io::ErrorKind::NetworkUnreachable))
+        }
+
+        async fn close(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        async fn poll_event(&mut self) -> LinkEvent {
+            std::future::pending().await
+        }
+    }
+
+    /// A scout whose Scouts cannot leave keeps the cadence of one whose Scouts do: it asks at 0, 1
+    /// and 3 seconds. Turned red by a scout that opens its next window the moment a send failed,
+    /// which asks without end.
+    #[tokio::test(start_paused = true)]
+    async fn a_scout_that_cannot_send_asks_again_at_its_own_cadence() {
+        let clock = TokioTime::new();
+        let mut link = NoRoute {
+            clock,
+            asked_at: Vec::new(),
+            allowed: 3,
+        };
+        let scout = scout_windows(&mut link, 1, None, &clock, |_| true);
+        let ended = tokio::time::timeout(std::time::Duration::from_millis(6_500), scout).await;
+        assert!(ended.is_err(), "a failed send does not end the scout");
+        assert_eq!(link.asked_at.len(), 3, "{:?}", link.asked_at);
+        for (asked, due) in link.asked_at.iter().zip([0, 1_000, 3_000]) {
+            assert!(
+                (due..due + 100).contains(asked),
+                "asked at {asked} ms, due at {due}"
+            );
+        }
     }
 
     /// An address literal named as the interface is that address, of either family and whether or

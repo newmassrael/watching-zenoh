@@ -59,19 +59,13 @@ impl<O> From<O> for Spans<O> {
     }
 }
 
-/// The zid of a session as upstream prints a node's, read only where a span is opened.
-struct ZidText<'a>(&'a SessionZid);
-
-impl core::fmt::Display for ZidText<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        wz_routing_graph::Zid::from_slice(self.0.as_slice()).fmt(f)
-    }
-}
-
 /// The `demux` of the session of zid `zid` round one Declare of a link of it: of no face of a
 /// router, as the session has no face table, so of `src` 0, as the tokio engine's session opens it.
 pub(super) fn demux(zid: &SessionZid) -> Held {
-    routing_spans::demux(ZidText(zid), wz_router_core::face::FaceId(0))
+    routing_spans::demux(
+        wz_routing_graph::Zid::from_slice(zid.as_slice()),
+        wz_router_core::face::FaceId(0),
+    )
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>

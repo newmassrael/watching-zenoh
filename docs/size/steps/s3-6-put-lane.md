@@ -293,6 +293,10 @@ Each is a row of the size register:
 | `S3-6-1j` | 1b | a put that goes to no peer decided in the one take | section 8.4 |
 | `S3-6-1k` | 1b | whether a bare put may be dropped asked once | section 8.4 |
 | `S3-6-1l` | 1b | a publisher's write made its options in one place | section 8.4 |
+| `S3-6-1m` | 1b | a put that is not plain left to its door | section 8.4 |
+| `S3-6-1n` | 1b | a put kept as its own take decided it | section 8.4 |
+| `S3-6-1o` | 1b | whether a put may be dropped asked once in the face-places form | section 8.4 |
+| `S3-6-1p` | 1b | a kept put sent from where it is kept | section 8.4 |
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
 | `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4, 7.2 and 8.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
@@ -509,8 +513,8 @@ form keeps its puts in the same `HeldPuts`, under a lock of the puts' own held f
 slot, so the word slots (`PreparedPuts`), `PutHead::from_words` and `FaceSlots::of_words` are gone
 and one store of prepared puts is left. A put there takes one short lock where it read between two
 counts, so it may wait for another put's copy of a slot; its instructions are not yet counted.
-Still standing: `PreparedPut`, `prepared_body` and `send_prepared`, the copy of the slot among
-them, and `way_of`, which the filters' plain ways read (`S3-6-1f`).
+Still standing: `prepared_body` and `send_prepared`, and `way_of`, which the filters' plain ways
+read (`S3-6-1f`). `PreparedPut` went with `S3-6-1p`.
 
 ### 8.4 The send-lock form's put from the door to the Push writer (2026-12-19)
 
@@ -575,6 +579,10 @@ put on.
 | D8 | where the faces share a send lock, the one body that sends a put (`put_on_faces`) decides every put of an open session (S3-6-1j). One that goes to no peer takes no send lock; one that its caller names with options and no peer is sent takes the session once, where it took nothing | `decide_alone` in pdef and api; ship keeps it, nostd never had it | measured: nostd +0 B, pdef -140 B, api -156 B, ship +0 B |
 | D9 | whether a bare put may be dropped is asked once, for the kept put and for the take alike, and a kept put that finds the send lock held is left to the take, which asks who holds it (S3-6-1k) | the second question, and the answers to a held lock in `put_on_links` | measured: api -144 B; a put's instructions not counted yet |
 | D10 | a publisher's write has its options made and laid over in one place, whether its caller brought some or its publisher carries more than its row's facts (S3-6-1l) | the second laying, with the empty `SendParts` it started from, in `write_family` and the advanced publisher's send | measured: api -240 B; nostd -272 B with D9 |
+| D11 | a bare put the session does not send plain is answered so, and its door sends it with the publisher's options: no engine makes them from the row (S3-6-1m) | `put_as_kept`, with the copies of it in the shared session and the router node | measured: api -384 B; a put's instructions not counted yet |
+| D12 | the kept put is made of the record its take decided, the key, the head and how it rides, by one body for a put of the faces and one of the groups (S3-6-1n) | the row found and read again for it (`WriteFilterRow::way_named`) | measured: api -416 B; nostd -304 B and pdef -656 B with D11 |
+| D13 | where each face's leg is sent apart, the take's put is dropped by the answer its caller had, not by one asked again of its record (S3-6-1o) | the second question in `put_on_faces` of that form | measured: api +0 B; ship with D14 |
+| D14 | a kept put is sent from its slot, read under the lock it is sent under; its faces alone are copied, and only where that lock is let go before the put is done: the puts' own lock, and the send lock of sends by passes (S3-6-1p) | `PreparedPut` and `PreparedGroupPut`, the slot's copies, `prepared_of`, and the second read `HeldPuts::read_group` | measured: nostd +0 B, pdef -144 B, api -144 B, ship -260 B with D13; a put's instructions not counted yet |
 
 Looked at after D7 and not taken, the last two over D10:
 

@@ -478,11 +478,11 @@ struct DocumentRows {
     gossip: crate::gossip::DocumentGossip,
     /// The rows `zext/groups` states, in its order: what `zext_config_group` adds.
     #[cfg(feature = "session-groups")]
-    groups: crate::session_groups::GroupRows,
+    groups: crate::session_groups::StatedGroups,
     /// The groups `listen/endpoints` names beside the one the listen key takes, each an unnamed
     /// row, in the list's order: set by `apply_document` once the keys are resolved for the mode.
     #[cfg(feature = "session-groups")]
-    listened_groups: crate::session_groups::GroupRows,
+    listened_groups: crate::session_groups::StatedGroups,
     /// What `zext/e2e` states, read and judged once (`crate::config_e2e`), which the config's
     /// clones share.
     #[cfg(feature = "config-e2e")]
@@ -838,9 +838,9 @@ impl DocumentRows {
 #[cfg(all(feature = "config-document", feature = "session-groups"))]
 fn listened_rows<'t>(
     entries: impl Iterator<Item = Json5Str<'t>>,
-) -> Result<crate::session_groups::GroupRows, ZResult> {
-    use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
-    let mut rows = GroupRows::default();
+) -> Result<crate::session_groups::StatedGroups, ZResult> {
+    use crate::session_groups::{GroupOptions, GroupRow, StatedGroups};
+    let mut rows = StatedGroups::default();
     for entry in entries {
         let mut text = alloc::string::String::new();
         entry
@@ -878,7 +878,7 @@ impl DocumentRows {
     /// id an earlier row has, more rows than the group slots and a list nested deeper than the
     /// document's depth are refused too. A list of no row states none.
     fn read_groups(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
+        use crate::session_groups::{GroupOptions, GroupRow, StatedGroups};
         const ROW: [RowMember; 5] = [
             RowMember {
                 name: "endpoint",
@@ -902,7 +902,7 @@ impl DocumentRows {
             },
         ];
         let two_bytes = |value: Option<u64>| value.map(u16::try_from).transpose();
-        let mut rows = GroupRows::default();
+        let mut rows = StatedGroups::default();
         read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
             let endpoint = row.text(0).ok_or(Refused)?;
             let id = row.text(1);

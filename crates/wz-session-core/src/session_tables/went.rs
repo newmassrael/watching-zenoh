@@ -5,9 +5,9 @@
 //! tables' tests: what each answers is the going it answered, its callback of the kind asked.
 
 use super::{
-    DeclaredKind, DeclaredRow, EntityId, Going, Handle, KeyexprGone, LivelinessSubscriberHandle,
-    MatchingListenerHandle, QueryableHandle, Retracting, RowCallbacks, SessionTables, Storage,
-    SubscriberHandle, TakenRow, TokenHandle, Undone, WriteFilterHandle,
+    DeclaredKind, DeclaredRow, DeclaredTable, EntityId, Going, Handle, KeyexprGone,
+    LivelinessSubscriberHandle, MatchingListenerHandle, QueryableHandle, Retracting, RowCallbacks,
+    SessionTables, Storage, SubscriberHandle, TakenRow, TokenHandle, Undone, WriteFilterHandle,
 };
 
 /// An entity that went.
@@ -50,7 +50,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             taken: gone.taken,
             key: gone.key,
             retraction: gone.facts,
-            interest_final: gone.interest.and_then(|ended| ended.interest),
+            interest_final: (gone.row.table == DeclaredTable::Interests && gone.tells)
+                .then_some(gone.id),
         })
     }
 
@@ -132,10 +133,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(Undone::Gone(gone)) = self.undeclare(DeclaredRow::of(handle), Going::Told) else {
             return None;
         };
-        let ended = gone.interest?;
         Some(FilterWent {
-            interest_final: ended.interest,
-            asked_groups: ended.asked_groups,
+            interest_final: gone.tells.then_some(gone.id),
+            asked_groups: gone.asked_groups.then_some(gone.id),
             keyexpr: gone.key,
         })
     }

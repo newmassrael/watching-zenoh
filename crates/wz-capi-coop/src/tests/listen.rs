@@ -1147,12 +1147,44 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
 /// and the bounds pass on a clock moved 10 ms a turn.
 #[test]
 fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
+    a_waiting_connection_is_taken_as_the_handshake_ends(crate::engine::resolve_policy);
+}
+
+/// [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`] where reads run
+/// beside each other: the read that lets the handshake go turns its face beside the reader's seat
+/// and serves the session's entry there (`Session::serve_stepped`), so no turn in the seat tells
+/// the next wait that the port is to be waited on again. Turned red by a seat that keeps the
+/// session's entries across a pass that left a row lent (`Session::lead`), whose waits leave out
+/// the port the handshake held. Run under each seed of `SEEDS`.
+#[cfg(all(wz_leaders, not(wz_owners)))]
+#[test]
+fn a_port_held_by_a_handshake_another_reads_turn_ends_is_waited_on_again() {
+    a_waiting_connection_is_taken_as_the_handshake_ends(|config| {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        policy
+    });
+}
+
+/// The run of [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`], the
+/// listener opened under `policy`.
+fn a_waiting_connection_is_taken_as_the_handshake_ends(
+    policy: fn(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.accept_pending = 1;
-            config.timeouts.accepting_inactivity_ms = 300;
-        });
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.accept_pending = 1;
+                config.timeouts.accepting_inactivity_ms = 300;
+            },
+            policy,
+        );
+        let listener = sim.hand(engine);
         let pending = raw_dial(&endpoint, 3);
         sim.turns_to_rest();
         assert!(
@@ -1189,6 +1221,36 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
         sim.turns_until("a client to be taken after them", || {
             listener.faces_up() == 1
         });
+    });
+}
+
+/// Two connections that wait on a port as one walk of the ports takes them are held to
+/// `accept_pending` as two that come apart are: the first is taken, its handshake counted as it is
+/// taken though its session is made only at its face's first look, and the second waits on the port
+/// until that handshake is let go at its bound. CONTROL: one of them is let go at the bound, so one
+/// was taken. Turned red by an accept that tells a taken link's life of it only at that look, or
+/// that reads the handshakes once for the whole walk: both are taken at once and let go together.
+/// Run under each seed of `SEEDS`.
+#[test]
+fn connections_one_walk_of_the_ports_finds_are_each_counted_as_taken() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
+        let both = [raw_dial(&endpoint, 3), raw_dial(&endpoint, 4)];
+        sim.turns_with_time(10, "CONTROL: a handshake to be let go at its bound", || {
+            both.iter().any(closed_by_peer)
+        });
+        assert!(
+            !both.iter().all(closed_by_peer),
+            "the second connection waited on its port while the first's handshake ran"
+        );
+        sim.turns_with_time(10, "the second, taken after it, to be let go", || {
+            both.iter().all(closed_by_peer)
+        });
+        assert_eq!(listener.faces_up(), 0, "no face came up of either");
     });
 }
 
@@ -4674,6 +4736,95 @@ fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadlin
     });
 }
 
+/// How often one read of `listener` took the session's lock.
+#[cfg(not(wz_owners))]
+fn quiet_read_takes(listener: &IpEngine) -> usize {
+    let before = listener.takes.core.load(Ordering::SeqCst);
+    SessionDrive::read(listener, false).expect("the session is open");
+    listener.takes.core.load(Ordering::SeqCst) - before
+}
+
+/// Read `listener` until a quiet read of it takes the session no more.
+#[cfg(not(wz_owners))]
+fn read_until_untaken(listener: &IpEngine) {
+    const READS: usize = 64;
+    let mut reads = 0;
+    while quiet_read_takes(listener) != 0 {
+        assert!(reads < READS, "CONTROL: a quiet read that takes nothing");
+        reads += 1;
+    }
+}
+
+/// A peer's declaration owes the session's turn where a filter of the session meets it, and
+/// changes nothing a read's wait names, so the wait after it finds the session's entries as the
+/// one before left them and takes no lock (`ReaderOwn::kept_ms`). CONTROL: the declaration is
+/// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
+/// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
+// The seat's read of an established face, which no read makes where the team's threads own the
+// faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
+    const READS: usize = 64;
+    const KEY: &str = "demo/told/**";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        read_until_untaken(&listener);
+        let services = listener.services();
+        let _told = counting(&client, KEY);
+        let mut reads = 0;
+        while listener.write_filter_active(filter) || listener.services() == services {
+            assert!(reads < READS, "CONTROL: the declaration's turn");
+            SessionDrive::read(&*listener, false).expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(
+            quiet_read_takes(&listener),
+            0,
+            "the wait after the declaration took the session's lock"
+        );
+    });
+}
+
+/// A message read off a face leaves the session's entries of the wait after it as they were, so
+/// that wait takes no lock, whichever thread's read stepped the face (`ReaderOwn::kept_ms`).
+/// CONTROL: the put is heard. Turned red by a pass that has the next wait put them anew for each
+/// face it lends another read's step (`Session::lead`). Run under each seed of `SEEDS`.
+#[cfg(not(wz_owners))]
+#[test]
+fn a_wait_after_a_message_takes_nothing_of_the_session() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
+        read_until_untaken(&listener);
+        put(&client, "demo/quiet/x", b"v");
+        let mut reads = 0;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(reads < READS, "CONTROL: the put heard");
+            SessionDrive::read(&*listener, false).expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(
+            quiet_read_takes(&listener),
+            0,
+            "the wait after the message took the session's lock"
+        );
+    });
+}
+
 /// A get asked from another thread while the program's own read waits ends that wait through the
 /// session's wake, which the open made: no read task was started, the read is the program's
 /// (`SessionDrive::read`), and the world spends each wait at rest. The client keeps the query and
@@ -4764,42 +4915,40 @@ fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     });
 }
 
-/// A step of an established face arms its pump at the instant its link's clock reaches the
-/// link's due, the instant the row's word holds: a wait the word ends finds the pump due, and
-/// turns the face for what came. The step's reading lies 437 us into a millisecond of the
-/// session's epoch (the CONTROL), where a due counted from the reading lies that much past the
-/// word's. Turned red by a pump's due counted from the step's reading (`Session::walk`'s
-/// `due_us` from `now_us` and the milliseconds left), which leaves each wait the word ends
-/// before it a turn that serves nothing. Run under each seed of `SEEDS`.
-#[cfg(feature = "push")]
+/// An established link's own work is done at the instant its row's word names, which the word alone
+/// holds: the wait sleeps until then and no longer, and the turn it ends serves the link, whose
+/// word then names a later one. The clock is moved off the instants the listener's 10 s wait bound
+/// would end at (the CONTROL: nothing was due yet). Turned red by a wait that does not read
+/// the word (`Session::row_due_us`), which sleeps past the due, and by a step that does not
+/// (`Session::step_owed`, `Session::walk`), which serves nothing there. Run under each seed of
+/// `SEEDS`.
+// The seat's read of an established face, which no read makes where the team's threads own the
+// faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
-fn a_faces_pump_is_due_where_its_links_word_is() {
+fn a_links_work_is_done_at_the_instant_its_rows_word_names() {
     const READS: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
-        put(&client, "demo/quiet/x", b"q");
-        let (since_us, _) = listener.rows_pump_and_link_dues_us();
-        sim.advance_us(1000 - since_us % 1000 + 437);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        sim.advance_us(437_000);
+        let links_due_us = || {
+            let (_, dues_us, _) = listener.rows_wait_and_link_dues_us();
+            dues_us.into_iter().fold(u64::MAX, u64::min)
+        };
+        let (clock, due_us) = (sim.clock(), links_due_us());
+        assert!(clock.now_us() < due_us, "CONTROL: nothing due yet");
         let mut reads = 0;
-        while heard.load(Ordering::SeqCst) == 0 {
-            assert!(reads < READS, "CONTROL: the put heard");
-            listener.read_as_task().expect("the session is open");
+        while links_due_us() == due_us {
+            assert!(reads < READS, "the link served at the word's due");
+            SessionDrive::read(&*listener, false).expect("the session is open");
             reads += 1;
         }
-        let (since_us, dues) = listener.rows_pump_and_link_dues_us();
         assert_eq!(
-            since_us % 1000,
-            437,
-            "CONTROL: the step read the clock inside a millisecond"
+            clock.now_us(),
+            due_us,
+            "the link served at the instant the word named"
         );
-        assert!(
-            dues.iter().any(|(_, word_us)| *word_us != u64::MAX),
-            "CONTROL: an established link's due, {dues:?}"
-        );
-        for (pump_us, word_us) in dues {
-            assert_eq!(pump_us, word_us, "the pump due where the link's word is");
-        }
     });
 }
 

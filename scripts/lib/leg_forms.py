@@ -54,6 +54,9 @@ conditions still open, the fewest tokens among equals, until none answers one.
 * UNKNOWN: one whose cfgs no form could read, for the build script behind it is UNREAD: it needs
   more than rustc (build dependencies, a file outside its modules) or it refused the form.
 * UNPLACED: a changed source no target's modules load.
+* BOARD: a package that is only a board's image: a `staticlib` alone, whose target in
+  `deploy/crate_layers.toml` is not the host's. Its build takes the target and the values its board
+  hands it, so no clippy of the host compiles it, whatever the change; its own lane builds it.
 
 An item left without a use in some form, which the compiler warns of, is seen only in the forms
 taken. Whether a form compiles is the compiler's to say.
@@ -110,6 +113,8 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 #: How many forms of a candidate the landing queue compiles before it lands it; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
+#: The table that states the target of each image (`[[form]]`, `target`).
+LAYERS = "deploy/crate_layers.toml"
 #: The set of checks a form is a unit of (bx.toml).
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
@@ -684,6 +689,8 @@ class Report:
     unread: dict[str, str]
     unplaced: list[str]
     tried: int
+    #: a changed package no form of the host compiles, by its directory, and the target of its image
+    boards: dict[str, str] = field(default_factory=dict)
 
     def part(self, first: int | None = None, after: int | None = None) -> list[tuple[int, Form, int]]:
         """The forms up to the cut `first`, or past the cut `after` (neither: every form), each with
@@ -708,6 +715,8 @@ class Report:
             out.append(f"# {'UNKNOWN' if unknown else 'NO FORM'} {place}: {said}")
         out += [f"# UNREAD {d}/build.rs: {why}" for d, why in sorted(self.unread.items())]
         out += [f"# UNPLACED {p}: no target's modules load it" for p in self.unplaced]
+        out += [f"# BOARD {d}: an image of {target} alone, which its board's build compiles"
+                for d, target in sorted(self.boards.items())]
         return out
 
 
@@ -742,6 +751,19 @@ def rustc(*args: str) -> str:
     return done.stdout
 
 
+def board_images(tip, host: str) -> dict[str, str]:
+    """The packages that are only an image of another target than the host, by directory: each a
+    `staticlib` alone, so it has the program's panic handler, which no test of the host links."""
+    out: dict[str, str] = {}
+    for row in lane_graph.read_toml(tip.text(LAYERS) or "").get("form") or ():
+        manifest, target = row.get("manifest"), row.get("target")
+        if manifest and target and target != host:
+            lib = lane_graph.read_toml(tip.text(manifest) or "").get("lib") or {}
+            if lib.get("crate-type") == ["staticlib"]:
+                out[posixpath.dirname(manifest)] = target
+    return out
+
+
 def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     """The forms a change asks for. base is the tree the removed lines are read from, None for
     files whose every line is asked for and no use of their items."""
@@ -774,10 +796,14 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
         scripts = Scripts(tip, sources, Path(work), frozenset(rustc("--print", "cfg").split("\n")) - {""}, host)
+        images = board_images(tip, host)
         for root, keys in sorted(at.items()):
             ws = spaces[root]
+            boards = {k: ws.packages[k].dirs[0] for k in keys if ws.packages[k].dirs[0] in images}
+            report.boards.update((d, images[d]) for d in boards.values())
+            keys = keys - set(boards)
             local = {k: ws.packages[k].dirs[0] for k in lane_graph.reverse_closure(ws, keys)
-                     if ws.packages[k].member and len(ws.packages[k].dirs) == 1}
+                     if ws.packages[k].member and len(ws.packages[k].dirs) == 1 and ws.packages[k].dirs[0] not in images}
             asked, got = conditions(tip, sources, local.values(), uses, touched)
             reached |= got
             asked_all.update(asked)
@@ -808,7 +834,8 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             report.open += [(c, asked[c], c in unknown) for c in sorted(set(asked) - answered, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
-    report.unplaced = sorted(p for p in touched if p not in reached)
+    report.unplaced = sorted(p for p in touched if p not in reached
+                             and not any(p.startswith(f"{d}/") for d in report.boards))
     report.forms = ranked(report.forms, firsts)
     return report
 
@@ -1149,6 +1176,23 @@ def selftest() -> None:
     stray = "w/engine/src/stray.rs"
     report = forms(MemoryTree({**FIXTURE, stray: "fn x() {}\n"}), before, {stray: Change(frozenset(), frozenset({1}))}, legs)
     assert report.unplaced == [stray], report.lines()
+
+    # An image of a board is asked of no form of the host, which can compile none of it, and is said.
+    # The same crate as a program of the host, or with a library of the host beside it, is asked for.
+    image = "deploy/f/rust/src/lib.rs"
+    row = '[[form]]\nname = "f"\npackage = "f"\nmanifest = "deploy/f/rust/Cargo.toml"\ntarget = "{}"\n'
+    crate = {image: "pub fn a() {}\n", LAYERS: row.format("none-none-none"),
+             "deploy/f/rust/Cargo.lock": 'version = 3\n\n[[package]]\nname = "f"\nversion = "0.1.0"\n',
+             "deploy/f/rust/Cargo.toml": ('[package]\nname = "f"\nversion = "0.1.0"\n\n[lib]\n'
+                                          'crate-type = ["staticlib"]\n\n[workspace]\n')}
+    line = {image: Change(frozenset(), frozenset({1}))}
+    host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
+    for other, board in (({}, True), ({LAYERS: row.format(host)}, False), ({LAYERS: ""}, False),
+                         ({"deploy/f/rust/Cargo.toml": crate["deploy/f/rust/Cargo.toml"].replace(
+                             '["staticlib"]', '["staticlib", "rlib"]')}, False)):
+        report = forms(MemoryTree({**FIXTURE, **crate, **other}), before, line, legs)
+        assert (taken(report) == []) == board and bool(report.boards) == board and not report.unplaced, report.lines()
+        assert any(x.startswith("# BOARD deploy/f/rust: ") for x in report.lines()) == board, report.lines()
 
     # The same of commits: the range starts where the tip left the base, so what the base gained
     # since is no change of the tip's; and a file's own lines, with no use of its items.
