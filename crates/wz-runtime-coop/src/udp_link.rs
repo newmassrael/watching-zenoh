@@ -5115,8 +5115,10 @@ mod tests {
             link.looped().refusing.set(None);
             link.pace_to(1_000_000);
             assert!(tags(&link).is_empty());
-            let slots = core::iter::from_fn(|| link.tx_lend(32, Priority::Data)).count();
-            assert_eq!(slots, 4, "every record is free");
+            let slots =
+                |of: &LinkIn<P>| core::iter::from_fn(|| of.tx_lend(32, Priority::Data)).count();
+            assert!(slots(&holding::<P>()) > 1, "CONTROL: a link holds more");
+            assert_eq!(slots(&link), slots(&holding::<P>()), "every record is free");
         }
         #[cfg(feature = "multicast-send-hold")]
         over_each_place!(a_close_lets_go_of_what_the_socket_still_refuses);
