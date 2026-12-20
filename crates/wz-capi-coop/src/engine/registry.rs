@@ -361,31 +361,19 @@ pub(super) struct Departed {
     /// The changes of what the lost links' tokens still owe the liveliness subscribers
     /// (`FaceSets::retracting`) that move no other count: a link's loss and each retraction
     /// taken. What the session's due is read off (`Timing::due_inputs`).
-    #[cfg(all(
-        feature = "liveliness",
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
     retractions_moved: u32,
 }
 
 // No change counted.
 wz_session_core::zero_empty!(Departed {
-    #[cfg(all(
-        feature = "liveliness",
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
     retractions_moved,
 });
 
 impl Departed {
     /// The count of the changes of what the lost links' tokens owe that move no other count.
-    #[cfg(all(
-        feature = "liveliness",
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
     pub(super) fn retractions_moved(&self) -> u32 {
         self.retractions_moved
     }
@@ -393,11 +381,7 @@ impl Departed {
     /// A lost link's tokens owe one retraction fewer or more: what the session's due reads.
     #[cfg(feature = "liveliness")]
     fn retractions_changed(&mut self) {
-        #[cfg(all(
-            feature = "liveliness",
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
+        #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         {
             self.retractions_moved = self.retractions_moved.wrapping_add(1);
         }
@@ -450,7 +434,6 @@ impl Departed {
 #[cfg(all(
     test,
     feature = "liveliness",
-    feature = "threads",
     any(feature = "listen", feature = "group")
 ))]
 mod departed_tests {

@@ -7078,6 +7078,7 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
         // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
         // refused to the process, the task's thread then not started.
@@ -8750,7 +8751,8 @@ mod read_task_start_codes {
     /// made from the task's own thread `_Z_ERR_INVALID`, and a system that gave no thread
     /// `_Z_ERR_SYSTEM_GENERIC`
     /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_GENERIC = -80,`),
-    /// which is what `pthread_create`'s refusal becomes there.
+    /// which is what `pthread_create`'s refusal becomes there, and a heap with no room for the
+    /// thread's record its out of memory.
     #[test]
     fn each_answer_of_a_start_is_picos_code() {
         assert_eq!(read_task_start_code(Ok(())), Z_OK);
@@ -8762,6 +8764,7 @@ mod read_task_start_codes {
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
             -80
         );
+        assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::NoRoom)), -78);
         #[cfg(feature = "task-deadlines")]
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::TimedOut)),
