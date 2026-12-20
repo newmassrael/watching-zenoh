@@ -5,9 +5,9 @@ status = "not-started"
 families = ["multicast", "scouting"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "group-session-note-1220"
-# The replacement whole: the bodies named for the group 39,299 B at bc7647560a on c8ba9d124d, 11,271
-# at most after it (the note's section 1): 28,028 B, the high end. The low end leaves the receive
-# and its record (step 2, 14,000 B) where they are. The open G0-* rows are folded into this one.
+# Net of what replaces the deleted bodies (the note's section 4): the high end is each step's bound
+# by the targets of the note's section 1, which nothing has read yet, with step 1's measured 320; the
+# low end is the receive alone at its target. The open G0-* rows are folded into this one.
 # Its deletes are the holders: every body of theirs goes or becomes the owner's one body,
 # `retract_member` in the declarations' lane; the life's are ONE-group-1's.
 # Not one body yet in the tree: wz-runtime-tokio, wz-session-mcu and wz-session-lwip keep
@@ -18,5 +18,5 @@ owner = "group-session-note-1220"
 # the_rows_of_a_sessions_group_take_these_bytes holds, 11,424 B at step 1): a chain holding its own
 # buffer (39e3443380) grew each of the 32 member rows by 16 B, which step 2 pays back where it makes
 # the member table's rows.
-estimate = [14000, 28028]
+estimate = [7401, 25651]
 deletes = ["GroupStep", "GroupPump", "GroupTxCore::push_riding", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]

@@ -177,13 +177,29 @@ group's: `iface` found, the extra groups of `join`, the family of each checked a
 Each lands by itself with its tests green and its measured bytes on the register's row, and none
 leaves the old path beside the new one.
 
-| step | what stays | what it deletes, B today |
-|---|---|---|
-| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join`: read as about 4,900 and measured at 320, the making of a join being inlined in the one look until step 4. `group_turn` stays until step 2, whose record the link's turn steps |
-| 2. the record | `SessionLinkActions`, `StreamFlow::receive`, `dispatch_unit`, the link's upkeep and close | `StepReads`, `GroupStep`, `step_group`, `group_step`, `GroupPlace`, `GroupPump`, `RowSends`, `GroupTxCore`'s copies, `GroupRow`, `leave_group_rows`, `SessionFsmMulticast`: about 14,000 |
-| 3. the writers | the link's writers of a declaration, an Interest and a reply | `tell_group`, `LendTx`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member`: about 4,200 |
-| 4. the open | `open_links`, `place_link_session` | `join_group`, `GroupRows`, what is left of `settle_groups`: about 3,100 |
-| 5. the locator | `read_endpoint` | `read_udp` and `parse_group_locator`'s own reading: about 1,460 |
+| step | what stays | what it deletes | net, at most |
+|---|---|---|---:|
+| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join` | 320, measured |
+| 2. the record | `SessionLinkActions`, `StreamFlow::receive`, `dispatch_unit`, the link's turn, upkeep and close | `StepReads`, `GroupStep`, `step_group`, `group_step`, `group_turn`, `GroupPlace`, `GroupPump`, `GroupRow`, `GroupRows`, `join_group`, `RowSends`, `GroupTxCore`'s copies, `leave_group_rows`, `SessionFsmMulticast` | 17,208 |
+| 3. the writers | the link's writers of a declaration, an Interest and a reply | `tell_group`, `LendTx`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member` | 4,217 |
+| 4. the open | `open_links` | `make_groups`, `settle_groups`, `make_group_face`, `groups_open` | 2,444 |
+| 5. the locator | `read_endpoint` | `read_udp` and `parse_group_locator`'s own reading | 1,462 |
+
+The last column is what the bodies deleted take less what replaces them, the targets of section 1,
+which bound it and are read nowhere yet: 25,651 in all. A size of the deleted bodies alone says
+nothing of a step: step 1's were 4,900 and it gave 320, the making of a join having moved into the
+one look. Read with each piece of a group's open out of line, over step 1:
+
+| part | B | goes with |
+|---|---:|---|
+| the group's own record made, opened, ended and let go of | 4,799 | step 2 |
+| the open's walk of the groups | 2,444 | step 4, before what it adds to the link's walk |
+| the plan, the parameters and the judgment of a group refused | 981 | stays |
+
+Step 2 is the receive (9,791 to 2,390), the send (2,530 to 250), the beacon (888 to 950), what is
+left of the turn (4,090 to 200) and the record's part above (4,799 to the 1,100 of section 3.4). It
+is done when `join_group`, `GroupPlace::open`, `GroupRow::place`, `GroupPump` and `GroupRows`
+are in no image, and the group's row takes 10,968 B or less on the host.
 
 The member table and its rows stay, as zenoh-pico's list does. No type is added: the group's
 sockets are a kind of the link's placed sockets, and its session is the link's record placed at the
