@@ -1092,7 +1092,7 @@ fn sorted_behind_the_walk(listener: &Stepped, endpoint: &str) -> (usize, usize) 
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
 /// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
-/// by a deadline without that bound (`wait_left_us` not bounded by its `most_us`), whose wait
+/// by a deadline without that bound (`Session::seat_wait` not bounded by its `most_us`), whose wait
 /// would be asked the time to the pump's keep-alive.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).

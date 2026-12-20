@@ -3294,15 +3294,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     }
 }
 
-/// How long a wait lasts (`Session::seat_wait`, `Session::owned_wait_ms`), in microseconds: until
-/// `until_us`, the earliest due of the faces and of the session, from the reading `now_us`, at most
-/// `most_us`. `None` where that instant came by the reading: the wait is then a look of no time, as
-/// the pass serves what came.
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-fn wait_left_us(until_us: u64, now_us: u64, most_us: u64) -> Option<u64> {
-    (until_us > now_us).then(|| until_us.saturating_sub(now_us).min(most_us))
-}
-
 /// The bound a driven read's driver is handed where the read gathers no wait of its own (another
 /// read holds the seat, or a group's receive is what it would wait in): a look, at most `most_us`,
 /// in the program's milliseconds.
@@ -9839,7 +9830,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return 1;
         }
         // The owners' set waits in milliseconds: rounded up, never a look short of the due.
-        wait_left_us(until_us, now_us, u64::MAX).map_or(0, wz_runtime_coop::session_drive::wait_ms)
+        wz_runtime_coop::session_drive::wait_ms(until_us.saturating_sub(now_us))
     }
 
     /// Give back every row the run `run` still owns once it is over and its faces were taken back
@@ -10110,6 +10101,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ready: &'r mut ReadyRows,
         lent: impl RowsLent,
     ) -> ControlFlow<Result<(), SessionClosed>, Waited<'r>> {
+        // Only a test reads which read's wait this is.
+        #[cfg(all(
+            not(test),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        let _ = task;
         // What is sorted from here on is stepped by the walk after the wait.
         #[cfg(all(feature = "threads", feature = "udp-listen"))]
         self.walk_at.store(0, Ordering::Relaxed);
@@ -10122,7 +10120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             all(feature = "threads", any(feature = "listen", feature = "group"))
         ))]
         let held_input = self.takes.held_input_reads.load(Ordering::Relaxed);
-        let Some((bound, began_us, quiet_us)) = self.seat_wait(
+        let Some((bound, quiet)) = self.seat_wait(
             own,
             lent,
             most_us,
@@ -10132,7 +10130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return ControlFlow::Break(Err(SessionClosed));
         };
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        let _ = (began_us, quiet_us);
+        let _ = quiet;
         // A wait on entries, which a wait that is none, and a sleep, are not.
         #[cfg(any(
             test,
@@ -10153,7 +10151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             test,
             all(feature = "threads", any(feature = "listen", feature = "group"))
         ))]
-        let quiet = waits
+        let counts = waits
             && task
             && self.takes.held_input_reads.load(Ordering::Relaxed) == held_input
             && self.faces_all_quiet()
@@ -10197,21 +10195,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             test,
             all(feature = "threads", any(feature = "listen", feature = "group"))
         ))]
-        if quiet {
+        if counts {
             self.takes.quiet_wait_ended(found > 0);
         }
-        // Whether the wait found nothing, with nothing owed when it was gathered and nothing come
-        // due since. A wait that is none (input held already, a group's receive that waits
-        // instead) is no such wait. A look of no time ended at the reading it was bounded by, so
-        // the clock is not read for it again. The read task's wait passed some time: one that
-        // ended at once would have the task read again on and on with no pass between.
+        // Whether the wait found nothing, with nothing owed and nothing due by its end as it was
+        // gathered. What came due since is the next read's, whose wait is then a look; what moved
+        // a due meanwhile rang the session's wake, an entry the wait found.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let idle = bound.is_some_and(|us| {
-            waits && found == 0 && {
-                let now_us = if us == 0 { began_us } else { self.due.now_us() };
-                now_us < quiet_us && (!task || now_us > began_us) && !self.session_came(now_us)
-            }
-        });
+        let idle = quiet && waits && found == 0;
         // Nothing to read, to write or to look at: the read ends where it waited, with no row
         // reached and nothing of the session held, as zenoh-pico's read returns at its socket's
         // timeout. The read task reads again.
@@ -11137,11 +11128,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `awaits`, in microseconds. A port is listened on, let go of or refused only by a reader in
     /// the seat (the read's own turn, the open, the close), so no entry a wait names goes while it
     /// waits. The wait's bound (`wait_bound`, none for no wait, whatever the rows then hold), and
-    /// where the read task keeps its runs the reading of the clock it was bounded by and the
-    /// instant before which such a wait, its end finding nothing, leaves nothing owed: 0 where a
-    /// link is owed a turn no entry of the wait tells (one that waits in its own loop or for a
-    /// buffer, one that owes its stack a write, one ended or left a placing), a port is asked at
-    /// every step, or the open's wait is not over. `None` once the session closed.
+    /// whether such a wait, its end finding nothing, leaves nothing owed: never where it ends at a
+    /// due, where a link is owed a turn no entry of the wait tells (one that waits in its own loop
+    /// or for a buffer, one that owes its stack a write, one ended or left a placing), where a
+    /// port is asked at every step, or before the open's wait is over, and in a build with no read
+    /// task. `None` once the session closed.
     #[cfg(not(wz_one_face_read))]
     #[inline(never)]
     fn seat_wait(
@@ -11150,7 +11141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lent: impl RowsLent,
         most_us: u64,
         #[cfg(feature = "group")] awaits: &mut Option<u64>,
-    ) -> Option<(Option<u64>, u64, u64)> {
+    ) -> Option<(Option<u64>, bool)> {
         use wz_runtime_coop::faces::{put_face_entries, wait_bound};
         // A face the router does not read now is passed over as a lent one is.
         #[cfg(feature = "router")]
@@ -11177,7 +11168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let mut dials = false;
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let mut owes = false;
+        let mut owes = !self.dial_opened.load(Ordering::Relaxed);
         let faces = self.face_entries(
             lent,
             &mut faces_due_us,
@@ -11192,7 +11183,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((faces_look, faces_stack_us)) = put else {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-            return Some((None, 0, 0));
+            return Some((None, false));
         };
         #[cfg(test)]
         {
@@ -11212,7 +11203,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map_or(faces_due_us, |due_us| due_us.min(faces_due_us))
         };
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let left_us = wait_left_us(until_us, now_us, most_us).unwrap_or(0);
+        let due_us = until_us.saturating_sub(now_us);
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let left_us = due_us.min(most_us);
         let mut holds = None;
         let _waiting;
         let (session_us, ports_stack_us, session_look) = if kept_ms == 0 {
@@ -11223,7 +11216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if held.0.groups_hold_input(lent) {
                 #[cfg(test)]
                 self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-                return Some((None, 0, 0));
+                return Some((None, false));
             }
             // Marked as a holder that holds no send, so a droppable publish that finds the session
             // held for the wait tries it again at once (`LinkRooms::for_held`).
@@ -11256,7 +11249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let left_us = core.left_us(faces_due_us);
                     let us = left_us.min(bound);
                     *awaits = (us > 0).then_some(us);
-                    return Some((None, 0, 0));
+                    return Some((None, false));
                 }
             }
             // The ports are held, where the handshakes under way ask it, before their entries are
@@ -11306,7 +11299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = session_us;
         #[cfg(not(feature = "listen"))]
         if left_us == 0 {
-            return Some((None, 0, 0));
+            return Some((None, false));
         }
         let bound = wait_bound(
             &mut own.room,
@@ -11335,22 +11328,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             all(feature = "threads", any(feature = "listen", feature = "group"))
         ))]
         self.count_wait(&own.room, bound);
-        // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a
-        // due of the rows does.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
-            let owes = owes || faces_look || session_look;
             #[cfg(feature = "listen")]
             let owes = owes || own.asks;
-            let quiet_us = if owes || !self.dial_opened.load(Ordering::Relaxed) {
-                0
-            } else {
-                until_us.min(now_us.saturating_add(faces_stack_us.min(ports_stack_us)))
-            };
-            Some((bound, now_us, quiet_us))
+            // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a
+            // due of the rows does.
+            let due_us = due_us.min(faces_stack_us).min(ports_stack_us);
+            let quiet =
+                !(owes || faces_look || session_look) && bound.is_some_and(|us| us < due_us);
+            Some((bound, quiet))
         }
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        Some((bound, 0, 0))
+        Some((bound, false))
     }
 
     /// Count what a read's wait over `rows`, bounded at `bound`, names (`Self::seat_wait`).
@@ -17948,8 +17938,8 @@ mod claim_room {
 }
 
 #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
-mod wait_left {
-    use super::{wait_left_us, QuietPass, ReadyRows};
+mod quiet_pass {
+    use super::{QuietPass, ReadyRows};
 
     /// A quiet pass lends its turn the rows its wait found ready, written in the pump's set,
     /// rather than holding them: its value is smaller than the set and its two readings of the
@@ -17962,39 +17952,6 @@ mod wait_left {
         assert!(
             pass < set + 2 * core::mem::size_of::<u64>(),
             "a quiet pass takes {pass} B, the set of ready rows {set} B"
-        );
-    }
-
-    /// A wait lasts until the earliest due, at most the read's bound, and says an instant that
-    /// came apart from one to come, which the read then looks at with no wait.
-    ///
-    /// # Control
-    ///
-    /// An instant to come is waited for. A `wait_left_us` that answered `Some(0)` for an instant
-    /// that came reds the second assertion; one that dropped the part of a millisecond reds the
-    /// third.
-    #[test]
-    fn a_wait_says_an_instant_that_came_apart_from_one_to_come() {
-        assert_eq!(
-            wait_left_us(5_000, 1_000, 100_000),
-            Some(4_000),
-            "CONTROL: to come"
-        );
-        assert_eq!(wait_left_us(1_000, 1_000, 100_000), None, "came: a look");
-        assert_eq!(
-            wait_left_us(1_001, 1_000, 100_000),
-            Some(1),
-            "a part is waited for whole"
-        );
-        assert_eq!(
-            wait_left_us(u64::MAX, 0, 100_000),
-            Some(100_000),
-            "the read's bound"
-        );
-        assert_eq!(
-            wait_left_us(5_000, 1_000, 0),
-            Some(0),
-            "a read that only looks"
         );
     }
 }
