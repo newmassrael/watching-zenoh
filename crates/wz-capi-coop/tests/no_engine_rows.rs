@@ -83,7 +83,7 @@ fn config() -> CoopConfig {
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits,
@@ -142,7 +142,7 @@ fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
 /// engine that keeps its arena past its drop.
 #[test]
 fn engines_past_the_builds_rows_are_held_at_once_where_no_table_keeps_them() {
-    let rows = ArenaRegion::of(PlanShape::of(&config()), SessionLimits::defaults())
+    let rows = ArenaRegion::of(PlanShape::of(&config(), &[]), SessionLimits::defaults())
         .expect("the build lays the config out");
     let region: &'static ShapeRegion = Box::leak(Box::new(
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),

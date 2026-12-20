@@ -244,7 +244,6 @@ fn node_config(groups: Vec<GroupJoin>) -> crate::tests::Stated {
         .with(|config| CoopConfig {
             whatami: WhatAmI::Router,
             zid: config_zid(Side::Node.id()),
-            groups,
             lease_ms: 60_000,
             node: Some(crate::NodeAsk {
                 south: wz_session_core::region_partition::SouthPartition::Auto,
@@ -256,6 +255,7 @@ fn node_config(groups: Vec<GroupJoin>) -> crate::tests::Stated {
             }),
             ..config
         })
+        .joining(groups)
         .listen(vec![AT.to_owned()])
 }
 
@@ -549,11 +549,11 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(Side::Node.id()),
-                groups: vec![join(GROUP, 0)],
                 lease_ms: 60_000,
                 traffic_policy: Some(denying),
                 ..config
             })
+            .joining(vec![join(GROUP, 0)])
             .listen(vec![AT.to_owned()]),
     )
     .expect("a peer that listens and joins one group opens");

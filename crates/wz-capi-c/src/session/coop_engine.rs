@@ -1316,6 +1316,7 @@ fn open_planned(
     // The texts the open is handed views of, made of the plan before its factory takes it.
     let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
     let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
+    let groups = plan.groups.clone();
     let PlannedOpen {
         config,
         policy,
@@ -1482,11 +1483,16 @@ fn open_planned(
     // The open reads the endpoints' texts as views of the plan's, which outlive it.
     let dial_views: Vec<&str> = dial_texts.iter().map(String::as_str).collect();
     let listen_views: Vec<&str> = listen_texts.iter().map(String::as_str).collect();
+    let group_views: Vec<_> = groups
+        .iter()
+        .map(|join| join.with_endpoint(String::as_str))
+        .collect();
     let engine = Session::assemble(
         links,
         clock,
         host::entropy(),
-        wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views),
+        wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+            .joining(&group_views),
         policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {

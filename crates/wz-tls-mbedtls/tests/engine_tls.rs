@@ -95,7 +95,7 @@ fn base_config() -> CoopConfig {
             .expect("the build admits its own value"),
         max_faces: admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
             .expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),

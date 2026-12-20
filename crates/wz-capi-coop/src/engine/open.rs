@@ -93,19 +93,23 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
 }
 
 /// What the open asks of its lend beside where it lends from ([`lend_session`]): the config, the
-/// texts of its endpoints, the session's policy where the lend reads it, the groups' rows and the
-/// keys their members hash under, and the runtime's tables over the session's clock.
+/// texts of its endpoints, the session's policy where the lend reads it, what the groups' rows are
+/// made of beside their endpoints, and the runtime's tables over the session's clock.
 pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with.
     pub(in crate::engine) config: &'a CoopConfig,
-    /// The texts of the endpoints, written into the rows the plan laid out for them.
+    /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
+    /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(feature = "reassembly-router")]
     pub(in crate::engine) policy: &'a SessionPolicy,
-    /// The rows of the groups the open makes a place for, and the keys their members hash under.
+    /// The keys the groups' members hash under.
     #[cfg(feature = "group")]
-    pub(in crate::engine) groups: (usize, group::MemberKeys),
+    pub(in crate::engine) member_keys: group::MemberKeys,
+    /// The statements of the links, each group's read beside its endpoint.
+    #[cfg(all(feature = "group", feature = "link-settings"))]
+    pub(in crate::engine) statements: &'a wz_session_core::link_settings::LinkStatements,
     /// The task and timer tables the session's runtime is made with.
     pub(in crate::engine) tables: RuntimeTables,
     /// The clock the runtime runs over.

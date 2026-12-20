@@ -1,12 +1,12 @@
 title = "one owner of a session: the core's state, the engine's fields beside it gone"
-design = "docs/size/steps/one-owner.md"
-section = "6.2"
-status = "not-started"
+design = "docs/size/steps/one-session-open.md"
+section = "6"
+status = "folded"
+into = ["ONE-session-1", "ONE-session-2", "ONE-session-3", "ONE-session-4", "ONE-session-5", "ONE-session-7"]
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
-# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
-# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
-# the owner's one body. The spike of note 6.3 measures the new body before the next step.
-estimate = [2371, 10857]
-deletes = ["Session::assemble", "place_session", "Session::close", "PicoSessionHandle", "EngineState"]
+# Closed by the design's section 6: the steps took 4,312 B of api and 2,604 of nostd, against a first
+# target of 10,857 and 3,636. None of place_session, Session::assemble, Session::close and
+# PicoSessionHandle is gone, so this row names no body it deletes. Step 6 is not done; step 8 is
+# cfg-L1's.

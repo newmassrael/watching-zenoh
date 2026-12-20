@@ -2737,7 +2737,7 @@ fn client_config() -> Stated {
         max_faces:
             crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
                 .expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits: rejoined_after(u32::MAX as usize),
@@ -7837,8 +7837,9 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            client_config().with(|config| CoopConfig {
-                groups: vec![GroupJoin {
+            client_config()
+                .with(|config| CoopConfig { ..config })
+                .joining(vec![GroupJoin {
                     endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                     profile: GroupProfile {
                         lease_ms: 10_000,
@@ -7854,9 +7855,7 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                     declarations: GroupDeclarations::Entities,
                     slot: wz_session_core::link_restriction::LinkSlot::group(0),
                     loopback: None,
-                }],
-                ..config
-            }),
+                }]),
         )
         .err();
         if <SnResolution as PolicyValue>::DOMAIN.contains(width) {
@@ -7886,8 +7885,9 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     let joining = || {
-        client_config().with(|config| CoopConfig {
-            groups: vec![GroupJoin {
+        client_config()
+            .with(|config| CoopConfig { ..config })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: GroupProfile {
                     lease_ms: 10_000,
@@ -7903,9 +7903,7 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            ..config
-        })
+            }])
     };
     let refused = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
