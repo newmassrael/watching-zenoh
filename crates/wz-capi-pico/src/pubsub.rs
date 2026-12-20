@@ -8117,7 +8117,9 @@ mod tests {
         );
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let kept = SampleParts::kept(&marshal).expect("a share and room for the key");
+        let mut kept = core::mem::ManuallyDrop::new(
+            SampleParts::kept(&marshal).expect("a share and room for the key"),
+        );
         assert_eq!(
             kept.sample.payload.as_ptr(),
             at,
@@ -8137,7 +8139,9 @@ mod tests {
             "the kept sample keeps the buffer its link let go"
         );
         assert_eq!(kept.sample.payload, b"payload", "as it lies");
-        drop(kept);
+        // SAFETY: dropped once, where it lies, and not read after. Dropped by value, the parts
+        // would hold their sample's borrows of the block across the block's release.
+        unsafe { core::mem::ManuallyDrop::drop(&mut kept) };
         assert_eq!(
             pool.in_use(),
             0,
@@ -8169,12 +8173,15 @@ mod tests {
             SampleParts::kept(&marshal)
         };
 
-        let kept = kept_whole(&payload).expect("the largest sample is kept");
+        let mut kept =
+            core::mem::ManuallyDrop::new(kept_whole(&payload).expect("the largest sample is kept"));
         assert_eq!(kept.sample.payload, &payload[..]);
         assert_eq!(kept.sample.keyexpr, key);
         assert_eq!(kept.sample.attachment, Some(&attachment[..]));
         assert_eq!(kept.sample.encoding, Some((7, Some(&schema[..]))));
-        drop(kept);
+        // SAFETY: dropped once, where it lies, and not read after. Dropped by value, the parts
+        // would hold their sample's borrows of the block across the block's release.
+        unsafe { core::mem::ManuallyDrop::drop(&mut kept) };
 
         {
             let room = crate::process_pool::payload_room();
