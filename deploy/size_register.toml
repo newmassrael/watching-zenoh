@@ -818,6 +818,10 @@ path = "docs/size/steps/query-path.md"
 about = "The query path: each query job one record from the door to the wire (replacement query-path)"
 
 [[document]]
+path = "docs/size/steps/query-speed.md"
+about = "One query's path by instructions and locks beside zenoh-pico's: what each extra guards and what goes (QS-1 to QS-3)"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
