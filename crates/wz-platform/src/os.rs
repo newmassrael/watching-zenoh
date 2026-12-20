@@ -307,18 +307,22 @@ mod kernel {
         body();
     }
 
-    /// Run `body` on a thread of its own: its handle and its identity, or `None` when the kernel
-    /// gave no thread.
-    pub fn spawn(body: impl FnOnce() + Send + 'static) -> Option<(JoinHandle, ThreadId)> {
+    pub use wz_host_sync::SpawnRefused;
+
+    /// Run `body` on a thread of its own: its handle and its identity, or
+    /// [`SpawnRefused::NoThread`] when the kernel gave no thread.
+    pub fn spawn(
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
         let arg = Box::into_raw(Box::new(Box::new(body) as Body)).cast::<c_void>();
         let mut id = 0usize;
         // SAFETY: `trampoline` takes `arg` back exactly once, on the new thread; on a refusal no
         // thread runs and it is taken back here instead.
         if unsafe { wz_os_thread_spawn(trampoline, arg, &mut id) } != 0 {
             drop(unsafe { Box::from_raw(arg.cast::<Body>()) });
-            return None;
+            return Err(SpawnRefused::NoThread);
         }
-        Some((JoinHandle(id), ThreadId(id)))
+        Ok((JoinHandle(id), ThreadId(id)))
     }
 
     /// What a kind of thread the library starts is for: nothing an image's thread is told, as the
@@ -336,7 +340,7 @@ mod kernel {
     pub fn spawn_as(
         _role: &'static ThreadRole,
         body: impl FnOnce() + Send + 'static,
-    ) -> Option<(JoinHandle, ThreadId)> {
+    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
         spawn(body)
     }
 
@@ -359,7 +363,7 @@ mod kernel {
         if !attributes.unnamed().is_host() {
             return Err(AttributeRefused::Unsupported);
         }
-        spawn(body).ok_or(AttributeRefused::NoThread)
+        Ok(spawn(body)?)
     }
 
     /// [`spawn_attributed`]: an image keeps no deadline ([`Deadline`]), so a start has none.
@@ -750,12 +754,16 @@ mod sys {
         }
     }
 
-    /// Run `body` on a thread of its own: its handle and its identity, or `None` when the system
-    /// gave no thread or the heap has no room for its record. The body is moved into the record,
+    pub use wz_host_sync::SpawnRefused;
+
+    /// Run `body` on a thread of its own: its handle and its identity, or whether the heap has no
+    /// room for its record or the system gave no thread. The body is moved into the record,
     /// which lies in a block of the heap the last of the thread and its handle gives back
     /// (`wz_host_sync::spawn_fn`): a thread of the engine may drop the last hold of the session it
     /// runs, so the session cannot keep the record past it.
-    pub fn spawn(body: impl FnOnce() + Send + 'static) -> Option<(JoinHandle, ThreadId)> {
+    pub fn spawn(
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
         wz_host_sync::spawn_fn(body).map(started)
     }
 
@@ -768,7 +776,7 @@ mod sys {
     pub fn spawn_as(
         role: &'static ThreadRole,
         body: impl FnOnce() + Send + 'static,
-    ) -> Option<(JoinHandle, ThreadId)> {
+    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
         wz_host_sync::spawn_as(role, body).map(started)
     }
 

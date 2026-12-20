@@ -448,7 +448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let started = os::spawn_attributed_by(None, &held.attributes, start_by, body)
                 .map_err(start_refusal);
             #[cfg(not(feature = "task-attributes"))]
-            let started = os::spawn(body).ok_or(ReadTaskStartRefused::NoThread);
+            let started = os::spawn(body).map_err(start_refusal);
             let (thread, _) = started?;
             held.run = Some(PathRun::Own(thread));
         }

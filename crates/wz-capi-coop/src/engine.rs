@@ -7440,6 +7440,7 @@ pub(crate) fn wait_by<'a, T>(
 fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
     use wz_capi_port::AttributeRefusal;
     match refused {
+        os::AttributeRefused::NoRoom => ReadTaskStartRefused::NoRoom,
         os::AttributeRefused::NoThread => ReadTaskStartRefused::NoThread,
         #[cfg(feature = "task-deadlines")]
         os::AttributeRefused::TimedOut => ReadTaskStartRefused::TimedOut,
@@ -7452,6 +7453,15 @@ fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
         os::AttributeRefused::NotPermitted => {
             ReadTaskStartRefused::AttributesRefused(AttributeRefusal::NotPermitted)
         }
+    }
+}
+
+/// What a start of a session's task answers for a thread that was not started.
+#[cfg(all(feature = "threads", not(feature = "task-attributes")))]
+fn start_refusal(refused: os::SpawnRefused) -> ReadTaskStartRefused {
+    match refused {
+        os::SpawnRefused::NoRoom => ReadTaskStartRefused::NoRoom,
+        os::SpawnRefused::NoThread => ReadTaskStartRefused::NoThread,
     }
 }
 
@@ -24246,7 +24256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(not(feature = "task-attributes"))]
             {
-                os::spawn_as(&READ_TASK, run).ok_or(ReadTaskStartRefused::NoThread)
+                os::spawn_as(&READ_TASK, run).map_err(start_refusal)
             }
         })
     }
