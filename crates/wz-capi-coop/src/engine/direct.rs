@@ -12149,9 +12149,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(locked);
             // The row's slot still held, no read turns the row before its place holds the part. No
             // program holds a batch window before the open returns, so the part takes none.
-            let turn = self.place_turn();
-            face.place_group_tx(turn.key(), tx);
-            drop(turn);
+            {
+                let turn = self.place_turn();
+                face.place_group_tx(turn.key(), tx);
+            }
             drop(held);
         }
         Ok(())

@@ -1194,8 +1194,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 
 /// The rows of a session's arena that hold its group, and their bytes, in the one form
 /// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
-/// that reads its faces' changes, a join life of zenoh-pico's with no `group-join-retry`, where
-/// each change of the declarations is told at once: the line the group's rows, held in one row,
+/// that reads its faces' changes, with no `group-join-retry`, where each change of the declarations is told at once: the line the group's rows, held in one row,
 /// are held to. Turned red by a row of the group that grows or
 /// shrinks, which moves this line with the commit that moves it.
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
@@ -1248,7 +1247,6 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("member table", 9_088),
             ("member buffers", 88),
             ("plan", 352),
-            ("join life", 16),
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
