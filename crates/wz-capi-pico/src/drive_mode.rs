@@ -177,22 +177,23 @@ impl DriveThread {
     /// Run `step` as the session's step: marked as under way for its length, however it ends.
     #[cfg(feature = "session-step")]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
-        struct Stepping<'a>(&'a AtomicBool);
+        struct Stepping<'a>(&'a DriveThread);
         impl Drop for Stepping<'_> {
             fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
+                // What another thread left due on the program's transport (a close, a drained) is
+                // made here, on the drive thread with nothing of the session held, however the
+                // step ended, an unwound one too, and still inside its mark, so a program that
+                // steps from that call is refused as a step inside a step.
+                #[cfg(feature = "app-transport")]
+                if let Some(transport) = self.0.transport.as_ref() {
+                    transport.settle();
+                }
+                self.0.stepping.store(false, Ordering::Release);
             }
         }
         self.stepping.store(true, Ordering::Release);
-        let _stepping = Stepping(&self.stepping);
+        let _stepping = Stepping(self);
         let stepped = step();
-        // What another thread left due on the program's transport (a close, a drained) is made
-        // here, on the drive thread with nothing of the session held, whatever path the step
-        // took, so a program that sleeps for the report's due owes no call it was not told of.
-        #[cfg(feature = "app-transport")]
-        if let Some(transport) = self.transport.as_ref() {
-            transport.settle();
-        }
         // The step is over and the drive thread holds nothing of the session: what it told the
         // library's log is handed on here, inside the step's mark, so a sink that steps the
         // session from its `write` is refused as a step inside a step.
@@ -1022,7 +1023,7 @@ mod world_tests {
 
 #[cfg(all(test, feature = "app-transport", feature = "session-step"))]
 mod settle_tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::vec::Vec;
 
     use wz_session_core::app_link_table::{
@@ -1037,6 +1038,17 @@ mod settle_tests {
     #[derive(Default)]
     struct Closes(Mutex<Vec<LinkHandle>>);
 
+    impl Closes {
+        /// The links closed so far, read with the lock let go at once, so a failed assertion
+        /// leaves it unpoisoned for the closes the drive thread's drop makes.
+        fn made(&self) -> Vec<LinkHandle> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
+
     struct Port(Arc<Closes>);
 
     impl AppPort for Port {
@@ -1049,8 +1061,35 @@ mod settle_tests {
         }
 
         fn close(&self, link: LinkHandle) {
-            self.0 .0.lock().expect("closes").push(link);
+            self.0
+                 .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(link);
         }
+    }
+
+    /// A transport that can be bound to a drive thread, and what its program was told to close.
+    fn bindable() -> (Arc<Closes>, Arc<AppTransport>) {
+        let closes = Arc::new(Closes::default());
+        let transport = Arc::new(
+            AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&closes))))
+                .with_thread_reader(wz_platform::os::current_word),
+        );
+        (closes, transport)
+    }
+
+    /// A stream link of `transport`, let go of on another thread, which leaves its close due.
+    fn released_elsewhere(transport: &AppTransport) -> LinkHandle {
+        let link = transport.begin_open(
+            AppLinkKind::StreamDial,
+            "tcp/192.0.2.1:7447",
+            Quota::at_most(64),
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| transport.release(link));
+        });
+        link
     }
 
     /// A close another thread leaves due is made by the drive thread's next step, whatever the
@@ -1058,27 +1097,34 @@ mod settle_tests {
     /// of no wait or a refused one does not make.
     #[test]
     fn a_step_makes_the_close_another_thread_left_due() {
-        let closes = Arc::new(Closes::default());
-        let transport = Arc::new(
-            AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&closes))))
-                .with_thread_reader(wz_platform::os::current_word),
-        );
-        let link = transport.begin_open(
-            AppLinkKind::StreamDial,
-            "tcp/192.0.2.1:7447",
-            Quota::at_most(64),
-        );
+        let (closes, transport) = bindable();
         let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(link));
-        });
+        let link = released_elsewhere(&transport);
         assert!(
-            closes.0.lock().expect("closes").is_empty(),
+            closes.made().is_empty(),
             "CONTROL: another thread may not call the program"
         );
         drive.step(|| ());
-        assert_eq!(*closes.0.lock().expect("closes"), [link]);
+        assert_eq!(closes.made(), [link]);
         drive.step(|| ());
-        assert_eq!(closes.0.lock().expect("closes").len(), 1, "made once");
+        assert_eq!(closes.made(), [link], "made once");
+    }
+
+    /// A step that fails, as one of a closed session does, and one that unwinds each make the
+    /// close another thread left due before them. Turned red by a settle made only on a step's
+    /// way out with its answer.
+    #[test]
+    fn a_step_that_fails_or_unwinds_still_makes_what_is_due() {
+        let (closes, transport) = bindable();
+        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+        let failed = released_elsewhere(&transport);
+        assert_eq!(drive.step(|| Err::<(), _>("closed")), Err("closed"));
+        assert_eq!(closes.made(), [failed], "made by a failed step");
+        let unwound = released_elsewhere(&transport);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive.step(|| -> u8 { panic!("a callback of the step unwinds") })
+        }));
+        assert!(result.is_err());
+        assert_eq!(closes.made(), [failed, unwound], "made by an unwound step");
     }
 }
