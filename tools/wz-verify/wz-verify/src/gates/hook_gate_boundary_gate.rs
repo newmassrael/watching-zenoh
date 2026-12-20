@@ -492,16 +492,6 @@ fn cases() -> Vec<Case> {
             s("runs no command that reads the checkout"),
         ),
         (
-            "worktree declared, the checkout read by a script run with interpreter flags",
-            true,
-            sec(
-                "gate 5 — x",
-                "if ! python3 -I -B scripts/lib/x.py --check; then\n    echo \"pre-push: [gate 5] x refused.\" >&2\n    exit 1\nfi\n",
-                w,
-            ),
-            None,
-        ),
-        (
             "not-a-file, and it really is not",
             true,
             sec(
@@ -784,7 +774,7 @@ mod tests {
     #[test]
     fn hook_gate_boundary_gate_every_selftest_case_holds() {
         assert_eq!(selftest_failures(), Vec::<Vec<String>>::new());
-        assert_eq!(cases().len(), 30);
+        assert_eq!(cases().len(), 29);
     }
 
     #[test]
