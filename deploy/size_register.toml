@@ -359,7 +359,7 @@ steps = ["codec-rx-C2"]
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
 cases = ["*"]
 owner = "group-one"
-steps = ["G0-lt"]
+steps = ["ONE-group"]
 
 [[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"
@@ -548,6 +548,10 @@ about = "a socket read as its one type where the place names one, with no table 
 [[document]]
 path = "docs/size/steps/get-one-life.md"
 about = "One get life: its legs owed at once, one end walk"
+
+[[document]]
+path = "docs/size/steps/group-by-the-links-bodies.md"
+about = "A group run by the link's bodies: zenoh-pico's multicast line by line, what stays and what goes"
 
 [[document]]
 path = "docs/size/steps/group-face-kind.md"

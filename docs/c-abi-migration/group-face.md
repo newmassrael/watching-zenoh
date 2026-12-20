@@ -333,7 +333,9 @@ no code: each item of its row is in the tree, held by the test named.
 | counters as words of the runtime's kind | `GroupTxCounts<R>` holds `R::Count` and `R::Flag` (`wz-session-mcu/src/group_drive/tx_state.rs`) | the counters' readers in `tests::group_congested` |
 | the `Rc` pace | gone: `PaceRef`, a handle counting nothing on the session's one pace | `a_join_waits_with_the_sessions_one_pace` |
 
-G4's row, item by item:
+G4's row, item by item (the group's own look and its own life went with step 1 of ONE-group,
+`docs/size/steps/group-by-the-links-bodies.md` section 4: `Session::look` is the one look of every
+row's life, a group's joins walked by the link's):
 
 | G4 names | state | |
 |---|---|---|

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A joined group has one life, the life of its link.
+'''
+changes = '''
+JoinLife, Session::group_look, move_group_life, open_group_join, open_groups, first_group_steps, join_group_face, judge_group, join_group_again and group_join_times are gone. The one look of the session opens, judges and ends a group as it does a link. An open returns once the first JOIN of each group left; a lost group joins again at once and waits only after a refusal. An open whose earlier join the program refused while it asked for another group fails, where it succeeded.
+'''
+verification = '''
+Tests pass in the group form (169), the retry form (108), connectivity (114), declarations (124), liveliness and statistics (124), session-counts (203) and the router (216). Against e8c2b408fe the step takes 320 bytes off api and 348 off pdef, leaves nostd as it was, and changes no RAM.
+'''
+carry = '''
+A group row holds 11,424 bytes; step 2 brings it to 10,968 or less and deletes GroupPump, GroupPlace and GroupRow.
+'''

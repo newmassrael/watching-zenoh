@@ -1,11 +1,12 @@
 title = "the group's open one body, read by line against zenoh-pico's open of a group"
 design = "docs/size/steps/group-one-face.md"
 section = "2.4"
-status = "not-started"
+status = "folded"
+into = ["ONE-group"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
+# Folded into ONE-group by the coordinating session's decision of 2026-12-20: its bodies are that
+# replacement's, whose design is docs/size/steps/group-by-the-links-bodies.md.
 owner = "group-join-open-1219"
 # The open's bodies of the cell, 12,582 B, to 5,630 or less against zenoh-pico's 4,510 (section
 # 2.4, body by body); the low end leaves the three switched bodies of section 5 where they are.
