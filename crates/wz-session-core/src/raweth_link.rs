@@ -52,6 +52,10 @@ pub const ETH_HEADER_LEN: usize = 16;
 /// `sizeof(_zp_eth_vlan_header_t)` — the above plus `vlan_type` and `tag`.
 pub const ETH_VLAN_HEADER_LEN: usize = 20;
 
+/// The bytes of a datagram a frame carries behind the widest header the link makes, a tagged
+/// entry's: what every frame of a link holds, whatever its mapping.
+pub const TAGGED_FRAME_BUDGET: u16 = (MAX_ETH_FRAME_SIZE - ETH_VLAN_HEADER_LEN) as u16;
+
 /// The VLAN ethertype AS PICO SPELLS IT (`_ZP_ETH_TYPE_VLAN`): byte-swapped in
 /// the source so a little-endian `memcpy` lands the real `0x8100` on the wire.
 /// Compared against the decoded native-endian field, never against `0x8100`.
@@ -557,12 +561,11 @@ impl RethLocator {
     /// widest header its mapping makes, so a group frames its batches to what every entry's frame
     /// holds.
     pub fn frame_budget(&self) -> u16 {
-        // A frame less its header is under 1514, so each budget is a `u16`, and both are worked
-        // out when the crate is built.
+        // A frame less its header is under 1514, so the budget is a `u16`, worked out when the
+        // crate is built.
         const UNTAGGED: u16 = (MAX_ETH_FRAME_SIZE - ETH_HEADER_LEN) as u16;
-        const TAGGED: u16 = (MAX_ETH_FRAME_SIZE - ETH_VLAN_HEADER_LEN) as u16;
         if self.routes.iter().any(|route| route.vlan.is_some()) {
-            TAGGED
+            TAGGED_FRAME_BUDGET
         } else {
             UNTAGGED
         }

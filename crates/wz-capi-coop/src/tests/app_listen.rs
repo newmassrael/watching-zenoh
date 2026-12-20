@@ -1716,7 +1716,7 @@ mod under_way {
     /// by a pace counted anew at each refusal, whose bound would never pass, and by one never
     /// joined again (`join_answered` holding back a refused join as one under way). Where
     /// the session plans no link beside its group, turned red too by a refused join that keeps its
-    /// row of the stack's links (`GroupTx::close_link` passing over a link never opened). The
+    /// row of the stack's links (`let_go_join` leaving the refused join's link in the row's send place). The
     /// retry is `group-join-retry`'s, beyond zenoh-pico's open of a group.
     #[cfg(all(feature = "group", feature = "group-join-retry"))]
     #[test]

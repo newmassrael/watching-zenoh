@@ -3249,13 +3249,13 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Ok(())
     }
 
-    /// Where the receive buffers of the multicast groups the stack joins from now on come from,
-    /// for the session the groups serve
-    /// ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)): a table the session lent, one buffer for each group it may join, which a group joined
-    /// claims and its table has again as the group's transport is dropped, a group that finds
-    /// every one held being
-    /// [`LinkOpenError::Exhausted`]; or the length of each group's buffer of its own, the
-    /// session's group batch. The default ignores it, as a stack that joins no group does; a
+    /// Where the buffers of the multicast groups the stack joins from now on come from, for the
+    /// session the groups serve
+    /// ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)): tables the session lent, a
+    /// receive buffer and a link's ring for each group it may join, which a group joined claims
+    /// and their tables have again as the group's halves are dropped, a group that finds every one
+    /// held being [`LinkOpenError::Exhausted`]; or the lengths of each group's buffers of its own,
+    /// by the session's group batch. The default ignores it, as a stack that joins no group does; a
     /// stack never given one gives a joined group the transport's own buffer.
     fn lend_groups(&mut self, groups: N::Groups) {
         let _ = groups;
@@ -3354,6 +3354,23 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         options: crate::group_transport::GroupOptions,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = (endpoint, group, options);
+        Err(LinkOpenError::Unsupported)
+    }
+
+    /// Write in `place` the link a group joined over `sender` sends by: the stack's datagram link
+    /// over the group's send socket, the group its peer, which reads nothing, as the group's
+    /// receive half does, keeping a datagram that socket has no room for where `holds`
+    /// ([`GroupSocket::open_link`](crate::group_transport::GroupSocket::open_link)).
+    /// [`LinkOpenError::Unsupported`], the default, where the group's datagrams leave by no socket
+    /// the stack's links are made over.
+    #[cfg(feature = "alloc")]
+    fn group_link_in(
+        &self,
+        sender: Self::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let _ = (sender, holds, place);
         Err(LinkOpenError::Unsupported)
     }
 

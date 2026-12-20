@@ -490,19 +490,16 @@ pub struct PumpPlace<'p, T: TransportFaces> {
 /// Where a link's making places its actions and the gate its sends resolve the link through, in
 /// its owner's row ([`PumpPlace`], [`TransportState::place_actions`]): the word the link keeps
 /// its due in (`None`, its own), the place its session is written in and the row's gate.
-struct RowLend<'g, T: TransportFaces> {
-    due: Option<DueLend<DueWordOf<T>>>,
+pub struct RowLend<'g, T: TransportFaces> {
+    /// [`PumpPlace::due`].
+    pub due: Option<DueLend<DueWordOf<T>>>,
+    /// [`PumpPlace::promises`].
     #[cfg(wz_room_promises)]
-    promises: Option<wz_session_core::promise_word::PromiseLend>,
-    session: NonNull<RowSessionOf<T>>,
-    gate: &'g RowGate<DueWordOf<T>>,
-}
-
-/// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them and
-/// the link's owner with the gate's place on it.
-struct PlacedActions<T: TransportFaces> {
-    actions: LinkHandle<T>,
-    held: HeldOf<T>,
+    pub promises: Option<wz_session_core::promise_word::PromiseLend>,
+    /// [`PumpPlace::session`].
+    pub session: NonNull<RowSessionOf<T>>,
+    /// [`PumpPlace::gate`].
+    pub gate: &'g RowGate<DueWordOf<T>>,
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
@@ -768,16 +765,18 @@ impl<T: TransportFaces> TransportState<T> {
     /// role's link (`dial_role`, of the pair `(role, dial_role)`) is refused, and only by an
     /// established link to its node; each other link that ends its handshake is a face of its own,
     /// as without the feature, where no link is asked about.
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    fn place_actions(
+    // Always inlined where a link's making is its one caller, which held these values in its own
+    // frame; one body where a group's join is the other.
+    #[cfg_attr(not(feature = "group"), inline(always))]
+    #[cfg_attr(feature = "group", inline(never))]
+    pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
         (params, made_in): (SessionInitParams, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
-    ) -> PlacedActions<T> {
+    ) -> (HeldOf<T>, LinkHandle<T>) {
         let RowLend {
             due,
             #[cfg(wz_room_promises)]
@@ -800,30 +799,23 @@ impl<T: TransportFaces> TransportState<T> {
         // (`PumpPlace::session`), so the actions and their halves are written whole there; the
         // handle is a reference to their field, which the owner keeps where it lies, and drops,
         // only once every handle on the actions is let go of.
-        let handle = unsafe {
+        let actions = unsafe {
             write_actions::<T>(at, place, (params, made_in), clock, due);
             CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at).cell.actions
             )))
         };
-        let placed = PlacedActions {
-            actions: handle,
-            held: RowLink { place, body: sink },
-        };
+        let held = RowLink { place, body: sink };
         // Every link has its row, the policy off included: the dial role's is refused by the
         // links the admission holds rows of, whichever way they went.
         #[cfg(feature = "link-admission")]
         {
             let dialled = matches!(role, SessionRole::Initiator);
-            placed.actions.install_placed_link_admission(
-                self.admission,
-                dialled,
-                dial_role && dialled,
-            );
+            actions.install_placed_link_admission(self.admission, dialled, dial_role && dialled);
         }
         #[cfg(not(feature = "link-admission"))]
         let _ = (role, dial_role);
-        placed
+        (held, actions)
     }
 
     /// The key-wire form of a link dialled to or taken on `endpoint`: the one stated for the
@@ -1247,7 +1239,7 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
-        let PlacedActions { held, actions } = self.place_actions(
+        let (held, actions) = self.place_actions(
             sink,
             (params, made_in),
             clock.clone(),
