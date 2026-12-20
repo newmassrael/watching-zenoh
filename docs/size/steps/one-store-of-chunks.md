@@ -280,3 +280,30 @@ Taking the claim out of line again was tried and grew the callers more (api +432
 so the debt is the walk's place, not the claim's. Steps 1 and 2 measured +864 nostd and +968 api
 at their tip; if that tip is read against the same base, step 3 (`WW-H2`, the link cell's
 one-word claim) took about 620 nostd and 470 api back.
+
+## 10. Who is told that a slot was given back twice
+
+`ChunkPool::give_at` kept a mark in the chunk given back and read it at the next give. The bytes it
+read were the last holder's, or no one's where the pool was laid over memory not cleared, so the
+read was of bytes never written. The mark, its walk of the free list and `step_along`, `ready`,
+`free_after`, `on_free_list` are deleted. A pool and a table refuse what they can tell of
+themselves: an index of no chunk, a place of no chunk's start, a pool that holds none.
+
+The callers, counted by `grep -rnE "process_pool::give_back|ChunkTable|ChunkPool" crates`:
+
+| caller | what it holds | can it give twice |
+|---|---|---|
+| `wz_capi_pico::process_pool::Pools::give_back`, the one holder of a `ChunkTable` | a place handed in by the three below | as they do |
+| `object_slot::give_back_laid` | an object behind a handle of the program's, or a `Slot` or `Placed` dropped | yes: a handle is the program's to copy |
+| `cancellation::give_back_token` | a token's lodging, given back by its last count | no: the count ends once |
+| `bytes::give_back_block` | a payload's block, in the arena and no chunk | no: the block's count ends once |
+
+`ChunkPool` is private to `wz_heap` and has no holder but the table. So the program's handles reach
+the chunks through one door, and the question is asked there, in every library: the pools keep one
+bit for each slot, set when the slot is handed out, and a slot whose bit is not set is refused with
+nothing changed. The table finds the chunk of the place once and asks of it before it changes
+anything (`ChunkTable::give_place`). The bits lie after the slots and before the payload arena, outside
+every slot, so no holder writes one and no byte of a slot is read. They take one byte for each eight
+slots, rounded up to a slot's alignment, in the one block the pools are reserved in. Past the arena
+they would take no rounding and a page: the laying writes the arena's first bytes and not its last,
+so a host's first object would touch the block's last page for the bits alone.

@@ -43,14 +43,15 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
+use super::start_refusal;
 #[cfg(feature = "task-deadlines")]
 use super::wait_by;
+#[cfg(feature = "task-attributes")]
+use super::TaskAttributesRefused;
 use super::{
     lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session,
     StopEnded, Timing,
 };
-#[cfg(feature = "task-attributes")]
-use super::{start_refusal, TaskAttributesRefused};
 use crate::arena::MAX_FACE_SETS;
 use crate::atomic::{AtomicU8, AtomicUsize, Ordering};
 use wz_capi_port::ReadTaskStartRefused;
@@ -464,7 +465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let started = os::spawn_attributed_by(None, &held.attributes, start_by, body)
                 .map_err(start_refusal);
             #[cfg(not(feature = "task-attributes"))]
-            let started = os::spawn(body).ok_or(ReadTaskStartRefused::NoThread);
+            let started = os::spawn(body).map_err(start_refusal);
             let (thread, _) = started?;
             held.run = Some(PathRun::Own(thread));
         }

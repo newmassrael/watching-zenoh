@@ -55,8 +55,8 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, LinkHandle, LinkInterest, OpenProgress,
-    ReadyRows, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, AppLinkTable, DatagramFacts, DatagramRead, LinkHandle, LinkInterest,
+    OpenProgress, ReadyRows, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, ReadyAt, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
@@ -1322,8 +1322,13 @@ impl AppWaits {
     /// Whether `wait` already has what it waits for, keeping `waker` for each side it asks when it
     /// has not: input, room when it asks for it, or a link whose handle names none any more. A
     /// handle of another stack's is never ready here; [`LinkWaits::wait`] bounds the wait at a
-    /// look for it.
-    fn ready(&self, wait: LinkWait, waker: Option<&core::task::Waker>) -> bool {
+    /// look for it. Asked in the hold of the transport's `table` that asks every entry of a look.
+    fn ready(
+        &self,
+        table: &mut AppLinkTable,
+        wait: LinkWait,
+        waker: Option<&core::task::Waker>,
+    ) -> bool {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
             WaitOn::Wake(_) => return self.wake.take_woken(),
@@ -1335,8 +1340,7 @@ impl AppWaits {
             input: wait.input,
             room: wait.room,
         };
-        self.transport
-            .with(|table| table.wait_link(handle, interest, waker))
+        table.wait_link(handle, interest, waker)
     }
 }
 
@@ -1351,16 +1355,21 @@ struct Found<'a> {
 
 impl Look for Found<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
-        self.ready = 0;
-        for entry in self.on {
-            if self.waits.ready(entry.get(), waker) {
-                if let Some(front) = self.on.get(self.ready) {
-                    entry.swap(front);
+        let (waits, on) = (self.waits, self.on);
+        let ready = waits.transport.with(|table| {
+            let mut ready = 0usize;
+            for entry in on {
+                if waits.ready(table, entry.get(), waker) {
+                    if let Some(front) = on.get(ready) {
+                        entry.swap(front);
+                    }
+                    ready = ready.saturating_add(1);
                 }
-                self.ready = self.ready.saturating_add(1);
             }
-        }
-        self.ready == 0
+            ready
+        });
+        self.ready = ready;
+        ready == 0
     }
 }
 
@@ -1374,7 +1383,10 @@ impl Look for AnyReady<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
         // `any` stops at the first that is ready, whose wait then ends: only a wait that goes on
         // needs every waker kept, and it has asked every entry.
-        !self.on.iter().any(|wait| self.waits.ready(*wait, waker))
+        let (waits, on) = (self.waits, self.on);
+        !waits
+            .transport
+            .with(|table| on.iter().any(|wait| waits.ready(table, *wait, waker)))
     }
 }
 
@@ -1454,9 +1466,11 @@ impl LinkWaits for AppWaits {
     // transport's waker.
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         let waker = self.wake.waker();
-        on.iter()
-            .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
-            .any(|wait| self.ready(*wait, waker))
+        self.transport.with(|table| {
+            on.iter()
+                .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+                .any(|wait| self.ready(table, *wait, waker))
+        })
     }
 }
 
@@ -3711,8 +3725,9 @@ mod tests {
         let waker = core::task::Waker::from(Arc::clone(&woken));
         let answer = |handle| LinkWait::room(WaitOn::AppLink(handle));
         let wakes = || woken.0.load(std::sync::atomic::Ordering::SeqCst);
+        let ready = |wait, waker| transport.with(|table| waits.ready(table, wait, waker));
         assert!(
-            !waits.ready(answer(first), Some(&waker)) && !waits.ready(answer(second), Some(&waker)),
+            !ready(answer(first), Some(&waker)) && !ready(answer(second), Some(&waker)),
             "CONTROL: nothing answered before the program's word"
         );
         assert_eq!(
@@ -3722,18 +3737,15 @@ mod tests {
         );
         transport.event(first, ProgramEvent::Connected).unwrap();
         assert!(wakes() >= 1, "the word that the link is up wakes the wait");
-        assert!(waits.ready(answer(first), None), "up: its answer is ready");
-        assert!(!waits.ready(answer(second), Some(&waker)));
+        assert!(ready(answer(first), None), "up: its answer is ready");
+        assert!(!ready(answer(second), Some(&waker)));
         let before = wakes();
         transport.event(second, ProgramEvent::Closed).unwrap();
         assert!(
             wakes() > before,
             "the word that the link is refused wakes the wait"
         );
-        assert!(
-            waits.ready(answer(second), None),
-            "refused: its answer is ready"
-        );
+        assert!(ready(answer(second), None), "refused: its answer is ready");
         assert!(matches!(made.poll(), Some(Ok(_))));
         assert!(matches!(refused.poll(), Some(Err(LinkOpenError::Refused))));
         assert_eq!(names(&made), None, "an answered dial names nothing");
@@ -3988,6 +4000,34 @@ mod tests {
         assert_eq!(waits.wait_ready(&mut on, 0), 2);
         assert!(on[..2].contains(&input(fed)) && on[..2].contains(&socket));
         assert_eq!(on[2], input(quiet), "the quiet link is left behind");
+    }
+
+    /// A wait over several links ends on the input of any of them, the last one asked included,
+    /// as the question whether any is ready answers. The CONTROL is the same question before any
+    /// input. Turned red by a look that stops short of the last entry (`AnyReady`,
+    /// `LinkWaits::any_ready`).
+    #[test]
+    fn a_wait_over_several_links_ends_on_the_input_of_the_last() {
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
+        let (quiet, fed) = (
+            quiet.held.as_ref().unwrap().handle,
+            fed.held.as_ref().unwrap().handle,
+        );
+        let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
+        let on = [input(quiet), input(fed)];
+        assert!(!waits.any_ready(&on), "CONTROL: nothing came");
+        transport
+            .received(fed, b"in", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        assert!(waits.any_ready(&on), "the last link's input");
+        let mut look = AnyReady {
+            waits: &waits,
+            on: &on,
+        };
+        assert!(!look.pending(None), "the wait's look ends on it");
     }
 
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
