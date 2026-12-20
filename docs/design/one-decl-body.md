@@ -198,16 +198,18 @@ form no door of an image makes stay in that image: the compiler sees no more tha
 That form is the first one with nothing of the key covered by a declaration of its own, so it went,
 with the own declaration a wire key could state and the hold it could hand, which no door named.
 
-e989e7b947 against main 41c1b4726e (`scripts/size-verdict.sh`), less step 2's. The one admission alone
-is -252 on nostd, the one statement -224 and the wire key's own declaration -208; the other three
-images were measured with all three in:
+f4f88eec49 against main 1bbd4f667f, which holds step 2 (`scripts/size-verdict.sh`). The one admission
+alone is -252 on nostd, the one statement -224 and the wire key's own declaration -208; the other
+three images were measured with all three in:
 
 | image | step 2b | RAM |
 |---|---:|---:|
 | nostd | -684 | 0 |
 | pdef | -832 | 0 |
 | api | -704 | 0 |
-| ship | -480 | 0 |
+| ship | -560 | 0 |
+
+By body, e989e7b947 against step 2's 261e91557d:
 
 | body | nostd, step 2 | nostd, 2b | api, step 2 | api, 2b |
 |---|---:|---:|---:|---:|
