@@ -1919,48 +1919,4 @@ mod tests {
         drop(hold);
         assert_eq!(time.now_ms32(), None);
     }
-    /// The cost of one reading of a time base, timed: one thread reading it, and four reading one
-    /// time base at once. Timed only where a run has its machine alone (a measurement machine),
-    /// in an optimized build: `--release -- --ignored --nocapture`. It prints the nanoseconds of a
-    /// reading of each round, and asserts only that every reading was the program's.
-    #[test]
-    #[ignore = "a measurement: run alone on a measurement machine, --release --ignored --nocapture"]
-    fn measure_the_cost_of_a_reading() {
-        const READINGS: u64 = 10_000_000;
-        const ROUNDS: usize = 7;
-        let (_now, hold) = time_at(7);
-        let time = hold.time();
-        let read = || {
-            (0..READINGS).fold(0u64, |sum, _| {
-                sum.wrapping_add(core::hint::black_box(time).now_ns())
-            })
-        };
-        for threads in [1usize, 4] {
-            let mut picos: Vec<u128> = (0..ROUNDS)
-                .map(|_| {
-                    let start = std::time::Instant::now();
-                    let sums: Vec<u64> = std::thread::scope(|scope| {
-                        let readers: Vec<_> = (0..threads).map(|_| scope.spawn(read)).collect();
-                        readers
-                            .into_iter()
-                            .map(|reader| reader.join().unwrap())
-                            .collect()
-                    });
-                    let elapsed = start.elapsed();
-                    assert!(sums.iter().all(|&sum| sum == READINGS * 7));
-                    elapsed.as_nanos() * 1_000 / u128::from(READINGS)
-                })
-                .collect();
-            picos.sort_unstable();
-            let shown = |p: u128| format!("{}.{:03}", p / 1_000, p % 1_000);
-            std::println!(
-                "time base reading: {threads} thread(s) at once, {READINGS} readings each, \
-                 {ROUNDS} rounds: ns per reading (elapsed / readings of one thread) \
-                 min {} median {} max {}",
-                shown(picos[0]),
-                shown(picos[ROUNDS / 2]),
-                shown(picos[ROUNDS - 1])
-            );
-        }
-    }
 }
