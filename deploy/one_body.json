@@ -160,7 +160,7 @@
           "why": "a ring record let go of in one body (c636b5abfa)"
         },
         {
-          "helper": "wz_capi_pico::pubsub::take_moved_bytes",
+          "helper": "wz_capi_pico::bytes::take_moved_bytes",
           "count": 1,
           "why": "moved bytes a door keeps taken in one body (9fa922017e)"
         },

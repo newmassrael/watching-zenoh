@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A received value is read through one body, and a chain of one piece is settled once, when it is finished.
+'''
+changes = '''
+wz-session-core and wz-capi-pico: a placed table's spans are read in its own lookup, a sent payload's piece is read through one body, and ChainWriter::finish settles a one-piece table once, where every read looked for the piece before. deserialize_record calls the one body that reads a length, where a copy of it stood inside.
+'''
+verification = '''
+Against main at f02d751022, with the items this stands on (3100, 3104, 3108): nostd -1936, pdef -3504, api -4943, ship -6808, RAM +0 in all four. Instruction counts on host-peer-admin, net of the empty call, against main at 0d886102a7: put 2393.4 to 2345.0, get 13679.9 to 13358.8, the answering peer 11508.8 to 11534.7.
+'''
+carry = '''
+The settling in finish costs nostd 208 to 288 bytes by itself. Two other shapes were measured and left out: neither brought nostd to zero without growing pdef.
+'''
