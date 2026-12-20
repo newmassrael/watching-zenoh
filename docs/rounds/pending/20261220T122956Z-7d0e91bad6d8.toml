@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The engine test of the mbedTLS link compiles again.
+'''
+changes = '''
+One of two imports of SessionZid in crates/wz-tls-mbedtls/tests/engine_tls.rs is deleted, which a merge had left, and two conversions of the zid to its own type.
+'''
+verification = '''
+Clippy of wz-tls-mbedtls with host-lock and vendored over all targets fails before and is clean after; the engine_tls tests pass.
+'''
+carry = '''
+None.
+'''
