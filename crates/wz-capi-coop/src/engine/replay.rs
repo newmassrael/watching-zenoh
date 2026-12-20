@@ -2802,6 +2802,10 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// (`Session::wait_links_room`): a change waits for none of them again.
     #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
     spent: super::FacesSpent,
+    /// Whether the session's reader sits in its seat as the operation sends
+    /// (`at_once::resynced`).
+    #[cfg(all(wz_told_at_once, not(wz_in_place)))]
+    seated: bool,
 }
 
 impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
@@ -2828,7 +2832,16 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             whole: None,
             #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
             spent: super::FacesSpent::NONE,
+            #[cfg(all(wz_told_at_once, not(wz_in_place)))]
+            seated: false,
         }
+    }
+
+    /// These legs, `seated` whether the session's reader sits in its seat.
+    #[cfg(all(wz_told_at_once, not(wz_in_place)))]
+    pub(super) fn in_seat(mut self, seated: bool) -> Self {
+        self.seated = seated;
+        self
     }
 
     /// These legs, the wait for the room of the links of `spent` made and spent before the take.
@@ -2861,6 +2874,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             whole: None,
             #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
             spent: super::FacesSpent::NONE,
+            #[cfg(all(wz_told_at_once, not(wz_in_place)))]
+            seated: false,
         }
     }
 

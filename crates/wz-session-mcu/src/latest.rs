@@ -336,6 +336,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
     use alloc::{format, vec};
+    use wz_session_core::byte_run::{Rest, RunRef, RunWalk};
     use wz_session_core::caps::MAX_KEYEXPR_BYTES;
     use wz_session_core::reliability::Reliability;
 
@@ -347,16 +348,29 @@ mod tests {
         Box::leak(Box::new(LatestCells::new()))
     }
 
+    /// The slices of a payload past its first.
+    struct Pieces(&'static [&'static [u8]]);
+
+    impl RunWalk for Pieces {
+        fn len(&self) -> usize {
+            self.0.iter().map(|piece| piece.len()).sum()
+        }
+
+        fn each(&self, f: &mut dyn FnMut(&[u8])) {
+            self.0.iter().for_each(|piece| f(piece));
+        }
+    }
+
     /// A payload lent in slices is kept as one lent whole is: its bytes in order, cut at the
     /// capacity across a slice's middle, with the length it arrived with. Turned red by a cut that
     /// stops at a slice's end, or a copy that writes a slice at the cell's start.
     #[test]
     fn a_payload_lent_in_slices_is_kept_in_order_and_cut_at_the_capacity() {
         let slots = slots();
-        let mut span = [0u8; 32];
-        let chain = wz_session_core::byte_run::laid_in_chunks(&mut span, 3, b"abcdefgh")
-            .expect("a chain of three chunks");
-        slots.put(0, 5, "demo/k", chain.run(), SampleKind::Put);
+        let pieces = Pieces(&[b"def", b"gh"]);
+        let rest = Rest::walked(&pieces);
+        let run = RunRef::along(b"abc", &rest).expect("a put's run holds a rest");
+        slots.put(0, 5, "demo/k", run, SampleKind::Put);
         assert_eq!(
             read(slots, 0),
             Some((
@@ -367,7 +381,7 @@ mod tests {
                 1
             ))
         );
-        slots.put(1, 8, "demo/k", chain.run(), SampleKind::Put);
+        slots.put(1, 8, "demo/k", run, SampleKind::Put);
         assert_eq!(
             read(slots, 1).map(|kept| kept.1),
             Some(b"abcdefgh".to_vec())

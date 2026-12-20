@@ -24,7 +24,6 @@ use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::reliability::Reliability;
 #[cfg(feature = "advanced-recovery")]
@@ -93,34 +92,13 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// (`vendor/zenoh-pico/src/protocol/codec/message.c:263,269-276`).
 #[cfg(feature = "advanced-recovery")]
 pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
-    // Each byte string is read whole, borrowed where it lies in one slice and copied together
-    // when its answerer lent it walked: the sample copies it into its own either way.
-    let (payload, attachment) = (
-        reply.payload.as_cow(),
-        reply.attachment.map(|run| run.as_cow()),
-    );
-    let schema = reply
-        .encoding
-        .and_then(|(_, schema)| schema)
-        .map(|run| run.as_cow());
-    let whole = ReplyRef {
-        payload: RunRef::of(&payload),
-        attachment: attachment.as_deref().map(RunRef::of),
-        encoding: reply
-            .encoding
-            .map(|(packed_id, _)| (packed_id, schema.as_deref().map(RunRef::of))),
-        ..*reply
-    };
-    recovered_record(&whole).map(|record| Sample::from_record(&record))
+    recovered_record(reply).map(|record| Sample::from_record(&record))
 }
 
 /// A recovery or history reply read as the sample it recovers, where the reply lies: what
 /// [`recovered_sample_from_reply`] copies out, lent for the length of the reply's call, so a
 /// recovered sample the subscriber hands on at once takes no memory of its own. `None` for an
-/// error reply, which recovers nothing, and for a reply whose payload, attachment or schema lies
-/// walked across its holder's memory, which a sample cannot lend in one slice (a cache of this
-/// session answers in chunks): a host copies such a reply whole where it can hold it. A Del reply
-/// reads as a Del sample with no payload; a reply carries no QoS, and its reliability is the
+/// error reply, which recovers nothing. A Del reply reads as a Del sample with no payload; a reply carries no QoS, and its reliability is the
 /// default.
 #[cfg(feature = "advanced-recovery")]
 pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {

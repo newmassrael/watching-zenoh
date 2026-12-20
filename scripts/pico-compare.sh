@@ -233,7 +233,8 @@
 # measured runs on (the transport of subprofile and opprofile, below; A GROUP'S RECORDS, the operations of the
 # latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the shipped
 # wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
-# capability saves; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
+# capability saves, or to count an operation the preset has not (adv-put); both arms of `opcount-pair` are built
+# with them; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
 # `nodrop`, `profile`, `tids`, `subprofile`, `opprofile`, `opcount`, `perf`, `run-text`, `heap-count`, `parity pico`):
 # limits, ID=value comma-separated, every wz arm of the pico library the run builds holds over its preset (THE LIMITS
 # A RUN STATES, below); refused by every other mode and beside the package arm of `subprofile`, `opprofile` and
@@ -376,8 +377,9 @@ elif [ "${1:-}" = opcount-pair ]; then
         echo "pico-compare: NOT-MEASURED, opcount-pair pairs this tree with a commit, and '${2:-}' names none"
         exit 2
     fi
-    # Arm B is built as its commit's release, so a setting that makes arm W another library pairs two things.
-    for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_WZ_TURN_ON PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
+    # Arm B is built as its commit's release, so a setting that makes arm W another library pairs two things;
+    # PICO_CMP_WZ_TURN_ON is arm B's too (opcount_base_build).
+    for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
         if [ -n "${!pair_setting:-}" ] && [ "${!pair_setting}" != 0 ]; then
             echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are releases built now"
             exit 2
@@ -900,7 +902,8 @@ build_programs() {
 # of that commit by its own perf_matrix.py preset-arm, the build arm W is of this tree, on this machine and with its
 # toolchain; its programs are this tree's, so the library alone differs between the two. They are compiled over the
 # zenoh-pico headers arm W's are, unless the commit pins another zenoh-pico: then over its own, the ones of its
-# reference build, since a program over another tree's headers allocates the structs of another library. It is kept
+# reference build, since a program over another tree's headers allocates the structs of another library.
+# PICO_CMP_WZ_TURN_ON turns its capabilities on in this arm as in W. It is kept
 # under opcount-base/<commit>/ by what it is made of (opcount_base_key), so the runs of one job build it once.
 opcount_base_dir=""
 if [ -n "$OPPROF_BASE" ]; then
@@ -911,7 +914,7 @@ fi
 
 # opcount_base_key <standard library>: what arm B is made of besides its commit.
 opcount_base_key() {
-    echo "stdlib $1; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
+    echo "stdlib $1; turned on ${PICO_CMP_WZ_TURN_ON:-nothing}; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
 }
 
 # build_base_arm: arm B in $opcount_base_dir, and the pair's programs against it.
@@ -945,7 +948,7 @@ opcount_base_build() {
         # Its products stay in it, not in this tree's mirror under an artifact root.
         unset WZ_ARTIFACT_ROOT
         python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
-            >"$dir/build.txt" \
+            ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$dir/build.txt" \
             || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
                  echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
         mv "$dir/lib-W" "$dir/lib-B" || exit 2
@@ -2695,8 +2698,9 @@ subprofile_c() {
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
 # The operations opprofile measures only where [ops] names them, so that the default run, which the perf
-# matrix's rows are read from, keeps its operations: a put in the batch window (op_probe.c put-batched).
-OPPROF_NAMED_OPS=put-batched
+# matrix's rows are read from, keeps its operations: a put in the batch window (op_probe.c put-batched) and the put
+# of an advanced publisher with its cache on (adv-put), which a wz arm has where PICO_CMP_WZ_TURN_ON=advanced is set.
+OPPROF_NAMED_OPS=put-batched,adv-put
 
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT; A GROUP'S RECORDS): the put the multicast
 # cells of the performance matrix carry, the records other than a Push a member is sent (a query, a declaration), and
@@ -4843,7 +4847,7 @@ selftest_group_ops() {
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over a group $op is measured" "$held" taken
     done
-    for op in open declare-sub declare-pub declare-qbl put-batched; do
+    for op in open declare-sub declare-pub declare-qbl put-batched adv-put; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over a group $op is refused" "$held" refused
     done
@@ -4858,7 +4862,7 @@ selftest_group_ops() {
     selftest_check "opprofile_read_task: over a group zenoh-pico's read is its multicast task" "$held" \
         _zp_multicast_read_task_fn/_zp_multicast_read_task_fn
     bench_transport=tcp
-    for op in open declare-sub get put-batched; do
+    for op in open declare-sub get put-batched adv-put; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over tcp $op is measured" "$held" taken
     done

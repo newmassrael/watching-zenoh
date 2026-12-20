@@ -2372,7 +2372,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
-/// row that holds none; each turned whole, or stepped with no look where nothing of its life
+/// row that holds none, where its wait is none for input a link holds; each turned whole, or stepped with no look where nothing of its life
 /// came (`Session::row_turn`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
@@ -2399,8 +2399,129 @@ fn a_read_turns_every_face_once() {
                 + engine.takes.quiet_steps.load(Ordering::SeqCst)
         };
         let before = reached();
+        // A read that found nothing ends at its wait, so this one finds input held.
+        engine.takes.input_held.store(true, Ordering::SeqCst);
         let _ = SessionDrive::read(&*engine, false);
+        engine.takes.input_held.store(false, Ordering::SeqCst);
         assert_eq!(reached() - before, faces, "one turn of each face");
+    });
+}
+
+/// A program's step whose wait found nothing, with nothing owed and nothing due, ends there: it
+/// walks no row, takes no read slot and serves no turn of the session's own. CONTROL: the same
+/// step with input held walks the rows. Turned red by a pass that turns its rows whatever its wait
+/// found (`Session::pump_wait` without its idle end).
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_step_that_found_nothing_ends_at_its_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let stepped = || {
+            let reached = || {
+                let takes = &engine.takes;
+                [
+                    &takes.face_passes,
+                    &takes.read_slot_takes,
+                    &takes.session_turns,
+                ]
+                .map(|count| count.load(Ordering::SeqCst))
+            };
+            let before = reached();
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            let after = reached();
+            [0, 1, 2].map(|at| after[at] - before[at])
+        };
+        assert_eq!(stepped(), [0; 3], "a step of nothing (seed {seed:#x})");
+        engine.takes.input_held.store(true, Ordering::SeqCst);
+        let [walked, taken, _] = stepped();
+        engine.takes.input_held.store(false, Ordering::SeqCst);
+        assert!(
+            walked > 0 && taken > 0,
+            "CONTROL: a step of input held walks the rows (seed {seed:#x})"
+        );
+    });
+}
+
+/// A link that owes its stack a write has its row turned by each step, whatever the step's wait
+/// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
+/// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
+/// write owed (`Session::face_entries` leaving `SiteFacts::owes_write` out).
+#[cfg(all(feature = "threads", feature = "push", feature = "listen"))]
+#[test]
+fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.rest(&engine);
+        let walked = || {
+            let before = engine.takes.face_passes.load(Ordering::SeqCst);
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            engine.takes.face_passes.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
+        sim.withhold_room(STAND_IN_AT);
+        engine
+            .publish_on_wire_all(
+                "demo/owed",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("a put the link takes to owe");
+        assert!(
+            walked() > 0,
+            "the first step after the put (seed {seed:#x})"
+        );
+        assert!(engine.owes_write(), "CONTROL: the write is owed");
+        assert!(walked() > 0, "a step with the write owed (seed {seed:#x})");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert!(!engine.owes_write(), "the write went out (seed {seed:#x})");
+        assert!(
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/owed")),
+            "and the stand-in heard it (seed {seed:#x})"
+        );
+    });
+}
+
+/// A link that waits for another link's receive buffer, one that gives the wait no entry, and one
+/// asked to end have their rows turned by the next step though its wait finds nothing: no input of
+/// the link's own ends that wait, so a step that ended there would leave the message, or the close,
+/// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
+/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row with
+/// no link up or whose link waits for a buffer, or `Session::look_unwaited` without `EndFlags::over`).
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
+    each_seed(|seed| {
+        for owed in ["a buffer", "no entry", "the end"] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            sim.rest(&engine);
+            let walked = || {
+                let before = engine.takes.face_passes.load(Ordering::SeqCst);
+                // A step that ends the session's one link may answer that it did.
+                let _ = SessionDrive::step_once(&*engine, 0);
+                engine.takes.face_passes.load(Ordering::SeqCst) - before
+            };
+            assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
+            match owed {
+                "a buffer" => engine.dial_waits_for_buffer(),
+                "no entry" => engine.dial_gives_no_entry(),
+                _ => engine.end_dial_unwoken(),
+            }
+            assert!(
+                walked() > 0,
+                "the step turns the row owed {owed} (seed {seed:#x})"
+            );
+        }
     });
 }
 
@@ -2658,6 +2779,8 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
             1,
             "CONTROL: the dial role's face is the one face a read turns"
         );
+        // A read that found nothing ends at its wait, so these find input held.
+        engine.takes.input_held.store(true, Ordering::SeqCst);
         for read in 1..=3 {
             let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
             let _ = SessionDrive::read(&*engine, false);
@@ -2667,6 +2790,7 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
                 "read {read} takes the slot once"
             );
         }
+        engine.takes.input_held.store(false, Ordering::SeqCst);
     });
 }
 
@@ -2803,7 +2927,7 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
 /// in its row by the holder of the face's slot, which a read's wait reads off the rows it walks,
 /// with no row held. The session's link is up, so its pump is due at its keep-alive, never at no
 /// time. Turned red by an arm that leaves its entry unwritten (`Session::arm_pump`), a wait that
-/// reads a due other than the rows' (`Session::wait_due`, `Session::unlent_due_us`), or a step
+/// reads a due other than the rows' (`Session::wait_due`, `Session::rows_due_us`), or a step
 /// that leaves its pump's due unwritten (`Session::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {

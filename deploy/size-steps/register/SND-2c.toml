@@ -1,0 +1,14 @@
+title = "a message written into the bytes it is sent in, with no buffer between"
+design = "docs/size/steps/send-pico.md"
+section = "9"
+status = "branch"
+branch = "send-three-1220"
+change = "Id9d6da78d9eeb0cea6ed33f4f891034576014301"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# Measured with SND-2a in it, 9bc8e731b7 against main 8b63f26613: nostd -3296, api -5360,
+# pdef -5136, RAM 0. SND-2a alone was -1104, -2112 and -2032 against an earlier main.
+estimate = [750, 1600]
+deletes = ["lent_layout::store_tx", "lent_layout::IdentityBody", "tx_buf::EncodeBuf", "tx_buf::SliceTxBuf", "tx_buf::TxSink", "PlaceState::batch_from", "RequestWriter::encode_tx", "ResponseWriter::encode_tx"]
+after = ["SND-2a"]
