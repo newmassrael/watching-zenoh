@@ -1983,8 +1983,13 @@ fn a_paged_table_reads_and_changes_rows_across_its_pages() {
         "in slot order"
     );
     for at in [1, BIG_FULL + 1, BIG_FULL + BIG_PAGE + 1] {
-        let over: *const u8 = (map.get(handles[at]).expect("a row put") as *const Big).cast();
-        assert_eq!(map.lend_ref(()).handle_over(over), Some(handles[at]));
+        let row: *const Big = map.get(handles[at]).expect("a row put");
+        assert_eq!(
+            map.lend_ref(())
+                .row_over(row.cast())
+                .map(|(handle, over)| (handle, over as *const Big)),
+            Some((handles[at], row))
+        );
     }
     assert_eq!(
         map.remove(handles[BIG_FULL]).and_then(Removal::taken),

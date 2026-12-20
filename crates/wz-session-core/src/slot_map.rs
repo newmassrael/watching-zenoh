@@ -2786,15 +2786,15 @@ impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsRef<'a, K, T, L> {
     }
 
     /// The live row whose place in the table's column lies over the address `at` (an address
-    /// inside the row, such as one of its columns lent out by its address), named by its handle:
+    /// inside the row, such as one of its columns lent out by its address), with its handle:
     /// what a holder that kept only that address finds the row by. `None` for an address no live
     /// row covers. `at` is only compared with where the rows lie, never read through, so any
     /// address may be asked about.
-    pub fn handle_over(&self, at: *const u8) -> Option<Handle<K>> {
+    pub fn row_over(&self, at: *const u8) -> Option<(Handle<K>, &'a T)> {
         let at = at as usize;
         // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
         let place = unsafe { self.rows.place_over(self.meta.len(), at, Self::STRIDE)? };
-        self.live_handle_at(place).map(|(handle, _)| handle)
+        self.live_handle_at(place)
     }
 }
 
@@ -3339,7 +3339,9 @@ where
     }
 
     pub(crate) fn handle_over(&self, at: *const u8) -> Option<Handle<K>> {
-        self.lend_ref(Default::default()).handle_over(at)
+        self.lend_ref(Default::default())
+            .row_over(at)
+            .map(|(handle, _)| handle)
     }
 
     pub(crate) fn raw(&mut self) -> RawSlots<'_, P::Layout> {

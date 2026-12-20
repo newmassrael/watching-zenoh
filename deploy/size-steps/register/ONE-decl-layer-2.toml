@@ -1,0 +1,15 @@
+title = "a key expression declaration's row found once in the declaration it names"
+design = "docs/design/one-decl-layer.md"
+section = "6"
+status = "branch"
+branch = "decl-layer2-1219"
+change = "I21e600bca3c440ccc3832243302484ab3d5c6af3"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# SessionTables::own_at, DeclareOrder::row_keys and the second lookups of tell_keyexpr,
+# declare_own, declare_keyexpr_on, admit_key, entity_over and filter_over: inlined or a part of
+# a body that stays, so no symbol of the image is named.
+estimate = [200, 500]
+deletes = []
+after = ["ONE-decl-layer-1"]

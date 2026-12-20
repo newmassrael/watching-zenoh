@@ -14882,8 +14882,8 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
         "an entity on it is named whole"
     );
 
-    assert_eq!(tables.tell_keyexpr(by_id), Some(declared.handle));
-    assert_eq!(tables.tell_keyexpr(by_id), None, "told once");
+    assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
+    assert_eq!(tables.tell_keyexpr(declared.handle), None, "told once");
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::OnWire);
     assert!(tables.names_on_wire(by_id));
     assert_eq!(
@@ -14897,17 +14897,18 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     // A tell no peer took holds it back again.
     tables.untell_keyexpr(declared.handle);
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
+    assert!(tables.retract_keyexpr(declared.handle).is_none());
     assert_eq!(
-        tables.tell_keyexpr(KeyexprRef::by_id(0)),
+        tables.tell_keyexpr(declared.handle),
         None,
-        "the id 0 names none"
+        "a row that went is told no more"
     );
 
     // CONTROL: upstream's rule tells a declaration as it is made.
     let mut upstream = of_build::<Calls>();
     let told = upstream.declare_keyexpr("demo/k").unwrap();
     assert_eq!(stage_of(&upstream, &told), KeyexprStage::OnWire);
-    assert_eq!(upstream.tell_keyexpr(KeyexprRef::by_id(told.id)), None);
+    assert_eq!(upstream.tell_keyexpr(told.handle), None);
 }
 
 /// A declaration no peer was told goes with its last holder with nothing to retract, by every way
@@ -14937,7 +14938,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     assert!(tables.keyexprs().is_empty());
 
     let told = tables.declare_keyexpr("demo/told").unwrap();
-    assert!(tables.tell_keyexpr(KeyexprRef::by_id(told.id)).is_some());
+    assert!(tables.tell_keyexpr(told.handle).is_some());
     let gone = tables
         .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
         .expect("the last hold");
