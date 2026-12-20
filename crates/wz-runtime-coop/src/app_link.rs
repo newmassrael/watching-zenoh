@@ -207,12 +207,9 @@ mod wait_parked {
 
     const _: () = assert!(core::mem::align_of::<LinkWake>() > STACK_BIT);
 
-    /// A waker of `wake`, the stack's where `stack`, holding a count of its own.
-    fn waker_of(wake: &Shared<LinkWake>, stack: bool) -> Waker {
-        let at = Shared::into_raw(wake.clone())
-            .as_ptr()
-            .cast_const()
-            .cast::<()>();
+    /// A waker of `wake`, the stack's where `stack`, which takes the count `wake` is.
+    fn waker_of(wake: Shared<LinkWake>, stack: bool) -> Waker {
+        let at = Shared::into_raw(wake).as_ptr().cast_const().cast::<()>();
         let word = if stack {
             at.map_addr(|addr| addr | STACK_BIT)
         } else {
@@ -317,23 +314,17 @@ mod wait_parked {
         }
     }
 
-    /// The waits of the links: their wake, made once in the place the session lends it
-    /// ([`Self::lend`]), and the waker made of it. A clone is a second reference to the same wake,
-    /// for a wait on a link made from outside the loop that owns it. Waits that were lent no wake
-    /// park on none: each wait looks once and returns, as an image's waits do.
+    /// The waits of the links: the waker of their wake, made once in the place the session lends
+    /// it ([`Self::lend`]), which every wait hands the program's calls; its word names the wake and
+    /// its count holds it, so the waker is all the waits hold of it. A clone is a second reference
+    /// to the same wake, for a wait on a link made from outside the loop that owns it. Waits that
+    /// were lent no wake park on none: each wait looks once and returns, as an image's waits do.
     #[derive(Clone)]
     pub(super) struct Waits {
-        wake: Option<LentWake>,
+        waker: Option<Waker>,
         /// The session's clock every bounded wait counts on, when it is one the program moves.
         /// Held here and not in the wake: the clock's watch holds the wake's waker.
         clock: Option<super::SharedClock>,
-    }
-
-    /// A wake lent, and the waker every wait on it hands the program's calls.
-    #[derive(Clone)]
-    struct LentWake {
-        wake: Shared<LinkWake>,
-        waker: Waker,
     }
 
     impl Waits {
@@ -343,7 +334,7 @@ mod wait_parked {
         /// The waits of new links, which have no wake until one is lent them.
         pub(super) const fn new() -> Self {
             Self {
-                wake: None,
+                waker: None,
                 clock: None,
             }
         }
@@ -360,22 +351,24 @@ mod wait_parked {
         }
 
         /// Make the wake in `place`, which the waits and each clone made of them from now on wait
-        /// on.
+        /// on. Waits that have a wake keep it, and leave the place as it was.
         ///
         /// # Safety
         /// `place.at` is aligned and valid for writes of [`Self::LAYOUT`], and used by nothing
         /// else while a count of its memory is held.
         pub(super) unsafe fn lend(&mut self, place: WakePlace) {
-            // SAFETY: the caller's.
-            let wake = unsafe { Shared::placed(place.at, LinkWake::new(), &place.memory) };
-            self.keep(wake);
+            if self.waker.is_none() {
+                // SAFETY: the caller's.
+                let wake = unsafe { Shared::placed(place.at, LinkWake::new(), &place.memory) };
+                self.keep(wake);
+            }
         }
 
         /// Make the wake of the heap, as [`Self::lend`] makes it in a place: `Err` with the bytes
         /// it takes when the heap has no room for it, the waits as they were. Waits that have a
         /// wake keep it: a second of the heap would be the same wake.
         pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
-            if self.wake.is_none() {
+            if self.waker.is_none() {
                 let wake = Shared::try_boxed(LinkWake::new()).map_err(|_| Self::LAYOUT.size())?;
                 self.keep(wake);
             }
@@ -384,18 +377,27 @@ mod wait_parked {
 
         /// Wait on `wake` from now on, its moves of the session's clock among what wakes it.
         fn keep(&mut self, wake: Shared<LinkWake>) {
-            let waker = waker_of(&wake, false);
+            let waker = waker_of(wake, false);
             if let Some(clock) = &self.clock {
                 clock.watch_moves(waker.clone());
             }
-            self.wake = Some(LentWake { wake, waker });
+            self.waker = Some(waker);
+        }
+
+        /// The waker of the wake lent, and the wake it names.
+        fn lent(&self) -> Option<(&Waker, &LinkWake)> {
+            self.waker.as_ref().map(|waker| {
+                // SAFETY: every waker held here is one `waker_of` made, whose count holds the wake
+                // for as long as the waker is held.
+                (waker, unsafe { wake_at(waker.data()).as_ref() })
+            })
         }
 
         /// Count every bounded wait on these, and on each clone made of them from now on, on
         /// `clock`, the session's, whose every move wakes them.
         pub(super) fn count_on(&mut self, clock: super::SharedClock) {
-            if let Some(lent) = &self.wake {
-                clock.watch_moves(lent.waker.clone());
+            if let Some(waker) = &self.waker {
+                clock.watch_moves(waker.clone());
             }
             self.clock = Some(clock);
         }
@@ -405,27 +407,29 @@ mod wait_parked {
         /// The stack's wake of these: a waker of its own, made when asked, that ends a wait on
         /// them from any thread, and is taken by the wait that finds it ([`Self::take_woken`]).
         pub(super) fn stack_waker(&self) -> Option<Waker> {
-            self.wake.as_ref().map(|lent| waker_of(&lent.wake, true))
+            self.waker.as_ref().map(|waker| {
+                // SAFETY: the held waker's count holds the wake while the stack's takes its own.
+                waker_of(unsafe { Shared::another_of(wake_at(waker.data())) }, true)
+            })
         }
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
-            self.wake
-                .as_ref()
-                .is_some_and(|lent| lent.wake.woken.swap(false, Ordering::AcqRel))
+            self.lent()
+                .is_some_and(|(_, wake)| wake.woken.swap(false, Ordering::AcqRel))
         }
 
         /// The waker every wait on these hands the program's calls.
         pub(super) fn waker(&self) -> Option<&Waker> {
-            self.wake.as_ref().map(|lent| &lent.waker)
+            self.waker.as_ref()
         }
 
         /// Wake `waker` as well at every wake of these from now on, in place of any named before.
         pub(super) fn wake_beside(&self, waker: &Waker) -> bool {
-            let Some(lent) = &self.wake else {
+            let Some((_, wake)) = self.lent() else {
                 return false;
             };
-            *lent.wake.beside.lock() = Some(waker.clone());
+            *wake.beside.lock() = Some(waker.clone());
             true
         }
 
@@ -434,8 +438,8 @@ mod wait_parked {
         /// anything is looked at again, so a wake left out between the two marked what that look
         /// finds; lowered after the look, it would be lost.
         pub(super) fn beside_waited(&self) {
-            if let Some(lent) = &self.wake {
-                lent.wake.beside_written.swap(false, Ordering::AcqRel);
+            if let Some((_, wake)) = self.lent() {
+                wake.beside_written.swap(false, Ordering::AcqRel);
             }
         }
 
@@ -443,27 +447,27 @@ mod wait_parked {
         /// it the waker the program's calls wake the link's waiters by. Waits lent no wake look
         /// once.
         pub(super) fn wait_while(&self, timeout_ms: u64, look: &mut dyn super::Look) {
-            let Some(lent) = &self.wake else {
+            let Some((waker, wake)) = self.lent() else {
                 let _ = look.pending(None);
                 return;
             };
             // A wait of no time is a look: it makes no deadline and reads no clock.
             if timeout_ms == 0 {
-                let _ = look.pending(Some(&lent.waker));
+                let _ = look.pending(Some(waker));
                 return;
             }
             let deadline = Deadline::after_ms(self.clock.as_ref(), timeout_ms);
             loop {
                 // The wakes counted before the look, so a wake between its answer and the wait
                 // ends the wait at once.
-                let seen = *lock(&lent.wake.wakes);
-                if !look.pending(Some(&lent.waker)) {
+                let seen = *lock(&wake.wakes);
+                if !look.pending(Some(waker)) {
                     return;
                 }
                 let Some(left) = deadline.left() else {
                     return;
                 };
-                wait_past(&lent.wake.changed, lock(&lent.wake.wakes), seen, left);
+                wait_past(&wake.changed, lock(&wake.wakes), seen, left);
             }
         }
     }
