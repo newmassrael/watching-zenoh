@@ -1388,11 +1388,11 @@ is opened.
   reads the host it checks. The dial reads the buffers off that text. A listener's open carries
   its endpoint's text to `StreamDial::listen` the same way; today it carries the address alone
   (`wz-runtime-coop/src/ip_stack.rs` @ `LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),`).
-- **A dial that sizes nothing refuses the key.** `StreamDial::dial_for`, `dial_started_for` and
+- **A dial that sizes nothing refuses the key.** `StreamDial::dial_for` and
   `listen_for`, as the trait provides them, refuse an endpoint that states a buffer as
   `LinkOpenError::Unsupported` (`wz-runtime-coop/src/stream_link.rs` @ `pub fn refuse_stated_buffers(`),
   so no stack opens a link and leaves the key unapplied, and no constant beside `CARRIED` is
-  needed: a dial says it sizes a stream by overriding the three. The MCU stacks keep the provided
+  needed: a dial says it sizes a stream by overriding the two. The MCU stacks keep the provided
   answer.
 - **The reader takes the part where the build sizes streams.** In a build with the feature below,
   a `tcp/` or `tls/` endpoint whose `#config` holds the two keys alone leaves no part to refuse,

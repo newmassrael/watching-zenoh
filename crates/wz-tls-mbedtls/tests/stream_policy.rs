@@ -282,7 +282,7 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let (port, served) = serve(server_config(&named, None));
     let endpoint = format!("tls/router.invalid:{port}");
     let stream = chain_dial(&authority, true, None)
-        .dial_for(at(port), DialPeer::of(&endpoint))
+        .dial_for(at(port), DialPeer::of(&endpoint), Some(u64::MAX))
         .expect("the certificate covers the name the endpoint writes");
     echo_through(&stream);
     stream.shutdown();
@@ -290,7 +290,11 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
 
     let (port, served) = serve(server_config(&named, None));
     let endpoint = format!("tls/elsewhere.invalid:{port}");
-    let refused = chain_dial(&authority, true, None).dial_for(at(port), DialPeer::of(&endpoint));
+    let refused = chain_dial(&authority, true, None).dial_for(
+        at(port),
+        DialPeer::of(&endpoint),
+        Some(u64::MAX),
+    );
     assert!(
         matches!(refused, Err(LinkOpenError::Refused)),
         "a certificate for another name"
@@ -300,7 +304,7 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let (port, served) = serve(server_config(&named, None));
     let endpoint = format!("tls/elsewhere.invalid:{port}");
     let stream = chain_dial(&authority, false, None)
-        .dial_for(at(port), DialPeer::of(&endpoint))
+        .dial_for(at(port), DialPeer::of(&endpoint), Some(u64::MAX))
         .expect("with the check off the name's mismatch alone is forgiven");
     echo_through(&stream);
     stream.shutdown();
@@ -308,7 +312,11 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
 
     let (port, served) = serve(server_config(&named, None));
     let endpoint = format!("tls/127.0.0.1:{port}");
-    let refused = chain_dial(&authority, true, None).dial_for(at(port), DialPeer::of(&endpoint));
+    let refused = chain_dial(&authority, true, None).dial_for(
+        at(port),
+        DialPeer::of(&endpoint),
+        Some(u64::MAX),
+    );
     assert!(
         matches!(refused, Err(LinkOpenError::Refused)),
         "an endpoint that writes the address is checked against the address"
@@ -330,8 +338,11 @@ fn a_chain_dial_sends_its_host_name_checked_or_not_and_never_an_address() {
     for verify_name in [true, false] {
         let (port, hello) = hello_reader();
         let endpoint = format!("tls/router.invalid:{port}");
-        let _ =
-            chain_dial(&authority, verify_name, None).dial_for(at(port), DialPeer::of(&endpoint));
+        let _ = chain_dial(&authority, verify_name, None).dial_for(
+            at(port),
+            DialPeer::of(&endpoint),
+            Some(u64::MAX),
+        );
         assert_eq!(
             hello.join().expect("thread").as_deref(),
             Some("router.invalid"),
@@ -340,8 +351,11 @@ fn a_chain_dial_sends_its_host_name_checked_or_not_and_never_an_address() {
 
         let (port, hello) = hello_reader();
         let endpoint = format!("tls/127.0.0.1:{port}");
-        let _ =
-            chain_dial(&authority, verify_name, None).dial_for(at(port), DialPeer::of(&endpoint));
+        let _ = chain_dial(&authority, verify_name, None).dial_for(
+            at(port),
+            DialPeer::of(&endpoint),
+            Some(u64::MAX),
+        );
         assert_eq!(
             hello.join().expect("thread"),
             None,

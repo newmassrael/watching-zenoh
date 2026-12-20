@@ -351,37 +351,25 @@ impl StreamDial for PosixTcpDial {
     }
 
     // The socket is sized as the endpoint states, over the kind's layer.
-    #[cfg(feature = "stream-socket-buffers")]
+    // The kernel's blocking connect waits out its SYN retries, minutes; the connect is begun
+    // without waiting and given up once the session's time for an endpoint is spent.
     fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
-    ) -> Result<PosixTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        PosixTcpSocket::connect_with(to, buffers, self.keepalive).map_err(open_refused)
-    }
-
-    #[cfg(feature = "stream-socket-buffers")]
-    fn dial_started_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-    ) -> Result<PosixTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        PosixTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
-    }
-
-    // The kernel's blocking connect waits out its SYN retries, minutes; the connect is begun
-    // without waiting and given up once the session's time for an endpoint is spent.
-    fn dial_within_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait_ms: u64,
+        wait: Option<u64>,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
         let buffers = self.buffers_for(peer)?;
-        PosixTcpSocket::connect_within(to, buffers, self.keepalive, wait_ms.saturating_mul(1_000))
-            .map_err(open_refused)
+        match wait {
+            Some(ms) => PosixTcpSocket::connect_within(
+                to,
+                buffers,
+                self.keepalive,
+                ms.saturating_mul(1_000),
+            ),
+            None => PosixTcpSocket::connect_started_with(to, buffers, self.keepalive),
+        }
+        .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -1193,7 +1181,7 @@ mod tests {
         let to = port.local();
         let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
         let near = PosixTcpDial::DEFAULT
-            .dial_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), Some(u64::MAX))
             .expect("a sized dial");
         assert_eq!(buffer_of(near.fd, libc::SO_SNDBUF), send);
         assert_eq!(buffer_of(near.fd, libc::SO_RCVBUF), receive);
@@ -1204,12 +1192,12 @@ mod tests {
             "an accepted connection takes the port's"
         );
         let started = PosixTcpDial::DEFAULT
-            .dial_started_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), None)
             .expect("a sized dial begun");
         assert_eq!(buffer_of(started.fd, libc::SO_RCVBUF), receive);
 
         let plain = PosixTcpDial::DEFAULT
-            .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"))
+            .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"), Some(u64::MAX))
             .expect("CONTROL: a dial of an endpoint that states no buffer");
         assert_ne!(
             buffer_of(plain.fd, libc::SO_RCVBUF),
@@ -1218,7 +1206,11 @@ mod tests {
         );
         assert_eq!(
             PosixTcpDial::DEFAULT
-                .dial_for(to, DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"))
+                .dial_for(
+                    to,
+                    DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"),
+                    Some(u64::MAX)
+                )
                 .err(),
             Some(LinkOpenError::Unsupported)
         );
@@ -1289,12 +1281,12 @@ mod tests {
         let started = layered.dial_started(to).expect("a dial of the layer begun");
         assert_eq!(buffer_of(started.fd, libc::SO_RCVBUF), receive);
         let unnamed = layered
-            .dial_for(to, DialPeer::NONE)
+            .dial_for(to, DialPeer::NONE, Some(u64::MAX))
             .expect("a dial no endpoint names");
         assert_eq!(buffer_of(unnamed.fd, libc::SO_RCVBUF), receive);
         let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
         let over = layered
-            .dial_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), Some(u64::MAX))
             .expect("a dial of the endpoint over the layer");
         assert_eq!(buffer_of(over.fd, libc::SO_SNDBUF), send, "the layer's");
         assert_eq!(
@@ -1303,7 +1295,7 @@ mod tests {
             "the endpoint's own"
         );
         let over = layered
-            .dial_started_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), None)
             .expect("a dial of the endpoint over the layer begun");
         assert_eq!(buffer_of(over.fd, libc::SO_RCVBUF), endpoints);
         wz_runtime_coop::with_heap_link_seams! {
@@ -1699,8 +1691,8 @@ mod tests {
 
     /// A dial held to a bound gives up on a port that answers no SYN once the bound is spent,
     /// refused as a port that did not take it is, and a dial to a port that answers is made under
-    /// the same bound. Turned red by `PosixTcpDial::dial_within_for` left at the provided form,
-    /// a blocking connect that waits out the kernel's SYN retries, minutes.
+    /// the same bound. Turned red by `PosixTcpDial::dial_for` left at the provided form, a
+    /// blocking connect that waits out the kernel's SYN retries, minutes.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_dial_held_to_a_bound_gives_up_on_a_port_that_answers_no_syn() {
@@ -1712,7 +1704,7 @@ mod tests {
         std::thread::spawn(move || {
             let began = Instant::now();
             let dialled = PosixTcpDial::DEFAULT
-                .dial_within_for(to, DialPeer::NONE, BOUND_MS)
+                .dial_for(to, DialPeer::NONE, Some(BOUND_MS))
                 .map(|_| ());
             let _ = told.send((dialled, began.elapsed()));
         });
@@ -1726,10 +1718,10 @@ mod tests {
         );
         let live = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let made = PosixTcpDial::DEFAULT
-            .dial_within_for(
+            .dial_for(
                 live.local_addr().expect("its port"),
                 DialPeer::NONE,
-                BOUND_MS,
+                Some(BOUND_MS),
             )
             .expect("a port that answers is dialled under the bound");
         let (far, _) = live.accept().expect("the far end");
