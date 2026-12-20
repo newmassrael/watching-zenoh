@@ -1447,7 +1447,13 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
     let whole = at.get().free();
     let rows = at
         .get()
-        .declare(CacheConfig::default(), Overflow::EvictOldest)
+        .declare(
+            CacheConfig {
+                max_samples: 2,
+                ..CacheConfig::default()
+            },
+            Overflow::EvictOldest,
+        )
         .expect("a block free");
     let cache = CacheIn::new(rows, at);
     let keep = |sn| {
@@ -1568,6 +1574,11 @@ fn a_heap_cache_answers_as_a_cache_in_an_arena_for_the_same_samples() {
             ..SampleBody::of(body.keyexpr, body.payload, body.kind)
         };
         store.retain(copy, Some(&source), &time);
+        // Its time is under another's id, as the publisher tells the cache.
+        let body = SampleBody {
+            other_zid: 1,
+            ..body
+        };
         rows_put(&rows, &mut span, sn, body).expect("the span holds every sample");
     }
     for params in [

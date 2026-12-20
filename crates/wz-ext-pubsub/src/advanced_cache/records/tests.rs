@@ -407,7 +407,7 @@ fn a_record_is_read_back_as_its_sample() {
                                     ..SampleRef::new(key, payload, kind, reliability)
                                 };
                                 let bytes = Record::bytes(&sample, 0).expect("a short sample");
-                                let mut at = vec![0xEEu64; bytes.div_ceil(8) + 1];
+                                let mut at = vec![0xEEEE_EEEE_EEEE_EEEEu64; bytes.div_ceil(8) + 1];
                                 let record = NonNull::new(at.as_mut_ptr().cast::<Record>())
                                     .expect("a vector's buffer");
                                 // SAFETY: the vector is as long as the record and on its alignment.
@@ -712,6 +712,7 @@ fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
 /// an eviction that lets go of more than the put needs.
 #[test]
 fn a_long_mixed_run_refuses_no_more_and_keeps_no_fewer_than_chunks_did() {
+    let mut worse = Vec::new();
     for caches in [1, 2, 4] {
         for sizes in [
             &[8, 15, 24][..],
@@ -723,10 +724,13 @@ fn a_long_mixed_run_refuses_no_more_and_keeps_no_fewer_than_chunks_did() {
                 long_run(caches, sizes, true),
                 long_run(caches, sizes, false),
             );
-            assert!(
-                records.0 <= chunks.0 && records.1 >= chunks.1,
-                "{caches} caches of {sizes:?}: (refused, kept) {records:?}, by chunks {chunks:?}"
-            );
+            if records.0 > chunks.0 || records.1 < chunks.1 {
+                worse.push((caches, sizes, records, chunks));
+            }
         }
     }
+    assert!(
+        worse.is_empty(),
+        "(caches, sizes, (refused, kept), by chunks): {worse:#?}"
+    );
 }

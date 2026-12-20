@@ -34,6 +34,8 @@ use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
+use super::super::state::hold_back_bytes;
+use crate::advanced_cache::records::tests::bytes_of_records;
 use crate::advanced_cache::{CacheMemory, CacheMemoryAt};
 use crate::advanced_contract::AdvancedContract;
 
@@ -3589,7 +3591,7 @@ fn given_back_into(given: &AtomicU64) -> *mut core::ffi::c_void {
 /// or lets the lent hold-back go.
 #[test]
 fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
-    let bytes = super::super::state::hold_back_bytes(4, 32).expect("a span of four samples");
+    let bytes = hold_back_bytes(4, 32).expect("a span of four samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = core::ptr::NonNull::slice_from_raw_parts(
         core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
@@ -3832,18 +3834,14 @@ fn first_byte(sample: &Delivery<'_>) -> u8 {
 }
 
 /// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
-/// for a ring of `samples` records whose key and payload take `sample_bytes`, which does
-/// `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
+/// as `bytes` bytes of a ring that does `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
 fn lent_core_over<E: super::SubscriberHost>(
     lent_core: &mut SubscriberCore<E>,
     words: &mut Vec<u64>,
-    samples: usize,
-    sample_bytes: usize,
+    bytes: usize,
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
 ) -> LentCore<E> {
-    let bytes =
-        super::super::state::hold_back_bytes(samples, sample_bytes).expect("a span of room");
     words.resize(bytes.div_ceil(8), u64::MAX);
     let span = core::ptr::NonNull::slice_from_raw_parts(
         core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
@@ -3894,7 +3892,8 @@ fn declared_in_lent(
 }
 
 /// A subscriber of the script's on `demo/data`, declared in `lent_core`, whose host lends it
-/// `words` for a ring of `samples` records of one-byte samples that does `overflow` when full,
+/// `words` for a ring of `samples` one-byte samples and not one more, that does `overflow` when
+/// full,
 /// recording what it delivers and the sizes of the holes it reports. The caller keeps
 /// `lent_core`, `words` and `given` past the script.
 fn lent_recording(
@@ -3905,8 +3904,8 @@ fn lent_recording(
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
 ) -> Recorded {
-    // Each record is `demo/data` and one byte of payload.
-    let lent = lent_core_over(lent_core, words, samples, 10, overflow, given);
+    let bytes = bytes_of_records(samples, &sample(0, 0).record());
+    let lent = lent_core_over(lent_core, words, bytes, overflow, given);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let misses = Arc::new(Mutex::new(Vec::new()));
     let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
@@ -4058,8 +4057,7 @@ fn putting_from_its_callback(
     let lent = lent_core_over(
         core,
         words,
-        samples,
-        10,
+        hold_back_bytes(samples, 10).expect("a span of room"),
         crate::advanced_cache::Overflow::RefuseNew,
         given,
     );
@@ -4245,7 +4243,8 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
     let mut words = Vec::new();
     let script = Script::new(1);
     // Each record is `demo/data` and three bytes of payload.
-    let lent = lent_core_over(&mut core, &mut words, samples, 12, overflow, &given);
+    let bytes = hold_back_bytes(samples, 12).expect("a span of room");
+    let lent = lent_core_over(&mut core, &mut words, bytes, overflow, &given);
     // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
     let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
     let delivered: Arc<Mutex<Vec<(u8, u16)>>> = Arc::default();
