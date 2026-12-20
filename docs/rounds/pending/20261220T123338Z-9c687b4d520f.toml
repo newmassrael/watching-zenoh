@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A schedule search of a session shares no pool of faces with the tests beside it.
+'''
+changes = '''
+Each run of every_schedule opens its sessions over a pool of its own, and a test holds that. The shared process locks are named as what the search still meets.
+'''
+verification = '''
+The search that failed beside others passes among 272 tests run together; the new test is red where the pool is not given.
+'''
+carry = '''
+A lock of the process held by a test outside the search is still read as a deadlock by the model.
+'''
