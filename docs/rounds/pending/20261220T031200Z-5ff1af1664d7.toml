@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Structural replacement RL (relocation-free tables), steps RL-1 to RL-2c: tables of names and fn pointers that the ship DLL relocated at load become offsets and thin callbacks, so data.rel.ro and the PE relocation table shrink. RL-4b is withdrawn by measurement (ship +480: its field-name text was a copy of each policy's names).
+'''
+changes = '''
+- RL-2a/2b/3a/4a: name tables and policy documents read through offsets into one text, not slices of pointers.
+- RL-2c: run's pieces are handed as one thin callback, not a slice of fn pointers.
+- RL-4b's two commits are reverted; its register row says withdrawn with the numbers; pending records for the landed steps.
+'''
+verification = '''
+- Lane: session-core all-features 399 and default 98; pico 84; pubsub 11; admin 3; mcu 6+4; stack_bound_gate --contract and --selftest rc 0; clippy -D warnings of session-core (default, all-features, no-default), pico, pubsub, admin, mcu; on the tip merged with main clippy session-core all-features and capi-pico, capi-coop check; static gates rc 0.
+- size-verdict b24240ac48 against 2db5fb8772: nostd -400, pdef -720, api -1428, ship -1864, RAM 0.
+'''
+carry = '''
+- RL-3b (SocketOps tables as a match) is an experiment branch, measured on ship and PE .reloc before anything lands.
+'''
