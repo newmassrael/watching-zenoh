@@ -10345,6 +10345,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::MaxLinks);
     }
 
+    /// Close this session because the node refuses to hold it: its region rules cannot place the
+    /// remote, or it would be a client node's second north-bound link. The three steps of
+    /// [`Self::close_for_capacity`], with the reason upstream closes a transport its runtime
+    /// refused with (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self.notify_new_transport_unicast(&t),`, `GENERIC`).
+    pub fn close_refused(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses

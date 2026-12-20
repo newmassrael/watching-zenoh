@@ -495,6 +495,9 @@ pub(crate) mod gossip;
 // The router role: the router core's router over the session's faces, owned by the engine.
 #[cfg(feature = "router")]
 mod router_role;
+// The spans of upstream's routing round what a session that is no node registers.
+#[cfg(feature = "tracing-spans")]
+mod routing_spans;
 // The router writes the legs of a face's records through the other faces' send places with
 // nothing of the session held (section 2.4 of docs/design/t5-router-on-coop.md); the one-lock
 // form keeps every place under the session's lock, which its read holds across a step. `router`
@@ -14845,6 +14848,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.route_faces();
         }
+        // A session that is no node opens the spans of what its links declare from its first link.
+        #[cfg(feature = "tracing-spans")]
+        self.open_routing_spans();
         self.open_links(until)?;
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
