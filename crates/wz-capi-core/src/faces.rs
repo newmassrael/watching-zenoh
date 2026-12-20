@@ -9897,6 +9897,10 @@ mod matching_aggregate_tests {
     /// nothing. Turned red by an `admit_entry` that records the entry when the count is full
     /// (holding nothing, or past the count).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test takes all 65,535 holds of one key, which the interpreter had not ended in 15 minutes"
+    )]
     fn a_declaration_whose_key_declaration_is_full_is_refused() {
         use wz_capi_port::Refusal;
 
