@@ -43,7 +43,9 @@ pub(crate) enum Side {
 
 /// Whether a unicast endpoint the program wrote can be handed to a session of the cooperative
 /// engine for `side`, or the code pico's open refuses it with: the one judgement of every locator
-/// of an open, so the side a locator is asked for is all its judgements differ by. A scheme this build has no link for is refused first, with pico's
+/// of an open, so the side a locator is asked for is all its judgements differ by.
+///
+/// A scheme this build has no link for is refused first, with pico's
 /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a metadata the reading
 /// refuses with `_Z_ERR_CONFIG_LOCATOR_INVALID`, the code pico's open and its listen answer for any
 /// endpoint their reading refuses (`vendor/zenoh-pico/src/link/link.c` @
