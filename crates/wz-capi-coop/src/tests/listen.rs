@@ -4057,10 +4057,11 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
 /// keys in is refused where it lies and counted, and the session reads the count off its faces
 /// (`Session::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
 /// it is composed there, heard, and counted nowhere. The key past the row is still heard, handed
-/// through its owned projection and not where it lies. Turned red by a face whose counts the
-/// session does not read (`registry::in_place_fallbacks` folding no face), or by a projected Push
-/// not handed or counted as lent (`Session::hand_projected_push_held`). Run under each seed of `SEEDS`,
-/// every session handed to the world.
+/// through its owned projection and not where it lies, but where the build's receive hands on only
+/// what it can lend (`RX_LENT_ONLY`): there it is heard by nobody. Turned red by a face whose counts
+/// the session does not read (`registry::in_place_fallbacks` folding no face), by a projected Push
+/// not handed or counted as lent (`Session::hand_projected_push_held`), or by a receive that only
+/// lends and hands it on. Run under each seed of `SEEDS`, every session handed to the world.
 #[test]
 #[cfg(feature = "push")]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
@@ -4122,12 +4123,17 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         );
         assert_eq!(listener.in_place_fallbacks().keyexpr_past_bound, 1);
         // The Push the lent form does not represent is handed through its owned projection, the
-        // one sample of the three not handed where it lies.
-        assert!(
+        // one sample of the three not handed where it lies, or to nobody in a build that links none.
+        let projects = !wz_session_core::driver_loop::RX_LENT_ONLY;
+        assert_eq!(
             heard.lock().unwrap().contains(&long_key),
-            "the key past the row is heard through its owned projection"
+            projects,
+            "the key past the row is heard through its owned projection, where the build has one"
         );
-        assert_eq!(listener.samples_handed() - listener.samples_lent(), 1);
+        assert_eq!(
+            listener.samples_handed() - listener.samples_lent(),
+            usize::from(projects)
+        );
     });
 }
 

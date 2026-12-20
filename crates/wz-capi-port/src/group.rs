@@ -22,12 +22,13 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
 /// Open-debt item 913 — a multicast group a session joins: the endpoint that names it, and
-/// what the session advertises on it.
-#[derive(Clone, Debug)]
-pub struct GroupJoin {
+/// what the session advertises on it. The endpoint is held as each stage of an open holds it: the
+/// document's own text, a view of it lent to the engine's open, or what the engine read it into.
+#[derive(Clone, Copy, Debug)]
+pub struct GroupJoin<E = String> {
     /// `udp/<group>:<port>`, with the socket keys of its metadata (`iface`, `ttl`, `join`,
     /// `bind`, `dscp`) read as a router's group locator reads them.
-    pub endpoint: String,
+    pub endpoint: E,
     /// What the session's beacon advertises on the group.
     pub profile: GroupProfile,
     /// Whether the calling ABI's upstream reports the session's transports on this group as
@@ -44,6 +45,20 @@ pub struct GroupJoin {
     /// The `multicast-loopback` value this group's sockets take in place of the session's;
     /// `None` takes the session's. The ABI admits only a value the build's domain holds.
     pub loopback: Option<MulticastLoopback>,
+}
+
+impl<E> GroupJoin<E> {
+    /// This join with its endpoint as `read` answers it.
+    pub fn with_endpoint<'a, F>(&'a self, read: impl FnOnce(&'a E) -> F) -> GroupJoin<F> {
+        GroupJoin {
+            endpoint: read(&self.endpoint),
+            profile: self.profile,
+            is_shm: self.is_shm,
+            declarations: self.declarations,
+            slot: self.slot,
+            loopback: self.loopback,
+        }
+    }
 }
 
 /// Open-debt item 913 — what a session tells a group it joined of its own declarations, as the

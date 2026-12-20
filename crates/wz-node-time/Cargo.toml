@@ -84,6 +84,11 @@ time-base = []
 # other thread wakes a clone of its waker. Off, one thread calls it at a time, and the drop waits for
 # none, as the cooperative engine's single-threaded arm calls it.
 threads = []
+# The model checker (`wz-host-sync`'s `model`): the time base's atomics, locks and threads are its, so
+# a test searches every schedule of readings beside a retirement up to its bound
+# (`time_base::tests::interleavings`). Outside a model's run each is the host's. The crate's tests
+# turn it on; no library a program links carries it.
+model = ["std", "wz-host-sync/model"]
 # The node's supervisor and the doors of every C ABI that drive it (`observation::supervision`):
 # the machine and the supervisor are the session core's, held process-wide under the host's lock.
 supervision = ["wz-session-core/supervision", "wz-session-core/process-runtime"]

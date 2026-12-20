@@ -280,7 +280,7 @@ pub type GroupTransportOf<T> = <<T as TransportFaces>::Links as SessionLinks<Cou
 type PumpOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Pump;
 
 /// A group endpoint read into what its joins are opened from, once, at the session's open
-/// ([`TransportState::plan_group`]): the endpoint as written, whose text the group's fields are
+/// ([`GroupPlan::read`]): the endpoint as written, whose text the group's fields are
 /// views of, so the plan is the group's one copy of it, and the statement made for it
 /// (`link-settings`), so no join of the group reads its text again.
 #[cfg(feature = "group")]
@@ -295,6 +295,29 @@ pub struct GroupPlan {
 
 #[cfg(feature = "group")]
 impl GroupPlan {
+    /// Read the group endpoint `endpoint` into the plan its joins are opened from: the endpoint as
+    /// written, the one copy of its text, read once for every stack (`parse_group_locator`), what
+    /// the session states of the group beside it (`options`), and the statement made for it
+    /// (`link-settings`). A member's link is reported by the endpoint the group was joined by, in
+    /// a row of `GROUP_ROW_LEN` bytes, which holds the bound of every kind the build joins: the
+    /// reading refuses an endpoint past its kind's bound before the group is joined, so no row of
+    /// this engine is held on the heap. Refused with why; the caller, which knows which of the
+    /// session's groups it handed, names it.
+    pub fn read(
+        endpoint: &str,
+        options: crate::group_transport::GroupOptions,
+        #[cfg(feature = "link-settings")] stated: LinkSettings,
+    ) -> Result<Self, Refusal> {
+        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
+            .map_err(Refusal::GroupEndpoint)?;
+        Ok(Self {
+            locator,
+            options,
+            #[cfg(feature = "link-settings")]
+            stated,
+        })
+    }
+
     /// The group's endpoint, read: its text as written is [`GroupLocator::endpoint`].
     pub fn locator(&self) -> &GroupLocator {
         &self.locator
@@ -921,32 +944,8 @@ impl<T: TransportFaces> TransportState<T> {
         place_record_with_router(place, fields, stage)
     }
 
-    /// Read the group endpoint `endpoint` into the plan its joins are opened from
-    /// ([`GroupPlan`]): the endpoint as written, the one copy of its text, read once for every
-    /// stack (`parse_group_locator`), what the session states of the group beside it
-    /// (`options`), and the statement made for it (`link-settings`). A member's
-    /// link is reported by the endpoint the group was joined by, in a row of `GROUP_ROW_LEN` bytes,
-    /// which holds the bound of every kind the build joins: the reading refuses an endpoint past
-    /// its kind's bound before the group is joined, so no row of this engine is held on the heap.
-    /// Refused with why; the caller, which knows which of the config's groups it handed, names it.
-    #[cfg(feature = "group")]
-    pub fn plan_group(
-        &self,
-        endpoint: &str,
-        options: crate::group_transport::GroupOptions,
-    ) -> Result<GroupPlan, Refusal> {
-        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
-            .map_err(Refusal::GroupEndpoint)?;
-        Ok(GroupPlan {
-            locator,
-            options,
-            #[cfg(feature = "link-settings")]
-            stated: self.link_settings.of(Some(endpoint)),
-        })
-    }
-
     /// Open the link of the group `plan` names, read once at the session's open
-    /// ([`Self::plan_group`]): no join reads the endpoint's text again. The stack's refusal is
+    /// ([`GroupPlan::read`]): no join reads the endpoint's text again. The stack's refusal is
     /// answered as the stack gave it, so the halves reach the join that holds them in the one
     /// result the stack made them in.
     #[cfg(feature = "group")]

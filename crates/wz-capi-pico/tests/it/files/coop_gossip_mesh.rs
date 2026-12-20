@@ -24,7 +24,8 @@
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 use std::ffi::{c_void, CStr, CString};

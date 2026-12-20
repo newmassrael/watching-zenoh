@@ -290,8 +290,12 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     let joining = |namespace: Option<OwnedNonWildKeyExpr>| {
-        super::client_config().with(|config| CoopConfig {
-            groups: vec![GroupJoin {
+        super::client_config()
+            .with(|config| CoopConfig {
+                namespace,
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: GroupProfile {
                     lease_ms: 10_000,
@@ -307,10 +311,7 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            namespace,
-            ..config
-        })
+            }])
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);

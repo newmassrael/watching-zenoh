@@ -273,7 +273,8 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
             ..config
         })
         .listen(["tcp/127.0.0.1:0"]);
-    let plan = crate::arena::ArenaPlan::of(&config, &config.limits)
+    let plan = config
+        .plan(&config.limits)
         .expect("the listener's limits lay a plan out");
     let (_, stated) = plan.reassembly();
     assert!(

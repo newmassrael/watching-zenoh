@@ -8381,7 +8381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !crate::arena::dials_of(
                 usize::from(core.dial_walks()),
                 core.engine.transport.endpoints.listens(),
-                core.engine.config.groups.len(),
+                core.engine.config.groups,
             ) || core.starts_alone()
             {
                 // A dial role that dials nothing has no link to look at and no time of its own:
@@ -9467,7 +9467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The pool of owners the session gives its faces to: the process's, or one a test gave it
     /// (`Self::use_pool`).
     #[cfg(wz_owners)]
-    pub(super) fn pool(&self) -> &'static super::owners::OwnerPool {
+    pub(crate) fn pool(&self) -> &'static super::owners::OwnerPool {
         #[cfg(test)]
         {
             let given = self.test_pool.load(Ordering::Acquire);
@@ -9492,7 +9492,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     feature = "driven-reader"
                 )
             ),
-            all(feature = "group-host", target_os = "linux")
+            all(feature = "group-host", target_os = "linux"),
+            all(feature = "threads", feature = "model")
         )
     ))]
     pub(crate) fn use_pool(&self, pool: &'static super::owners::OwnerPool) {
@@ -12118,9 +12119,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let held = face.hold_slot();
             let mut locked = self.lock_called();
             let core = &mut locked.0;
-            if let Err(refused) = core.plan_group(at) {
+            if let Some(Err(why)) = groups_of(&core.faces).join(at).map(|join| &join.endpoint) {
                 // A group passed over has no face.
-                core.group_judged(at, refused)?;
+                let refused = EndpointRefusal::new(EndpointAt::Group(at), *why);
+                core.group_judged(at, OpenError::Group(refused))?;
                 continue;
             }
             core.make_group_face(at, at_place)?;
@@ -12134,7 +12136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_life(face, 0);
             // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
             // does. The endpoint is read from the group's plan, the session's one copy of its
-            // text: the config's was let go of when the plan took it.
+            // text.
             #[cfg(feature = "link-tasks")]
             self.paths.place(
                 at_place,
@@ -15509,7 +15511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The link of `face`, the face at place `at`, refused the operation's own message at its leg,
     /// under the face's send place, which the caller holds. Where a refusal excludes
     /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
-    /// refused under the lock does (`Replays::excluded_at_write`), under the session's lock, taken
+    /// refused under the lock does (`Replays::exclude_refused_now`), under the session's lock, taken
     /// after the place as the locks' order has it; the face is then marked due and the reader
     /// woken. Without the feature a refusal is the refusing face's miss alone.
     #[cfg(wz_plans)]
@@ -15523,10 +15525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let core = &mut live.0;
-        if !core.excluded_at_write(at) {
-            return;
-        }
-        core.engine.transport.links.abort_link(&core.faces, at);
+        core.exclude_refused_now(at);
         core.engine.ledger.owe();
         drop(live);
         self.wake_face(face);
