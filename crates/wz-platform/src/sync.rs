@@ -368,6 +368,11 @@ mod tests {
     /// the drop the child set beside it before the process ends.
     #[cfg(all(unix, feature = "std", debug_assertions))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs this binary again as a child process, which the interpreter \
+                  cannot start"
+    )]
     fn a_session_taken_again_while_unwinding_ends_the_process_at_once() {
         use std::os::unix::process::ExitStatusExt;
         // The signal an abort ends a process with on every unix host.
