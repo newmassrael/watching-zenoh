@@ -355,7 +355,7 @@ mod tests {
         /// retry by name (`ZEXT_ERR_POLICY_OFF`), which the publisher kept from its session as it
         /// was declared, whatever its count and its delay. The CONTROL is each door handed no retry, which answers as its upstream twin answers
         /// on the same publisher. Turned red by a publisher that keeps no policy
-        /// (`PlainPublisher::admitting_retry` at its declaration), or a door that reads none.
+        /// (`PublisherBits::admitting_retry` at its declaration), or a door that reads none.
         #[test]
         fn a_publishers_doors_refuse_a_retry_while_its_sessions_policy_is_off() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts null.
@@ -421,8 +421,8 @@ mod tests {
         /// states none, reads it back, keeps it through a change of another setting, and hands
         /// none once it is taken away; a put of it is heard as any other is. On a session whose
         /// policy is off the change is refused by name and nothing is kept. Turned red by a write
-        /// that reads no record (`PlainPublisher::apply`), a change that drops the retry it does
-        /// not state (`PlainPublisher::change_settings`), or a bare put that still goes the plain
+        /// that reads no record (`WriteFilter::apply`), a change that drops the retry it does
+        /// not state (`WriteFilter::change_settings`), or a bare put that still goes the plain
         /// way, which carries no retry.
         #[cfg(feature = "publisher-settings")]
         #[test]
@@ -481,7 +481,7 @@ mod tests {
                 let mut publisher = publisher_on(&dialler, text);
                 let loaned = z_publisher_loan(&publisher);
                 let handle =
-                    crate::pubsub::publisher_at(loaned.cast()).expect("the publisher stands");
+                    crate::write_filter::filtered_at(loaned.cast()).expect("the publisher stands");
                 let read = || {
                     let mut out = stating(0, retry(0, 0));
                     assert_eq!(zext_publisher_get_settings(loaned, &mut out), Z_OK);

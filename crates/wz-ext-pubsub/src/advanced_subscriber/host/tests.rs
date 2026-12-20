@@ -890,18 +890,6 @@ impl wz_capi_port::SessionApi for Script {
         false
     }
 
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-
-    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
-        wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
-    }
-
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
     }
@@ -5346,31 +5334,4 @@ mod link_gates {
             script.events()
         );
     }
-}
-
-/// The port's filtered declaration on an engine whose filter's record keeps no key, as this
-/// script's keeps none, refuses the entity as a closed session's, its filter undeclared: there are
-/// no words to lend the key in. Turned red by a `declare_request::declare_filtered` that answers
-/// such a filter without its words.
-#[test]
-fn a_filtered_entity_whose_record_keeps_no_key_is_refused() {
-    let script = Script::new(1);
-    let refused = script.declare_filtered(wz_capi_port::FilteredRequest {
-        keyexpr: "demo/filtered",
-        held: Some(wz_capi_port::HeldDeclaration {
-            declaration: wz_session_core::session_tables::KeyexprRef::by_id(7),
-            prefix_len: "demo/filtered".len(),
-        }),
-        plane: FilterPlane::Subscribers,
-        interest: wz_capi_port::InterestRule::Aggregated,
-        destination: Locality::Remote,
-        schema: None,
-        links: wz_session_core::link_restriction::EntityLinks::ANY,
-        node: None,
-        plain: None,
-    });
-    assert_eq!(
-        refused.err(),
-        Some(wz_capi_port::DeclareRefusal::Entity(Refusal::Closed))
-    );
 }

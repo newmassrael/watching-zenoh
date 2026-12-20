@@ -120,9 +120,8 @@ pub mod test_groups;
 pub use abi_places::{AbiPlaces, KindRows, Orphan, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
-    FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OrderCallback, OrderCallbacks,
-    OrderKind, OwnDeclaration, OwnKeyStep, OwnPrefix,
+    non_wild_prefix, DeclareRefusal, EntityOrder, FilterOrder, HeldDeclaration, OrderCallback,
+    OrderCallbacks, OrderKind, OwnPrefix,
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{
@@ -1938,6 +1937,14 @@ impl EntityRow {
         self.0
     }
 
+    /// The row's 32-bit name, which an engine names a write filter by ([`FilterId`]): the low half
+    /// of its word, where the cooperative engine keeps the row's place and the low half of its
+    /// generation, the bits of its handle (`Handle::to_word`); `0`, which names no row, for a word
+    /// of none.
+    pub const fn row_id(self) -> FilterId {
+        self.0 as FilterId
+    }
+
     /// The row of the entity `id` names, on an engine that names its entities by their ids.
     pub fn by_id(id: wz_session_core::wire_id::EntityId) -> Self {
         Self(u64::from(id))
@@ -2148,19 +2155,6 @@ impl WireKey {
     pub fn at_row(mut self, row: Option<wz_session_core::session_tables::KeyexprHandle>) -> Self {
         self.row = row;
         self
-    }
-
-    /// `keyexpr` as the caller's declaration `held` names it, its id and the rest of the key at
-    /// its row, as pico names a subscriber's key on the wire by the caller's declaration
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_subscriber`); the literal where
-    /// the caller holds none, or one longer than the key.
-    pub fn on_held(keyexpr: &str, held: Option<HeldDeclaration>) -> Self {
-        match held.and_then(|held| Some((held, keyexpr.len().checked_sub(held.prefix_len)?))) {
-            Some((held, rest)) => {
-                Self::aliased_tail(held.declaration.id, rest).at_row(held.declaration.row)
-            }
-            None => Self::literal(),
-        }
     }
 
     /// The declaration the wire names, with the row the holder found it at ([`Self::at_row`]).

@@ -177,8 +177,10 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
     use crate::InitialFinal;
-    use wz_capi_port::{DeclareRequest, EntityOrder, OwnPrefix};
+    use wz_capi_port::OwnPrefix;
     use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::{KeyStated, RowAsk};
+    use wz_session_core::session_tables::ListenerAsk;
     use wz_session_core::wire_dialect::WireDialect;
     use wz_session_core::WhatAmI;
 
@@ -220,23 +222,27 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                     .spoken_in(WireDialect::Pico),
             );
             sim.turns_until("the session to hold its face", || session.faces_up() == 1);
-            let token = session
-                .declare_entity(DeclareRequest {
-                    keyexpr: "demo/alive/pico",
-                    own: OwnPrefix::Whole,
-                    held: None,
-                    announced: false,
-                    retracts_naming_key: true,
-                    links: EntityLinks::ANY,
-                    order: EntityOrder::token(),
-                })
+            let key = KeyStated::Own {
+                cut: OwnPrefix::Whole,
+                held: None,
+                retracts: true,
+                announced: false,
+            };
+            let mut order = Some(ListenerAsk::token(()));
+            let (token, _) = session
+                .declare_row(
+                    "demo/alive/pico",
+                    key,
+                    EntityLinks::ANY,
+                    RowAsk::Listener(&mut order),
+                )
                 .expect("the engine has liveliness");
             let order = || remote.seen(|seen| seen.declaration_order.clone());
             sim.turns_until("the peer to be told the token", || {
                 order().contains(&"token")
             });
             if retracted {
-                session.undeclare_entity(token.id);
+                session.undeclare_entity(token);
                 sim.turns_until("the token's retraction", || {
                     order().contains(&"undeclare-token")
                 });

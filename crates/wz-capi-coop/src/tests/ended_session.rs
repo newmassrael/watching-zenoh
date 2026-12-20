@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use wz_capi_port::{
-    EntityOrder, EntityRow, FilterPlane, FilteredRequest, InterestRule, MatchingSink, SessionApi,
-    SessionDrive, SubscriberSink, WireKey,
+    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionApi, SessionDrive, SubscriberSink,
+    WireKey,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
@@ -569,18 +569,13 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
-        let declared = engine
-            .declare_filtered(FilteredRequest {
-                keyexpr: "demo/ended/p",
-                held: None,
-                plane: FilterPlane::Subscribers,
-                interest: InterestRule::Aggregated,
-                destination: Locality::Remote,
-                schema: None,
-                links: wz_session_core::link_restriction::EntityLinks::ANY,
-                node: None,
-                plain: None,
-            })
+        let (filter, _) = engine
+            .declare_row(
+                "demo/ended/p",
+                super::filter_key(None),
+                wz_session_core::link_restriction::EntityLinks::ANY,
+                super::publisher_ask(super::levels_to(Locality::Remote), false),
+            )
             .expect("declared");
         end_by_a_step(&sim, router, &engine);
         let keys =
@@ -591,7 +586,7 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
             "CONTROL: the ended session holds the filter's key"
         );
         assert_eq!(watching(&engine), (0, 1), "CONTROL: and the filter");
-        engine.undeclare_write_filter(declared.filter);
+        engine.undeclare_entity(filter);
         assert_eq!(watching(&engine), (0, 0), "the filter left its table");
         assert_eq!(keys(&engine), 0, "its key's declaration went with it");
         SessionDrive::close(&*engine);

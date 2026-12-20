@@ -32,9 +32,9 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+#[cfg(feature = "switch-doors")]
 use std::sync::atomic::Ordering;
 
-use wz_capi_port::{FilterPlane, FilteredRequest, InterestRule};
 #[cfg(feature = "switch-doors")]
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::EntityLinks;
@@ -44,7 +44,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishEncoding, PublishOptions, QosLevels};
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::SampleKind;
-use wz_session_core::session_tables::{FilterFacts, KEY_LOAN_WORDS};
+use wz_session_core::session_tables::own_key::{Asking, KeyStated, OwnPrefix, RowAsk};
+use wz_session_core::session_tables::{FilterFacts, KeyLoan, Plane, KEY_LOAN_WORDS};
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_publisher_t, z_loaned_session_t, z_moved_bytes_t,
@@ -351,7 +352,7 @@ pub struct z_publisher_put_options_t {
 }
 
 /// What a publisher lends of its key, written in its write filter's row's loan words
-/// ([`wz_capi_port::DeclaredFiltered::loan`]): the key as zenoh-c lends one, aliasing the text the
+/// (`KeyLoan`): the key as zenoh-c lends one, aliasing the text the
 /// row keeps, which [`z_publisher_keyexpr`] answers, and the declaration every write names the
 /// whole key by, `None` for the literal. Neither holds anything: the row holds the text and the
 /// declaration while the filter stands.
@@ -540,12 +541,11 @@ impl PublisherState {
     #[cfg(test)]
     pub(crate) fn keeps_plain(&self) -> bool {
         self.row().is_some_and(|(_, facts)| {
-            plain_levels(
+            goes_plain(
                 &self.options(facts, SampleKind::Put),
                 facts.levels(),
                 &self.engine,
             )
-            .is_some()
         })
     }
 
@@ -841,22 +841,20 @@ pub unsafe extern "C" fn z_declare_publisher(
     }
 }
 
-/// The levels a publisher's row keeps its plain way by, whose writes start from `base` and ride
-/// with `levels` on `engine`'s session: `None` where none of its puts is plain. A put that brings
-/// nothing of its own goes the plain way where the options are plain, as no put of upstream's
-/// publisher is held back (`zenoh/src/api/builders/publisher.rs` @
+/// Whether a put of a publisher that brings nothing of its own may go the plain way, its writes
+/// starting from `base` and riding with `levels` on `engine`'s session: where the options are plain,
+/// as no put of upstream's publisher is held back (`zenoh/src/api/builders/publisher.rs` @
 /// `self.publisher.session.resolve_put(`): never one of a publisher to its own session alone, as
 /// the plain way writes to the faces, nor one of a session whose clock stamps each of its
 /// publications, which no plain put is.
-fn plain_levels(
+fn goes_plain(
     base: &PublishOptions<'_>,
     levels: QosLevels,
     engine: &crate::session::EngineHold,
-) -> Option<QosLevels> {
-    (base.plain_put_params().is_some()
+) -> bool {
+    base.plain_put_params().is_some()
         && levels.destination.allows_remote()
-        && !crate::session::stamps_publications(engine))
-    .then_some(levels)
+        && !crate::session::stamps_publications(engine)
 }
 
 /// The body of [`z_declare_publisher`], for a publisher that may state more than the options do.
@@ -921,7 +919,13 @@ pub(crate) unsafe fn declare_publisher_stated(
         let Some(links) = EntityLinks::stated(statement.links) else {
             return Z_EGENERIC;
         };
-        let plain = plain_levels(&base, levels, &engine);
+        let plain = goes_plain(&base, levels, &engine);
+        #[cfg(feature = "switch-doors")]
+        let word = if statement == PublishStatement::default() {
+            word
+        } else {
+            word | STATED
+        };
         // A publisher declared over a key the caller declared on this session names it by that
         // declaration, of which its row takes a hold. One declared over any other key declares
         // the key itself, as zenoh-pico does for every publisher: the peer then reads each put as
@@ -936,60 +940,61 @@ pub(crate) unsafe fn declare_publisher_stated(
         // client the declarations it holds an Interest in, and without the question the
         // publisher's matching status never sees a subscriber, whether or not a matching listener
         // is declared. One that writes to its own session alone asks nobody.
-        let interest = if levels.destination.allows_remote() {
-            InterestRule::OneByOne
+        let asks = if levels.destination.allows_remote() {
+            Asking::Always
         } else {
-            InterestRule::Never
+            Asking::Never
         };
-        let Ok(declared) = engine.declare_filtered(FilteredRequest {
-            keyexpr: ke,
-            held: caller_declared,
-            plane: FilterPlane::Subscribers,
-            interest,
-            destination: levels.destination,
-            schema: encoding.and_then(|encoding| encoding.schema),
+        let Ok((row, loan)) = engine.declare_row(
+            ke,
+            KeyStated::Own {
+                cut: OwnPrefix::Whole,
+                held: caller_declared,
+                retracts: false,
+                announced: false,
+            },
             links,
-            node: None,
-            plain,
-        }) else {
+            RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word,
+                timeout_ms: 0,
+                node: None,
+                aggregate: false,
+                asks,
+                schema: encoding.and_then(|encoding| encoding.schema),
+                plain,
+            },
+        ) else {
             // The session has no entity id left, no room for the row, or is closed: a publisher
             // that cannot ask could never be told it matches.
             return Z_EGENERIC;
         };
-        let filter = declared.filter;
+        let filter = row.row_id();
         // zenoh's publisher is held back by no filter: each write goes to every link, while the
         // filter still asks its Interest and answers the matching status.
-        if !engine.lift_write_filter(filter) {
+        let lifted = engine.lift_write_filter(filter);
+        #[cfg(feature = "switch-doors")]
+        let lifted = lifted && keep_stated(&engine, filter, statement).is_some();
+        if !lifted {
             engine.undeclare_write_filter(filter);
             return Z_EGENERIC;
         }
-        #[cfg(feature = "switch-doors")]
-        let word = if statement == PublishStatement::default() {
-            word
-        } else if keep_stated(&engine, filter, statement).is_some() {
-            word | STATED
-        } else {
-            engine.undeclare_write_filter(filter);
-            return Z_EGENERIC;
-        };
         // SAFETY: the words are the row's, which stands until the publisher lets its filter go,
         // and no one reads them before the publisher's handle is answered; the engine lent the key
         // in them as it made the row, its text lying in the row, a `str` there while the row
-        // stands, which the publisher's loan is written over.
+        // stands, which the publisher's loan is written over once both are read.
         unsafe {
-            FilterFacts::beside_loan(declared.loan)
-                .word()
-                .store(word, Ordering::Relaxed);
-            let text = wz_session_core::session_tables::KeyLoan::lent_text(declared.loan);
-            declared.loan.cast::<RowLoan>().as_ptr().write(RowLoan {
+            let text = KeyLoan::lent_text(loan);
+            let own = KeyLoan::lent_with(loan).map(|own| own.id());
+            loan.cast::<RowLoan>().as_ptr().write(RowLoan {
                 key: z_loaned_keyexpr_t::alias(text),
-                own: (declared.own.id != 0).then_some(declared.own.id),
+                own,
             });
         }
         let boxed = Box::new(PublisherState {
             engine,
             filter,
-            loan: declared.loan,
+            loan,
             matching: wz_host_sync::Mutex::new(None),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",

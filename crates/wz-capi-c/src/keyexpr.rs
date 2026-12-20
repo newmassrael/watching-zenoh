@@ -1041,8 +1041,8 @@ pub(crate) unsafe fn keyexpr_mapping(
     unsafe { &*(handle as *const KeyexprState) }.mapping(engine)
 }
 
-/// The declaration `z_declare_keyexpr` bound the key `ke` lends, as a request that declares an
-/// entity on `engine`'s session names the caller's ([`wz_capi_port::FilteredRequest::held`]): its
+/// The declaration `z_declare_keyexpr` bound the key `ke` lends, as a declaration of an
+/// entity on `engine`'s session names the caller's (`KeyStated::Own`'s `held`): its
 /// id, its row and the whole key it covers. `None` for a view, a key no one declared, and one
 /// declared on another session, whose id names nothing on this one.
 ///

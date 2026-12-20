@@ -17,6 +17,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+use wz_session_core::session_tables::own_key::{Asking, RowAsk};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -1203,24 +1204,21 @@ fn the_routing_sessions_put_addressed_to_one_node_reaches_that_nodes_face_alone(
             heard(&at_b).len() == 2 && heard(&at_c).len() == 2
         });
         let filter = |id: u8| {
-            let filter = hub
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    KEY,
-                    &WireKey::literal(),
-                    Some(InterestAsk {
-                        mapping_id: 0,
-                        suffix: Some(KEY),
-                        aggregate: false,
-                    }),
-                    Locality::Remote,
-                    None,
-                )
+            let ask = RowAsk::WriteFilter {
+                plane: wz_session_core::session_tables::Plane::Subscribers,
+                word: super::levels_to(Locality::Remote).to_bits(),
+                timeout_ms: 0,
+                node: Some(node(id)),
+                aggregate: false,
+                asks: Asking::Always,
+                schema: None,
+                plain: false,
+            };
+            let every = wz_session_core::link_restriction::EntityLinks::ANY;
+            hub.declare_row(KEY, super::filter_key(None), every, ask)
                 .expect("the hub declares the filter")
-                .id;
-            wz_capi_port::SessionApi::address_write_filter(&*hub, filter, node(id))
-                .expect("the hub addresses the filter");
-            filter
+                .0
+                .row_id()
         };
         let to_c = filter(0xc3);
         let to_d = filter(0xd4);

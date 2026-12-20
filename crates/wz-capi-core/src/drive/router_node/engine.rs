@@ -989,20 +989,6 @@ impl wz_capi_port::SessionApi for RouterState {
             .any(|face| face.whatami == 0)
     }
 
-    // The node's router holds no key gate: a closed key set is a session's tables', and a node
-    // admits every key its hosted entities are declared on.
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-
-    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
-        self.session_limits().max_keyexpr_bytes()
-    }
-
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         // A node names every key whole: there is no alias to hold.
         Err(Refusal::NotBuilt)

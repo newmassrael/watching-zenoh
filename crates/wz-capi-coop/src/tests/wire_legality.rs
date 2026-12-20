@@ -381,7 +381,7 @@ fn under_never_a_peers_write_filter_asks_an_eastwest_peer_for_no_entities() {
 /// peer sends one to every peer it holds (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
 /// The filter here is declared as asking; that zenoh-pico's asks only while a router is linked is
-/// its declaration's rule (`wz_capi_port::InterestRule::WhileRouterPeer`), not the link's. Turned
+/// its declaration's rule (`Asking::WhileRouterPeer`), not the link's. Turned
 /// red by `PeerAsksPeersEntities::WhenARouter` read as `never`.
 #[test]
 fn under_when_a_router_an_eastwest_peers_link_carries_a_write_filters_interest() {

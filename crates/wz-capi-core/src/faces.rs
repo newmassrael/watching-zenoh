@@ -496,7 +496,7 @@ struct FilterEntry {
     /// filter's entity is published on: shared with each write, which reads it past the lock.
     keyexpr: Arc<str>,
     /// The declaration a write of the filter's entity names the whole key by, `0` for the literal:
-    /// the entity's own, as the declaring ABI made it (`wz_capi_port::SessionApi::declare_filtered`).
+    /// the entity's own, as the declaring ABI made it.
     mapping_id: ExprId,
     /// How the peer is asked, or `None` to ask nothing: zenoh-pico sends no
     /// Interest at all from a peer with no router among its peers
@@ -6303,16 +6303,6 @@ impl SharedSession {
     /// apart from one of the same key on other links or on none
     /// ([`SessionTables::declare_keyexpr_on`]), so its id reaches no peer outside the set, and a
     /// face that comes up later is told it only if its slot is named ([`Self::face_up`]).
-    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
-    /// (`SessionTables::admit_declared`), before anything of it is declared or told.
-    pub fn admit_declared(
-        &self,
-        keyexpr: &str,
-        kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), wz_session_core::key_gate::Refusal> {
-        self.lock().tables.admit_declared(keyexpr, kind)
-    }
-
     pub fn acquire_keyexpr_on(&self, keyexpr: String, links: LinkRestriction) -> Option<KeyHold> {
         let mut guard = self.lock();
         let declared = guard

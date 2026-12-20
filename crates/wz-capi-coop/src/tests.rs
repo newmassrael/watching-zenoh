@@ -289,6 +289,65 @@ fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprI
     unsafe { hold.mapping_id() }
 }
 
+/// How an entity of a test that is told on the caller's key and retracted by it states its key: its
+/// own declaration covers `cut` of it, the caller's being `held`.
+fn own_key(
+    cut: wz_capi_port::OwnPrefix,
+    held: Option<wz_capi_port::HeldDeclaration>,
+) -> wz_session_core::session_tables::own_key::KeyStated {
+    wz_session_core::session_tables::own_key::KeyStated::Own {
+        cut,
+        held,
+        retracts: true,
+        announced: true,
+    }
+}
+
+/// How a publisher of a test states its key: its own declaration covers the whole of it, the
+/// caller's being `held`, and its filter's Interest names it and ends by its id alone.
+fn filter_key(
+    held: Option<wz_capi_port::HeldDeclaration>,
+) -> wz_session_core::session_tables::own_key::KeyStated {
+    wz_session_core::session_tables::own_key::KeyStated::Own {
+        cut: wz_capi_port::OwnPrefix::Whole,
+        held,
+        retracts: false,
+        announced: false,
+    }
+}
+
+/// What a client's publisher that sends with `levels` asks of its row: a filter that always asks,
+/// for an aggregated answer, its put of nothing of its own going the plain way where `plain`.
+fn publisher_ask<'k, C>(
+    levels: wz_session_core::qos::QosLevels,
+    plain: bool,
+) -> wz_session_core::session_tables::own_key::RowAsk<'k, 'static, C> {
+    wz_session_core::session_tables::own_key::RowAsk::WriteFilter {
+        plane: wz_session_core::session_tables::Plane::Subscribers,
+        word: levels.to_bits(),
+        timeout_ms: 0,
+        node: None,
+        aggregate: true,
+        asks: wz_session_core::session_tables::own_key::Asking::Always,
+        schema: None,
+        plain,
+    }
+}
+
+/// The levels of a put with no options of its own that goes to `destination`.
+fn levels_to(destination: Locality) -> wz_session_core::qos::QosLevels {
+    wz_session_core::qos::QosLevels::of_options(&PublishOptions::put().with_locality(destination))
+}
+
+/// The id of the declaration the loan at `words` is lent with; `0` for none.
+// Every loan a test reads is of a record that test holds standing past the read.
+fn lent_id(
+    words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+) -> wz_session_core::wire_id::ExprId {
+    // SAFETY: the words are a standing record's loan, written as the record was made.
+    unsafe { wz_session_core::session_tables::KeyLoan::lent_with(words) }.map_or(0, |own| own.id())
+}
+
 /// What the loan at `words` lends, read where the engine lent it
 /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)): the text, the id of the
 /// declaration it is lent with, read at the row it names (`0` for none), and how many bytes of
