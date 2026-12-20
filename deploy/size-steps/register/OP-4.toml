@@ -1,11 +1,17 @@
 title = "the program links' wake at its offset, its wakers counting the image"
 design = "docs/size/steps/open-placement.md"
 section = "5"
-status = "not-started"
+status = "branch"
+branch = "op-4-1219"
+change = "I3f300989e2a20493269d86a9af05bf579eb73421"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "open-place-1219"
-# Replacement OP, step 4. Heap at open: -144 B, three blocks, each session.
+# Replacement OP, step 4. Heap at open: -144 B, three blocks, each session over the program's
+# transport. The wake is a row of the image (ArenaPart::LinksWake), lent at the open before the
+# session's waits are taken; its wakers hold a count of it, and it a count of the image.
+# Size at aa1ffd60e6 against fe2aaf9680 (OP-3): nostd +0, pdef +16 (inlining of the
+# face table's walk), api +0, ship -320, RAM +0 in all four.
 estimate = [-100, 50]
-deletes = ["Waits::new (Arc<LinkWake>)", "every_wake (Arc<Counted>)", "Waits::stack_waker (Arc<StackWoken>)"]
+deletes = ["Waits::new (Arc<LinkWake>)", "every_wake (Arc<Counted>) of an owning stack wake", "Waits::stack_waker (Arc<StackWoken>)", "ProgramSide's Arc<Counted> joined wake and its written flag"]
 after = ["OP-1"]

@@ -465,6 +465,9 @@ pub enum ArenaPart {
     /// The queues of the links over a program's transport ([`ArenaPlan::lay_program_queues`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     ProgramLinkQueues,
+    /// The one wake the session's links park on ([`ArenaPlan::lay_links_wake`]).
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    LinksWake,
 }
 
 impl ArenaPart {
@@ -556,6 +559,8 @@ impl ArenaPart {
                 c"program link rows",
                 c"MAX_FACES + MAX_ACCEPT_PENDING + groups + listens, APP_LINK_QUEUE_BYTES",
             ),
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            Self::LinksWake => (c"links wake", c""),
         }
     }
 }
@@ -689,7 +694,8 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ADMISSION_ROWS
     + CLAIM_ROWS
     + ENTROPY_ROWS
-    + PROGRAM_QUEUE_ROWS;
+    + PROGRAM_QUEUE_ROWS
+    + LINKS_WAKE_ROWS;
 
 /// The places of each row of the ABI's places ([`ArenaPlan::holding_places`]), as
 /// many as an ABI states at most: none where the tables take their memory on use, whose ABI takes
@@ -729,6 +735,10 @@ const ENTROPY_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// without one lays none out, nor does a session whose tables take their memory on use, whose
 /// links take their queues of the heap as they open.
 const PROGRAM_QUEUE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use))) as usize;
+/// The one wake the session's links park on (`ArenaPlan::lay_links_wake`): a build without a
+/// program's transport, whose links make no wake of their own, lays none out, nor does a session
+/// whose tables take their memory on use, whose links' wake lies in a cell of the heap.
+const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use))) as usize;
 
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
@@ -2452,6 +2462,9 @@ pub struct PlaceRows {
     /// Where it laid the entropy source's cell out, and its bytes.
     #[cfg(not(wz_on_use))]
     entropy: (At, usize),
+    /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    links_wake: (At, usize),
 }
 
 impl PlaceRows {
@@ -2478,6 +2491,8 @@ impl PlaceRows {
         claims_at: At::START,
         #[cfg(not(wz_on_use))]
         entropy: (At::START, 0),
+        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+        links_wake: (At::START, 0),
     };
 
     /// Where the plan laid the ABI's places out.
@@ -2545,6 +2560,15 @@ impl PlaceRows {
     #[cfg(not(wz_on_use))]
     pub(crate) fn entropy_from(&self, laid: &Laid) -> core::ptr::NonNull<u8> {
         laid.span(self.entropy.0, self.entropy.1)
+    }
+
+    /// The place of the links' wake, in `laid` where the plan laid it out: the bytes the plan laid
+    /// out for it, on an arena's alignment, which the session's image holds for the session's
+    /// life; `None` for a plan that laid none, whose links make no wake.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(crate) fn links_wake_from(&self, laid: &Laid) -> Option<core::ptr::NonNull<u8>> {
+        let (at, bytes) = self.links_wake;
+        (bytes != 0).then(|| laid.span(at, bytes))
     }
 
     /// The table each look takes its place from, made in `laid` where the plan laid it out: a
@@ -3692,6 +3716,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn lay_entropy(&mut self, bytes: usize) {
         if bytes > 0 {
             self.places.entropy = (self.put(ArenaPart::EntropyCell, 1, bytes), bytes);
+        }
+    }
+
+    /// Lay out the place of `bytes` of the one wake the session's links park on, on an arena's
+    /// alignment, which holds the wake's (`links_wake_bytes` in the engine), and which the links
+    /// and every waker the program keeps of it hold a count of: the image holds it, so the open
+    /// takes nothing of the heap for it. Links that make no wake (`bytes` 0) have no row. Laid out
+    /// once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(crate) const fn lay_links_wake(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.places.links_wake = (self.put(ArenaPart::LinksWake, 1, bytes), bytes);
         }
     }
 
@@ -5529,6 +5565,23 @@ impl SessionArena {
         unsafe { queues.kept_by(self.hold.clone()) }
     }
 
+    /// The place of the session's links' wake at `at` (`PlaceRows::links_wake_from`), with a count
+    /// of the block it lies in: the block stands until the wake's last holder lets go, a waker the
+    /// program keeps past the session among them.
+    ///
+    /// # Safety
+    /// `at` is the span this arena's plan laid out for the wake, for the wake alone.
+    #[cfg(feature = "app-transport")]
+    pub(crate) unsafe fn wake_place(
+        &self,
+        at: NonNull<u8>,
+    ) -> wz_runtime_coop::session_drive::WakePlace {
+        wz_runtime_coop::session_drive::WakePlace {
+            at,
+            memory: self.hold.clone(),
+        }
+    }
+
     /// The bytes reserved: the plan's.
     pub(crate) fn bytes(&self) -> usize {
         self.arena.bytes()
@@ -6684,6 +6737,47 @@ mod tests {
             offset_of(&plan, ArenaPart::FaceClaims),
             Some(plan.places().claims_at())
         );
+    }
+
+    /// The links' wake is a row of the plan of its bytes, one place, which the plan says where it
+    /// laid; links that make no wake lay none. Turned red by a wake of another size, or a row for
+    /// links that make none.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    #[test]
+    fn a_plans_links_wake_is_one_place_of_its_bytes() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let plan_of = || {
+            ArenaPlan::planned(
+                PlanShape::dial_only(1, 2048, &policy),
+                &SessionLimits::defaults(),
+            )
+            .expect("the build's limits")
+        };
+        let mut plan = plan_of();
+        plan.lay_links_wake(72);
+        assert_eq!(plan.settled(), Ok(()));
+        let rows = plan
+            .rows()
+            .filter(|row| row.name == ArenaPart::LinksWake)
+            .collect::<alloc::vec::Vec<_>>();
+        assert_eq!(
+            rows,
+            [ArenaRow {
+                name: ArenaPart::LinksWake,
+                count: 1,
+                entry_bytes: 72,
+            }]
+        );
+        assert_eq!(
+            offset_of(&plan, ArenaPart::LinksWake),
+            Some(plan.places().links_wake.0)
+        );
+        assert_eq!(plan.places().links_wake.1, 72);
+        let mut none = plan_of();
+        none.lay_links_wake(0);
+        assert_eq!(none.settled(), Ok(()));
+        assert!(none.rows().all(|row| row.name != ArenaPart::LinksWake));
+        assert_eq!(none.places().links_wake.1, 0, "no place of no bytes");
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's
