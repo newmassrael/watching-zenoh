@@ -1158,6 +1158,10 @@ mod sessions {
     /// heard with none, as it was before. Turned red by a bare put sent the plain way past the
     /// stamp, a stamp laid over a stated time, or a stamp of a clock apart from the session's.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the publisher stamps its writes with the host's wall clock, which the interpreter keeps from its run"
+    )]
     fn a_publisher_set_to_timestamp_is_heard_with_its_sessions_times() {
         let world = World::new();
         let heard = Mutex::new(Vec::<Stamped>::new());
