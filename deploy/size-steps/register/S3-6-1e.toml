@@ -1,0 +1,16 @@
+title = "one store of prepared puts, and a bare put's door with no options made"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.3"
+status = "branch"
+branch = "put-bare-door-1220b"
+change = "Ie5131a5e2733c01b285d757a8d88f7bc4a0b1fe1"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+deletes = ["PutHead::from_words", "FaceSlots::of_words", "SendParts::fold"]
+after = ["S3-6-1b"]
+# The face places' word slots are ship's -1228, a slot's faces laid beside its way the rest of the
+# store's. A slot of one word of faces is the 64 B the word slot was, so a session of the face
+# places' form reserves no more. The door's options made only for a put that carries some (8.4, D4):
+# nostd -96, pdef -64, api -80, ship -116 of these.
+measured = ["nostd=-96", "pdef=-128", "api=-192", "ship=-1348"]

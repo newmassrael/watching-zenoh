@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put that carries no options makes none, and the put store's step is taken with it.
+'''
+changes = '''
+wz-capi-pico, wz-capi-coop and wz-session-core: SendParts::fold, FaceSlots::of_words and PutHead::from_words are deleted; put_options is read inside SendParts::options; a group put beside one that keeps its slot is held by a schedule search. Register rows S3-6-1e and S3-6-1f are filed; this item holds what item 3105 held.
+'''
+verification = '''
+This step, from readings against the main before ad04e682e3 less the landed step's share: nostd -96, pdef -128, api -192, ship -1348, static RAM +0; not read again after the merge. Instructions of a put in host-peer-admin, net of the empty call: 2375.0 before, 2320.6 after, zenoh-pico 2074.6. 32 plain-put tests and clippy pass at the merge; the search is red with either lock taken out.
+'''
+carry = '''
+S3-6-1f names the prepared-put bodies that still stand. Windows tests were not run.
+'''
