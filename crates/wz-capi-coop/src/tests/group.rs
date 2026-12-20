@@ -5387,7 +5387,7 @@ mod cut {
             "CONTROL: the put's frame is not sent while the socket is full"
         );
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
+            first.engine.group_congestion_drops(),
             0,
             "CONTROL: the put's frame is held, not dropped"
         );
@@ -5554,7 +5554,7 @@ mod cut {
             "the frame left once the socket took datagrams"
         );
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
+            first.engine.group_congestion_drops(),
             0,
             "a put that waited for the socket is no drop"
         );
@@ -5668,7 +5668,7 @@ mod cut {
         );
         assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
+            first.engine.group_congestion_drops(),
             1,
             "the chain found no room for a fragment"
         );
@@ -5781,7 +5781,7 @@ mod cut {
             "CONTROL: the full socket refused the chain's first fragment, once"
         );
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
+            first.engine.group_congestion_drops(),
             0,
             "a chain that waited for the socket is no drop"
         );

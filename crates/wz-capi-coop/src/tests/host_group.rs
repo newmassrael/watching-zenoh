@@ -374,9 +374,10 @@ mod counted_when_lost {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use wz_runtime_coop::group_transport::{
-        GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupTransport, RxBytes,
-        SplitGroup,
+        GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupSocket,
+        GroupTransport, OverGroup, RxBytes, SplitGroup,
     };
+    use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::group_locator::GroupLocator;
     use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
     use wz_session_core::transport_refusal::LinkOpenError;
@@ -419,6 +420,20 @@ mod counted_when_lost {
             !self.0.load(Ordering::SeqCst)
         }
         fn close(&mut self) {}
+    }
+
+    /// Its link is over a socket of its own bound on the loopback, which no other reads.
+    impl GroupSocket<host::UdpSocket> for Sender {
+        fn open_link<O: OverGroup<host::UdpSocket>>(
+            self,
+            _holds: bool,
+            over: O,
+        ) -> Result<(), LinkOpenError> {
+            let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            let socket = host::UdpSocket::bind(at).map_err(|_| LinkOpenError::Refused)?;
+            let group = socket.local();
+            over.stack(socket, group)
+        }
     }
 
     impl SplitGroup for Sender {

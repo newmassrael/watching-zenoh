@@ -54,6 +54,8 @@ use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 #[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
+#[cfg(feature = "transport-stats")]
+use wz_session_core::multicast_stats::GroupStats;
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_interest, multicast_tx_publication,
 };
@@ -215,6 +217,10 @@ pub(super) struct GroupSlot<
     /// alone reaches (`GroupPump`), across the group's joins.
     place: core::cell::UnsafeCell<GroupPlace<SessionLink<K, C, G>>>,
     row: GroupRow,
+    /// What the row's current join received (`transport-stats`), renewed as the row's cells are:
+    /// what it sent, its link counts (`GroupFace::stats_report`).
+    #[cfg(feature = "transport-stats")]
+    stats: core::cell::UnsafeCell<GroupStats<super::LinkRuntime<C, K>>>,
     members: MemberPlace,
     /// What the members' buffers are claimed of, which the group's read slot alone reaches, as it
     /// does the place.
@@ -259,6 +265,9 @@ impl<
             core::ptr::addr_of_mut!((*at).place)
                 .write(core::cell::UnsafeCell::new(GroupPlace::empty()));
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
+            #[cfg(feature = "transport-stats")]
+            core::ptr::addr_of_mut!((*at).stats)
+                .write(core::cell::UnsafeCell::new(GroupStats::default()));
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
             MemberPlace::init_in_keyed(
@@ -347,6 +356,29 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
         &self.slot().row
     }
 
+    /// What the row's current join received, as its session counts it.
+    #[cfg(feature = "transport-stats")]
+    fn stats(&self) -> &GroupStats<super::LinkRuntime<C, K>> {
+        // SAFETY: the counters lie whole in the row, written over only as a join begins
+        // (`Self::begin`), which no reference made through the row is live across.
+        unsafe { &*self.slot().stats.get() }
+    }
+
+    /// Renew what the row keeps of its current join for the one that begins, answering its cells.
+    ///
+    /// # Safety
+    ///
+    /// As [`GroupRow::begin`]'s.
+    unsafe fn begin(&self) -> &RowCells {
+        #[cfg(feature = "transport-stats")]
+        // SAFETY: by the caller.
+        unsafe {
+            *self.slot().stats.get() = GroupStats::default()
+        };
+        // SAFETY: by the caller.
+        unsafe { self.row().begin() }
+    }
+
     /// The row's member table.
     fn members(&self) -> &MemberPlace {
         &self.slot().members
@@ -425,7 +457,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             params: &facts.params,
             cells: row.cells(),
             #[cfg(feature = "transport-stats")]
-            stats: row.cells().stats(),
+            stats: self.stats(),
             #[cfg(feature = "link-times")]
             keep_alives: facts.keep_alives,
         }
@@ -938,6 +970,7 @@ pub(super) struct RowCells {
     drive_owed: AtomicBool,
     /// What the group's sends dropped, where something reads it.
     #[cfg(any(
+        feature = "link-facts",
         feature = "transport-stats",
         all(test, feature = "std", feature = "app-transport")
     ))]
@@ -994,6 +1027,7 @@ impl RowCells {
             #[cfg(wz_tx_coalesce)]
             drive_owed: AtomicBool::new(false),
             #[cfg(any(
+                feature = "link-facts",
                 feature = "transport-stats",
                 all(test, feature = "std", feature = "app-transport")
             ))]
@@ -1026,6 +1060,7 @@ impl RowCells {
             *self.drive_owed.get_mut() = false;
         }
         #[cfg(any(
+            feature = "link-facts",
             feature = "transport-stats",
             all(test, feature = "std", feature = "app-transport")
         ))]
@@ -1102,24 +1137,17 @@ impl RowCells {
         self.governed.get()
     }
 
-    /// Count one message of the session on `priority` dropped for want of room, in a build that
-    /// reads the count.
-    fn count_drop(&self, priority: Priority) {
-        #[cfg(any(
-            feature = "transport-stats",
-            all(test, feature = "std", feature = "app-transport")
-        ))]
-        self.drops.messages[priority as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(any(
-            feature = "transport-stats",
-            all(test, feature = "std", feature = "app-transport")
-        )))]
-        let _ = priority;
+    /// Count one message of the session the link told the group it dropped, in a build that reads
+    /// the count.
+    fn count_told_drop(&self) {
+        #[cfg(feature = "link-facts")]
+        self.drops.told.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Count one reply dropped, in a build that reads the count.
     fn count_reply_drop(&self) {
         #[cfg(any(
+            feature = "link-facts",
             feature = "transport-stats",
             all(test, feature = "std", feature = "app-transport")
         ))]
@@ -1215,15 +1243,18 @@ impl RowCells {
     }
 }
 
-/// What a join's sends dropped before they reached the socket: the session's own messages, of each
-/// priority, and the replies. Written under the row's send place and read with no hold of it.
+/// What a join dropped that its link counts nowhere as lost: the session's own messages the link told
+/// it found no room within their wait, and the replies. Written under the row's send place and
+/// read with no hold of it.
 #[cfg(any(
+    feature = "link-facts",
     feature = "transport-stats",
     all(test, feature = "std", feature = "app-transport")
 ))]
 #[derive(Default)]
 struct GroupDrops {
-    messages: [crate::atomic::AtomicUsize; Priority::NUM],
+    #[cfg(feature = "link-facts")]
+    told: crate::atomic::AtomicUsize,
     replies: crate::atomic::AtomicUsize,
 }
 
@@ -1539,6 +1570,16 @@ pub(super) struct GroupFace<
     /// is (its face, its declarations, its row of the config's groups, its waits) is read there
     /// ([`JoinFacts`]), not kept here, and where the group stands is its face's life's.
     slot: SlotRef<K, C, G, Abi>,
+    /// The link's actions, whose transmit half counts what the join sent and lost: read apart from
+    /// the row's send place, as a link's record reads its own (`direct::KernelCount`), and let go
+    /// of with the link (`Self::let_go_link`), whose room the next join of the group takes.
+    #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
+    link: core::cell::RefCell<Option<super::LinkHandle<C, K>>>,
+    /// What the link had lost and sent as it was let go of.
+    #[cfg(feature = "link-facts")]
+    lost: Cell<wz_runtime_coop::faces::LinkLoss>,
+    #[cfg(feature = "transport-stats")]
+    sent: Cell<wz_session_core::stats::TransportStatsReport>,
 }
 
 /// A group's face: made over the column of its join, and each of its members' rows.
@@ -1662,9 +1703,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         }
         let limits = *super::resolve_limits(&self.engine.config);
         let params = self.group_params(row, plan)?;
-        // The origin the group's conduits start at, where its endpoint states it (`link-settings`).
-        #[cfg(feature = "link-settings")]
-        let initial_sn = plan.stated().initial_sn();
         let refused = |why| {
             TransportRefusal::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
@@ -1683,6 +1721,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // lease and waits its JOIN states. A group's message past its wait is dropped alone, as
         // zenoh-pico's group send drops one.
         let session = SessionInitParams {
+            // The origin its conduits start at, where its endpoint states it.
+            #[cfg(feature = "link-settings")]
+            initial_sn: plan.stated().initial_sn().unwrap_or_default(),
             seq_num_res: wz_session_core::policy::SnResolution::from_wire_code(params.seq_num_res),
             batch_size: params.batch_size,
             lease_ms: params.lease_ms,
@@ -1711,7 +1752,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // session's state goes, after every holder of a handle of the join (the read slot, the
         // row's send part); a group is joined under the session's lock with no step of it under
         // way, so no reference made through a handle of the join before is live.
-        let cells = unsafe { slot.row().begin() };
+        let cells = unsafe { slot.begin() };
         // The group as the session's rules judge this join, where the session governs its groups:
         // its subject is read off the half that sends before the link takes it.
         #[cfg(feature = "access-acl-multicast")]
@@ -1736,11 +1777,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 return Err(refused(why));
             }
         };
-        // Its conduits start where its endpoint states, before its first JOIN (`link-settings`).
-        #[cfg(feature = "link-settings")]
-        if let Some(origin) = initial_sn {
-            actions.start_at(origin);
-        }
         let facts = JoinFacts {
             face,
             answering: Answering {
@@ -1769,13 +1805,20 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // labelled by the addresses its datagrams go to and leave from.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
         if let (Some(_), Some((source, group))) = (&self.engine.face_stats, counted_at) {
-            slot.row().cells().stats().count_into(
-                wz_session_core::multicast_stats::GroupPartitions::new(
-                    &alloc::format!("udp/{source}"),
-                    &alloc::format!("udp/{group}"),
-                ),
+            let (source, group) = (
+                alloc::format!("udp/{source}"),
+                alloc::format!("udp/{group}"),
             );
+            slot.stats()
+                .count_into(wz_session_core::multicast_stats::GroupPartitions::new(
+                    &source, &group,
+                ));
+            actions.count_link_as(wz_session_core::stats_registry::LinkLabels::new(
+                &source, &group,
+            ));
         }
+        #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
+        let counted = actions.clone();
         // A read that hands each record out as it is read needs no room for it: no input gate.
         // SAFETY: as the look at the place above, no other reference to it live.
         unsafe { slot.place().as_mut() }.join(GroupSide::new(actions, receive));
@@ -1817,7 +1860,18 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             self.engine.rooms.hold(face.at(), on);
         }
         // Written in the row whole, with no copy of the join in a frame on its way there.
-        super::groups_of_mut(&mut self.faces).hold(row, GroupFace { slot });
+        super::groups_of_mut(&mut self.faces).hold(
+            row,
+            GroupFace {
+                slot,
+                #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
+                link: core::cell::RefCell::new(Some(counted)),
+                #[cfg(feature = "link-facts")]
+                lost: Cell::default(),
+                #[cfg(feature = "transport-stats")]
+                sent: Cell::default(),
+            },
+        );
         Ok(())
     }
 
@@ -1927,69 +1981,92 @@ impl<
             .load(core::sync::atomic::Ordering::Relaxed)
     }
 
-    /// How many messages of `priority` the session put on the group were dropped for want of room.
-    /// Read only by `Session::group_congestion_drops`, and compiled where it is.
-    #[cfg(all(test, feature = "std", feature = "app-transport"))]
-    pub(super) fn congestion_drops(&self, priority: Priority) -> u32 {
-        self.counts().drops(priority)
-    }
-
-    /// How many replies the group dropped, for want of a slot or of room, or of a place in its
-    /// row. Read only by `Session::group_reply_drops`, and compiled where it is.
+    /// How many messages the session put on the group its link dropped for want of room, as the link
+    /// counts them. Read only by `Session::group_congestion_drops`, and compiled where it is.
     #[cfg(all(
         test,
         feature = "std",
-        feature = "group",
         feature = "app-transport",
-        feature = "threads",
-        feature = "multicast-send-hold",
-        feature = "tx-fragment-credit",
-        feature = "query",
-        feature = "queryable"
+        feature = "transport-stats"
     ))]
-    pub(super) fn reply_drops(&self) -> u32 {
-        self.counts().dropped()
+    pub(super) fn congestion_drops(&self) -> usize {
+        self.sent_report().tx.n_dropped
     }
 
-    /// The data messages the group's link lost in this join's life after a frame had taken them
-    /// (`GroupTxCounts::framed_data_lost_this_life`).
-    #[cfg(feature = "link-loss-detail")]
-    pub(super) fn framed_data_lost_this_life(&self) -> u64 {
-        u64::from(self.counts().framed_data_lost_this_life())
-    }
-
-    /// The messages the group's link lost in this join's life
-    /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
-    /// link's.
-    #[cfg(feature = "link-facts")]
-    pub(super) fn messages_lost_this_life(&self) -> u64 {
-        u64::from(self.counts().messages_lost_this_life())
-    }
-
-    /// How many messages the group dropped before they reached its socket (`transport-stats`):
-    /// the session's own, of every priority, that found no room within their wait, and the replies
-    /// past the reply limit or the socket's room (`GroupTxCore::drops_total`), as the tokio
-    /// engine's group counts every message it drops, a reply among them, as the transport's. A
-    /// frame its driver dropped once numbered is in [`Self::stats_report`] already. A test reads it
-    /// where its tests of a refused answer run, to tell an answer owed from one dropped.
+    /// How many replies the group dropped, for want of a slot or of room, or of a place in its
+    /// row: no drop of the link's, which a reply is only offered to.
     #[cfg(any(
+        feature = "link-facts",
         feature = "transport-stats",
         all(
             test,
             feature = "std",
             feature = "app-transport",
-            feature = "multicast-send-hold"
+            feature = "threads",
+            feature = "multicast-send-hold",
+            feature = "query",
+            feature = "queryable"
         )
     ))]
-    pub(super) fn drops_total(&self) -> u32 {
-        self.counts().drops_total()
+    pub(super) fn reply_drops(&self) -> usize {
+        self.cells().drops.replies.load(Ordering::Relaxed)
     }
 
-    /// What the group's session counted (`transport-stats`): the bytes and transport messages of
-    /// the datagrams it sent and received, and the network messages read out of those received.
+    /// What the group's link lost, as it counts it now or as it had when it was let go of.
+    #[cfg(feature = "link-facts")]
+    fn link_loss(&self) -> wz_runtime_coop::faces::LinkLoss {
+        self.link.borrow().as_ref().map_or(self.lost.get(), |link| {
+            super::direct::link_loss(&link.link.tx)
+        })
+    }
+
+    /// What the group's link sent, as it counts it now or as it had when it was let go of.
+    #[cfg(feature = "transport-stats")]
+    fn sent_report(&self) -> wz_session_core::stats::TransportStatsReport {
+        self.link
+            .borrow()
+            .as_ref()
+            .map_or(self.sent.get(), |link| link.stats_report())
+    }
+
+    /// Let go of the group's link as its join is, keeping what it counted.
+    #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
+    pub(super) fn let_go_link(&self) {
+        #[cfg(feature = "link-facts")]
+        self.lost.set(self.link_loss());
+        #[cfg(feature = "transport-stats")]
+        self.sent.set(self.sent_report());
+        *self.link.borrow_mut() = None;
+    }
+
+    /// The data messages the group's link lost in this join's life after a frame had taken them
+    /// (`LinkLoss::framed_data_this_life`).
+    #[cfg(feature = "link-loss-detail")]
+    pub(super) fn framed_data_lost_this_life(&self) -> u64 {
+        self.link_loss().framed_data_this_life
+    }
+
+    /// The messages the group accepted in this join's life and did not put on the wire, which each
+    /// member of the group reports as its link's: those its link lost, those the link told the
+    /// group it dropped, which the group's sender is not told of, and the replies.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn messages_lost_this_life(&self) -> u64 {
+        let told = self.cells().drops.told.load(Ordering::Relaxed);
+        let dropped = told.saturating_add(self.reply_drops());
+        self.link_loss()
+            .messages_this_life
+            .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX))
+    }
+
+    /// What the group's join counted (`transport-stats`): what its link sent and dropped, the
+    /// replies it dropped charged to the transport's dropped as the tokio engine's group charges
+    /// them, and the bytes and messages of the datagrams its session received.
     #[cfg(feature = "transport-stats")]
     pub(super) fn stats_report(&self) -> wz_session_core::stats::TransportStatsReport {
-        self.cells().stats().report()
+        let mut report = self.sent_report();
+        report.tx.n_dropped = report.tx.n_dropped.saturating_add(self.reply_drops());
+        report.absorb(&self.slot.stats().report());
+        report
     }
 
     /// The group's partitions of the session's registry as of now, and the members that left
@@ -2002,7 +2079,11 @@ impl<
         wz_session_core::stats_registry::MulticastMetrics,
         wz_session_core::stats_registry::DepartedPeers,
     )> {
-        self.cells().stats().partitions()
+        let (mut metrics, departed) = self.slot.stats().partitions()?;
+        if let Some(link) = self.link.borrow().as_ref() {
+            metrics.take_sent(&link.stats_metrics());
+        }
+        Some((metrics, departed))
     }
 
     /// What this join of the group received, spaced (`resource-snapshot`): cumulative, and
@@ -2035,23 +2116,16 @@ impl<
         self.ended_totals()
     }
 
-    /// What this join of the group counted, whatever its state: its transport counters with the
-    /// messages its queue dropped charged to the transport's dropped, as the session's transport
-    /// counters charge them (`Session::transport_stats`), and the messages its link lost in the
-    /// join's life. A group's link writes through no transmit half of the session's links, so it
-    /// counts no frame lost. Read as its end is read, for the session to retire, before a join of
+    /// What this join of the group counted, whatever its state: its transport counters, as the
+    /// session's transport counters sum them (`Session::transport_stats`), and what its link lost
+    /// in the join's life. Read as its end is read, for the session to retire, before a join of
     /// the group again places fresh counters in the group's row.
     #[cfg(feature = "session-counts")]
     pub(super) fn ended_totals(&self) -> wz_runtime_coop::faces::LinkTotals {
-        let mut stats = self.stats_report();
-        stats.tx.n_dropped = stats
-            .tx
-            .n_dropped
-            .saturating_add(usize::try_from(self.drops_total()).unwrap_or(usize::MAX));
         wz_runtime_coop::faces::LinkTotals {
-            lost_frames: 0,
-            lost_messages: u64::from(self.counts().messages_lost_this_life()),
-            stats,
+            lost_frames: self.link_loss().frames,
+            lost_messages: self.messages_lost_this_life(),
+            stats: self.stats_report(),
         }
     }
 
@@ -2449,6 +2523,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Send `message` on the group's link (`SessionLinkActions::send_message`). A frame the link
+    /// keeps after it leaves the row due, so a step writes it (`GroupPump::due_us`).
+    fn send(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
+        let sent = self.actions.send_message(message, at_once);
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+        if self.actions.link_pace_due_ms().is_some() {
+            self.arm_row();
+        }
+        sent
+    }
+
     /// The row due at once and the session's reader woken, once the part was placed.
     fn arm_row(&self) {
         self.wake.arm();
@@ -2726,12 +2811,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.cells().count_reply_drop();
     }
 
-    /// One reply not written for its own bytes, which its codec refused: answered by the Err in
-    /// its place where that Err could be written (`MulticastReplySink`).
-    pub(super) fn count_unwritable_reply(&self) {
-        self.cells().count_reply_drop();
-    }
-
     /// Write `send`, an owned reply framed in the form the group's session writes its Declares
     /// in, onto the group's stage with no wait for the socket, as a reply is offered there under
     /// the row's send place: what a test of a full group's drops stages
@@ -2761,7 +2840,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Offer `message`, a reply lent for the call, at once, with no wait for the socket.
     fn offer(&self, message: &OutboundMessage<'_>) -> ReplyOffer {
-        match self.actions.send_message(message, true) {
+        match self.send(message, true) {
             // One sent on a link that went is lost with it, as what is sent after it is.
             PushOutcome::Pushed | PushOutcome::Lost => ReplyOffer::Taken,
             PushOutcome::Refused(_) => ReplyOffer::Unwritten,
@@ -2853,15 +2932,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> 
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         #[cfg(wz_tx_coalesce)]
         if self.coalesces() {
-            let (outcome, open) = self.stage().push_riding(message, true);
-            if open && self.cells().owe_drive() {
+            self.actions.set_auto_batching(true);
+            if self.cells().owe_drive() {
                 self.arm_row();
             }
-            return outcome;
         }
-        let sent = self.actions.send_message(message, false);
+        let sent = self.send(message, false);
         if matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired) {
-            self.cells().count_drop(message.outbound.qos.priority());
+            self.cells().count_told_drop();
         }
         sent
     }
@@ -2927,7 +3005,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> 
 /// once (`GroupTx::offer`). A member's answer (`replay::answer_member`) counts a
 /// refusal nowhere, as the answer it stops is owed whole; a query's answer and a reply of the
 /// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A query's reply the
-/// wire cannot carry is counted, and answered by the Err in its place (`MulticastReplySink`).
+/// wire cannot carry is answered by the Err in its place (`MulticastReplySink`).
 struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>);
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> MemberReplies for StageReplies<'_, K, C> {
@@ -2981,9 +3059,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> MulticastReplyEnqueue
         }
     }
 
-    fn count_unwritable_reply(&self) {
-        self.0.count_unwritable_reply();
-    }
+    // Answered by the Err in its place, it is no drop.
+    fn count_unwritable_reply(&self) {}
 }
 
 /// The records the group's read hands out, read beside its row, whose cells say how the
@@ -3196,9 +3273,15 @@ impl<H: HeldRow> RowSends<'_, H> {
     /// The group's send part, while the place is held.
     fn tx(&mut self) -> Option<&GroupTx<H::Sink, H::Clock>> {
         let tx = self.held.as_mut()?.tx()?;
+        // What the link keeps that came due leaves ahead of what the step sends.
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+        tx.actions.pace_link();
         // Each reach sends a frame left open first, with the place held: none is owed after it.
         #[cfg(wz_tx_coalesce)]
-        self.shared.drove();
+        if self.shared.owes_drive() {
+            tx.actions.end_auto_batching();
+            self.shared.drove();
+        }
         Some(tx)
     }
 }
@@ -4178,9 +4261,9 @@ impl<
     /// When the row is next due after a step of the session the slot holds, on the session's clock
     /// in microseconds, as a link's walk leaves its pump due (`Session::group_step`): at once where
     /// the step ended the session, whose end the look after it reads; else the session's own due,
-    /// held in the row's word, no later than the group's tick while its driver holds a frame the
-    /// socket refused, as the task's own sweep tick offers it again, while the group owes a member
-    /// the rest of an answer (`RowCells::owed`), which the row's next walk goes on with, or while a
+    /// held in the row's word, no later than the first frame its link keeps is due
+    /// (`SessionLinkActions::link_pace_due_ms`), nor than the group's tick while the group owes a
+    /// member the rest of an answer (`RowCells::owed`), which the row's next walk goes on with, or while a
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`).
     pub(super) fn due_us(&self) -> u64 {
@@ -4195,6 +4278,13 @@ impl<
             .clock
             .us_at_ms(0)
             .saturating_add(due_ms.saturating_mul(1000));
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+        let due_us = self
+            .place()
+            .transport
+            .as_ref()
+            .and_then(|transport| transport.actions.link_pace_due_ms())
+            .map_or(due_us, |kept_ms| due_us.min(kept_ms.saturating_mul(1000)));
         #[cfg(wz_tx_coalesce)]
         let drive_owed = self.row.slot.row().cells().owes_drive();
         #[cfg(not(wz_tx_coalesce))]
@@ -4831,34 +4921,26 @@ mod row_cells_tests {
         );
     }
 
-    /// What a join's sends dropped is counted on each message's priority, the replies apart, and a
-    /// join that begins counts its own from none. Turned red by a drop counted on another priority
-    /// (`RowCells::count_drop`), a reply counted among the messages
-    /// (`RowCells::count_reply_drop`), or a renewal that leaves them (`RowCells::renew`).
-    #[cfg(any(
-        feature = "transport-stats",
-        all(feature = "std", feature = "app-transport")
-    ))]
+    /// What a join dropped is counted a message told apart from a reply, and a join that begins
+    /// counts its own from none. Turned red by a reply counted as a message or the reverse
+    /// (`RowCells::count_told_drop`, `RowCells::count_reply_drop`), or a renewal that leaves them
+    /// (`RowCells::renew`).
+    #[cfg(feature = "link-facts")]
     #[test]
-    fn a_groups_drops_are_counted_on_their_priority_and_the_replies_apart() {
+    fn a_groups_drops_are_counted_apart_from_its_replies() {
         let mut row = RowCells::new();
-        row.count_drop(Priority::DEFAULT);
-        row.count_drop(Priority::DEFAULT);
+        row.count_told_drop();
+        row.count_told_drop();
         row.count_reply_drop();
         let counted = |row: &RowCells| {
-            row.drops
-                .messages
-                .iter()
-                .map(|drops| drops.load(Ordering::Relaxed))
-                .collect::<alloc::vec::Vec<_>>()
+            (
+                row.drops.told.load(Ordering::Relaxed),
+                row.drops.replies.load(Ordering::Relaxed),
+            )
         };
-        let mut expected = alloc::vec![0; Priority::NUM];
-        expected[Priority::DEFAULT as usize] = 2;
-        assert_eq!(counted(&row), expected);
-        assert_eq!(row.drops.replies.load(Ordering::Relaxed), 1);
+        assert_eq!(counted(&row), (2, 1));
         row.renew();
-        assert_eq!(counted(&row), [0; Priority::NUM], "a join's own");
-        assert_eq!(row.drops.replies.load(Ordering::Relaxed), 0);
+        assert_eq!(counted(&row), (0, 0), "a join's own");
     }
 
     /// The frame a message left open is owed the session's next step once however many messages

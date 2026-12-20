@@ -709,11 +709,27 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// the link's ring holds only the frames the session holds lent, which the session's own sends
     /// settle: it always has room, and never waits under the session's lock. A link that paces its
     /// fragments keeps a fragment not due yet in the record it was lent: its sender waits only
-    /// while those fill the ring.
+    /// while those fill the ring, and on one that keeps what its socket had no room for while it
+    /// keeps any.
     pub(super) fn datagram_room(&self, peer: &DatagramPeer, wait: RoomWait) -> RoomAnswer {
         #[cfg(feature = "fragment-pacing")]
         if let Some(answer) = self.wait_paced(peer, wait) {
             return answer;
+        }
+        // A group's link over a program's transport, whose socket refuses a datagram rather than
+        // hold its sender.
+        #[cfg(feature = "app-link")]
+        if self.datagram_socket().room_is_asked() {
+            let (RoomWait::Drop { wait_us } | RoomWait::Block { wait_us }) = wait;
+            let (room, waited_us) = self.datagram_socket().wait_writable(wait_us);
+            return RoomAnswer {
+                room: if room {
+                    LinkRoom::Free
+                } else {
+                    LinkRoom::Congested
+                },
+                waited_us,
+            };
         }
         let _ = (peer, wait);
         RoomAnswer::at_once(LinkRoom::Free)

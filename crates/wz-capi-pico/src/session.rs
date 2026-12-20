@@ -766,12 +766,19 @@ type BuildPlace = WrappedPlace;
 /// beside them where the build has serial links. A `ws/` link runs over the host's own TCP
 /// stream, which that place holds already.
 #[cfg(feature = "transport-link-serial")]
-type TtyPlace = wz_capi_coop::OneOf<
-    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
-    crate::coop_host::SerialStream,
->;
+type TtyPlace = wz_capi_coop::OneOf<GroupsPlace, crate::coop_host::SerialStream>;
 #[cfg(not(feature = "transport-link-serial"))]
-type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
+type TtyPlace = GroupsPlace;
+
+/// The place of the host's sockets, and of the raw packet socket a `reth/` group sends by beside
+/// them where the build joins such groups (`coop_host::with_raweth`).
+#[cfg(all(feature = "raweth-transport", not(windows)))]
+type GroupsPlace = wz_capi_coop::OneOf<
+    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
+    crate::coop_host::RawethSocket,
+>;
+#[cfg(not(all(feature = "raweth-transport", not(windows))))]
+type GroupsPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
@@ -9184,6 +9191,12 @@ mod socket_place_tests {
                 "dtls sockets",
                 size_of::<crate::coop_host::DtlsSockets<SessionClockOf>>(),
                 align_of::<crate::coop_host::DtlsSockets<SessionClockOf>>(),
+            ),
+            #[cfg(all(feature = "raweth-transport", not(windows)))]
+            (
+                "raw packet socket",
+                size_of::<crate::coop_host::RawethSocket>(),
+                align_of::<crate::coop_host::RawethSocket>(),
             ),
             #[cfg(feature = "app-transport")]
             (

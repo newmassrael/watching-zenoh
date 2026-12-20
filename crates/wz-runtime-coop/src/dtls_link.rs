@@ -330,6 +330,15 @@ where
     ) -> Result<crate::group_transport::GroupHalves<S::Group>, LinkOpenError> {
         self.links.open_group(endpoint, group, options)
     }
+
+    fn group_link_in(
+        &self,
+        sender: S::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.group_link_in(sender, holds, place)
+    }
 }
 
 /// The stream links a stack wrapping these makes are placed by the stack these wrap, as these

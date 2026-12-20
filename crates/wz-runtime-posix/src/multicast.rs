@@ -1941,8 +1941,18 @@ wz_runtime_coop::with_heap_link_seams! {
     impl<S: MulticastSocket + 'static, L: RxBytes> wz_runtime_coop::group_transport::GroupSocket<S>
         for HostGroupTransport<S, L>
     {
-        fn into_socket(self) -> Option<(S, SocketAddr)> {
-            Some((self.write?, self.group))
+        // The socket was made to return at once, for a link that holds what it refuses.
+        fn open_link<O: wz_runtime_coop::group_transport::OverGroup<S>>(
+            self,
+            holds: bool,
+            over: O,
+        ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+            use wz_session_core::transport_refusal::LinkOpenError;
+            let write = self.write.ok_or(LinkOpenError::Unsupported)?;
+            if !holds {
+                write.make_blocking().map_err(|_| LinkOpenError::Refused)?;
+            }
+            over.stack(write, self.group)
         }
     }
 
@@ -3869,6 +3879,63 @@ mod tests {
             assert!(
                 waits.wait_room(outside, 1_000),
                 "a wait on the handle after the leave answers, and the send that follows fails"
+            );
+        }
+
+        /// The socket a group's link is opened over holds its sender again on a link that keeps
+        /// nothing, and stays one that answers at once on a link that keeps what it refuses; a
+        /// group left opens none. Turned red by an `open_link` that leaves the first non-blocking,
+        /// which would lose a put a full socket did not take.
+        #[cfg(unix)]
+        #[test]
+        fn the_links_socket_blocks_unless_the_link_holds() {
+            use wz_runtime_coop::group_transport::GroupSocket;
+            use wz_session_core::transport_refusal::LinkOpenError;
+
+            /// Whether a send of the socket the link is opened over waits for its room.
+            struct Blocks<'a>(&'a mut Option<bool>);
+
+            impl wz_runtime_coop::group_transport::OverGroup<PosixUdpSocket> for Blocks<'_> {
+                fn stack(
+                    self,
+                    socket: PosixUdpSocket,
+                    _group: SocketAddr,
+                ) -> Result<(), LinkOpenError> {
+                    // SAFETY: the socket's own descriptor, open for the call; no memory is passed.
+                    let flags = unsafe { libc::fcntl(socket.fd(), libc::F_GETFL) };
+                    *self.0 = Some(flags & libc::O_NONBLOCK == 0);
+                    Ok(())
+                }
+
+                fn other<S: wz_runtime_coop::udp_link::DatagramSocket + Send + Sync + 'static>(
+                    self,
+                    _socket: S,
+                    _group: SocketAddr,
+                ) -> Result<(), LinkOpenError> {
+                    Err(LinkOpenError::Unsupported)
+                }
+            }
+
+            let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            let made = || {
+                let write = PosixUdpSocket::bind(loopback).expect("a send socket");
+                write.make_nonblocking().expect("non-blocking");
+                let joined = PosixUdpSocket::bind(loopback).expect("a joined socket");
+                halves_of(joined, write, loopback, None).transport
+            };
+            for holds in [false, true] {
+                let mut blocks = None;
+                made()
+                    .open_link(holds, Blocks(&mut blocks))
+                    .expect("a link");
+                assert_eq!(blocks, Some(!holds), "holds: {holds}");
+            }
+            let mut left = made();
+            left.close();
+            let mut blocks = None;
+            assert_eq!(
+                left.open_link(false, Blocks(&mut blocks)),
+                Err(LinkOpenError::Unsupported)
             );
         }
 

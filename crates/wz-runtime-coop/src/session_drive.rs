@@ -3298,15 +3298,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Write in `place` the link a group joined over `sender` sends by: the stack's datagram link
     /// over the group's send socket, the group its peer, which reads nothing, as the group's
-    /// receive half does. [`LinkOpenError::Unsupported`], the default, where the group's datagrams
-    /// leave by no socket the stack's links are made over.
+    /// receive half does, keeping a datagram that socket has no room for where `holds`
+    /// ([`GroupSocket::open_link`](crate::group_transport::GroupSocket::open_link)).
+    /// [`LinkOpenError::Unsupported`], the default, where the group's datagrams leave by no socket
+    /// the stack's links are made over.
     #[cfg(feature = "alloc")]
     fn group_link_in(
         &self,
         sender: Self::Group,
+        holds: bool,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        let _ = (sender, place);
+        let _ = (sender, holds, place);
         Err(LinkOpenError::Unsupported)
     }
 

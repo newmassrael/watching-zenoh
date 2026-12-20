@@ -5023,6 +5023,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }))
     }
 
+    /// Count what this binding's link sends from here on in a partition of its own, its one link
+    /// labelled `ends`: a link to a group, whose transport the holder labels and whose receive it
+    /// counts itself (`MulticastMetrics::take_sent`). Nothing for a session whose host keeps no
+    /// registry ([`MadeIn::unregistered`]).
+    #[cfg(all(feature = "transport-stats", feature = "session-multicast"))]
+    pub fn count_link_as(&self, ends: crate::stats_registry::LinkLabels) {
+        let slot = self.tx.metrics(|metrics| {
+            *metrics = crate::stats_registry::TransportMetrics::default();
+            metrics.open_link(ends)
+        });
+        self.link.tx.set_stats_slot(slot);
+    }
+
     /// R2825 — close every link of this session's partition: a transport's
     /// teardown drops its links, which is what folds their counts into the
     /// transport and takes them out of `zenoh_links_opened` upstream. A host
@@ -6295,14 +6308,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             link.shape_tx_queue(shape);
             link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
             link.set_lease(self.adopted_lease_ms());
-            // The link paces only under the policy, and only a link that paces by the time it is
-            // told says it does.
+            // The link paces only under the policy, and only a link that keeps frames by the time
+            // it is told says it does.
             #[cfg(feature = "fragment-pacing")]
             self.link.tx.set_paced(
-                self.params.policy.datagram_fragment_pacing()
-                    && link.pace_fragments(crate::fragment_pacing::FragmentPacer::of_limits(
-                        &self.params.limits,
-                    )),
+                link.pace_fragments(self.params.policy.datagram_fragment_pacing().then(|| {
+                    crate::fragment_pacing::FragmentPacer::of_limits(&self.params.limits)
+                })),
             );
         }
     }
@@ -12162,6 +12174,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = on;
     }
 
+    /// Close the link's window ([`Self::set_auto_batching`]) and send what it left open: what a
+    /// holder that takes the writer's part at its own step calls there. The frames of a window its
+    /// caller keeps open are that window's stop to send.
+    pub fn end_auto_batching(&self) {
+        #[cfg(feature = "transport-batching")]
+        self.tx
+            .conduits
+            .close_and_drain(crate::transport_tx::WINDOW_LINK, || {
+                if !self.tx.conduits.caller_window_open() {
+                    self.flush_open_batch();
+                }
+            });
+    }
+
     /// Open the link's window for good with this session's own senders as its writer, for a link
     /// with no writer to pull what the session stages (`BoxedLinkDriver::set_idle_flush` answers
     /// `false`): every network message joins its conduit's open frame, and the sender writes what
@@ -12296,7 +12322,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
     /// link does not pace.
     #[cfg(feature = "fragment-pacing")]
-    pub(crate) fn link_pace_due_ms(&self) -> Option<u64> {
+    pub fn link_pace_due_ms(&self) -> Option<u64> {
         if !self.link.tx.is_paced() {
             return None;
         }

@@ -1101,14 +1101,20 @@ impl<R: SessionRuntime> LinkTx<R> {
         ))
     }
 
-    /// Write the link's slot, `None` for none: one store of its word. Its one reader is a link
+    /// Write the link's slot, `None` for none: one store of its word. Its readers are a link
     /// joining a session's aggregate (`SessionLinkActions::add_link`), which reopens the link in the
-    /// aggregate's partition.
+    /// aggregate's partition, and a link to a group, reopened under the group's labels
+    /// (`SessionLinkActions::count_link_as`).
     #[cfg(all(
         feature = "transport-stats",
-        feature = "transport-multilink",
-        feature = "storage-profile",
-        feature = "session-unicast"
+        any(
+            feature = "session-multicast",
+            all(
+                feature = "transport-multilink",
+                feature = "storage-profile",
+                feature = "session-unicast"
+            )
+        )
     ))]
     pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
         crate::runtime_cell::WordCell::store(
@@ -3614,7 +3620,7 @@ pub(crate) const WINDOW_CALLER: u64 = 1;
     feature = "transport-batching",
     any(feature = "session-unicast", wz_data_send)
 ))]
-const WINDOW_LINK: u64 = 1 << 1;
+pub(crate) const WINDOW_LINK: u64 = 1 << 1;
 /// The face's read holds the replies it sends in their conduits' open frames
 /// (`SessionLinkActions::hold_replies`). Joined by replies alone: every other message is sent
 /// at once, after what the replies left open, so a hold opens no window for them.

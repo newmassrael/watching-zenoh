@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The pacing of a datagram link's fragments (`fragment-pacing`): the link keeps a fragment that is
-//! not due yet in its ring, behind which every later frame waits, and writes it once its session
-//! tells it a time at or past its due.
+//! The frames a datagram link keeps in its ring: a fragment that is not due yet (`fragment-pacing`),
+//! and, on the link of a group whose session asks it, a datagram the socket had no room for
+//! (`multicast-send-hold`). Every later frame waits behind a kept one, and the link writes what it
+//! keeps once its session tells it a time at or past its due.
 
 use core::cell::Cell;
 
@@ -15,13 +16,15 @@ use wz_session_core::link::{
 
 use super::{DatagramPeer, StreamFlow};
 use crate::erased_socket::PlacedSockets;
+#[cfg(feature = "multicast-send-hold")]
+use crate::udp_link::SERVICE_WAIT_MS;
 
 /// How many frames a link that paces its fragments keeps at once, at most: as many as its ring
 /// holds records, each kept frame lying in the record it was lent, so the ring is the writer's
 /// queue and a sender waits for room only while the ring is full (`fragment-pacing`).
 pub const PACED_FRAMES: usize = wz_session_core::tx_ring::RING_RECORDS;
 
-/// A frame a link that paces its fragments keeps: the slot it lies in and where in it.
+/// A frame the link keeps: the slot it lies in and where in it.
 #[derive(Clone, Copy)]
 struct KeptFrame {
     slot: TxSlot,
@@ -29,9 +32,9 @@ struct KeptFrame {
     len: u32,
 }
 
-/// The queue of a datagram link's writer under the `datagram-fragment-pacing` policy: the frames
-/// handed to it that are not due yet, in the order they were handed, each still in the slot it
-/// was encoded in, and the time its session told it last. The link reads no clock: a frame comes
+/// The queue of a datagram link's writer: the frames handed to it that are not due yet, or that
+/// its socket had no room for, in the order they were handed, each still in the slot it was
+/// encoded in, and the time its session told it last. The link reads no clock: a frame comes
 /// due by the time its session tells it (`BoxedLinkDriver::pace_to`), or that a hold of its
 /// socket took.
 pub(super) struct Paced {
@@ -45,6 +48,13 @@ pub(super) struct Paced {
     count: Cell<usize>,
     /// Whether a kept frame's write ended the link's writer: every later send is answered so.
     gone: Cell<bool>,
+    /// Whether the link keeps a frame its socket had no room for (`multicast-send-hold`), where
+    /// it would be lost.
+    #[cfg(feature = "multicast-send-hold")]
+    holds: Cell<bool>,
+    /// Whether the socket had no room for the first kept frame when it was last offered it.
+    #[cfg(feature = "multicast-send-hold")]
+    refused: Cell<bool>,
 }
 
 impl Paced {
@@ -56,7 +66,53 @@ impl Paced {
             first: Cell::new(0),
             count: Cell::new(0),
             gone: Cell::new(false),
+            #[cfg(feature = "multicast-send-hold")]
+            holds: Cell::new(false),
+            #[cfg(feature = "multicast-send-hold")]
+            refused: Cell::new(false),
         }
+    }
+
+    /// Keep what the socket has no room for from here on where `holds`. A group's link is the heap
+    /// profile's.
+    #[cfg(all(
+        feature = "multicast-send-hold",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(super) fn hold_refused(&self, holds: bool) {
+        self.holds.set(holds);
+    }
+
+    /// Whether the link keeps a frame its socket has no room for now.
+    #[cfg(feature = "multicast-send-hold")]
+    pub(super) fn refused(&self) -> bool {
+        self.refused.get()
+    }
+
+    /// Whether the link keeps frames at all: it paces, or it holds what its socket refused.
+    fn keeps(&self) -> bool {
+        self.pacer.get().is_some() || self.holds()
+    }
+
+    fn holds(&self) -> bool {
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            self.holds.get()
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            false
+        }
+    }
+
+    /// Whether `outcome`, of the first frame's offer to the socket, leaves the frame kept: the
+    /// socket had no room for it, on a link that holds it then.
+    fn keeps_refused(&self, outcome: Option<LinkSendOutcome>) -> bool {
+        let kept = self.holds() && outcome == Some(LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
+        #[cfg(feature = "multicast-send-hold")]
+        self.refused.set(kept);
+        kept
     }
 
     fn front(&self) -> Option<KeptFrame> {
@@ -93,14 +149,29 @@ impl Paced {
 }
 
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
-    /// Pace the link's fragments as `pacer` says (`BoxedLinkDriver::pace_fragments`): a datagram
-    /// link does, as its session tells it the time; a stream's writes no datagram and paces none.
-    pub(crate) fn pace_fragments(&self, pacer: FragmentPacer) -> bool {
+    /// Pace the link's fragments as `pacer` says and answer whether the link keeps frames its
+    /// session must tell it the time for (`BoxedLinkDriver::pace_fragments`): a datagram link that
+    /// paces or holds what its socket refused does; a stream's writes no datagram and keeps none.
+    pub(crate) fn pace_fragments(&self, pacer: Option<FragmentPacer>) -> bool {
         let Some(peer) = self.datagram() else {
             return false;
         };
-        peer.paced.pacer.set(Some(pacer));
-        true
+        peer.paced.pacer.set(pacer);
+        peer.paced.keeps()
+    }
+
+    /// Have the link keep what its socket has no room for, as one opened so does
+    /// (`Opening::holding`).
+    #[cfg(all(
+        test,
+        feature = "multicast-send-hold",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) fn hold_refused(&self) {
+        if let Some(peer) = self.datagram() {
+            peer.paced.hold_refused(true);
+        }
     }
 
     /// The session's time is `now_us` (`BoxedLinkDriver::pace_to`): the frames kept that are due
@@ -114,76 +185,102 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.write_due(peer);
     }
 
-    /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`).
+    /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`): one the socket had no
+    /// room for is offered again at the tick a link is served by.
     pub(crate) fn paced_due_us(&self) -> Option<u64> {
         let peer = self.datagram()?;
-        let mut pacer = peer.paced.pacer.get()?;
         let first = peer.paced.front()?;
-        let head = self.kept_head(first);
         let told_us = peer.paced.told_us.get();
-        Some(told_us.saturating_add(pacer.wait_before(&head, told_us)))
+        #[cfg(feature = "multicast-send-hold")]
+        if peer.paced.refused() {
+            return Some(told_us.saturating_add(SERVICE_WAIT_MS as u64 * 1_000));
+        }
+        let wait_us = peer.paced.pacer.get().map_or(0, |mut pacer| {
+            pacer.wait_before(&self.kept_head(first), told_us)
+        });
+        Some(told_us.saturating_add(wait_us))
     }
 
     /// The first byte of the kept frame `frame`, the header that names it a fragment or not:
     /// none for a frame of no bytes, which is no fragment.
     fn kept_head(&self, frame: KeptFrame) -> [u8; 1] {
         let at = usize::try_from(frame.start).unwrap_or(usize::MAX);
-        [self.tx.hold().region().byte(frame.slot, at).unwrap_or(0)]
+        let head = self
+            .tx
+            .hold()
+            .region()
+            .read(frame.slot, at, 1, |bytes| bytes.first().copied())
+            .flatten();
+        [head.unwrap_or(0)]
     }
 
     /// Write the kept frames due by the time told, in the order they were handed: the first one
-    /// not due yet stops the walk, and every frame behind it waits for it, as a writer's queue
-    /// keeps its order.
+    /// not due yet, or that the socket has no room for, stops the walk, and every frame behind it
+    /// waits for it, as a writer's queue keeps its order.
     fn write_due(&self, peer: &DatagramPeer) {
-        let Some(mut pacer) = peer.paced.pacer.get() else {
-            return;
-        };
         let told_us = peer.paced.told_us.get();
         while let Some(first) = peer.paced.front() {
-            let mut asked = pacer;
-            if asked.wait_before(&self.kept_head(first), told_us) > 0 {
+            let mut pacer = peer.paced.pacer.get();
+            if pacer
+                .as_mut()
+                .is_some_and(|pacer| pacer.wait_before(&self.kept_head(first), told_us) > 0)
+                || !self.write_kept(peer, first)
+            {
                 break;
             }
-            pacer = asked;
-            peer.paced.pop();
-            self.write_kept(peer, first);
-            pacer.wrote(told_us);
+            if let Some(pacer) = pacer.as_mut() {
+                pacer.wrote(told_us);
+            }
+            peer.paced.pacer.set(pacer);
         }
-        peer.paced.pacer.set(Some(pacer));
     }
 
     /// Write every kept frame now, the pacing set aside: what a link does before its Close, after
-    /// which no time is told it.
+    /// which no time is told it. One the socket still has no room for is lost with the link.
     pub(crate) fn write_kept_now(&self) {
         let Some(peer) = self.datagram() else {
             return;
         };
         while let Some(first) = peer.paced.front() {
-            peer.paced.pop();
-            self.write_kept(peer, first);
+            if !self.write_kept(peer, first) {
+                self.let_go_kept(peer, first);
+            }
         }
     }
 
-    /// Write the kept frame `frame` to the socket. The session was answered when it handed the
-    /// frame over; a write that ends the link's writer is answered to its next send instead.
-    fn write_kept(&self, peer: &DatagramPeer, frame: KeptFrame) {
+    /// Offer the first kept frame `frame` to the socket, and let go of it unless the link holds it
+    /// for want of room: whether it did. The session was answered when it handed the frame over; a
+    /// write that ends the link's writer is answered to its next send instead.
+    fn write_kept(&self, peer: &DatagramPeer, frame: KeptFrame) -> bool {
         let (start, len) = (frame.start as usize, frame.len as usize);
         let written = self
             .tx
             .hold()
             .region()
-            .send_now(frame.slot, start, len, |bytes| {
+            .read(frame.slot, start, len, |bytes| {
                 self.send_datagram(peer, bytes)
             });
+        if peer.paced.keeps_refused(written) {
+            return false;
+        }
+        self.let_go_kept(peer, frame);
         if written == Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone)) {
             peer.paced.gone.set(true);
         }
+        true
+    }
+
+    /// Give back the record of the first kept frame `frame`, kept no more.
+    fn let_go_kept(&self, peer: &DatagramPeer, frame: KeptFrame) {
+        peer.paced.pop();
+        self.tx.hold().region().abort(frame.slot);
     }
 
     /// The answer to a frame handed back in slot `slot` at `start .. start + len`, on a link
-    /// that paces its fragments: `None` to write it now, as a link that paces nothing does, where
-    /// nothing is kept and the frame is due; else it is kept behind what is, and answered as
-    /// sent, or refused as a frame outside its slot is.
+    /// that keeps frames: `None` to write it now, as a link that keeps none does, where nothing is
+    /// kept and the frame is due; else it is kept behind what is, and answered as sent, or refused
+    /// as a frame outside its slot is. A link that holds what its socket refuses offers it here,
+    /// where it lies, and keeps it once refused.
     pub(super) fn keep_paced(
         &self,
         peer: &DatagramPeer,
@@ -191,7 +288,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         start: usize,
         len: usize,
     ) -> Option<LinkSendOutcome> {
-        let mut pacer = peer.paced.pacer.get()?;
+        if !peer.paced.keeps() {
+            return None;
+        }
         if peer.paced.gone.get() {
             self.tx.hold().region().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
@@ -206,18 +305,40 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             len: long,
         };
         let told_us = peer.paced.told_us.get();
-        if peer.paced.front().is_none() && pacer.wait_before(&self.kept_head(frame), told_us) == 0 {
+        let mut pacer = peer.paced.pacer.get();
+        let head = self.kept_head(frame);
+        let due = pacer
+            .as_mut()
+            .is_none_or(|pacer| pacer.wait_before(&head, told_us) == 0);
+        if peer.paced.front().is_none() && due {
             // Written now: the pacer's run counts it.
-            pacer.wrote(told_us);
-            peer.paced.pacer.set(Some(pacer));
-            return None;
+            if let Some(pacer) = pacer.as_mut() {
+                pacer.wrote(told_us);
+            }
+            if !peer.paced.holds() {
+                peer.paced.pacer.set(pacer);
+                return None;
+            }
+            let written = self
+                .tx
+                .hold()
+                .region()
+                .read(slot, start, len, |bytes| self.send_datagram(peer, bytes));
+            if !peer.paced.keeps_refused(written) {
+                peer.paced.pacer.set(pacer);
+                self.tx.hold().region().abort(slot);
+                return Some(written.unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize)));
+            }
         }
         // A frame past its slot would be refused only at its write, after the session was told
         // it was sent: it is refused now, as a frame written at once is.
-        let fits = start
-            .checked_add(len)
-            .and_then(|end| end.checked_sub(1))
-            .is_some_and(|last| self.tx.hold().region().byte(slot, last).is_some());
+        let fits = len > 0
+            && self
+                .tx
+                .hold()
+                .region()
+                .read(slot, start, len, |_| ())
+                .is_some();
         if !fits {
             self.tx.hold().region().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
@@ -230,58 +351,66 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Some(LinkSendOutcome::Sent)
     }
 
-    /// The room the link's ring has, waited for within `wait` on a link that paces its
-    /// fragments, `None` on one whose session paces none: the first kept frame's due ends a wait for room its write frees, and the socket
-    /// holds the sender until then (`DatagramSocket::hold_for`), each hold moving the time told
-    /// on by what it took. A ring full of frames the session holds lent waits for none of its own:
-    /// the session's own sends settle them. A socket that cannot hold answers congestion at once.
+    /// The room the link's ring has, waited for within `wait` on a link that keeps frames,
+    /// `None` on one that keeps none: the first kept frame's due ends a wait for room its write
+    /// frees, and the socket holds the sender until then (`DatagramSocket::hold_for`), each hold
+    /// moving the time told on by what it took. A ring full of frames the session holds lent waits
+    /// for none of its own: the session's own sends settle them. A socket that cannot hold answers
+    /// congestion at once. Behind a frame the socket had no room for, whatever the ring's room, the
+    /// sender waits on the socket itself (`DatagramSocket::wait_to_send`).
     pub(super) fn wait_paced(&self, peer: &DatagramPeer, wait: RoomWait) -> Option<RoomAnswer> {
-        peer.paced.pacer.get()?;
+        if !peer.paced.keeps() {
+            return None;
+        }
         let budget_us = match wait {
             RoomWait::Drop { wait_us } | RoomWait::Block { wait_us } => wait_us,
         };
         let mut waited_us = 0u64;
-        loop {
+        let room = loop {
             self.write_due(peer);
             if peer.paced.gone.get() {
-                return Some(RoomAnswer {
-                    room: LinkRoom::Gone,
-                    waited_us,
-                });
+                break LinkRoom::Gone;
+            }
+            let left_us = budget_us.saturating_sub(waited_us);
+            #[cfg(feature = "multicast-send-hold")]
+            if peer.paced.refused() {
+                if left_us == 0 {
+                    break LinkRoom::Congested;
+                }
+                let (ready, took_us) = self.datagram_socket().wait_writable(left_us);
+                waited_us = self.told_on(peer, waited_us, took_us);
+                if !ready {
+                    break LinkRoom::Congested;
+                }
+                continue;
             }
             if self.tx.hold().region().has_room() {
-                return Some(RoomAnswer {
-                    room: LinkRoom::Free,
-                    waited_us,
-                });
+                break LinkRoom::Free;
             }
             let Some(due_us) = self.paced_due_us() else {
-                return Some(RoomAnswer {
-                    room: LinkRoom::Free,
-                    waited_us,
-                });
+                break LinkRoom::Free;
             };
-            let left_us = budget_us.saturating_sub(waited_us);
             let step_us = left_us.min(due_us.saturating_sub(peer.paced.told_us.get()));
             if step_us == 0 {
-                return Some(RoomAnswer {
-                    room: LinkRoom::Congested,
-                    waited_us,
-                });
+                break LinkRoom::Congested;
             }
             let (held, took_us) = self.datagram_socket().hold_for(step_us);
             if !held {
-                return Some(RoomAnswer {
-                    room: LinkRoom::Congested,
-                    waited_us,
-                });
+                break LinkRoom::Congested;
             }
-            // A hold that took no time is counted a microsecond, so the wait always ends.
-            let took_us = took_us.max(1);
-            waited_us = waited_us.saturating_add(took_us);
-            peer.paced
-                .told_us
-                .set(peer.paced.told_us.get().saturating_add(took_us));
-        }
+            waited_us = self.told_on(peer, waited_us, took_us);
+        };
+        Some(RoomAnswer { room, waited_us })
+    }
+
+    /// The time told moved on by the `took_us` a hold or a wait of the socket took, and what the
+    /// sender waited in all past the `waited_us` before it: one that took no time is counted a
+    /// microsecond, so a wait always ends.
+    fn told_on(&self, peer: &DatagramPeer, waited_us: u64, took_us: u64) -> u64 {
+        let took_us = took_us.max(1);
+        peer.paced
+            .told_us
+            .set(peer.paced.told_us.get().saturating_add(took_us));
+        waited_us.saturating_add(took_us)
     }
 }

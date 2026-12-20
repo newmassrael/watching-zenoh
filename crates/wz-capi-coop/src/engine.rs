@@ -16414,20 +16414,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self.rooms
     }
 
-    /// How many messages of `priority` the session put on its groups were dropped for want of
-    /// room on the group's stage. Compiled where its readers are, as [`Self::rooms`] is.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
-    pub(crate) fn group_congestion_drops(&self, priority: wz_session_core::qos::Priority) -> u32 {
+    /// How many messages the session put on its groups were dropped for want of room on the group's
+    /// link. Compiled where its readers are, as [`Self::rooms`] is.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "transport-stats"
+    ))]
+    pub(crate) fn group_congestion_drops(&self) -> usize {
         self.live().map_or(0, |core| {
             groups_of(&core.0.faces)
                 .joins()
-                .map(|group| group.congestion_drops(priority))
+                .map(|group| group.congestion_drops())
                 .sum()
         })
     }
 
-    /// How many replies the session's groups dropped (`GroupTxCounts::dropped`). Compiled where
-    /// its readers are, as [`Self::rooms`] is.
+    /// How many replies the session's groups dropped (`group::GroupFace::reply_drops`). Compiled
+    /// where its readers are, as [`Self::rooms`] is.
     #[cfg(all(
         test,
         feature = "std",
@@ -16439,7 +16445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "query",
         feature = "queryable"
     ))]
-    pub(crate) fn group_reply_drops(&self) -> u32 {
+    pub(crate) fn group_reply_drops(&self) -> usize {
         self.live().map_or(0, |core| {
             groups_of(&core.0.faces)
                 .joins()
@@ -17998,10 +18004,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             for group in groups_of(&core.0.faces).joins() {
                 report.absorb(&group.stats_report());
-                report.tx.n_dropped = report
-                    .tx
-                    .n_dropped
-                    .saturating_add(usize::try_from(group.drops_total()).unwrap_or(usize::MAX));
             }
         }
         let unsent = self.unsent_drops.load(Ordering::Relaxed);

@@ -4894,6 +4894,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 pub(super) struct KernelCount<C: ClockSource + 'static, D: ?Sized + DynSink>(LinkHandle<C, D>);
 
+/// What a link's transmit half counted lost, read at once.
+#[cfg(feature = "link-facts")]
+pub(super) fn link_loss<R: wz_session_core::link::SessionRuntime>(
+    tx: &wz_session_core::transport_tx::LinkTx<R>,
+) -> wz_runtime_coop::faces::LinkLoss {
+    wz_runtime_coop::faces::LinkLoss {
+        frames: tx.lost_frames(),
+        messages_this_life: tx.messages_lost_this_life(),
+        #[cfg(feature = "link-loss-detail")]
+        framed_data_this_life: tx.framed_data_lost_this_life(),
+    }
+}
+
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount<C, D> {
     #[cfg(wz_runtime_resource_snapshot)]
@@ -4903,13 +4916,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
 
     #[cfg(feature = "link-facts")]
     fn loss(&self) -> wz_runtime_coop::faces::LinkLoss {
-        let tx = &self.0.link.tx;
-        wz_runtime_coop::faces::LinkLoss {
-            frames: tx.lost_frames(),
-            messages_this_life: tx.messages_lost_this_life(),
-            #[cfg(feature = "link-loss-detail")]
-            framed_data_this_life: tx.framed_data_lost_this_life(),
-        }
+        link_loss(&self.0.link.tx)
     }
 
     // Asked where the runtime keeps each link's totals, whichever crate of the graph turned
@@ -6837,14 +6844,23 @@ where
     };
     let transport = &state.engine.transport;
     let links = transport.links.links();
+    // Read of the session, as its links' policies are: what the socket refuses is the link's to keep.
+    let holds = state.engine.policy.multicast_send_hold();
     let (opened, ()) = face.room_hold().open(&links.link_cells(), |place| {
-        links.group_link_in(sender, place).map(|()| (true, ()))
+        links
+            .group_link_in(sender, holds, place)
+            .map(|()| (true, ()))
     })?;
     let opened = opened.ok_or(LinkOpenError::Exhausted)?;
     let made_in = wz_session_core::session_actions::MadeIn::default();
-    // The group counts in its own row (`RowCells`), so its link is none of the registry's.
+    // As a link's (`Session::place_link_session`): a session that keeps no registry makes no
+    // partition of it.
     #[cfg(feature = "transport-stats")]
-    let made_in = made_in.unregistered();
+    let made_in = if state.engine.keeps_registry() {
+        made_in
+    } else {
+        made_in.unregistered()
+    };
     let placed = transport.place_actions(
         opened,
         (params, made_in),
@@ -8085,6 +8101,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of the join the row holds.
     fn drop_join(&mut self, state: &EngineState<L, C, Abi>) {
+        #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
+        if let Some(group) = super::group_at(&state.faces, self.face.at()) {
+            group.let_go_link();
+        }
         self.face.drop_join(
             self.slot,
             PlaceKey::under(state),
@@ -17676,7 +17696,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The drops the groups' sessions counted, summed (`GroupFace::drops_total`): what a test of a
+    /// The replies the session's groups dropped, summed (`GroupFace::reply_drops`): what a test of a
     /// reply the socket refused reads, to tell an answer owed from one dropped.
     #[cfg(all(
         test,
@@ -17685,11 +17705,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "app-transport",
         feature = "multicast-send-hold"
     ))]
-    pub(crate) fn group_drops(&self) -> u32 {
+    pub(crate) fn group_drops(&self) -> usize {
         self.live().map_or(0, |held| {
             groups_of(&held.0.faces)
                 .joins()
-                .map(GroupFace::drops_total)
+                .map(GroupFace::reply_drops)
                 .sum()
         })
     }

@@ -192,7 +192,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
         "the put whose frame is held took {took:?}"
     );
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
+        member.group_congestion_drops(),
         0,
         "a frame the driver holds is no drop"
     );
@@ -200,7 +200,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
     for dropped in 1..=2 {
         let took = put_with(&member, CongestionControl::Drop);
         assert_eq!(
-            member.group_congestion_drops(Priority::DEFAULT),
+            member.group_congestion_drops(),
             dropped,
             "a droppable put behind the held frame is dropped and counted"
         );
@@ -223,7 +223,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
         stack.sent.load(Ordering::SeqCst) > before
     });
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
+        member.group_congestion_drops(),
         2,
         "the held frame leaves as it was sent, not as a drop"
     );
@@ -263,7 +263,7 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
         "the frame left once the socket took datagrams"
     );
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
+        member.group_congestion_drops(),
         0,
         "a put that waited for the socket is no drop"
     );
@@ -448,7 +448,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     stack.full.store(true, Ordering::SeqCst);
     put_with(&member, CongestionControl::Drop);
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
+        member.group_congestion_drops(),
         0,
         "CONTROL: the first frame is held, not dropped"
     );
@@ -459,7 +459,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
         took < Duration::from_secs(5),
         "a blocking put waited {took:?}"
     );
-    assert_eq!(member.group_congestion_drops(Priority::DEFAULT), 1);
+    assert_eq!(member.group_congestion_drops(), 1);
     assert!(!SessionDrive::is_closed(&*member), "the session is open");
     assert_eq!(
         stack.closes.load(Ordering::SeqCst),

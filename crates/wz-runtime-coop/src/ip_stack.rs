@@ -35,7 +35,8 @@ use crate::erased_socket::StackSockets;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{
-    GroupJoiner, GroupLent, GroupOptions, GroupSocket, GroupSource, NoGroups, UDP_GROUP_DATAGRAM,
+    GroupJoiner, GroupLent, GroupOptions, GroupSocket, GroupSource, NoGroups, OverGroup,
+    UDP_GROUP_DATAGRAM,
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
@@ -1211,19 +1212,61 @@ where
     fn group_link_in(
         &self,
         sender: G::Transport,
+        holds: bool,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        let (socket, group) = sender.into_socket().ok_or(LinkOpenError::Unsupported)?;
+        sender.open_link(
+            holds,
+            GroupLinkIn {
+                shape: &self.shape,
+                holds,
+                place,
+            },
+        )
+    }
+
+    fn tells_groups_apart(&self) -> bool {
+        self.groups.tells_groups_apart()
+    }
+}
+
+/// A group's link as a stack of these links writes it in `place`, over whichever socket the group's
+/// datagrams leave by.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+struct GroupLinkIn<'a, N: CountKind, P: PlacedSockets, X: HeldKind> {
+    shape: &'a LinkShape<N>,
+    holds: bool,
+    place: &'a mut dyn BodyPlace<IpLink<N, P, X>>,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<N: CountKind, P: PlacedSockets, X: HeldKind> GroupLinkIn<'_, N, P, X> {
+    fn over(self, opening: Opening<P, N::Flag>) -> Result<(), LinkOpenError> {
         let (rx, tx) = self
             .shape
             .claim(RxAsk::Lent(usize::from(UDP_GROUP_DATAGRAM)))?;
         self.shape
             .place
-            .link::<P, X>(over_own::<U, N, P>(socket, Some(group)), rx, tx, place)
+            .link::<P, X>(opening.holding(self.holds), rx, tx, self.place)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U, N: CountKind, P: PlacedSockets, X: HeldKind> OverGroup<U> for GroupLinkIn<'_, N, P, X>
+where
+    U: DatagramSocket + 'static,
+    N::Flag: HoldsDatagram<U, N>,
+{
+    fn stack(self, socket: U, group: SocketAddr) -> Result<(), LinkOpenError> {
+        self.over(over_own::<U, N, P>(socket, Some(group)))
     }
 
-    fn tells_groups_apart(&self) -> bool {
-        self.groups.tells_groups_apart()
+    fn other<S: DatagramSocket + Send + Sync + 'static>(
+        self,
+        socket: S,
+        group: SocketAddr,
+    ) -> Result<(), LinkOpenError> {
+        self.over(Opening::shared_datagram(socket, Some(group)))
     }
 }
 
@@ -3517,6 +3560,15 @@ mod tests {
                 false
             }
         }
+        impl<U, L: RxBytes> GroupSocket<U> for Held<L> {
+            fn open_link<O: OverGroup<U>>(
+                self,
+                _holds: bool,
+                _over: O,
+            ) -> Result<(), LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+        }
         impl<L: RxBytes> crate::group_transport::SplitGroup for Held<L> {
             type Receive = NoInput;
         }
@@ -3659,6 +3711,15 @@ mod tests {
                 false
             }
         }
+        impl<U> GroupSocket<U> for Quiet {
+            fn open_link<O: OverGroup<U>>(
+                self,
+                _holds: bool,
+                _over: O,
+            ) -> Result<(), LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+        }
         impl crate::group_transport::SplitGroup for Quiet {
             type Receive = NoInput;
         }
@@ -3738,6 +3799,15 @@ mod tests {
             fn send_to_group(&mut self, _datagram: &[u8]) {}
             fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
                 false
+            }
+        }
+        impl<U> GroupSocket<U> for Quiet {
+            fn open_link<O: OverGroup<U>>(
+                self,
+                _holds: bool,
+                _over: O,
+            ) -> Result<(), LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
             }
         }
         impl crate::group_transport::SplitGroup for Quiet {

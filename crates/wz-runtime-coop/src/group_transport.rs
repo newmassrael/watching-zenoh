@@ -296,17 +296,51 @@ pub trait SplitGroup: GroupTransport + 'static {
     type Receive: GroupReceive + 'static;
 }
 
-/// A group's transport as the socket of `U` its datagrams leave by: what the stack's one datagram
-/// link is opened over, so a group sends by the link a `udp/` peer is sent by, the group its peer.
+/// A group's transport as the socket its datagrams leave by: what the stack's one datagram link is
+/// opened over, so a group sends by the link a `udp/` peer is sent by, the group its peer.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
 pub trait GroupSocket<U>: Sized {
-    /// The socket and the group it sends to; `None` for a transport whose datagrams leave by no
-    /// socket of `U`, or one that let its socket go.
-    fn into_socket(self) -> Option<(U, SocketAddr)>;
+    /// Open `over` on the socket and the group it sends to. `holds` is whether the link keeps a
+    /// datagram the socket had no room for and offers it again (`multicast-send-hold`): the
+    /// socket then refuses one at once, and otherwise holds its sender until it takes it, as
+    /// zenoh-pico's group send blocks on its socket. [`LinkOpenError::Unsupported`] from a
+    /// transport whose datagrams leave by no socket, or one that let its socket go.
+    ///
+    /// [`LinkOpenError::Unsupported`]: wz_session_core::transport_refusal::LinkOpenError::Unsupported
+    fn open_link<O: OverGroup<U>>(
+        self,
+        holds: bool,
+        over: O,
+    ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError>;
+}
+
+/// What opens a stack's datagram link over the socket a group's datagrams leave by
+/// ([`GroupSocket::open_link`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub trait OverGroup<U>: Sized {
+    /// Over `socket`, of the type the stack's own datagram links are over.
+    fn stack(
+        self,
+        socket: U,
+        group: SocketAddr,
+    ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError>;
+
+    /// Over `socket`, of a type of the transport's own. The place the stack's sockets are held in
+    /// is stated wide enough for it by whoever composes the two
+    /// ([`crate::erased_socket`]).
+    fn other<S: crate::udp_link::DatagramSocket + Send + Sync + 'static>(
+        self,
+        socket: S,
+        group: SocketAddr,
+    ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError>;
 }
 
 #[cfg(all(
@@ -315,7 +349,11 @@ pub trait GroupSocket<U>: Sized {
     not(feature = "session-slot")
 ))]
 impl<U> GroupSocket<U> for NoGroup {
-    fn into_socket(self) -> Option<(U, SocketAddr)> {
+    fn open_link<O: OverGroup<U>>(
+        self,
+        _holds: bool,
+        _over: O,
+    ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
         match self {}
     }
 }
@@ -1072,6 +1110,25 @@ impl<A: SplitGroup, B: SplitGroup> GroupHalves<EitherGroup<A, B>> {
     /// The halves of a group of the second kind.
     pub fn right(halves: GroupHalves<B>) -> Self {
         halves.map(EitherGroup::Right, EitherGroup::Right)
+    }
+}
+
+/// A group of either kind sends by the socket of its own kind.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<U, A: GroupSocket<U>, B: GroupSocket<U>> GroupSocket<U> for EitherGroup<A, B> {
+    fn open_link<O: OverGroup<U>>(
+        self,
+        holds: bool,
+        over: O,
+    ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+        match self {
+            Self::Left(group) => group.open_link(holds, over),
+            Self::Right(group) => group.open_link(holds, over),
+        }
     }
 }
 

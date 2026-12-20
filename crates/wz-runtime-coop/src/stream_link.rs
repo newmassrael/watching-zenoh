@@ -2487,6 +2487,9 @@ fn carried<F: Carry, T>(value: T) -> F::Hold<T> {
 pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     socket: ErasedSocket<P, C, AnySide>,
     flow: OpeningFlow<P>,
+    /// Whether a datagram link keeps a frame its socket had no room for ([`Self::holding`]).
+    #[cfg(feature = "multicast-send-hold")]
+    holds: bool,
 }
 
 /// The flow of an [`Opening`]: a flow its place carries none of has no value, as a link's has none
@@ -2510,6 +2513,8 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
         Self {
             socket: ErasedSocket::stream(socket),
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
+            #[cfg(feature = "multicast-send-hold")]
+            holds: false,
         }
     }
 
@@ -2519,10 +2524,43 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     where
         C: HoldsSocket<S>,
     {
-        S::kept_by(socket, |socket| Self {
-            socket: ErasedSocket::datagram(socket),
-            flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
+        S::kept_by(socket, |socket| {
+            Self::over_datagram(ErasedSocket::datagram(socket), peer)
         })
+    }
+
+    /// [`Self::datagram`] over a socket that moves and is shared between threads
+    /// ([`ErasedSocket::shared_datagram`]): a group's, of its transport's own type.
+    pub(crate) fn shared_datagram<S: DatagramSocket + Send + Sync + 'static>(
+        socket: S,
+        peer: Option<SocketAddr>,
+    ) -> Self {
+        S::kept_by(socket, |socket| {
+            Self::over_datagram(ErasedSocket::shared_datagram(socket), peer)
+        })
+    }
+
+    fn over_datagram(socket: ErasedSocket<P, C, AnySide>, peer: Option<SocketAddr>) -> Self {
+        Self {
+            socket,
+            flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
+            #[cfg(feature = "multicast-send-hold")]
+            holds: false,
+        }
+    }
+
+    /// The same opening, of a link that keeps a frame its socket had no room for and offers it
+    /// again where `holds` (`multicast-send-hold`).
+    pub(crate) fn holding(self, holds: bool) -> Self {
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            Self { holds, ..self }
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            let _ = holds;
+            self
+        }
     }
 
     /// Whether the rows of the build name both ends of the link ([`StreamEnds::fit`],
@@ -2972,12 +3010,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
     ) -> &mut Self {
-        let Opening { socket, flow } = over;
+        let Opening {
+            socket,
+            flow,
+            #[cfg(feature = "multicast-send-hold")]
+            holds,
+        } = over;
         Self::kind_in(place, socket, rx_buf, 0, tx, |at| match &flow {
             OpeningFlow::Stream(_) => at.write(FlowKind::stream(StreamFraming::LengthPrefix)),
-            OpeningFlow::Datagram(peer) => at.write(FlowKind::datagram(DatagramPeer::new(
-                *P::Datagrams::held(peer),
-            ))),
+            OpeningFlow::Datagram(peer) => {
+                let peer = DatagramPeer::new(*P::Datagrams::held(peer));
+                #[cfg(feature = "multicast-send-hold")]
+                peer.paced.hold_refused(holds);
+                at.write(FlowKind::datagram(peer))
+            }
         })
     }
 
@@ -4934,9 +4980,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // would.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     //
-    // A datagram link never owes its socket a write, so it never waits for room.
+    // A datagram link owes its socket a write only where it keeps a frame the socket refused
+    // (`multicast-send-hold`): it waits for room on no other.
     pub(crate) fn room_wait(&self) -> Option<WaitOn> {
-        if self.datagram().is_some() {
+        if let Some(_peer) = self.datagram() {
+            #[cfg(feature = "multicast-send-hold")]
+            if _peer.paced.refused() {
+                return self.datagram_socket().room_wait();
+            }
             return None;
         }
         self.stream_socket().room_wait()

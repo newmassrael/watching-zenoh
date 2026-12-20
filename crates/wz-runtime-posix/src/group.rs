@@ -124,6 +124,11 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
 
+    /// Make a send of the socket that finds no room wait for it again, as a socket is made and as
+    /// zenoh-pico's group send does, where [`Self::make_nonblocking`] made it return at once.
+    #[cfg(feature = "host-multicast")]
+    fn make_blocking(&self) -> Result<(), Self::Error>;
+
     /// Whether this host's sockets tell, with each datagram, the address it was sent to
     /// ([`Self::receive_destination`]): what lets several group links share a port, each keeping
     /// its own group's datagrams, and a socket bound to the wildcard keep its group's alone. A
@@ -421,6 +426,11 @@ impl MulticastSocket for PosixUdpSocket {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::make_nonblocking(self)
+    }
+
+    #[cfg(feature = "host-multicast")]
+    fn make_blocking(&self) -> Result<(), PosixNetError> {
+        PosixUdpSocket::make_blocking(self)
     }
 
     #[cfg(all(
