@@ -12,15 +12,16 @@
 //! for each step of a link and lets it go only while it hands a record out, and every send is made
 //! under it, as zenoh-pico's read task reads under its executor's lock.
 //!
-//! Where such a read task takes faces past the dial role's (`listen`, `group`) under the face's
-//! locks and `face-send-places` is not named, the build takes zenoh-pico's locks, as the cfg
+//! Where such a read task reads under the face's locks and `face-send-places` is not named, the
+//! build takes zenoh-pico's locks, as the cfg
 //! `wz_send_lock` reads it (docs/design/session-pico-preset.md, stage 1): the session's lock
 //! (`_mutex_inner`), one send lock for every face and group (`_mutex_tx`), taken before the
 //! session's lock by each send made under it and before every wait on a send place, and each
 //! face's read slot, which the read steps the face under with neither of the others held. Every
-//! face shares one send place, and no send is planned apart from the session's lock. The dial
-//! role's face alone keeps its own place apart from the session's lock, which is that one
-//! transport's transmit lock already.
+//! face shares one send place, and no send is planned apart from the session's lock. In a build
+//! whose reader waits for no room (`reader-never-waits`) the dial role's face, where it is the only
+//! one, keeps its own place apart from the session's lock instead, as that build's reader sends
+//! only what its link has room for.
 //!
 //! The environment may withhold the face's locks from a build whose target would give them
 //! (`WZ_COOP_VALUE_LOCKS=off`): the one-lock form of a `threads` image is then built on a host,
@@ -67,8 +68,8 @@
 //! its query's row and a reply is held for the link, both sent again once it has room
 //! (`src/engine/owed.rs`); and it waits for a link's room for a blocking
 //! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
-//! build whose only face is the dial role's and whose read steps it under its own place lets go of
-//! that place for it, as the cfg `wz_dial_alone` reads it, and one of one thread on that face
+//! build whose only face is the dial role's and which takes no send lock lets go of that face's
+//! place for it, as the cfg `wz_dial_alone` reads it, and one of one thread on that face
 //! waits on its link alone, as the cfg `wz_one_link` reads it. Where another thread's droppable send
 //! could take the room such a wait is for (a read task beside the program's calls), a droppable
 //! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
@@ -356,10 +357,15 @@ fn main() {
     if !threads && set("CARGO_FEATURE_APP_TRANSPORT") {
         println!("cargo:rustc-cfg=wz_place_carries");
     }
-    // zenoh-pico's locks where a read task steps faces past the dial role's under the face's locks
-    // and no face keeps a send place of its own: the session's, one transmit lock for every face
-    // (the session's send lock, taken before the session's), and each face's read slot.
-    let send_lock = threads && !one_lock && takes_faces && !set("CARGO_FEATURE_FACE_SEND_PLACES");
+    // zenoh-pico's locks where a read task steps the faces under the face's locks and no face keeps
+    // a send place of its own: the session's, one transmit lock for every face (the session's send
+    // lock, taken before the session's), and each face's read slot. A build of the dial role's face
+    // alone whose reader waits for no room keeps that face's place apart (`wz_dial_alone`).
+    let never_waits = set("CARGO_FEATURE_READER_NEVER_WAITS");
+    let send_lock = threads
+        && !one_lock
+        && (takes_faces || !never_waits)
+        && !set("CARGO_FEATURE_FACE_SEND_PLACES");
     if send_lock {
         println!("cargo:rustc-cfg=wz_send_lock");
     }
@@ -395,12 +401,12 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_publish_statements");
     }
-    if takes_faces {
-        if face_places {
-            println!("cargo:rustc-cfg=wz_face_places");
-        } else {
-            println!("cargo:rustc-cfg=wz_one_send_place");
-        }
+    // The send lock is the one send place of the faces it is taken for, the dial role's alone too.
+    let one_send_place = send_lock || (takes_faces && !face_places);
+    if face_places {
+        println!("cargo:rustc-cfg=wz_face_places");
+    } else if one_send_place {
+        println!("cargo:rustc-cfg=wz_one_send_place");
     }
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
@@ -453,10 +459,10 @@ fn main() {
     if plans {
         println!("cargo:rustc-cfg=wz_plans");
     }
-    // The dial role's one face, stepped by the read under its own place (on one thread too): a
-    // blocking send holds that place and lets go of it, and not of the session's lock, for its
-    // wait for the link's room.
-    if !one_lock && !takes_faces {
+    // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
+    // send holds that place and lets go of it, and not of the session's lock, for its wait for the
+    // link's room.
+    if !one_lock && !takes_faces && !send_lock {
         println!("cargo:rustc-cfg=wz_dial_alone");
     }
     // One thread sends on that one face: nothing runs beside a send that waits for its room, so
@@ -469,10 +475,8 @@ fn main() {
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
     // (`docs/design/reader-stops-for-room.md`, section 7). Not where `reader-never-waits` is
     // named, and not where the wait would hold the lock the read needs: the one-lock form, whose
-    // every send is made under the session's lock, and the dial role's one face beside a read
-    // task, whose place the read steps the link under.
-    let in_place =
-        !set("CARGO_FEATURE_READER_NEVER_WAITS") && !one_lock && (takes_faces || !threads);
+    // every send is made under the session's lock.
+    let in_place = !never_waits && !one_lock;
     if in_place {
         println!("cargo:rustc-cfg=wz_in_place");
     }
@@ -492,7 +496,7 @@ fn main() {
     // row while its send holds the place, and a droppable publish that finds the place held tells
     // that send, which its queue profile answers, from a hold of the session's own, which it waits
     // to be let go of. A build without `push` has no publish to mark a row or to read the mark.
-    if pushes && !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
+    if pushes && !one_lock && !one_send_place && (threads || takes_faces) {
         println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
@@ -592,7 +596,6 @@ fn main() {
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
     // another send may hold the session, each send of a form that sends under that lock
     // (`Session::live_on_link`), and the transport's counters, read under the same hold.
-    let one_send_place = takes_faces && !face_places;
     if (pushes && !one_link)
         || one_send_place
         || (face_places && !plans)
@@ -779,7 +782,7 @@ fn main() {
     }
     // The dial role's wire a hold of its place keeps (`FaceTx::alone_wire`): read where the place
     // is held apart from the session's lock, and by a send that holds that face alone.
-    if !takes_faces && (!one_lock || alone_sends) {
+    if !takes_faces && !send_lock && (!one_lock || alone_sends) {
         println!("cargo:rustc-cfg=wz_dial_wire");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");

@@ -84,7 +84,7 @@ use wz_runtime_coop::faces::SitePlacing;
     wz_face_writes,
     feature = "group",
     wz_owes_answers,
-    not(feature = "listen")
+    not(any(feature = "listen", wz_send_lock))
 ))]
 use wz_runtime_coop::faces::SiteSend;
 #[cfg(wz_runtime_link_owes)]
@@ -2717,7 +2717,7 @@ type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
     wz_transmit_hold,
     wz_face_writes,
     feature = "group",
-    not(feature = "listen")
+    not(any(feature = "listen", wz_send_lock))
 ))]
 type DirectSend<'a, L, C, Abi> = SiteSend<'a, DirectLock, DirectParts<L, C, Abi>>;
 
@@ -4326,7 +4326,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
 
     /// The wire of the dial role's face, which every record's link names in a build that takes
     /// no other: always reached through the hold, so no send under it falls back to a try.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
+    #[cfg(wz_dial_alone)]
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
@@ -4349,7 +4349,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// Whether the hold says, before any send, that no send through it reaches a link: where it
     /// holds the dial role's place alone, while that place holds no wire, which a try of it would
     /// not find either.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
+    #[cfg(wz_dial_alone)]
     #[inline(always)]
     pub(super) fn lends_no_link(&self) -> bool {
         self.wire.is_none()
@@ -4410,7 +4410,10 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     }
 
     /// The dial role's wire, while its place holds one: every leg holds that face alone.
-    #[cfg(all(wz_alone_sends, not(any(feature = "listen", feature = "group"))))]
+    #[cfg(all(
+        wz_alone_sends,
+        not(any(feature = "listen", feature = "group", wz_send_lock))
+    ))]
     pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         self.wire
     }
@@ -4437,7 +4440,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// The dial role's face, at the first place, which every leg holds alone.
     #[cfg(all(
         feature = "push",
-        not(any(wz_one_link, feature = "listen", feature = "group"))
+        not(any(wz_one_link, feature = "listen", feature = "group", wz_send_lock))
     ))]
     pub(super) fn leg_place(&self) -> Option<usize> {
         Some(0)
@@ -4453,7 +4456,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
 /// What an operation holds where the dial role's face is the only face
 /// (`Session::live_on_link`): the session's state, and the face's send place, taken before
 /// it, both let go of in one body as the hold drops, the session's lock first.
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
 struct DialHeld<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
     core: ManuallyDrop<LiveCore<'a, L, C, Abi>>,
@@ -4464,7 +4467,7 @@ struct DialHeld<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     wire: Option<NonNull<LinkSessionOf<C, L>>>,
 }
 
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DialHeld<'_, L, C, Abi>
 {
@@ -4490,7 +4493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
     for DialHeld<'_, L, C, Abi>
 {
@@ -15547,6 +15550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_window_waits)] mut owes: Option<&mut WindowOwes>,
     ) {
         for (_, face) in self.direct.walked_at() {
+            #[cfg(any(feature = "listen", feature = "group"))]
             if face.words.read.marks.kind() != RowKind::Face {
                 continue;
             }
@@ -16200,7 +16204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// held, then the session's lock, both let go of as the hold drops (`Self::hold_dial`), and
     /// `f` run in the caller's own body, so an operation costs what it would with the session's
     /// lock alone, and the hold's one call. `None` once the session is closed.
-    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
     #[inline(always)]
     pub(super) fn live_on_link<U>(
         &self,
@@ -16235,7 +16239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A place that holds no link is not held. `None` once the session is closed, the place let
     /// go of first.
     // Out of line: every operation but a publish holds the face through this one body.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
+    #[cfg(wz_dial_alone)]
     #[inline(never)]
     fn hold_dial(&self) -> Option<DialHeld<'_, L, C, Abi>> {
         let mut send = self.direct.dial().site.hold_send();
@@ -18140,12 +18144,7 @@ mod parts_size_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "std",
-    not(wz_one_lock),
-    not(any(feature = "listen", feature = "group"))
-))]
+#[cfg(all(test, feature = "std", wz_dial_alone))]
 mod hold_tests {
     /// A hold of the dial role's place alone that holds no wire says before any send that no send
     /// through it reaches a link, so a transfer's turn stops at its first place and a change walks
