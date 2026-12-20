@@ -1567,9 +1567,9 @@ fn holds_input(session: SessionRef) -> bool {
 
 /// Whether the session whose handle lies at `session` owes its link's stack the rest of a frame
 /// (`Session::owes_write`).
-fn owes_write(session: usize) -> bool {
+fn owes_write(session: SessionRef) -> bool {
     // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
-    let handle = unsafe { session_handle(z_session_loan(session as *const z_owned_session_t)) };
+    let handle = unsafe { session_handle(z_session_loan(session.0)) };
     handle.is_some_and(|handle| engine_held(handle).owes_write())
 }
 
