@@ -3869,13 +3869,11 @@ mod put_options_tests {
                 "CONTROL: a put that carries an encoding is not plain"
             );
             let plain = |encoding: Option<wz_session_core::sample::EncodingRef<'_>>| {
+                let bits = PublisherBits::of(levels, encoding.map(|of| of.packed_id)).unwrap();
                 let mode = wz_session_core::WhatAmI::Client;
-                match super::publisher_ask(mode, levels, encoding, PublisherBits(0), None) {
-                    Ok(crate::session::RowAsk::WriteFilter { plain, .. }) => plain,
-                    Ok(crate::session::RowAsk::Listener(_)) => {
-                        panic!("a publisher is a write filter")
-                    }
-                    Err(code) => panic!("an encoding the word holds, not {code}"),
+                match super::publisher_ask(mode, bits, encoding, None) {
+                    crate::session::RowAsk::WriteFilter { plain, .. } => plain,
+                    crate::session::RowAsk::Listener(_) => panic!("a publisher is a write filter"),
                 }
             };
             assert!(!plain(Some(encoding.view())), "with a schema: {schema}");
@@ -5367,44 +5365,40 @@ unsafe fn publisher_asks<'k>(
         unsafe { options.as_ref() }.map(|options| options.congestion_control),
         &handle.ext.policy,
     )?;
-    let admits = PublisherBits(0);
+    let bits =
+        PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)?;
     #[cfg(feature = "publish-retry")]
-    let admits = admits.admitting_retry(handle.ext.policy.publisher_admission_retry());
+    let bits = bits.admitting_retry(handle.ext.policy.publisher_admission_retry());
     #[cfg(feature = "publication-targets")]
-    let admits = admits.admitting_targets(handle.ext.policy.targeted_publication());
-    publisher_ask(
+    let bits = bits.admitting_targets(handle.ext.policy.targeted_publication());
+    Ok(publisher_ask(
         crate::write_filter::session_mode(handle),
-        levels,
+        bits,
         encoding,
-        admits,
         node,
-    )
+    ))
 }
 
-/// What the session's declaration is asked of a publisher that sends with `levels`, declared with
-/// `encoding` (`Z_EINVAL` for a packed id the word cannot hold), whose doors admit what `admits`
-/// says, addressed to `node` alone (`None` for every node): its write filter, which counts
+/// What the session's declaration is asked of a publisher that sends with `bits`, declared with
+/// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. A put of one declared with an encoding never goes the plain way, as a plain Put
 /// carries none.
 // Out of line where an advanced publisher asks it beside the publisher's door.
 #[cfg_attr(feature = "advanced", inline(never))]
 fn publisher_ask<'k>(
     mode: wz_session_core::WhatAmI,
-    levels: QosLevels,
+    bits: PublisherBits,
     encoding: Option<EncodingRef<'k>>,
-    admits: PublisherBits,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> Result<crate::session::RowAsk<'k, 'static>, ZResult> {
-    let bits =
-        PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)?;
-    Ok(crate::write_filter::filter_ask(
+) -> crate::session::RowAsk<'k, 'static> {
+    crate::write_filter::filter_ask(
         mode,
         wz_session_core::session_tables::Plane::Subscribers,
-        (bits.0 | admits.0, 0),
+        (bits.0, 0),
         node,
         encoding.and_then(|encoding| encoding.schema),
         encoding.is_none(),
-    ))
+    )
 }
 
 /// Declare a publisher on `keyexpr` of `session` as its door does ([`PUBLISHER_FACTS`]), for a
@@ -5424,6 +5418,8 @@ pub(crate) fn declare_publisher_part(
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
     let encoding = encoding.map(OwnedEncoding::view);
+    let bits =
+        PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)?;
     crate::door::declare_by(
         &PUBLISHER_FACTS,
         session.engine,
@@ -5432,7 +5428,7 @@ pub(crate) fn declare_publisher_part(
         keyexpr,
         None,
         false,
-        publisher_ask(session.mode, levels, encoding, PublisherBits(0), None)?,
+        publisher_ask(session.mode, bits, encoding, None),
         links,
     )
     .map(|declared| WriteFilter::declared(session.engine, declared))

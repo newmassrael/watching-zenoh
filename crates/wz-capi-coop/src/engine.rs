@@ -12793,6 +12793,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         Ok(Ok((taken, joined)))
     }
 
+    // Out of line: the holds a row's going lets go of and each door whose key step evicted a
+    // declaration tell it by this one body.
+    #[inline(never)]
     fn tell_key_gone(
         &mut self,
         key: &wz_session_core::session_tables::KeyexprGone,
