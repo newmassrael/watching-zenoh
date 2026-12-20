@@ -4621,7 +4621,8 @@ pub struct PlanShape {
 }
 
 impl PlanShape {
-    /// The numbers of `config`, under the policy its open resolves.
+    /// The numbers of `config`, under the build's default policies: an open handed others states
+    /// its own ([`Self::under_held_publish_drop`]).
     pub fn of(config: &CoopConfig) -> Self {
         Self {
             dials: crate::engine::dial_rows(config),

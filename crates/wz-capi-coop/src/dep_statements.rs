@@ -535,8 +535,13 @@ mod tests {
 
     #[test]
     fn each_statement_has_one_row_and_each_cfg_is_named_for_its_dependency() {
-        // The dependencies a row writes a cfg from, and the prefix of each such cfg.
-        let cfg_of = [(ROUTER_CORE, "wz_router_"), (RUNTIME_COOP, "wz_runtime_")];
+        // The dependencies a row writes a cfg from, and the prefix of each such cfg; the session
+        // core's one statement that writes a cfg writes the core's own.
+        let cfg_of = [
+            (ROUTER_CORE, "wz_router_"),
+            (RUNTIME_COOP, "wz_runtime_"),
+            (WALK_REPEATS, "wz_walk_repeats"),
+        ];
         for (at, row) in STATEMENTS.iter().enumerate() {
             assert!(
                 STATEMENTS[at + 1..]
