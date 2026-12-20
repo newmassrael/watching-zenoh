@@ -121,13 +121,27 @@ impl<'w> Layout<'w> {
         }
     }
 
-    /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder and
-    /// stored as one store ([`Self::bytes`]): a VLE that does not fit what is left of the window
-    /// writes nothing of it there, as any store, and is counted whole.
+    /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder where it
+    /// lies in the window. The room is asked for once, for the longest encoding: a window with
+    /// less left takes the value as one store ([`Self::vle_apart`]).
     ///
     /// Out of line: a message writes several, and each inlined copy cost more than the call.
     #[inline(never)]
     pub(crate) fn vle(&mut self, value: u64) {
+        let Some(out) = self.rest.first_chunk_mut() else {
+            return self.vle_apart(value);
+        };
+        let len = wz_codecs::vle::encode_zint_out(out, value);
+        self.rest = core::mem::take(&mut self.rest)
+            .get_mut(len..)
+            .unwrap_or_default();
+    }
+
+    /// `value` encoded apart and stored as one store ([`Self::bytes`]): a VLE that does not fit
+    /// what is left of the window writes nothing of it there, as any store, and is counted whole.
+    #[cold]
+    #[inline(never)]
+    fn vle_apart(&mut self, value: u64) {
         let mut out = [0u8; wz_codecs::vle::VLE_LEN];
         let len = wz_codecs::vle::encode_zint_out(&mut out, value);
         self.bytes(out.get(..len).unwrap_or(&out));
@@ -548,6 +562,20 @@ mod tests {
             assert_eq!(counted, len, "{value:#x}: the codec's length");
             assert_eq!(written[..len], expected[..len], "{value:#x}");
             assert_eq!(vle_len(value), len, "{value:#x}");
+            // With room for the longest, at it and one byte short of it: encoded in the window,
+            // and stored as one store.
+            for room in [8usize, 9, 16] {
+                let mut storage = [0xEEu8; 16];
+                let mut out = Layout::window(&mut storage[..room]);
+                out.vle(value);
+                assert_eq!(out.left(), room.checked_sub(len), "{value:#x} in {room}");
+                let kept = if len > room { 0 } else { len };
+                assert_eq!(storage[..kept], expected[..kept], "{value:#x} in {room}");
+                assert!(
+                    storage[kept..].iter().all(|byte| *byte == 0xEE),
+                    "{value:#x} in {room}: nothing written past it"
+                );
+            }
             compared += 1;
         }
         assert_eq!(compared, 9);
