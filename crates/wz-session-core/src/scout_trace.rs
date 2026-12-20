@@ -25,7 +25,7 @@
 #[derive(Debug, Default)]
 pub struct ScoutTrace {
     /// Incremented on `scout_emit()` dispatch (Sending.onentry): one
-    /// Scout frame was encoded and staged for multicast transmission.
+    /// Scout is due, which the window encodes for its host to send.
     pub scout_emit: u32,
     /// Incremented on `record_hello_and_emit()` dispatch
     /// (AwaitingHello -> Idle on `hello.received`): one Hello frame was

@@ -324,11 +324,23 @@ def build_argv(key: Key) -> list[str]:
     return argv + ["--no-run", "--message-format=json-render-diagnostics"]
 
 
+#: The feature that states a build of one thread: its host locks keep no other thread out, and a
+#: debug build ends the process where two meet at one (`wz-host-sync`'s `one-thread`).
+ONE_THREAD = "single-thread"
+
+
+def harness_args(leg: Leg) -> tuple[str, ...]:
+    """What the test harness of a leg is given after its filter: the tests it hands off, and one
+    thread where the leg's build is of one, since its tests share the locks of the process."""
+    one = ("--test-threads=1",) if ONE_THREAD in requested(leg)[1] else ()
+    return (*one, *leg.skips)
+
+
 def leg_argv(leg: Leg) -> list[str]:
     """The `cargo test` arguments of a leg, as the gate's run loop spelled them."""
     argv = ["test", "-p", leg.pkg, *leg.features, *leg.filter, "--quiet"]
-    if leg.skips:
-        argv += ["--", *leg.skips]
+    if harness_args(leg):
+        argv += ["--", *harness_args(leg)]
     return argv
 
 
@@ -699,13 +711,13 @@ def run_filter(leg: Leg) -> tuple[str, ...]:
 
 
 def exec_argv(leg: Leg, exe: TestExe) -> list[str]:
-    return [exe.path, *run_filter(leg), "--quiet", *leg.skips]
+    return [exe.path, *run_filter(leg), "--quiet", *harness_args(leg)]
 
 
 def doc_argv(leg: Leg) -> list[str]:
     argv = ["test", "-p", leg.pkg, *leg.features, "--doc", *run_filter(leg), "--quiet"]
-    if leg.skips:
-        argv += ["--", *leg.skips]
+    if harness_args(leg):
+        argv += ["--", *harness_args(leg)]
     return argv
 
 
@@ -1542,6 +1554,12 @@ def selftest() -> int:
     assert exec_argv(legs[1], exes[1]) == ["/t/debug/deps/a-2", "m::", "--quiet", "--skip", "t"]
     assert doc_argv(legs[1]) == ["test", "-p", "a", "--features", "y,x", "--doc", "m::", "--quiet",
                                  "--", "--skip", "t"]
+    # Red if a build of one thread has its tests run beside each other, by any of the three ways a
+    # leg's tests are run; a leg of any other build is given no count (the asserts above).
+    (alone,) = parse_records(rec(10, "a:*:10", "a", US.join(("--features", "single-thread,x"))) + "\n")
+    assert exec_argv(alone, exes[1]) == ["/t/debug/deps/a-2", "--quiet", "--test-threads=1"]
+    for argv in (leg_argv(alone), doc_argv(alone)):
+        assert argv[-2:] == ["--", "--test-threads=1"], argv
     pkg = {"name": "a", "version": "1.2.3-rc.1", "manifest_path": "/w/a/Cargo.toml",
            "targets": [{"kind": ["staticlib", "rlib"], "doctest": True}]}
     env = exec_env({"LD_LIBRARY_PATH": "/old", "KEEP": "1"}, pkg, exes[1], "/o", ["/t/debug/deps"],

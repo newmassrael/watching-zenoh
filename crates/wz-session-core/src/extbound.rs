@@ -390,21 +390,83 @@ impl DeclaredFace {
     }
 }
 
-/// Whether a node of role `own` stands north of a peer of role `peer`: it places the peer's face in
-/// a region of its south ([`DeclaredFace::SouthBound`]), a router a peer or a client, a peer a
-/// client. The roles are numbered from the north down, so the two compare. A peer whose role has
-/// not arrived is read as no node south of this one.
-///
-/// Such a peer is asked for nothing and told the end of nothing: the hat of a south region sends
-/// no Interest, and a client sent one gives up (`zenoh/src/net/routing/hat/client/interests.rs` @
-/// `unreachable!("south-bound client hat")`). Nothing is lost by it, as a node south of another
-/// pushes what it declares north unasked (`zenoh/src/net/routing/hat/client/pubsub.rs` @
-/// `fn propagate_subscriber(`).
-pub const fn stands_north_of(own: WhatAmI, peer: Option<WhatAmI>) -> bool {
-    match peer {
-        Some(peer) => own.to_api() < peer.to_api(),
-        None => false,
+/// The two ends of a link as the handshake told this node of them: this node's role and the bound
+/// it announced for the peer on its Open, and the peer's role and the bound the peer announced for
+/// this node. A node whose south partition places the peer announces the bound of the region it
+/// places it in (`zenoh/src/net/runtime/region.rs` @
+/// `pub(crate) fn compute_transient_bound_of(`); one on the `Auto` preset announces none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkEnds {
+    /// This node's role.
+    pub own: WhatAmI,
+    /// The bound this node announced for the peer.
+    pub own_bound: Option<Bound>,
+    /// The peer's role, `None` while the handshake has not told it.
+    pub peer: Option<WhatAmI>,
+    /// The bound the peer announced for this node.
+    pub peer_bound: Option<Bound>,
+}
+
+impl LinkEnds {
+    /// A link whose two ends announced no bound, as two nodes on the `Auto` preset meet.
+    pub const fn auto(own: WhatAmI, peer: Option<WhatAmI>) -> Self {
+        Self {
+            own,
+            own_bound: None,
+            peer,
+            peer_bound: None,
+        }
     }
+
+    /// Whether this node stands north of the peer: it places the peer's face in a region of its
+    /// south, as upstream places a remote by the two roles and the two bounds
+    /// (`zenoh/src/net/runtime/region.rs` @ `pub(crate) fn compute_region_of(`). The bound this
+    /// node announced decides where it announced one, the peer's where only the peer did: a peer
+    /// south of a client gateway is told so and stands north of nobody there. Where neither did,
+    /// the roles decide: a router stands north of a peer and a client, a peer of a client, which
+    /// [`DeclaredFace::SouthBound`] names. A placing upstream refuses (two south bounds, two
+    /// clients) and a peer whose role has not arrived put nobody south.
+    ///
+    /// Such a peer is asked for nothing and told the end of nothing: the hat of a south region sends
+    /// no Interest, and a client sent one gives up (`zenoh/src/net/routing/hat/client/interests.rs` @
+    /// `unreachable!("south-bound client hat")`). Nothing is lost by it, as a node south of another
+    /// pushes what it declares north unasked (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+    /// `fn propagate_subscriber(`).
+    pub const fn stands_north(self) -> bool {
+        match self.peer {
+            Some(peer) => places_south(self.own, self.own_bound, peer, self.peer_bound),
+            None => false,
+        }
+    }
+
+    /// Whether the peer stands north of this node ([`Self::stands_north`] of the link as the peer
+    /// sees it). The node a peer asks is one that holds it south
+    /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `.filter(|f| f.remote_bound.is_south())`), a client gateway among them.
+    pub const fn stands_south(self) -> bool {
+        match self.peer {
+            Some(peer) => places_south(peer, self.peer_bound, self.own, self.own_bound),
+            None => false,
+        }
+    }
+}
+
+/// Whether `placer`, which announced `placer_bound` for `placed`, places it in a region of its
+/// south, `placed` having announced `placed_bound` for it ([`LinkEnds::stands_north`]). A placed
+/// node that says it holds the placer south is placed north, or not at all where the placer says
+/// the same; otherwise the placer's own bound decides, and without one the roles, numbered from
+/// the north down, compare.
+const fn places_south(
+    placer: WhatAmI,
+    placer_bound: Option<Bound>,
+    placed: WhatAmI,
+    placed_bound: Option<Bound>,
+) -> bool {
+    !matches!(placed_bound, Some(Bound::South))
+        && match placer_bound {
+            Some(bound) => bound.is_south(),
+            None => placer.to_api() < placed.to_api(),
+        }
 }
 
 /// An Interest a node sends, as the rules of its receiver read it ([`wire_legality`]).
@@ -455,10 +517,11 @@ pub enum WireVerdict {
     Abort,
 }
 
-/// What the peer of role `peer` does with `sent`, sent by a node of role `own` whose policies
-/// say what it asks the peers beside it (`asks`): the one table of which Interests a link may
-/// carry (docs/design/wire-legality.md). The link's direction is read by [`stands_north_of`]
-/// each way, and a peer whose role has not arrived is judged by nothing.
+/// What the peer at the far end of `ends` does with `sent`, sent by a node whose policies say
+/// what it asks the peers beside it (`asks`): the one table of which Interests a link may carry
+/// (docs/design/wire-legality.md). The link's direction is read each way, by
+/// [`LinkEnds::stands_north`] and [`LinkEnds::stands_south`], and a peer whose role has not
+/// arrived is judged by nothing.
 ///
 /// - An Interest from a router is refused by every receiver
 ///   (`zenoh/src/net/routing/dispatcher/interests.rs` @
@@ -479,18 +542,14 @@ pub enum WireVerdict {
 ///   (@ `debug_assert!(!self.region().bound().is_north());`); zenoh-pico's takes both. Two
 ///   routers end none either (`zenoh/src/net/routing/hat/router/interests.rs` @
 ///   `fn unregister_interest(`).
-pub fn wire_legality(
-    own: WhatAmI,
-    peer: Option<WhatAmI>,
-    sent: InterestSent,
-    asks: PeerAsks,
-) -> WireVerdict {
+pub fn wire_legality(ends: LinkEnds, sent: InterestSent, asks: PeerAsks) -> WireVerdict {
     use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
+    let LinkEnds { own, peer, .. } = ends;
     let Some(remote) = peer else {
         return WireVerdict::Legal;
     };
-    let south = stands_north_of(own, peer);
-    let north = stands_north_of(remote, Some(own));
+    let south = ends.stands_north();
+    let north = ends.stands_south();
     let beside_peer = own == WhatAmI::Peer && remote == WhatAmI::Peer && !south && !north;
     match sent {
         InterestSent::Ask { .. } if own == WhatAmI::Router => WireVerdict::Dropped,
@@ -530,8 +589,8 @@ pub fn wire_legality(
     }
 }
 
-/// Whether a link from a node of role `own` to a peer of role `peer` carries the Interest or
-/// Final `sent`, under the node's policies `asks`: the one question every Interest and Final a
+/// Whether the link `ends` carries the Interest or Final `sent` from this node to its peer,
+/// under the node's policies `asks`: the one question every Interest and Final a
 /// link would send is asked. A node south of this one is asked nothing and told no end, whatever
 /// it would make of either, as it pushes north what it declares unasked. Any other peer is sent
 /// only what its receiver takes ([`wire_legality`] reads it legal): one it would drop goes
@@ -541,24 +600,21 @@ pub fn wire_legality(
 /// arrived.
 ///
 /// Read as that table by pairs of roles: a router carries nothing to any peer, which stands south
-/// of it or, a router, ignores what it asks; a peer beside a peer carries what the two policies
-/// say; any other pair carries all but an Interest for what stands now that asks for more than
-/// tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
+/// of it or, a router, ignores what it asks; a peer beside a peer, which neither holds south,
+/// carries what the two policies say; any other pair carries all but an Interest for what stands
+/// now that asks for more than tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
 /// things a link may be sent ([`InterestSent::place`]), worked out when the crate is built
 /// (`carried_by`).
-pub const fn carries_interest(
-    own: WhatAmI,
-    peer: Option<WhatAmI>,
-    sent: InterestSent,
-    asks: PeerAsks,
-) -> bool {
-    let Some(remote) = peer else {
+pub const fn carries_interest(ends: LinkEnds, sent: InterestSent, asks: PeerAsks) -> bool {
+    let Some(remote) = ends.peer else {
         return true;
     };
-    if matches!(own, WhatAmI::Router) || stands_north_of(own, peer) {
+    if matches!(ends.own, WhatAmI::Router) || ends.stands_north() {
         return false;
     }
-    let mask = if matches!((own, remote), (WhatAmI::Peer, WhatAmI::Peer)) {
+    let beside =
+        matches!((ends.own, remote), (WhatAmI::Peer, WhatAmI::Peer)) && !ends.stands_south();
+    let mask = if beside {
         use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
         match (asks.entities, asks.ends) {
             (E::Never, F::Never) => BESIDE_PEER[0],
@@ -735,20 +791,128 @@ mod tests {
     use WhatAmI::{Client, Peer, Router};
 
     /// A node stands north of the peers whose face it places in a region of its south, for every
-    /// pair of roles, and of none whose role has not arrived. Turned red by a compare that takes
-    /// equal roles, or one written the other way round.
+    /// pair of roles and every bound the peer announced, and of none whose role has not arrived.
+    /// The bound the node announced places the peer by itself, but for a placing upstream refuses.
+    /// Turned red by a compare that takes equal roles, one written the other way round, or a bound
+    /// either end announced read as none.
     #[test]
     fn a_node_stands_north_of_the_peers_it_places_south() {
         for own in [Router, Peer, Client] {
             for peer in [Router, Peer, Client] {
+                for peer_bound in [None, Some(Bound::North), Some(Bound::South)] {
+                    let ends = LinkEnds {
+                        own,
+                        own_bound: None,
+                        peer: Some(peer),
+                        peer_bound,
+                    };
+                    assert_eq!(
+                        ends.stands_north(),
+                        DeclaredFace::of(own, Some(peer), peer_bound) == DeclaredFace::SouthBound,
+                        "{own:?} meeting {peer:?}, told {peer_bound:?}"
+                    );
+                }
+            }
+            assert!(
+                !LinkEnds::auto(own, None).stands_north(),
+                "{own:?} meeting no role"
+            );
+            assert!(
+                !LinkEnds::auto(own, None).stands_south(),
+                "no role north of {own:?}"
+            );
+        }
+        // (own, own_bound, peer, peer_bound, own north of peer)
+        for (own, own_bound, peer, peer_bound, north) in [
+            (Client, Some(Bound::South), Peer, None, true),
+            (Peer, Some(Bound::South), Peer, Some(Bound::North), true),
+            (Router, Some(Bound::North), Peer, None, false),
+            (Peer, Some(Bound::South), Peer, Some(Bound::South), false),
+        ] {
+            let ends = LinkEnds {
+                own,
+                own_bound,
+                peer: Some(peer),
+                peer_bound,
+            };
+            assert_eq!(ends.stands_north(), north, "{ends:?}");
+        }
+    }
+
+    /// A peer that a client gateway holds in its south is told so on the gateway's Open and
+    /// stands south of it, so it asks the gateway for what its publisher's write filter needs and
+    /// tells it the end, as upstream's peer asks the faces whose remote holds it south. The
+    /// gateway, which places the peer south by its own partition, asks it nothing, and a peer
+    /// gateway is no peer beside the peer it holds south. CONTROL: on the `Auto` preset a peer
+    /// stands north of a client and asks it nothing. Turned red by `LinkEnds::stands_north`
+    /// reading the two roles alone, which leaves a peer behind a client gateway unanswered, or by
+    /// `LinkEnds::stands_south` not reading the link from the peer's end.
+    #[test]
+    fn a_peer_south_of_a_client_gateway_asks_it() {
+        use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
+        let filter = InterestSent::Ask {
+            current: true,
+            future: true,
+            entities: true,
+            tokens: false,
+        };
+        let peer = LinkEnds {
+            own: Peer,
+            own_bound: None,
+            peer: Some(Client),
+            peer_bound: Some(Bound::South),
+        };
+        let gateway = LinkEnds {
+            own: Client,
+            own_bound: Some(Bound::South),
+            peer: Some(Peer),
+            peer_bound: None,
+        };
+        assert!(!peer.stands_north() && peer.stands_south(), "{peer:?}");
+        assert!(
+            gateway.stands_north() && !gateway.stands_south(),
+            "{gateway:?}"
+        );
+        let zenoh = PeerAsks {
+            entities: E::Never,
+            ends: F::Never,
+        };
+        let pico = PeerAsks {
+            entities: E::WhenARouter,
+            ends: F::Always,
+        };
+        for asks in [zenoh, pico] {
+            for sent in [filter, InterestSent::Final] {
+                assert!(
+                    carries_interest(peer, sent, asks),
+                    "to the gateway, {sent:?}"
+                );
                 assert_eq!(
-                    stands_north_of(own, Some(peer)),
-                    DeclaredFace::of(own, Some(peer), None) == DeclaredFace::SouthBound,
-                    "{own:?} meeting {peer:?}"
+                    wire_legality(peer, sent, asks),
+                    WireVerdict::Legal,
+                    "{sent:?}"
+                );
+                assert!(
+                    !carries_interest(gateway, sent, asks),
+                    "to its south, {sent:?}"
+                );
+                assert!(
+                    !carries_interest(LinkEnds::auto(Peer, Some(Client)), sent, asks),
+                    "CONTROL: a client on the Auto preset, {sent:?}"
                 );
             }
-            assert!(!stands_north_of(own, None), "{own:?} meeting no role");
         }
+        let held = LinkEnds {
+            own: Peer,
+            own_bound: None,
+            peer: Some(Peer),
+            peer_bound: Some(Bound::South),
+        };
+        assert!(held.stands_south(), "{held:?}");
+        assert!(
+            carries_interest(held, filter, zenoh),
+            "a peer gateway is asked as a node north, not as a peer beside"
+        );
     }
 
     /// Each pair of roles lands on the face its placing gives it, and a peer whose role has not
@@ -855,19 +1019,19 @@ mod tests {
         ];
         for (own, peer, sent, under_zenoh, under_pico) in rows {
             assert_eq!(
-                wire_legality(own, Some(peer), sent, zenoh),
+                wire_legality(LinkEnds::auto(own, Some(peer)), sent, zenoh),
                 under_zenoh,
                 "{own:?} to {peer:?}, {sent:?}, zenoh's values"
             );
             assert_eq!(
-                wire_legality(own, Some(peer), sent, pico),
+                wire_legality(LinkEnds::auto(own, Some(peer)), sent, pico),
                 under_pico,
                 "{own:?} to {peer:?}, {sent:?}, zenoh-pico's values"
             );
         }
         for sent in [filter, subscriber, get, InterestSent::Final] {
             assert_eq!(
-                wire_legality(Peer, None, sent, zenoh),
+                wire_legality(LinkEnds::auto(Peer, None), sent, zenoh),
                 Legal,
                 "a peer whose role has not arrived is judged by nothing"
             );
@@ -907,10 +1071,26 @@ mod tests {
             entities: E::WhenARouter,
             ends: F::Always,
         };
-        assert!(!carries_interest(Peer, Some(Peer), subscriber, zenoh));
-        assert!(carries_interest(Peer, Some(Peer), subscriber, pico));
-        assert!(carries_interest(Peer, Some(Peer), get, zenoh));
-        assert!(!carries_interest(Peer, Some(Client), get, pico));
+        assert!(!carries_interest(
+            LinkEnds::auto(Peer, Some(Peer)),
+            subscriber,
+            zenoh
+        ));
+        assert!(carries_interest(
+            LinkEnds::auto(Peer, Some(Peer)),
+            subscriber,
+            pico
+        ));
+        assert!(carries_interest(
+            LinkEnds::auto(Peer, Some(Peer)),
+            get,
+            zenoh
+        ));
+        assert!(!carries_interest(
+            LinkEnds::auto(Peer, Some(Client)),
+            get,
+            pico
+        ));
         let keyexprs_now = InterestSent::Ask {
             current: true,
             future: false,
@@ -918,19 +1098,23 @@ mod tests {
             tokens: false,
         };
         for asks in [zenoh, pico] {
-            assert!(!carries_interest(Router, Some(Peer), keyexprs_now, asks));
+            assert!(!carries_interest(
+                LinkEnds::auto(Router, Some(Peer)),
+                keyexprs_now,
+                asks
+            ));
             assert!(
-                !carries_interest(Peer, Some(Peer), keyexprs_now, asks),
+                !carries_interest(LinkEnds::auto(Peer, Some(Peer)), keyexprs_now, asks),
                 "dropped by its receiver, so not carried"
             );
             assert!(
-                !carries_interest(Router, Some(Router), get, asks),
+                !carries_interest(LinkEnds::auto(Router, Some(Router)), get, asks),
                 "a router ignores a router's Interest, so its get goes nowhere"
             );
         }
         for asks in [zenoh, pico] {
             assert!(
-                carries_interest(Peer, Some(Router), subscriber, asks),
+                carries_interest(LinkEnds::auto(Peer, Some(Router)), subscriber, asks),
                 "CONTROL: a router north of the peer"
             );
         }
@@ -947,12 +1131,13 @@ mod tests {
     }
 
     /// The rule a link reads is the table's, for every pair of roles, a peer whose role has not
-    /// arrived, every Interest and Final and every value of the two policies: carried where the
-    /// sender does not stand north of the peer and its receiver takes what is sent, and an
-    /// Interest that asks for what is declared later goes only where its Final is taken too.
-    /// Turned red by an arm of `carries_interest` the table does not bear out, such as a router's
-    /// get to a router carried, or a peer's Interest for entities to come carried to a peer under
-    /// `never`.
+    /// arrived, each end placing the other south by its own partition, every Interest and Final
+    /// and every value of the two policies: carried where the sender does not stand north of the
+    /// peer and its receiver takes what is sent, and an Interest that asks for what is declared
+    /// later goes only where its Final is taken too. A router asks nothing, so it tells no end
+    /// either. Turned red by an arm of `carries_interest` the table does not bear out, such as a
+    /// router's get to a router carried, a peer's Interest for entities to come carried to a peer
+    /// under `never`, or a peer gateway's south peer judged as a peer beside it.
     #[test]
     fn a_link_carries_only_what_its_receiver_takes() {
         use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
@@ -963,28 +1148,54 @@ mod tests {
             tokens: bits & 8 != 0,
         });
         let sents: alloc::vec::Vec<InterestSent> = asked.chain([InterestSent::Final]).collect();
+        // Only a router places a router south (`zenoh/src/net/runtime/region.rs` @
+        // `"Router regions cannot be subregions of non-router regions (unsupported)"`).
+        let refused =
+            |placer: WhatAmI, placed: Option<WhatAmI>| placed == Some(Router) && placer != Router;
         let mut excluded = 0;
         for own in [Router, Peer, Client] {
             for peer in [None, Some(Router), Some(Peer), Some(Client)] {
-                for (entities, ends) in [
-                    (E::Never, F::Never),
-                    (E::Never, F::Always),
-                    (E::WhenARouter, F::Never),
-                    (E::WhenARouter, F::Always),
+                for (own_bound, peer_bound) in [
+                    (None, None),
+                    (Some(Bound::South), None),
+                    (None, Some(Bound::South)),
                 ] {
-                    let asks = PeerAsks { entities, ends };
-                    let taken = |sent| wire_legality(own, peer, sent, asks) == WireVerdict::Legal;
-                    for &sent in &sents {
-                        let to_come = matches!(sent, InterestSent::Ask { future: true, .. });
-                        let table = !stands_north_of(own, peer)
-                            && taken(sent)
-                            && (!to_come || taken(InterestSent::Final));
-                        excluded += usize::from(!table);
-                        assert_eq!(
-                            carries_interest(own, peer, sent, asks),
-                            table,
-                            "{own:?} to {peer:?}, {sent:?}, {asks:?}"
-                        );
+                    if (own_bound.is_some() && refused(own, peer))
+                        || (peer_bound.is_some() && peer.is_some_and(|p| refused(p, Some(own))))
+                    {
+                        continue;
+                    }
+                    let ends = LinkEnds {
+                        own,
+                        own_bound,
+                        peer,
+                        peer_bound,
+                    };
+                    for (entities, ends_on) in [
+                        (E::Never, F::Never),
+                        (E::Never, F::Always),
+                        (E::WhenARouter, F::Never),
+                        (E::WhenARouter, F::Always),
+                    ] {
+                        let asks = PeerAsks {
+                            entities,
+                            ends: ends_on,
+                        };
+                        let taken = |sent| wire_legality(ends, sent, asks) == WireVerdict::Legal;
+                        let router_asks = own == Router && peer.is_some();
+                        for &sent in &sents {
+                            let to_come = matches!(sent, InterestSent::Ask { future: true, .. });
+                            let table = !router_asks
+                                && !ends.stands_north()
+                                && taken(sent)
+                                && (!to_come || taken(InterestSent::Final));
+                            excluded += usize::from(!table);
+                            assert_eq!(
+                                carries_interest(ends, sent, asks),
+                                table,
+                                "{ends:?}, {sent:?}, {asks:?}"
+                            );
+                        }
                     }
                 }
             }

@@ -253,11 +253,11 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
         asked_by: Asker::Feature(&["CARGO_FEATURE_INTEREST_FUTURE"]),
     },
     // Read by the rule of the runs of Pushes, which asks more of the build than the statement, and
-    // written as the core's own cfg for that rule's test to read. `push-runs` asks for no feature of
+    // written as a cfg of this crate for that rule's test to read. `push-runs` asks for no feature of
     // the core: a core that counts each record hands no run, and the engine keeps none then.
     Statement {
         var: WALK_REPEATS,
-        cfg: Some("wz_walk_repeats"),
+        cfg: Some("wz_core_walk_repeats"),
         asked_by: Asker::Nobody,
     },
     Statement {
@@ -535,8 +535,13 @@ mod tests {
 
     #[test]
     fn each_statement_has_one_row_and_each_cfg_is_named_for_its_dependency() {
+        const SESSION_CORE: &str = "DEP_WZ_SESSION_CORE_";
         // The dependencies a row writes a cfg from, and the prefix of each such cfg.
-        let cfg_of = [(ROUTER_CORE, "wz_router_"), (RUNTIME_COOP, "wz_runtime_")];
+        let cfg_of = [
+            (ROUTER_CORE, "wz_router_"),
+            (RUNTIME_COOP, "wz_runtime_"),
+            (SESSION_CORE, "wz_core_"),
+        ];
         for (at, row) in STATEMENTS.iter().enumerate() {
             assert!(
                 STATEMENTS[at + 1..]

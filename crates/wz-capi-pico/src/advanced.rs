@@ -84,9 +84,6 @@ use crate::result::{
 };
 use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-use wz_capi_port::SessionApi as _;
 
 // The miss and its closure are in every build; an advanced subscriber's are these.
 pub use crate::sample_miss::*;
@@ -687,70 +684,65 @@ pub(crate) unsafe fn declare_advanced_publisher(
             Ok(read) => read,
             Err(code) => return code,
         };
-        // A key made of a text not in canon form is published in its canon form, and refused
-        // where it has none, before anything is taken (`crate::keyexpr::with_sent_key`).
-        crate::keyexpr::with_sent_key(keyexpr, ke, |ke, _| {
-            // What the publisher inside is declared with: the embedded plain
-            // options, read by the one function that reads them for a plain
-            // publisher, and consumed at the point pico's `z_declare_publisher`
-            // consumes them.
-            let declared = <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(
-                if options.is_null() {
-                    core::ptr::null()
-                } else {
-                    &(*options).publisher_options
-                },
-            );
-            // The publisher's own and, where it keeps one, its cache's.
-            #[cfg(feature = "congestion-control-check")]
-            if !options.is_null() {
-                let cache = &(*options).cache;
-                for stated in [
-                    Some((*options).publisher_options.congestion_control),
-                    cache.is_enabled.then_some(cache.congestion_control),
-                ] {
-                    if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
-                        return code;
-                    }
+        // What the publisher inside is declared with: the embedded plain
+        // options, read by the one function that reads them for a plain
+        // publisher, and consumed at the point pico's `z_declare_publisher`
+        // consumes them.
+        let declared = <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(
+            if options.is_null() {
+                core::ptr::null()
+            } else {
+                &(*options).publisher_options
+            },
+        );
+        // The publisher's own and, where it keeps one, its cache's.
+        #[cfg(feature = "congestion-control-check")]
+        if !options.is_null() {
+            let cache = &(*options).cache;
+            for stated in [
+                Some((*options).publisher_options.congestion_control),
+                cache.is_enabled.then_some(cache.congestion_control),
+            ] {
+                if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
+                    return code;
                 }
             }
-            // The publisher lies in a place of its session's, taken before anything is declared, so a
-            // session with every place held refuses it and declares nothing, as pico answers a
-            // publisher its heap cannot hold.
-            let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
-                engine_held(handle),
-                crate::object_slot::Kind::AdvancedPublisher,
-            ) else {
-                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-            };
-            // The cache reads a query's `_time` as its session's policy says.
-            block_options.time_grammar = handle.ext.time_grammar;
-            block_options.key_gate = handle.ext.key_gate();
-            #[cfg(feature = "link-history-gate")]
-            {
-                block_options.link_history = link_history;
+        }
+        // The publisher lies in a place of its session's, taken before anything is declared, so a
+        // session with every place held refuses it and declares nothing, as pico answers a
+        // publisher its heap cannot hold.
+        let Some(slot) = crate::object_slot::Slot::<AdvPubPlace>::take_entity(
+            engine_held(handle),
+            crate::object_slot::Kind::AdvancedPublisher,
+        ) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        // The cache reads a query's `_time` as its session's policy says.
+        block_options.time_grammar = handle.ext.time_grammar;
+        block_options.key_gate = handle.ext.key_gate();
+        #[cfg(feature = "link-history-gate")]
+        {
+            block_options.link_history = link_history;
+        }
+        #[cfg(feature = "entity-link-table")]
+        {
+            block_options.links = wz_session_core::link_restriction::EntityLinks::of(links);
+        }
+        match declare_advanced_in(
+            slot,
+            handle,
+            ke,
+            declared,
+            &block_options,
+            #[cfg(feature = "advanced-lent-storage")]
+            storage,
+        ) {
+            Ok(state) => {
+                write_block(pub_.cast(), state, EngineHold::weak(engine_held(handle)));
+                Z_OK
             }
-            #[cfg(feature = "entity-link-table")]
-            {
-                block_options.links = wz_session_core::link_restriction::EntityLinks::of(links);
-            }
-            match declare_advanced_in(
-                slot,
-                handle,
-                ke,
-                declared,
-                &block_options,
-                #[cfg(feature = "advanced-lent-storage")]
-                storage,
-            ) {
-                Ok(state) => {
-                    write_block(pub_.cast(), state, EngineHold::weak(engine_held(handle)));
-                    Z_OK
-                }
-                Err(code) => code,
-            }
-        })
-        .unwrap_or_else(|code| code)
+            Err(code) => code,
+        }
     }
 }
 
@@ -2614,14 +2606,14 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     declare_miss_listener_on(subscriber, None, callback)
 }
 
-/// The `(zid, eid)` identity behind a loaned advanced publisher, for
+/// The `eid` of a loaned advanced publisher and the engine whose session's zid it is said of, for
 /// [`crate::session::ze_advanced_publisher_id`] (R311y559).
 ///
 /// # Safety
 /// `pub_` must be null or a live loaned advanced publisher.
 pub(crate) unsafe fn advanced_publisher_identity(
     pub_: *const ze_loaned_advanced_publisher_t,
-) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
+) -> Option<(EngineHold, wz_session_core::wire_id::EntityId)> {
     // The wrapped publisher's entity id, as pico's `ze_advanced_publisher_id` is
     // `z_publisher_id` of the publisher it wraps.
     // SAFETY: the caller's.
@@ -2629,10 +2621,8 @@ pub(crate) unsafe fn advanced_publisher_identity(
         return None;
     };
     // SAFETY: the engine held keeps the state's place standing for the call.
-    Some((
-        engine.zid(),
-        unsafe { &(*state).publisher }.entity_id(&engine),
-    ))
+    let eid = unsafe { &(*state).publisher }.entity_id(&engine);
+    Some((engine, eid))
 }
 
 /// The loan of the key of the publisher a loaned advanced publisher wraps, in the words of its
@@ -2654,20 +2644,21 @@ pub(crate) unsafe fn advanced_publisher_keyexpr(
     unsafe { &(*state).publisher }.lend(&engine)
 }
 
-/// The `(zid, eid)` identity behind a loaned advanced subscriber, for
+/// The `eid` of a loaned advanced subscriber and the engine whose session's zid it is said of, for
 /// [`crate::session::ze_advanced_subscriber_id`] (R311y559).
 ///
 /// # Safety
 /// `sub` must be null or a live loaned advanced subscriber.
 pub(crate) unsafe fn advanced_subscriber_identity(
     sub: *const ze_loaned_advanced_subscriber_t,
-) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
+) -> Option<(EngineHold, wz_session_core::wire_id::EntityId)> {
     // SAFETY: the caller's.
     let Reached::Live(state, engine) = (unsafe { reach_block::<AdvSubState>(sub.cast()) }) else {
         return None;
     };
     // SAFETY: the engine held keeps the state's place standing for the call.
-    Some((engine.zid(), unsafe { &*state }.subscriber().id().eid()))
+    let eid = unsafe { &*state }.subscriber().id().eid();
+    Some((engine, eid))
 }
 
 /// The cached keyexpr borrow behind a loaned advanced subscriber.
@@ -4858,6 +4849,13 @@ mod tests {
                 !ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
                 "CONTROL: the publisher lends its key while its session stands"
             );
+            let id = ze_advanced_publisher_id(loaned_pub);
+            assert_eq!(
+                id.zid.id,
+                crate::zid::z_info_zid(loaned).id,
+                "the session's zid"
+            );
+            assert_ne!(id.eid, 0, "the publisher's own eid");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -4900,11 +4898,8 @@ mod tests {
                 ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
                 "no key is lent"
             );
-            assert_eq!(
-                ze_advanced_publisher_id(loaned_pub).zid.id,
-                [0; 16],
-                "the empty id"
-            );
+            let id = ze_advanced_publisher_id(loaned_pub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the empty id");
             assert_eq!(
                 ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
                 Z_OK
@@ -4932,7 +4927,7 @@ mod tests {
     fn an_advanced_subscriber_kept_past_its_session_answers_what_pico_does() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, ze_advanced_subscriber_keyexpr, EngineHold,
+            z_session_move, ze_advanced_subscriber_id, ze_advanced_subscriber_keyexpr, EngineHold,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4989,6 +4984,13 @@ mod tests {
                 !ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
                 "CONTROL: the subscriber lends its key while its session stands"
             );
+            let id = ze_advanced_subscriber_id(loaned_sub);
+            assert_eq!(
+                id.zid.id,
+                crate::zid::z_info_zid(loaned).id,
+                "the session's zid"
+            );
+            assert_ne!(id.eid, 0, "the subscriber's own eid");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -5023,6 +5025,8 @@ mod tests {
                 ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
                 "no key is lent"
             );
+            let id = ze_advanced_subscriber_id(loaned_sub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the empty id");
             assert_eq!(
                 ze_undeclare_sample_miss_listener(ze_sample_miss_listener_move(&mut listener)),
                 Z_OK

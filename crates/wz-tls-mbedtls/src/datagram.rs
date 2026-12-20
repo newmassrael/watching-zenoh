@@ -65,8 +65,21 @@ struct Turns {
 }
 
 /// A turn held, until it is dropped.
-#[cfg(feature = "host-lock")]
+#[cfg(all(feature = "host-lock", not(all(test, feature = "vendored"))))]
 type Turn<'a> = wz_host_sync::in_place::MutexGuard<'a, ()>;
+
+/// A turn held, until it is dropped, and the tests told once it went (`turn_tests::turn_went`): what
+/// another thread finds at that moment is what a host's threads find there.
+#[cfg(all(test, feature = "vendored", feature = "host-lock"))]
+struct Turn<'a>(Option<wz_host_sync::in_place::MutexGuard<'a, ()>>);
+
+#[cfg(all(test, feature = "vendored", feature = "host-lock"))]
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        turn_tests::turn_went();
+    }
+}
 
 /// A turn held on one thread, which holds nothing.
 #[cfg(not(feature = "host-lock"))]
@@ -81,10 +94,17 @@ impl Turns {
     }
 
     /// This thread's turn: every reach of a session's cells or of the held datagram is made
-    /// holding one, and none is taken while another is held.
-    #[cfg(feature = "host-lock")]
+    /// holding one, and none is taken while another is held. A borrow of a cell made on a turn is
+    /// a local of its own after the turn's, never a part of a block's last expression: what such
+    /// an expression borrows is let go after the block's locals, so after the turn.
+    #[cfg(all(feature = "host-lock", not(all(test, feature = "vendored"))))]
     fn take(&self) -> Turn<'_> {
         self.lock.lock()
+    }
+
+    #[cfg(all(test, feature = "vendored", feature = "host-lock"))]
+    fn take(&self) -> Turn<'_> {
+        Turn(Some(self.lock.lock()))
     }
 
     #[cfg(not(feature = "host-lock"))]
@@ -331,7 +351,8 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
     /// MTU over this socket.
     pub fn payload_max(&self) -> usize {
         let _turn = self.below.turns.take();
-        self.session.borrow().payload_max()
+        let session = self.session.borrow();
+        session.payload_max()
     }
 
     /// The socket below.
@@ -418,7 +439,8 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
             return Err(DtlsError::Unbound);
         }
         let _turn = self.below.turns.take();
-        match self.session.borrow_mut().write(&self.below, bytes) {
+        let mut session = self.session.borrow_mut();
+        match session.write(&self.below, bytes) {
             Ok(Step::Done(_)) => Ok(()),
             // The socket below never answers that it cannot take a datagram now.
             Ok(Step::Wait(_)) => Err(DtlsError::Channel(TlsError::State)),
@@ -437,7 +459,8 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
     // socket names none after.
     fn step_due_ms(&self) -> Option<u64> {
         let _turn = self.below.turns.take();
-        self.session.borrow_mut().timer_ms(&self.below)
+        let mut session = self.session.borrow_mut();
+        session.timer_ms(&self.below)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -514,7 +537,8 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
     fn holds_datagram(&self) -> bool {
         let held = {
             let _turn = self.below.turns.take();
-            self.session.borrow().pending()
+            let session = self.session.borrow();
+            session.pending()
         };
         held || self.below.socket.holds_datagram()
     }
@@ -675,7 +699,8 @@ where
     /// How many peers' sessions the port holds, their handshakes done or under way.
     pub fn sessions(&self) -> usize {
         let _turn = self.memory.below.turns.take();
-        self.memory.peers.borrow().iter().flatten().count()
+        let peers = self.memory.peers.borrow();
+        peers.iter().flatten().count()
     }
 
     /// The socket below.
@@ -1012,11 +1037,9 @@ where
         }
         let held = {
             let _turn = self.memory.below.turns.take();
+            let peers = self.memory.peers.borrow();
             self.memory.below.holds()
-                || self
-                    .memory
-                    .peers
-                    .borrow()
+                || peers
                     .iter()
                     .flatten()
                     .any(|peer| peer.open && peer.session.pending())
@@ -1046,9 +1069,8 @@ where
     // that follows runs (`Self::step_due`).
     fn step_due_ms(&self) -> Option<u64> {
         let _turn = self.memory.below.turns.take();
-        self.memory
-            .peers
-            .borrow_mut()
+        let mut peers = self.memory.peers.borrow_mut();
+        peers
             .iter_mut()
             .flatten()
             .filter(|peer| !peer.open)
@@ -1210,19 +1232,21 @@ mod tests {
     use crate::tests::library;
 
     const KEY: [u8; 16] = *b"0123456789abcdef";
-    const CLIENT: SocketAddr = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_001);
-    const SERVER: SocketAddr = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_002);
+    pub(super) const CLIENT: SocketAddr =
+        SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_001);
+    pub(super) const SERVER: SocketAddr =
+        SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_002);
 
     /// The datagrams queued for one address, and the longest that was.
     #[derive(Default)]
-    struct Queue {
+    pub(super) struct Queue {
         datagrams: Mutex<VecDeque<(SocketAddr, Vec<u8>)>>,
         longest: AtomicU64,
     }
 
     /// A socket bound to `at` whose datagrams go to `to`'s queue and come from its own, on the
     /// clock of its pair.
-    struct Mem {
+    pub(super) struct Mem {
         at: SocketAddr,
         own: Arc<Queue>,
         to: Arc<Queue>,
@@ -1294,7 +1318,7 @@ mod tests {
     /// The time of a pair of sockets, in microseconds, as a session's clock: it stands still but
     /// for the waits its sockets make, so a run is the same on every run.
     #[derive(Clone, Default)]
-    struct Ticks(Arc<AtomicU64>);
+    pub(super) struct Ticks(Arc<AtomicU64>);
 
     impl ClockSource for Ticks {
         fn now_us(&self) -> u64 {
@@ -1321,11 +1345,11 @@ mod tests {
         (client, server, to_client, to_server)
     }
 
-    type Sealed = DtlsSocket<Mem, Ticks>;
+    pub(super) type Sealed = DtlsSocket<Mem, Ticks>;
 
     /// A dial of the test's key stepped against a port until its handshake is done: the dial's
     /// socket, the port, and the queues of the two ends.
-    fn meet() -> (Sealed, Port, Arc<Queue>, Arc<Queue>) {
+    pub(super) fn meet() -> (Sealed, Port, Arc<Queue>, Arc<Queue>) {
         let (client, server, to_client, to_server) = pair();
         let wall = client.time.clone();
         let port = port(server, wall.clone());
@@ -1572,7 +1596,7 @@ mod tests {
         assert_eq!(dial.step_due_ms(), None, "with no timer of its own");
     }
 
-    type Port = DtlsPort<Mem, Ticks, 2, Box<PortMemory<Mem, Ticks, 2>>>;
+    pub(super) type Port = DtlsPort<Mem, Ticks, 2, Box<PortMemory<Mem, Ticks, 2>>>;
 
     fn crosses<T: Send + Sync>() {}
 
@@ -1897,5 +1921,102 @@ mod tests {
             to_client.datagrams.lock().unwrap().len() >= 2,
             "the flight sent again before the handshake was given up"
         );
+    }
+}
+
+/// The turns of a session between threads of the host.
+#[cfg(all(test, feature = "vendored", feature = "host-lock"))]
+mod turn_tests {
+    use std::sync::mpsc;
+
+    use super::tests::{meet, CLIENT, SERVER};
+    use super::*;
+    use crate::tests::library;
+
+    /// Whom a thread says each turn it lets go of to, and who answers once it has done with it.
+    struct Handover {
+        went: mpsc::Sender<()>,
+        answered: mpsc::Receiver<()>,
+    }
+
+    std::thread_local! {
+        static HANDOVER: RefCell<Option<Handover>> = const { RefCell::new(None) };
+    }
+
+    /// This thread let a turn go: where it hands its turns over, the other thread reaches the
+    /// session now, before this one goes on. A thread that panicked answers nothing, and its join
+    /// tells.
+    pub(super) fn turn_went() {
+        HANDOVER.with_borrow(|handover| {
+            if let Some(handover) = handover {
+                if handover.went.send(()).is_ok() {
+                    let _ = handover.answered.recv();
+                }
+            }
+        });
+    }
+
+    /// `reach` made on this thread, and `other` on another at the moment each turn of `reach` went:
+    /// what `reach` answers.
+    fn handed_over<R>(reach: impl FnOnce() -> R, other: impl Fn() + Send) -> R {
+        let (went, turns) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        std::thread::scope(|threads| {
+            let other = threads.spawn(move || {
+                turns
+                    .into_iter()
+                    .map(|()| {
+                        other();
+                        answer.send(()).expect("the first thread waits");
+                    })
+                    .count()
+            });
+            HANDOVER.set(Some(Handover { went, answered }));
+            let out = reach();
+            HANDOVER.set(None);
+            let reached = other
+                .join()
+                .expect("the session is free once its turn went");
+            assert!(reached >= 1, "CONTROL: the call took a turn");
+            out
+        })
+    }
+
+    /// A turn goes after every reach of a session made on it: at the moment each call of a dial's
+    /// socket and of a port lets its turn go, another thread, as a link's read is to its sender,
+    /// takes the turn and reaches the session. Turned red by a borrow that outlives its turn, as
+    /// one taken in the last expression of a block does (`DtlsSocket::send_to`,
+    /// `DtlsPort::holds_datagram`): the other thread finds the session borrowed.
+    #[test]
+    fn a_turn_goes_after_every_reach_made_on_it() {
+        let _library = library();
+        let (dial, port, _to_client, _to_server) = meet();
+        let mut buf = [0u8; 64];
+
+        let reader = || assert_eq!(dial.step_due_ms(), None, "no handshake of the dial's");
+        assert_eq!(handed_over(|| dial.sealed(), reader), Ok(true));
+        assert_eq!(handed_over(|| dial.payload_max(), reader), DTLS_PAYLOAD_MAX);
+        assert!(!handed_over(|| dial.holds_datagram(), reader));
+        assert_eq!(handed_over(|| dial.step_due_ms(), reader), None);
+        assert_eq!(handed_over(|| dial.send_to(SERVER, b"to"), reader), Ok(()));
+
+        let reader = || assert_eq!(port.step_due_ms(), None, "no handshake of the port's");
+        assert_eq!(handed_over(|| port.sessions(), reader), 1);
+        assert_eq!(
+            handed_over(|| port.try_recv(&mut buf), reader),
+            Ok(Some(Received::whole(2, CLIENT)))
+        );
+        assert!(!handed_over(|| port.holds_datagram(), reader));
+        assert_eq!(handed_over(|| port.step_due_ms(), reader), None);
+        assert_eq!(handed_over(|| port.send_to(CLIENT, b"fro"), reader), Ok(()));
+
+        let reader = || assert_eq!(dial.step_due_ms(), None, "no handshake of the dial's");
+        assert_eq!(
+            handed_over(|| dial.try_recv(&mut buf), reader),
+            Ok(Some(Received::whole(3, SERVER)))
+        );
+        let reader = || assert_eq!(port.step_due_ms(), None, "no handshake of the port's");
+        handed_over(|| port.forget_peer(CLIENT), reader);
+        assert_eq!(port.sessions(), 0, "the peer's place freed");
     }
 }
