@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read of held input is counted as no quiet wait, and a link's slot is named by the row it came from.
+'''
+changes = '''
+wz-capi-coop tests, the links header of wz-capi-core, text only beside the test.
+'''
+verification = '''
+The udp source test counts as the engine does. No image's code changes.
+'''
+carry = '''
+None.
+'''
