@@ -11549,7 +11549,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !looks {
                 break;
             }
-            match self.look(face, slot) {
+            match self.look(face, slot, false) {
                 Some(Looked::At { now_us: at_us }) => now_us = at_us,
                 Some(Looked::Ended) | None => {
                     self.leave_group_row(face, slot);
