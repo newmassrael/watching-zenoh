@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer whose stream takes nothing no longer ends the session's other links: its frame is let go and its link stands, as in zenoh-pico.
+'''
+changes = '''
+A write that took no byte is told from one that took some; only the second must be finished. The wait for the stream and the wait for room are one, wait_room, with one limit. A link that spent its wait is not waited for again until it takes something.
+'''
+verification = '''
+Against its parent: nostd +256, pdef, api and ship +192 bytes of flash, RAM unchanged. A put takes 2,052.0 instructions (2,060.9 on main) and a get 12,154.7 (12,161.1). Tests of both transports pass in their forms, among them a peer that reads nothing beside one that keeps its keep-alives. The forms of gate 1l compile.
+'''
+carry = '''
+With two or more links blocked at once a put can still wait longer than a lease; the link step answers it.
+'''
