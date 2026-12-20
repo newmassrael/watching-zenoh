@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Diet of the time base's reading: a reading called the program's clock through a boxed trait object behind a second frame. The time base now holds the program's context and read function and calls it straight from the clock's one frame; the mark is raised by one compare-exchange from the value it loaded, and by fetch_max only when another thread's raise won.
+'''
+changes = '''
+- Deleted: ProgramCalls and the Box<dyn ProgramTime> it filled, with the open's 24 B allocation for it on the C door.
+- TimeBase::now_ns and TimeBaseRef::now_ns are inline into the clock's now_us; TimeBaseHold::new takes a concrete boxed program.
+'''
+verification = '''
+- wz-node-time time_base tests 28 of 28 and the new model test pass; two new tests each turn red on their mutant (C ABI instead of C-unwind aborts; a lost raise answered with now goes back).
+- clippy -D warnings rc 0; static gates and wz-verify four rc 0; forms --judge rc 0.
+- size-verdict: four images flash and RAM +0.
+'''
+carry = '''
+- The reading's Ir before and after is measured after landing; the program's own clock function bounds how low one reading can go.
+'''
