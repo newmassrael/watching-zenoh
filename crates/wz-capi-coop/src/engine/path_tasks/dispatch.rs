@@ -125,6 +125,7 @@ impl DispatchHeld {
 
 impl PathTasks {
     /// The dispatch task of the path `path`, where it asks one.
+    #[cfg(any(feature = "push", feature = "link-facts", wz_owners))]
     fn dispatch_of(&self, path: u8) -> Option<&PathTask> {
         self.tasks
             .get(self.leases_end()..)?

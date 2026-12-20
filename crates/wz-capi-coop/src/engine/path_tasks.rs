@@ -81,17 +81,26 @@ const NO_PATH: u8 = u8::MAX;
 /// The name of a path's lease task below the path's own.
 const LEASE_TASK: &str = "lease";
 
-/// The tasks a path may ask, in the order a session's lie in ([`PathTasks::tasks`]): the name of
-/// each below its path's own, none for the receive task, whose name is the path's, and whether a
-/// path asks it of this build, whose threads own the faces a receive task reads or own none.
-const KINDS: &[(Option<&str>, fn(&LinkPath) -> bool)] = &[
-    (None, |path| path.tasks().receive && cfg!(wz_owners)),
-    (Some(LEASE_TASK), |path| path.tasks().lease_apart),
+/// The kinds of tasks a path may ask, in the order a session's lie in ([`PathTasks::tasks`]): the
+/// name of each below its path's own, none for the receive task, whose name is the path's.
+const KINDS: &[Option<&str>] = &[
+    None,
+    Some(LEASE_TASK),
     #[cfg(feature = "link-dispatch")]
-    (Some(DISPATCH_TASK), |path| {
-        path.tasks().dispatch_bytes.is_some()
-    }),
+    Some(DISPATCH_TASK),
 ];
+
+/// Whether `path` asks the task of each of [`KINDS`] of this build, whose threads own the faces
+/// a receive task reads or own none.
+fn asks(path: &LinkPath) -> [bool; KINDS.len()] {
+    let tasks = path.tasks();
+    [
+        tasks.receive && cfg!(wz_owners),
+        tasks.lease_apart,
+        #[cfg(feature = "link-dispatch")]
+        tasks.dispatch_bytes.is_some(),
+    ]
+}
 
 /// The paths of `statements` that ask tasks of their own, of which a session runs the first
 /// [`MOST_PATH_TASKS`], in the order the statements bundle them.
@@ -230,8 +239,10 @@ impl PathTasks {
         #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
     ) -> Option<Self> {
         let mut counts = [0; KINDS.len()];
-        for ((_, asks), count) in KINDS.iter().zip(&mut counts) {
-            *count = asking(statements).filter(|path| asks(path)).count();
+        for path in asking(statements) {
+            for (count, asked) in counts.iter_mut().zip(asks(path)) {
+                *count = usize::from(asked).saturating_add(*count);
+            }
         }
         let mut places = Vec::new();
         let count = counts.iter().sum();
@@ -239,16 +250,16 @@ impl PathTasks {
         places.resize_with(count, MaybeUninit::<PathTask>::uninit);
         let mut tasks = places.into_boxed_slice();
         let mut places = tasks.iter_mut();
-        for &(below, asks) in KINDS {
+        for (kind, below) in KINDS.iter().enumerate() {
             for (at, path) in (0..).zip(asking(statements)) {
-                if !asks(path) {
+                if asks(path).get(kind) != Some(&true) {
                     continue;
                 }
                 if let Some(place) = places.next() {
                     // SAFETY: the place is the slice's own, valid and aligned for a task, and the
                     // slice stays where the box holds it until it drops.
                     unsafe {
-                        PathTask::init_at(NonNull::from(place).cast(), at, path.name(), below)
+                        PathTask::init_at(NonNull::from(place).cast(), at, path.name(), *below)
                     };
                 }
             }
@@ -745,8 +756,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Read by the tests of the paths' lease tasks (`tests::path_lease`).
-#[cfg(test)]
+// Read by the tests of the paths' lease tasks (`tests::path_lease`), built where they are.
+#[cfg(all(test, feature = "std"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
