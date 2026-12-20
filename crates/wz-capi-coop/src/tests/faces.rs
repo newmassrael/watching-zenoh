@@ -182,7 +182,7 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
 fn a_lost_link_takes_its_tokens_then_its_gets_then_its_face_and_a_new_face_is_told_before_its_replay(
 ) {
     use std::sync::atomic::Ordering;
-    use wz_capi_port::{EntityOrder, LivelinessSink, WireKey};
+    use wz_capi_port::{ListenerAsk, LivelinessSink, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
     use super::get::{ask, remote_get};
@@ -220,7 +220,7 @@ fn a_lost_link_takes_its_tokens_then_its_gets_then_its_face_and_a_new_face_is_to
                 "demo/**",
                 WireKey::literal(),
                 None,
-                EntityOrder::liveliness_subscriber(
+                ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind == LivelinessSampleKind::Put {
@@ -426,7 +426,7 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample");

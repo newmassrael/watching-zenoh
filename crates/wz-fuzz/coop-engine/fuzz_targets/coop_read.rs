@@ -34,7 +34,7 @@ use wz_capi_coop::arena::{
 use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
+    ListenerAsk, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
@@ -264,7 +264,7 @@ fuzz_target!(|data: &[u8]| {
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::subscriber(
+        ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(|sample: &SampleRef<'_>| {
                 assert!(!sample.keyexpr.is_empty(), "a sample names its key");
@@ -275,7 +275,7 @@ fuzz_target!(|data: &[u8]| {
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::queryable(
+        ListenerAsk::queryable(
             Locality::Any,
             false,
             false,

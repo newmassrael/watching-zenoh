@@ -1,12 +1,12 @@
-title = "a put written under one lock by one body a job, its other ways deleted at once"
+title = "a message written into the link's record with no claim to answer for"
 design = "docs/size/steps/send-pico.md"
-section = "8"
+section = "10"
 status = "not-started"
 families = ["transport", "publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "fold-codec"
-# Estimated: section 6's targets less SND-1's. Steps taken one at a time each measured under half
-# of theirs (section 8), so one probe that deletes the whole list decides this row.
-estimate = [5100, 8500]
-deletes = ["RingLend::lend", "TransportTx::emit_on_link", "SessionLinkActions::put_by", "SessionLinkActions::asked_pass", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::send_control_lent", "engine::batch_link", "BatchSteps", "SenderInside"]
-after = ["SND-1"]
+# What is left of the list this row held: the probes of its other bodies gave no gain (section 10).
+# Estimated: the place's share of the claim and the handing over by symbol, and half of it.
+estimate = [280, 570]
+deletes = ["RingLend::lend", "PushIo::claim", "PushIo::admit_chain"]
+after = ["SND-2c", "LNK-2"]

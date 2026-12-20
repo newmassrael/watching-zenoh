@@ -76,7 +76,7 @@ pub(super) fn declare_subscriber<L: CoopLinks + 'static>(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, subscriber_sink(dropped)),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, subscriber_sink(dropped)),
         )
         .map(|declared| declared.id)
 }
@@ -116,7 +116,7 @@ fn declare_queryable_as(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(Locality::Remote, false, cache, sink),
+            wz_capi_port::ListenerAsk::queryable(Locality::Remote, false, cache, sink),
         )
         .map(|declared| declared.id)
 }
@@ -141,7 +141,7 @@ fn declare_liveliness_subscriber(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
         )
         .map(|declared| declared.id)
 }
@@ -187,7 +187,7 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
                 "demo/c/s2",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink,)
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink,)
             ),
             Err(Refusal::Closed)
         );
@@ -204,7 +204,7 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
                     "demo/c/t",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token()
+                    wz_capi_port::ListenerAsk::token(())
                 )
                 .map(|declared| declared.id),
             Err(Refusal::Closed)
@@ -929,7 +929,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                 "demo/t/1",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("a row is free");
@@ -944,7 +944,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                     "demo/t/2",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token()
+                    wz_capi_port::ListenerAsk::token(())
                 )
                 .map(|declared| declared.id),
             Err(Refusal::TableFull)
@@ -960,7 +960,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                     "demo/t/2",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token()
+                    wz_capi_port::ListenerAsk::token(())
                 )
                 .map(|declared| declared.id)
                 .is_ok(),
@@ -1053,7 +1053,7 @@ fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
                 "demo/k/t",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .expect("a row is free")
             .id;
@@ -1117,7 +1117,7 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
                 "demo/nq",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink),
+                wz_capi_port::ListenerAsk::queryable(Locality::Remote, false, false, sink),
             )
             .map(|declared| declared.id);
         assert_eq!(refused, Err(Refusal::NotBuilt));
@@ -2182,7 +2182,7 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
                 "demo/loan/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 ),

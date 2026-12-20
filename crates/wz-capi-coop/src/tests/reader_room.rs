@@ -94,7 +94,7 @@ fn answering(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let mut next = sample.payload.to_vec();
@@ -456,7 +456,7 @@ fn silent_subscriber(engine: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -509,7 +509,7 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
                 "demo/ask",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         *into_heard.lock().unwrap() += 1;
@@ -596,7 +596,7 @@ fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
                 "demo/ask",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         *into_heard.lock().unwrap() += 1;
@@ -619,7 +619,7 @@ fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
                                 "demo/late",
                                 WireKey::literal(),
                                 None,
-                                wz_capi_port::EntityOrder::subscriber(
+                                wz_capi_port::ListenerAsk::subscriber(
                                     Locality::Any,
                                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                                 ),
@@ -676,7 +676,7 @@ fn refusing_subscriber(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let Some(engine) = weak.upgrade() else {
@@ -712,7 +712,7 @@ fn declare_silent(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),

@@ -38,7 +38,7 @@ pub(super) fn declare<L: CoopLinks + 'static>(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,
@@ -177,7 +177,7 @@ fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {
                     keyexpr,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -3458,7 +3458,7 @@ fn a_requests_put_and_del_reach_the_subscriber_and_are_answered_with_a_final() {
                 "demo/r/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push((

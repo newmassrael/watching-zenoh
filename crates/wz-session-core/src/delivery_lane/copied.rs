@@ -27,7 +27,9 @@
 use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
+use core::ptr::addr_of_mut;
 
 use super::{DeliveryLane, Next, Overload, Refusal, Stats};
 use crate::caps;
@@ -181,7 +183,11 @@ impl CopiedLane {
     /// A lane held to the delivery-lane limits of `limits`, the snapshot of the session (or of the
     /// sessions) that feed it.
     pub fn new(limits: &SessionLimits) -> Self {
-        Self::over(Lane::with_limits(limits))
+        let mut slot = MaybeUninit::uninit();
+        let area = vec![0; limits.delivery_lane_bytes()];
+        Self::made_in(&mut slot, || Lane::with_limits(limits), area, false);
+        // SAFETY: `made_in` wrote the lane whole in `slot`.
+        unsafe { slot.assume_init() }
     }
 
     /// Copy `view` in, hold it, or refuse and count it, as `overload` answers a full lane.
@@ -211,43 +217,50 @@ pub struct LaneBounds {
 }
 
 impl<X> CopiedLane<X> {
-    /// The lane of a set of links, whose bounds its statement names (`bounds`), held to the
-    /// delivery-lane limits of `limits` it leaves unstated, that under `block` loses nothing, a
-    /// sample larger than the area waiting outside it as one that finds no room does. `None` when
-    /// the heap has no room for the area, which a statement names and a build does not bound.
-    pub fn try_with_bounds(limits: &SessionLimits, bounds: LaneBounds) -> Option<Self> {
+    /// The lane of a set of links made in `slot`, where its owner keeps it, and lent: its bounds
+    /// those its statement names (`bounds`), held to the delivery-lane limits of `limits` it
+    /// leaves unstated, that under `block` loses nothing, a sample larger than the area waiting
+    /// outside it as one that finds no room does. `None`, with nothing written, when the heap has
+    /// no room for the area, which a statement names and a build does not bound.
+    pub fn try_bounded_in<'a>(
+        slot: &'a mut MaybeUninit<Self>,
+        limits: &SessionLimits,
+        bounds: LaneBounds,
+    ) -> Option<&'a mut Self> {
         let bytes = bounds.bytes.get();
         let mut area = Vec::new();
         area.try_reserve_exact(bytes).ok()?;
         area.resize(bytes, 0);
-        let lane = Lane::with_bounds(
-            limits,
-            bytes,
-            bounds.events.map(NonZeroUsize::get),
-            bounds.callbacks.map(NonZeroUsize::get),
-        );
-        Some(Self {
-            whole: true,
-            ..Self::over_area(lane, area)
-        })
+        let lane = || {
+            Lane::with_bounds(
+                limits,
+                bytes,
+                bounds.events.map(NonZeroUsize::get),
+                bounds.callbacks.map(NonZeroUsize::get),
+            )
+        };
+        Some(Self::made_in(slot, lane, area, true))
     }
 
-    /// The bytes and records of `lane`.
-    fn over(lane: Lane) -> Self {
-        let bytes = lane.stats().byte_capacity;
-        Self::over_area(lane, vec![0; bytes])
-    }
-
-    /// The records of `lane`, whose bytes lie in `area`.
-    fn over_area(lane: Lane, area: Vec<u8>) -> Self {
-        Self {
-            lane,
-            area,
-            meta: (0..Lane::SLOTS).map(|_| None).collect(),
-            held: VecDeque::new(),
-            whole: false,
-            dropped_best_effort: 0,
-            dropped_reliable: 0,
+    /// The lane `lane` makes, empty, whose bytes lie in `area`, made in `slot` and lent.
+    fn made_in(
+        slot: &mut MaybeUninit<Self>,
+        lane: impl FnOnce() -> Lane,
+        area: Vec<u8>,
+        whole: bool,
+    ) -> &mut Self {
+        let at = slot.as_mut_ptr();
+        // SAFETY: `at` points at storage for one lane that holds no value, and every field of it
+        // is written here, once, so the lane is whole as it is lent.
+        unsafe {
+            addr_of_mut!((*at).lane).write(lane());
+            addr_of_mut!((*at).area).write(area);
+            addr_of_mut!((*at).meta).write((0..Lane::SLOTS).map(|_| None).collect());
+            addr_of_mut!((*at).held).write(VecDeque::new());
+            addr_of_mut!((*at).whole).write(whole);
+            addr_of_mut!((*at).dropped_best_effort).write(0);
+            addr_of_mut!((*at).dropped_reliable).write(0);
+            &mut *at
         }
     }
 
@@ -311,7 +324,7 @@ impl<X> CopiedLane<X> {
 
     /// The oldest sample waiting outside the lane, with what was kept beside it, its bytes moved
     /// into `scratch`, where it is larger than the area and the lane holds nothing: a lane that
-    /// loses nothing ([`Self::try_with_bounds`]) hands it out alone, as the area could never hold
+    /// loses nothing ([`Self::try_bounded_in`]) hands it out alone, as the area could never hold
     /// it. `None` otherwise. It holds no charge of the lane, so it is not completed.
     pub fn take_alone_with(&mut self, scratch: &mut Vec<u8>) -> Option<(SampleMeta, X)> {
         let front = self.held.front()?;
@@ -851,6 +864,15 @@ mod tests {
         assert_eq!(deliver(&mut lane), Some(1));
         assert!(lane.is_stopped());
     }
+
+    /// The lane of a set of links that `bounds` and `limits` bound.
+    fn bounded<X>(limits: &SessionLimits, bounds: LaneBounds) -> CopiedLane<X> {
+        let mut slot = MaybeUninit::uninit();
+        CopiedLane::try_bounded_in(&mut slot, limits, bounds).expect("room for the area");
+        // SAFETY: the lane was made whole in `slot`, where no room for its area panics above.
+        unsafe { slot.assume_init() }
+    }
+
     /// The bounds of a lane of `bytes` bytes that leaves the rest to the session's limits.
     fn of_bytes(bytes: NonZeroUsize) -> LaneBounds {
         LaneBounds {
@@ -877,7 +899,7 @@ mod tests {
             callbacks: NonZeroUsize::new(callbacks),
         };
         // Two events, as many callbacks: the third sample finds no slot.
-        let mut lane = CopiedLane::<u8>::try_with_bounds(&limits, bounds(2, 2)).expect("room");
+        let mut lane = bounded::<u8>(&limits, bounds(2, 2));
         assert_eq!(lane.stats().lane.event_capacity, 2);
         assert_eq!(lane.stats().lane.callback_budget, 2);
         for n in 0..2 {
@@ -929,7 +951,7 @@ mod tests {
 
         // Four events but one callback: under block the second sample waits for the first's
         // callback to have run, and goes in then.
-        let mut lane = CopiedLane::<u8>::try_with_bounds(&limits, bounds(4, 1)).expect("room");
+        let mut lane = bounded::<u8>(&limits, bounds(4, 1));
         assert_eq!(
             lane.admit_with(
                 &sample(b"a", Reliability::Reliable),
@@ -963,9 +985,7 @@ mod tests {
     #[test]
     fn a_lane_of_stated_bytes_gives_back_what_was_kept_beside_each_sample() {
         let bytes = core::num::NonZeroUsize::new(16).expect("sixteen bytes");
-        let mut lane =
-            CopiedLane::<u32>::try_with_bounds(&SessionLimits::defaults(), of_bytes(bytes))
-                .expect("room for sixteen bytes");
+        let mut lane = bounded::<u32>(&SessionLimits::defaults(), of_bytes(bytes));
         assert_eq!(lane.stats().lane.byte_capacity, 16);
         let sample = |payload: &'static [u8]| {
             SampleRef::new("k", payload, SampleKind::Put, Reliability::Reliable)
@@ -1005,9 +1025,7 @@ mod tests {
     #[test]
     fn a_sample_larger_than_a_lane_that_loses_nothing_is_handed_out_alone() {
         let bytes = core::num::NonZeroUsize::new(16).expect("sixteen bytes");
-        let mut lane =
-            CopiedLane::<u32>::try_with_bounds(&SessionLimits::defaults(), of_bytes(bytes))
-                .expect("room for sixteen bytes");
+        let mut lane = bounded::<u32>(&SessionLimits::defaults(), of_bytes(bytes));
         let sample = |payload: &'static [u8]| {
             SampleRef::new("k", payload, SampleKind::Put, Reliability::BestEffort)
         };

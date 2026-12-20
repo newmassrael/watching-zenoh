@@ -212,7 +212,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         "demo/pool/**",
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(
+        wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 if sample.payload.len() < PAYLOAD {
@@ -505,7 +505,7 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
                 "demo/pool/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         if sample.payload.len() < PAYLOAD {

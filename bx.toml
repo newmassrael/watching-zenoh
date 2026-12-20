@@ -2051,10 +2051,11 @@ local = "never"
 # --judge`, and `red_life.py --forms` for those past the cut after the landing): the plan runs
 # confined, with the candidate's tree and no history. The default plan, with no units, is refused.
 #
-# `cache = true`: a form's verdict is a function of the tree and its command (the toolchain is the
-# tree's `rust-toolchain.toml`); the integrator's hook runs once to judge and once for the landing
-# push, and the second reads the first's verdicts, as a reading after the landing reads a form a
-# landing at the same tree compiled.
+# `cache = true`: a form's verdict is a function of its command and of the files each unit names as
+# its `inputs` (`leg_forms.inputs`; the toolchain is the tree's `rust-toolchain.toml`); the
+# integrator's hook runs once to judge and once for the landing push, and the second reads the
+# first's verdicts, as a prefix of a batch and a reading after the landing read those of every form
+# whose inputs are the same. A unit whose inputs cannot be said names none and is keyed by the tree.
 [checks.land-forms]
 plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
@@ -2142,6 +2143,10 @@ derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
 window_max     = 1
+# No item is judged alone beside the round (bx RFC 0024, 4.7f): that judgement makes its commits as
+# bx's own identity, not the repository's, so gate 0c of the hook refused every item it judged
+# (2026-12-20). It comes on again when bx makes them as the round does.
+alone          = false
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line

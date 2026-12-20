@@ -17287,8 +17287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many legs the walk of the faces a take read as `reached` hands out now where every
-    /// face shares the session's send lock: one pass of [`Self::legs_after_take`] under that lock,
-    /// as a put's first pass after its take makes it.
+    /// face shares the session's send lock: the walk a put's legs are sent by after its take, or
+    /// its first pass where they are sent by passes.
     #[cfg(all(
         wz_reached_faces,
         wz_send_legs,
@@ -17310,9 +17310,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let legs = core::cell::Cell::new(0);
-        let _send = self.send_held();
+        let send = self.send_held();
         #[cfg(wz_in_place)]
-        let _ = self.legs_after_take(&Counted(&legs), reached, &SendWait::of(false));
+        let _ = self.write_lane(&Counted(&legs), reached, &SendWait::of(false), send);
         #[cfg(not(wz_in_place))]
         let fan = Fan {
             how: wz_session_core::face_send::FaceSend::Probe,
@@ -17325,6 +17325,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_in_place))]
         let _ = self.legs_after_take(&Counted(&legs), fan, reached);
+        #[cfg(not(wz_in_place))]
+        drop(send);
         legs.get()
     }
 
@@ -18154,7 +18156,6 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     opened: &PlacedBody<B, N>,
 ) {
     use wz_session_core::link::BoxedLinkDriver as _;
-    use wz_session_core::tx_buf::TxBuf as _;
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
     // A peer that dials writes its first message and waits: a few reads take what it sent.
@@ -18165,18 +18166,19 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
         }
     }
     let mut storage = [0u8; 4];
-    let mut close = wz_session_core::tx_buf::SliceTxBuf::new(&mut storage);
-    if wz_session_core::handshake_encode::encode_close_into(
-        &mut wz_session_core::tx_buf::EncodeBuf::from(&mut close),
-        wz_session_core::close_reason::CloseReason::MaxLinks as u8,
-        false,
-    )
-    .is_err()
-    {
+    let written = wz_session_core::tx_buf::over_slice(&mut storage, |out| {
+        wz_session_core::handshake_encode::write_close(
+            out,
+            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+            false,
+        );
+        Ok(())
+    });
+    let Some(close) = written.ok().and_then(|len| storage.get(..len)) else {
         return;
-    }
+    };
     let _ = opened.sink().tx_last(
-        close.as_slice(),
+        close,
         wz_session_core::reliability::Reliability::Reliable,
         true,
     );

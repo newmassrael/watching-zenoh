@@ -1,4 +1,65 @@
 {
  "schema": "wz-formal-unit-memory/1",
- "units": []
+ "units": [
+  {
+   "manifest": "docs/formal/models.json",
+   "unit": "TimeBaseHolds/TimeBaseHolds.cfg",
+   "key": "c3b2298c2e07b5b8473bf6cfc7859e232c3683b5b9cb0837f12180a09cf95b3b",
+   "mem_gb": 1,
+   "samples": 2,
+   "max_kb": 361596,
+   "workers": 8,
+   "commit": "48617a4c5dc935f291555f4d74a697e61c3f2cd5"
+  },
+  {
+   "manifest": "docs/formal/models.json",
+   "unit": "TimeBaseHolds/TimeBaseHolds_without_engine_hold.cfg",
+   "key": "049becfd1b9d1950323eabd87be3a4f42d871d0bef2288b817172076d0a39fe4",
+   "mem_gb": 1,
+   "samples": 2,
+   "max_kb": 185216,
+   "workers": 8,
+   "commit": "48617a4c5dc935f291555f4d74a697e61c3f2cd5"
+  },
+  {
+   "manifest": "docs/formal/models.json",
+   "unit": "TimeBaseHolds/TimeBaseHolds_without_epoch_check.cfg",
+   "key": "8cf49c1e8560822d5428d1458d6ec1bd04e75cca0eb0711255a2e9246596c0e4",
+   "mem_gb": 1,
+   "samples": 2,
+   "max_kb": 155932,
+   "workers": 8,
+   "commit": "48617a4c5dc935f291555f4d74a697e61c3f2cd5"
+  },
+  {
+   "manifest": "docs/formal/models.json",
+   "unit": "TimeBaseHolds/TimeBaseHolds_without_last_hold_order.cfg",
+   "key": "055e304fc9f724d015b5c7de88fd5382158998520616907908f07406afbcf331",
+   "mem_gb": 1,
+   "samples": 2,
+   "max_kb": 162148,
+   "workers": 8,
+   "commit": "48617a4c5dc935f291555f4d74a697e61c3f2cd5"
+  },
+  {
+   "manifest": "docs/formal/models.json",
+   "unit": "TimeBaseHolds/TimeBaseHolds_without_mark.cfg",
+   "key": "8123792e8e90fd7a6492067d0fa3c4c8e4d3af1bf0ff014db5b94dcc47bd1c23",
+   "mem_gb": 1,
+   "samples": 2,
+   "max_kb": 177288,
+   "workers": 8,
+   "commit": "48617a4c5dc935f291555f4d74a697e61c3f2cd5"
+  },
+  {
+   "manifest": "docs/formal/models.json",
+   "unit": "TimeBaseHolds/TimeBaseHolds_without_mark_reset.cfg",
+   "key": "49fdd656022e579f82caf58f17f3283a32226f811cc60a005d9d2a9016f1633a",
+   "mem_gb": 1,
+   "samples": 2,
+   "max_kb": 179836,
+   "workers": 8,
+   "commit": "48617a4c5dc935f291555f4d74a697e61c3f2cd5"
+  }
+ ]
 }

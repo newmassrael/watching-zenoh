@@ -13,7 +13,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
 use wz_session_core::sink::SampleRef;
@@ -56,7 +56,7 @@ fn subscribed(router: &Router) -> (EngineHold<Engine>, Arc<AtomicUsize>) {
             KEY,
             WireKey::literal(),
             None,
-            EntityOrder::subscriber(
+            ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
