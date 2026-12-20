@@ -1177,20 +1177,28 @@ mod tests {
         }));
         unsafe {
             assert_eq!(_z_fifo_mt_init(fifo, 4), Z_OK);
-            let ctx = fifo.cast::<c_void>() as usize;
+            /// The collection's place, handed to the producer's thread whole: an address made an
+            /// integer would come back a pointer to nothing.
+            #[derive(Clone, Copy)]
+            struct Place(*mut c_void);
+            // SAFETY: the collection outlives both threads, and its channel takes its own lock.
+            unsafe impl Send for Place {}
+            impl Place {
+                fn at(self) -> *mut c_void {
+                    self.0
+                }
+            }
+            let ctx = Place(fifo.cast::<c_void>());
             let producer = std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                assert_eq!(
-                    _z_fifo_mt_push(elem(77), ctx as *mut c_void, Some(free_usize)),
-                    Z_OK
-                );
+                assert_eq!(_z_fifo_mt_push(elem(77), ctx.at(), Some(free_usize)), Z_OK);
             });
             let mut out: usize = 0;
             let started = std::time::Instant::now();
             assert_eq!(
                 _z_fifo_mt_pull(
                     (&mut out as *mut usize).cast::<c_void>(),
-                    ctx as *mut c_void,
+                    ctx.at(),
                     Some(move_usize)
                 ),
                 Z_OK
