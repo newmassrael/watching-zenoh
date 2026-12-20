@@ -314,7 +314,8 @@ on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two
 process, which a session of one thread that dials cannot answer. It holds every DLL of the package
 to the imports and exports `--build` holds it to (`library_findings`) and to Control Flow Guard
 (`guard_findings`), and the DLLs of each build to
-the package's headers as MSVC's preprocessor reads them for a program (`header_probe`): every
+the package's headers as MSVC's preprocessor reads them for a program (`header_probe`, its own headers
+at the top of `include/` with zenoh-pico's and wz's: `package_own_headers`): every
 function of the package's own API they declare is exported by one of them, and every name one exports
 is declared there (`header_export_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
@@ -7426,12 +7427,25 @@ def guards_switch(guard: str, switch: str) -> bool:
                 or re.match(rf"#\s*if\s+{name}\s*==\s*1\b", guard))
 
 
-def header_probe(ext_header: str) -> str:
+def header_probe(ext_header: str, own: tuple[str, ...] = ()) -> str:
     """The C file whose preprocessing is every declaration a program of a package reads: the headers
     `CHECK_PROGRAM` includes, in its order, wz's own under the name `ext_header` the package gives it,
-    and after zenoh-pico's own those its programs include besides (`PROGRAM_HEADERS`)."""
+    after zenoh-pico's own those its programs include besides (`PROGRAM_HEADERS`), and last the
+    package's own headers beside them (`own`, `package_own_headers`)."""
     return ("#include <zenoh-pico.h>\n" + "".join(f"#include <{header}>\n" for header in PROGRAM_HEADERS)
-            + f'#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n')
+            + f'#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n'
+            + "".join(f'#include "{header}"\n' for header in own))
+
+
+def package_own_headers(include: pathlib.Path, ext_header: str) -> tuple[str, ...]:
+    """The headers at the top of a package's `include` (the directory `include`) other than
+    zenoh-pico's and wz's (`zenoh-pico.h`, `ext_header`, `SPI_HEADER`), by name: what a library
+    made of the package ships of its own beside them, a program including each by name as it includes
+    wz's, so a name its DLL exports is declared there. The headers under a directory of `include`
+    are reached through those at its top: the ones zenoh-pico's platforms other than the package's and
+    its templates are not headers a program includes."""
+    known = {"zenoh-pico.h", ext_header, SPI_HEADER.name}
+    return tuple(sorted(path.name for path in include.glob("*.h") if path.is_file() and path.name not in known))
 
 
 def upstream_disagreement_findings(tree: pathlib.Path) -> list[str]:
@@ -7654,7 +7668,8 @@ def headers_preprocessed(vs: pathlib.Path, vcvars: str, package: pathlib.Path,
     them (`header_probe`), its line markers kept, so each declaration is read with the file it is
     written in; None, with cl's words, when they do not preprocess."""
     probe = work / "header_probe.c"
-    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    own = package_own_headers(package / "include", ext_header)
+    probe.write_text(header_probe(ext_header, own), encoding="utf-8")
     out = work / "header_probe.i"
     done, said = run_cl_said(vs, vcvars, work, "header-probe",
                              f'/I"{package / "include"}" /P /Fi:"{out}" "{probe}"')
@@ -7715,7 +7730,7 @@ def host_header_doors(include: pathlib.Path, ext_header: str, arch: str,
         (outside / name).parent.mkdir(parents=True, exist_ok=True)
         (outside / name).write_text("", encoding="utf-8")
     probe = work / "header_probe.c"
-    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    probe.write_text(header_probe(ext_header, package_own_headers(include, ext_header)), encoding="utf-8")
     done = subprocess.run(host_cpp_command(include, outside, probe, arch), capture_output=True,
                           encoding="utf-8", errors="replace")
     if done.returncode != 0:
@@ -11071,6 +11086,9 @@ def selftest() -> int:
                '#include "zext_spi.h"\n')
            and all(f"#include {name}" in CHECK_PROGRAM.read_text(encoding="utf-8")
                    for name in ("<zenoh-pico.h>", '"zext.h"', '"zext_spi.h"')))
+    expect("a package's own headers are included last, by name, in the order given",
+           header_probe("checked_ext.h", ("a_layer.h", "b_layer.h")).endswith(
+               '#include "zext_spi.h"\n#include "a_layer.h"\n#include "b_layer.h"\n'))
     expect("a door upstream declares and defines nowhere, and one it exports and declares nowhere, are "
            "upstream's own and no finding; a door of wz's is",
            header_export_findings(declared | {"z_liveliness_token_clone", "zext_unexported"}, defined, {
@@ -11132,6 +11150,13 @@ def selftest() -> int:
         for name in (*PROGRAM_HEADERS, "checked_ext.h", SPI_HEADER.name):
             (include / name).parent.mkdir(parents=True, exist_ok=True)
             (include / name).write_text("", encoding="utf-8")
+        # A header a library made of the package ships of its own, at the top of include/ beside wz's:
+        # the names its DLL exports are declared there, and no header includes it.
+        (include / "own_layer.h").write_text('#include "checked_ext.h"\nint own_layer_send(void);\n',
+                                             encoding="utf-8")
+        expect("a package's own headers are those at the top of include/ past zenoh-pico's and wz's, none "
+               "under a directory of it",
+               package_own_headers(include, "checked_ext.h") == ("own_layer.h",))
         expect("the headers a package's headers include from outside it are the system's and the other "
                "platforms', a name in quotes found beside the file that names it and one in angle brackets not",
                outside_headers(include) == {"stdint.h", "zenoh_generic_platform.h", "windows.h", "marked_system.h"})
@@ -11143,8 +11168,8 @@ def selftest() -> int:
             expect(f"a package's headers are read on this host: {err}", False)
         expect(f"the host reads what the headers declare under their switches and each width's macros, an "
                f"empty system header and a static function of a header apart ({read})",
-               read == {"x64": ({"z_open", "z_wide", "printf", "z_marked"}, {"z_local"}),
-                        "x86": ({"z_open", "printf", "z_marked"}, {"z_local"})})
+               read == {"x64": ({"z_open", "z_wide", "printf", "z_marked", "own_layer_send"}, {"z_local"}),
+                        "x86": ({"z_open", "printf", "z_marked", "own_layer_send"}, {"z_local"})})
     expect("a width a package is made for is a width the host reads its headers for",
            set(HOST_CPP_DEFINES) == set(ARCHES))
     compared = [str(path) for path in sorted([*(PICO_TREE / "include").rglob("*.h"), *EXT_HEADER.parent.rglob("*.h")])

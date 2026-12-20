@@ -1,0 +1,15 @@
+title = "a put and a get sent by one walk, and a message pushed on its conduit by one body"
+design = "docs/size/steps/send-pico.md"
+section = "8"
+status = "branch"
+branch = "send-one-1220"
+change = "Iafae143683dcafcefa5581e2523fe2ca6fc18fe8"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# What of SND-2's list leaves with a put's prepared plan and the conduit's lock kept. The probe
+# 7dc36f4765 deleted those too and raised a put without a plan to 2,922.0 instructions against
+# 2,081.1 with one (zenoh-pico 2,071.9), so the plan stays.
+estimate = [800, 2000]
+deletes = ["TxRoute::write", "window_may_hold_open", "Session::legs_after_take", "Session::send_by_passes"]
+after = ["SND-1"]
