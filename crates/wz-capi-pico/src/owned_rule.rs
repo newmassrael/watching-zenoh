@@ -42,6 +42,7 @@ pub(crate) enum Live {
     /// Every block a pointer names: a value whose release passes over the null parts of a
     /// gravestone (a link's texts), read by none of its bytes, as a value moved as its type
     /// leaves its padding unwritten.
+    #[cfg(feature = "connectivity")]
     Parts,
 }
 
@@ -303,6 +304,7 @@ pub(crate) unsafe fn retire_with(
             Live::Bytes => core::slice::from_raw_parts(obj, size)
                 .iter()
                 .any(|&byte| byte != 0),
+            #[cfg(feature = "connectivity")]
             Live::Parts => true,
         };
         if !holds {
