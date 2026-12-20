@@ -317,7 +317,7 @@
         "wz-capi-coop::arena::ListedRows",
         "wz-capi-coop::arena::StaticBlocks",
         "wz-runtime-coop::once_rows",
-        "wz-capi-coop::engine::reach::RowPlaces",
+        "wz-capi-coop::engine::reach::GrownPlaces",
         "wz-capi-coop::engine::reach::EngineRows",
         "wz-capi-coop::engine::open::Lent",
         "wz-capi-coop::held_memory"

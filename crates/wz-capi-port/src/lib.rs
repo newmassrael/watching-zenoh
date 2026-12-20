@@ -117,7 +117,7 @@ pub mod scout_ask;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
 #[cfg(feature = "test-groups")]
 pub mod test_groups;
-pub use abi_places::{AbiPlaces, KindRows, NoPlaces, Orphan, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
+pub use abi_places::{AbiPlaces, KindRows, Orphan, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
@@ -133,8 +133,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    EngineHolder, FilterLinks, FilterWords, GetOf, GetOrder, RedeclareRefusal, Retraction,
-    SessionApi, Tickers, TokenState,
+    EngineHolder, FilterLinks, GetOf, GetOrder, RedeclareRefusal, Retraction, SessionApi, Tickers,
+    TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -629,7 +629,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
 // Every object of an ABI over the port's set is held where the ABI holds it, none in a session's
 // region.
 impl EngineCallbacks for PortCallbacks {
-    type Places = NoPlaces;
+    type Places = ();
     type FaceListeners = ();
 }
 

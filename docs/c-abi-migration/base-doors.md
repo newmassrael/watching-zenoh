@@ -161,7 +161,7 @@ code, and the main session's verification reads it.
 | W1 | `56703b1746` (switch), `ac84efc330` (absence), `bb0e02e3ef` (control) | `config-limits` (`CONFIG_WZ_CAP_CONFIG_LIMITS`, `upstream_off = ["zenoh-pico"]`, contract-switches C9): the key is read only with the capability; without it `ConfigState::insert` records it unjudged and `read_open` composes nothing over `Stated::OPENING` (`session.rs` `resolve_open`). `state_over`, `trimmed`, `position_named`, `Stated::select` and `Held::select_at` compile only with it | `config.rs` and `session.rs` tests of both forms; `capability_cost_gate.py` forbids `config_limits::state_over` in `pico-client-coop-nostd`, its on-use twin, `pico-peer-coop` and `pico-api-coop-nostd` (`host-peer`, the zenoh-pico preset twin of D-API-1, leaves the capability off), and requires it of `pico-default`, whose crate defaults carry it: the control that keeps the absence honest, moved there once the twin became the preset (`bb0e02e3ef`, with the twin's tighter ceiling row, 1.505 at 759,315 against 504,559) |
 | F1 | `7e2b824fb4`, `8569bc0ed9` (built), `641e5e8ca1` (absence) | the pools' class counts (`ClassCount`, `Pools::counted`, the size classes) compiled only where `object-pool` reports them | `process_pool` tests read the counts under `test`; the cost gate forbids `process_pool::Pools::counted` in both client cases, its control pending (`CONTROL_PENDING`: no case builds `object-pool` yet) |
 | F2 | `0584936b84` | a kept sample is written in its place: `SampleParts::write_kept` writes the parts where they lie and `SampleMarshal::write_over` writes the marshal once over them (`KeptSample::write_at` through `Slot::try_fill_in_place`); no unbound marshal, no by-value move of the parts into the slot. The reply's copy keeps the by-value `SampleParts::kept`, now a wrapper over the same body, and `unbound` is a reply's and the tests' alone | `a_kept_samples_source_identity_is_read_where_its_parts_keep_it` (red if the parts move after the marshal is written over them); `a_clone_refused_room_gives_its_place_back` (red if a refused clone keeps its slot, now that the slot is taken before the block); the clone tests already there |
-| W2 | `a21febc337` (session core), `1a7e35bf79` (capability) | `outbound-key-canon` (`CONFIG_WZ_CAP_OUTBOUND_KEY_CANON`, `upstream_off = ["zenoh-pico"]`, contract-switches C32), one switch over both layers (section 6): the session core's feature, a default there, compiles out the walk of `NamedKey::check_outbound` (which then admits every key), the check in `emit_declare_keyexpr` and the row's `proven` judgement and field (`EntityKey`, `NamedKey`); the session's `outbound-key-canon` policy (off by default) decides whether a session is held to it, each session states the gate in `SessionInitParams::key_gate`, and the doors read the session's (`PicoSessionExt::key_gate`, the replay doors through `zext_session_facts_t::outbound_key_canon`) (`outbound_key` = `written_key` + `pico_safe_key`, `proof_of_canon`, the put's `written_key`, the replay doors' `pico_safe_key`), so a door never answers for a declaration the session would not make, on either engine (the tokio engine's runtime keeps the core's defaults). `wz-capi-coop`, `wz-capi-pico` (and `wz-capi-core`, a name only) forward it; `wz-session-mcu` names it from `client-core`, `adminspace-write` and `adminspace-fixed`, its declaring nodes, and not from the features `wz-capi-coop` takes it for | `named_key::tests::without_the_outbound_gate_every_key_passes`, `session_tables::tests::without_the_outbound_gate_a_rows_key_is_sent_as_held` (red if a send judges a key without the gate), the two gated tests already there; `wz-capi-coop` `a_key_expression_the_link_refuses_is_not_declared` and the `wz-capi-pico` door tests (`door_reading_tests`, `files::noncanon_keys_refused`, `listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr`) read the switch and hold the form the build has (red if the doors and the session disagree); gate legs run each without the feature |
+| W2 | `a21febc337` (session core), `1a7e35bf79` (capability) | `outbound-key-canon`, one switch over the doors' judgement of a key and the session's; retired by `docs/size/steps/key-form.md` (KF-3): a key is judged where it is made, and neither a door nor the session judges it again | retired with it |
 | F3 | `d2f414463a` | a string array entry is one heap block, its view then its bytes (`StringArrayEntry(NonNull<z_loaned_string_t>)`), where it was a box of the view and a box of the bytes; the `vec_box` allow and `bytes::try_boxed_bytes` go | `an_entrys_bytes_lie_right_after_its_view` (red if the bytes are copied apart from the view); the pointer-stability and clone tests already there |
 
 Expected: W1's and F1's absence checks move no byte (both were already off in the case); F2 takes
@@ -170,17 +170,6 @@ of the parts' some 200 bytes off each clone's path); F3 takes one allocation, it
 one drop from each entry (about 50 to 100 B), and halves the heap blocks a string array holds. No
 receive path is touched.
 
-W2 expected, `pico-client-coop-nostd` (the switch off): doors -300 to -450 (the pico-safe walk
-of `proof_of_canon` and `outbound_key`, the put's canon refusal), sessions -200 to -500 (the
-inlined `check_outbound` of each `send_declare_*`, the keyexpr emit check, the row's judgement,
-and `outbound_walked` once nothing calls it); RAM: the `proven` byte of each entity row and named
-key, to padding; receive Ir 0 (no receive body is touched). `pico-api-coop-nostd` and the release
-profile keep the gate: 0. Outputs the main session regenerates (this lane runs no generator):
-`wz_config.py --write` (`deploy/Kconfig.capabilities`, `configs/zenoh-pico_defconfig`
-`CONFIG_WZ_CAP_OUTBOUND_KEY_CANON=n`, `crates/wz-conformance-build/src/items_generated.rs`,
-`statement_vectors.json`) and `sce_feature_model.py` in its write mode
-(`sources/features/wz-session-core.scxml`, the new feature of the session core).
-
 Verification for the main session: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico
 --lib pubsub`, the same with `string_array` and `config`; `cargo clippy --manifest-path
 crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`, the same with
@@ -188,33 +177,13 @@ crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`, the same with
 `capability_cost_gate.py --check`; `size_ledger_gate.py --measure pico-client-coop-nostd
 pico-api-coop-nostd`.
 
-## 6. W2 is not a switch of the doors alone
+## 6. W2, retired
 
-The outbound gate the doors apply (`keyexpr.rs` `outbound_keyexpr`, `outbound_key`; the canon
-refusal in `pubsub.rs` `session_write`) is the up-front form of a gate the session core applies
-to every declaration it sends, per face: `NamedKey::check_outbound` (`wz-session-core`
-`named_key.rs`), called by `send_declare_subscriber`, `_queryable`, `_token` and the
-`prepare_declare_*` bodies, and `check_outbound_keyexpr_pico_safe` in `emit_declare_keyexpr`
-(`session_actions.rs`), which judges both halves (a key not in canon form, and the shape a
-zenoh-pico peer's canonizer aborts on). A session declares per face at its best, so a face's
-refusal is swallowed: the doors judge first exactly so a declaration the session would send to no
-face is refused with its code (`query.rs`, the queryable's door, says so). A switch over the
-doors alone would leave the session core refusing and the door answering `Z_OK` for a
-declaration no face announces: a contract lost, not zenoh-pico's behaviour, which sends the key
-as it is held.
-
-What stays true: a put is gated by the door alone (the session core does not judge a push's key),
-so its canon refusal could be switched by itself; but that is about 30 B and would leave puts and
-declarations judging keys differently. The switch the owner's principle asks for is one capability
-over both layers: a session-core feature that compiles out `check_outbound`, the gate in
-`emit_declare_keyexpr` and the `proven` judgement of `SessionTables`, forwarded by
-`wz-capi-coop` and `wz-capi-pico` (`outbound-key-canon`, contract-switches C32), with the
-doors' gate under the same `cfg`, off in the zenoh-pico preset and on in the release profile.
-It is wire-visible (a key not in canon form, or one a zenoh-pico peer aborts on, reaches the
-peers, as zenoh-pico sends it), and it needs `wz_config.py --emit` to regenerate the Kconfig and
-the conformance items, which this lane cannot run. It is the next step of this area, after the
-main session's go on the session core's half. Built as W2 (section 5), on the main session's go of
-2026-11-28: both halves, one switch.
+W2 switched one judgement of a key at two layers, the doors' and the session's, because a session
+declares per face at its best and swallows a face's refusal: a door that judged less than its
+session answered `Z_OK` for a declaration no face announced. Neither layer judges a key now. Its
+form is judged where it is made (`docs/size/steps/key-form.md`), so a door and its session cannot
+disagree on it.
 
 ## 7. Target layering: doors thin by construction
 

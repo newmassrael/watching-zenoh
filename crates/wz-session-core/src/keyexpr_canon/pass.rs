@@ -145,10 +145,9 @@ pub(super) trait FormOut {
     /// [`Self::keep`].
     fn spell(&mut self, spelling: &'static str) -> bool;
 
-    /// A chunk of the text is read to its end, of the shape `ended`, or the form is (`None`);
-    /// `false` as for [`Self::keep`], for a write the writer held until now.
-    fn settle(&mut self, ended: Option<ChunkShape>) -> bool {
-        let _ = ended;
+    /// A chunk of the text is read to its end, or the form is; `false` as for [`Self::keep`], for
+    /// a write the writer held until now.
+    fn settle(&mut self) -> bool {
         true
     }
 }
@@ -380,7 +379,7 @@ impl Pass {
             }
             ChunkShape::Mixed => {}
         }
-        if !self.refused && !out.settle(Some(shape)) {
+        if !self.refused && !out.settle() {
             self.refused = true;
         }
         if self.refused {
@@ -410,7 +409,7 @@ pub(super) fn canon_pass(
     // A keyexpr may END in a wild run, so the run is written at the end too.
     pass.end_chunk(out)?;
     pass.write_run(out);
-    if pass.refused || !out.settle(None) {
+    if pass.refused || !out.settle() {
         return Err(KeyexprCanonError::ExceedsCapacity);
     }
     Ok(())
@@ -462,7 +461,7 @@ impl FormOut for IntoSink<'_, '_> {
         self.flush() && (self.sink)(spelling)
     }
 
-    fn settle(&mut self, _ended: Option<ChunkShape>) -> bool {
+    fn settle(&mut self) -> bool {
         self.flush()
     }
 }

@@ -628,7 +628,8 @@ commit that lands as it is ready and whose image change goes on the register row
 3. The transport made once: the group's `MulticastParams`, its stated values and its member cap
    read at the open where its plan is (`plan_group`, read once, not again by `set_plan`), and
    the join reduced to the row's placing G0-e made the link's and the first JOIN. Goes:
-   `settle_groups`'s second reading of the plan and `join_group`'s making of the parameters.
+   `settle_groups`'s second reading of the plan. The parameters are made at the join again
+   (section 2.10): made at the open they were kept until it.
 
 The MCU images open their group in `wz-session-mcu` over their own stacks and parse its endpoint
 with `parse_group_locator`: walk 1 is read on them and must not grow them; walks 2 and 3 do not
@@ -844,7 +845,7 @@ ledger is asked for, `group_life|group_turn|group_step|::seat|group_after|group_
 | `Session::settle_groups` | 3,256 | the open's walk of the groups, the retry, the first turn of each row (`first_group_steps`) | G0-o; the first turn goes with the seat |
 | `GroupFaces::join_group` | 2,620 | the session written in the row's place unopened, the halves, the parameters | the join opens the session it writes where the transport answered |
 | `parse_group_locator` | 1,343 | the endpoint's keys | G0-o walk 1 and WS-2a |
-| `GroupPump::seat` | 1,042 | the session opened at a look once the transport answered, the records made beside it | built with `app-link` alone; elsewhere the join opens it |
+| `GroupPump::seat` | 1,042 | the session opened at a look once the transport answered, the records made beside it | gone: the join opens its session (`open_group_join`), and a look that finds a program's late answer calls the same body |
 | `group_life`'s `group_first`, `group_after`, `group_last` | in its 3,202 | the place held for the seat, the seat, the send part placed after it | the send part placed by the join under the open's lock; the look's seat arm built with `app-link` alone |
 | `group_turn`, `group_look`, `group_step` | 750 | the look before the step | `row_turn`'s order, step then look (section 2.7, probe 2) |
 | `leave_group_rows`, `leave_group_row`, `let_group_go` | 731 | the stop step, the pump let go | the link row's close (section 2.7, probe 3) |
@@ -857,17 +858,26 @@ through the same body the join calls.
 
 **Steps, each landable and held by `wz-capi-coop`'s group tests.**
 
-1. **G0-s1, the join opens its session.** Where the transport answers at the join
-   (`GroupOpen::Joined`), `join_group` opens the session it wrote (`GroupPlace::open`) and
-   its caller places the send part. The look's seat (`GroupPump::seat`, `group_after`'s
-   seat, `group_last`'s placing, `group_first`'s hold for it) is built with `app-link` alone.
-   **G0-s1b** takes it out of that build too: a program's later answer is the life's pending dial
-   answered, and it opens the session through the body the join calls. With it the seat is gone
-   from every build, so no old path stands beside the new one.
+0. **G0-s1a, the send part placed once.** The part reaches the group through its row, whichever
+   join the row holds, and sends nothing while that join's session is unopened, so the open places
+   it as it joins the group (`Session::open_groups`) and no look places one. A look reads before
+   the session's lock what it will change (the step's end, the stack's answer, the life's time) and
+   takes the row's place then, so no look is made again for the place: `group_life`,
+   `group_first`, `group_moves`, `group_after` and `group_last` are one `group_look`, under one
+   take of the session. The seat at a look stays for G0-s1 and G0-s1b.
+1. **G0-s1, the join opens its session.** The join's caller opens the session the join wrote, where
+   it lies, under the lock and the slot the join was made under (`open_group_join`): the open's
+   walk of the groups, and a look that joins a lost group again. A program's later answer
+   (`app-transport`) is opened by the look that finds it, through the same body, and one it
+   refuses is given up as one it never answers is. `GroupPump::seat` is gone from every build, so
+   G0-s1b is folded here. A build whose stack answers every join holds no answer under way in
+   the life: no `Asked` stand, no join given up.
 2. **G0-s2, the row's one turn.** With no seat owed before a step, a group's row turns by
    `row_turn` (step, then look); `group_turn` and `group_look` go, and `group_step` is
    `walk`'s arm.
-3. **G0-s3, the leave as a close.** Section 2.7, probe 3.
+3. **G0-s3, the leave as a close.** Section 2.7, probe 3. **G0-s4** moves the group's joins by the
+   link's one life machine: `JoinLife` and `move_group_life` are a second copy of it, where
+   zenoh-pico reopens a lost group by the task that reopens a link (section 2.9).
 4. **G0-o's walks** (section 2.4.2, probes (a) to (e)) on the open as G0-s1 leaves it.
 
 Before G0-s1 the line read gives the bytes of each part named "in its 3,202" above. Each step's
@@ -957,6 +967,92 @@ face's sink. `pdef` moves as `api`. `nostd` builds no group and reads 0. The MCU
    same way.
 3. **G0-L3, the replies.** A member's query is replied through the face's `ResponseSink` over
    the group's send.
+
+### 2.10 G0-j: what a group's join and open held twice, or at one value
+
+Read by the line table of `pico-api-coop-nostd` at `189f264aa9`, each cut measured as a ceiling
+before it was made. A part went where the build holds one value of it, where it is derived from
+another, or where the group held it twice; two bodies merged that still held such a value gave
+back little (group-declare-writer, section 3).
+
+| what was held | now | api |
+|---|---|---:|
+| a batch window opened at a join | a window opens when the session asks for one | not read alone |
+| the group's parameters, read off its plan at the open and kept until the join | read where the join is made, from the plan it is handed | -472 |
+| where a join stands, in the life and beside it | in the life | -220 |
+| `HostGroupTransport`'s receive half, held by a transport used whole | the halves alone: `HostGroupTransport` sends, `HostGroupReceive` reads (`SplitGroup`) | -392 |
+| the egress and the hop limit of a link's joined socket, and the hop limit in its plan | set on the socket that sends; a scouting socket answers by the one it hears with and keeps both | -784 |
+| the dialect a group is told in (`GroupDeclarations`), in a build that states one | a constant there, the others behind `group-dialects` | -1,480 |
+
+The second line takes back part of walk 3 (section 2.4): the parameters were read at the open so
+that the join made none, and a copy of them waited in the plan for it. The rest of walk 3, the
+plan read once, stands.
+
+zenoh-pico sets the egress on the socket it sends on (`_z_open_udp_multicast`) and none on the one
+it joins (`_z_listen_udp_multicast`), as a link's two sockets are here. The joined socket keeps
+`IP_MULTICAST_LOOP`, which Windows reads on the receiver for IPv4.
+
+### 2.11 G0-n: what a group is told named by the link's declaration
+
+`GroupDeclare` and `DeclarationReply` named, variant by variant, what `LentDeclaration` names for a
+link, and `GroupDeclare::parts` made one of the other at each send; `MulticastReply::Token` was a
+third naming of a token's reply. A group's send and a member's answer now state a
+`LentDeclaration`, made by `DeclaredKind::declared` and `retracted`, which a link's sends use too.
+`tell_group` makes one and sends it at its end. `multicast_tx_declaration` hands it to one body,
+`lend_declaration`, so a caller's closure is no longer copied beside a writer of its own.
+
+Without `group-dialects`, `GroupDeclarations` names one value, so what holds it (the join's facts, a
+group's plan, the open's config) keeps no byte of it.
+
+`api` -492 on 2.10's tip: `GroupDeclare::parts` -335, `tell_group` -223, `lend_declaration` +124,
+`tell_group`'s closure +46, the rest in the bodies that held the values. `nostd` 0.
+
+This is not group-declare-writer (section 3): that step put one writer over the group's own arms;
+this one takes the group's own naming out.
+
+### 2.12 G0-r: every kind of reply offered to a group by one body
+
+A reply's parts, a declaration and a Final are each written by a writer of its own, and
+`GroupTxCore::offer_reply_body`, what offers the written message at once, was inlined behind each of
+them: once for the parts and the Final in `StageReplies::offer` and once more in the declaration's
+closure. It is one body out of line now. `StageReplies::offer` itself stays for G0-L3, whose reply
+goes through the face's sink.
+
+`api` -576 on 2.11's tip: `StageReplies::offer` -583 with its closure -360, the one body +384, the
+rest in the layout. `pdef` -576, `nostd` 0.
+
+### 2.13 G0-u: what a group sends written once, not counted first
+
+Each of a group's sends (a put, a get, a declaration, an INTEREST, a reply, a Final) laid its message
+out twice: `encoded_size` ran the writer over a counting sink, and the push ran it again into the
+frame. The count chose between a refusal and the push, and a build that sizes no frame by it
+(`tx-lend-only`) had no other use for it. The count is made now only inside `size_hint`, where a frame
+is sized by it, as a link's is. A message its writer refuses is answered by the push,
+`PushOutcome::Refused`, with nothing framed and no number taken; a put and a get read it there.
+
+`lend_declaration` had one body for the two passes of a declaration, so it goes with the first.
+
+`api` -960 on 2.12's tip: `GroupTx::publish` -170, `StageReplies::offer` -156, `try_encoded_len` -126,
+`lend_declaration` -124 and its callers' closures -110, `RequestWriter::encoded_len` -109,
+`tell_group` -50, `LendTx`'s call -49, `issue_order` -30, the rest in the layout.
+
+### 2.14 G0-v: a member's reply sent straight through the face
+
+`GroupPush::answer` lent a closure a `MulticastReplySink` as a `&dyn ResponseSink`, and each of its
+callers made one call through it: a reply, a Final, or the release of a hold a group never raises
+(the sink takes the trait's `hold_replies` and `release_replies`, which do nothing). The trait names
+the two messages now, `reply` and `final_taken`, and the closures, the sink's table and the holds go.
+A reply's parts are lent to the group's writer, where the sink copied them into each reply it
+offered and into the Err in its place.
+
+`final_taken` is the one offer of a Final in either build: a build that keeps the answers it owes
+leaves one with no room in its query's row, and a build that keeps none drops and counts it as a
+reply, which is what the sink did there.
+
+`api` -833 on 2.13's tip: `MulticastReplySink::send_reply_parts` -489, `send_response_final` -81, the
+four closures and their tables' entries -324, `GroupPush::answer` -45, `MemberAnswer::entity` -10 and
+`reply_query` -96, against `reply` +342 and `final_taken` +80; the vtables -144.
+`StageReplies::offer` stays, +17: it is the group's one writer of every kind.
 
 ## 3. The withdrawn steps, judged again under G0
 

@@ -1,0 +1,13 @@
+title = "what a group sends written once, not counted first"
+design = "docs/size/steps/group-one-face.md"
+section = "2.13"
+status = "branch"
+branch = "group-sends-unmeasured-1220"
+change = "I0a1b100972df9296de532b3a5c0e5477712e53cb"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-join-open-1219"
+# Read against the tip of G0-r.
+measured = ["pico-api-coop-nostd=-960"]
+deletes = ["lend_declaration", "a group's count of a message ahead of its push"]
+after = ["G0-r"]

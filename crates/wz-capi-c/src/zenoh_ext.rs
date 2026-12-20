@@ -90,7 +90,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{zc_locality_default, zc_locality_t};
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 
 /// `ze_owned_publication_cache_t` / `ze_loaned_publication_cache_t`
 /// (`zenoh_opaque.h:960-962,989-991`). Unmoved by either feature axis: the type
@@ -643,14 +643,14 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
         // SAFETY: the caller's contract for the options struct.
         let (suffix, queryable_origin, queryable_complete, history, resources_limit) =
             unsafe { publication_cache_params(options) };
+        // A suffix makes a key of its own here, in the form `z_keyexpr_join` makes of the two.
         let queryable_ke = match &suffix {
-            Some(s) => format!("{ke}/{s}"),
+            Some(s) => match crate::keyexpr::canonize(&format!("{ke}/{s}")) {
+                Ok(joined) => joined,
+                Err(code) => return code,
+            },
             None => ke.to_owned(),
         };
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&queryable_ke).is_err()
-        {
-            return Z_EINVAL;
-        }
         // A cache stamps nothing itself and answers time-range queries by the
         // stamps its samples carry, so upstream refuses a session that holds no
         // clock: `PublicationCache` fails `conf.session.hlc().is_none()` with
@@ -707,17 +707,14 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
 
         // The QUERYABLE, on `key_expr[/suffix]`.
         let mut view = crate::abi::z_view_keyexpr_t::null_value();
-        // SAFETY: `queryable_ke` is live across the declare below.
-        if unsafe {
-            crate::keyexpr::z_view_keyexpr_from_substr(
+        // SAFETY: `queryable_ke` is live across the declare below, and a key already.
+        unsafe {
+            crate::keyexpr::z_view_keyexpr_from_substr_unchecked(
                 &mut view,
                 queryable_ke.as_ptr() as *const std::ffi::c_char,
                 queryable_ke.len(),
             )
-        } != Z_OK
-        {
-            return Z_EINVAL;
-        }
+        };
         let mut qbl_closure = crate::abi::z_owned_closure_query_t::from_parts(
             Arc::into_raw(core.clone()) as *mut c_void,
             Some(cache_on_query),

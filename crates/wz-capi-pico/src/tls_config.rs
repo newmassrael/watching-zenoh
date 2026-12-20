@@ -42,6 +42,8 @@ use wz_platform::tls_material::{EndpointTls, TlsRole};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+use wz_session_core::locator_directory::LocatorText;
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_grammar::{
     read_link_config, LinkKeys, LinkWords, PairRule, TLS_MATERIAL, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
 };
@@ -153,9 +155,14 @@ impl<'a> LocatorTls<'a> {
     /// ([`crate::result::Z_ERR_CONFIG_INVALID_VALUE`]); `dtls` in a build without the `dtls/`
     /// link names a link the build has none of
     /// ([`crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`]), as a `dtls/` locator does.
-    pub(crate) fn link_locator(
+    /// A locator that is no slice of the endpoint is made in `made`, handed empty.
+    pub(crate) fn link_locator<'r>(
         &self,
-    ) -> Result<wz_capi_coop::open_source::RowText<'a>, crate::result::ZResult> {
+        made: &'r mut LocatorText,
+    ) -> Result<&'r str, crate::result::ZResult>
+    where
+        'a: 'r,
+    {
         #[cfg(feature = "link-tls-psk")]
         match self.transport() {
             None => {}
@@ -166,7 +173,7 @@ impl<'a> LocatorTls<'a> {
             }
             Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
         }
-        wz_capi_coop::open_source::row_text(self.endpoint)
+        wz_capi_coop::open_source::row_text(self.endpoint, made)
             .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
     }
 
@@ -530,7 +537,7 @@ fn own_endpoints<'a>(
     port_zero: bool,
 ) -> impl Iterator<Item = (TlsRole, usize, LocatorTls<'a>)> + 'a {
     let listen = open.listen;
-    dial_rows(open.connect, listen, port_zero)
+    dial_rows(open.connect, listen, open.listen_side(port_zero))
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
         .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
@@ -541,15 +548,15 @@ fn own_endpoints<'a>(
 
 /// The connect locators of `connect` the open hands its engine, in the rows it writes them in:
 /// on the cooperative engine those pico's open opens a link to, beside the listener `listen` opens
-/// or not, a port of 0 taken under `listen-port-zero` on (`port_zero`), as the open writes them
-/// (`crate::session::dialled_endpoints`).
+/// or not, judged as `side` says (`crate::session::OpenConfig::listen_side`), as the open writes
+/// them (`crate::session::dialled_endpoints`).
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn dial_rows<'a>(
     connect: crate::config::KeyValues<'a>,
     listen: Option<&'a str>,
-    port_zero: bool,
+    side: crate::endpoint::Side,
 ) -> impl Iterator<Item = &'a str> + 'a {
-    let listening = crate::session::listened_endpoint(listen, port_zero).is_some();
+    let listening = crate::session::listened_endpoint(listen, side).is_some();
     crate::session::dialled_endpoints(connect, listening)
 }
 
@@ -572,7 +579,7 @@ pub(crate) fn resolve_session_tls(
     let endpoints = own_endpoints(open, port_zero)
         .map(|(role, row, own)| {
             Ok(EndpointTls {
-                endpoint: String::from(own.link_locator()?.as_str()),
+                endpoint: String::from(own.link_locator(&mut LocatorText::new())?),
                 row,
                 role,
                 tls: endpoint_material(cfg, &own)?,
@@ -756,10 +763,12 @@ mod tests {
         row: usize,
         endpoint: &str,
     ) -> Option<&'a EndpointTls> {
-        let handed = wz_capi_coop::open_source::row_text(endpoint).expect("a row's text");
+        let mut made = LocatorText::new();
+        let handed =
+            wz_capi_coop::open_source::row_text(endpoint, &mut made).expect("a row's text");
         tls.endpoints
             .iter()
-            .find(|own| own.role == role && own.row == row && own.endpoint == handed.as_str())
+            .find(|own| own.role == role && own.row == row && own.endpoint == handed)
     }
 
     /// pico's yes and no: a value is no when it opens with `0`, `n`, `N`, `f` or `F`, and every

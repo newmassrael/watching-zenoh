@@ -100,7 +100,6 @@ capabilities! {
     95 "face-send-places"
     96 "handshake-regions"
     97 "ext-body-rules"
-    98 "outbound-key-canon"
     99 "scouting-ext-read-past"
     100 "advanced-number-after-time"
     101 "advanced-periodic-at-declare"
@@ -188,12 +187,14 @@ capabilities! {
     185 "sourced-tokens"
     186 "unknown-retraction-count"
     187 "group-join-retry"
+    188 "group-answer-resume"
 }
 
 retired_capabilities! {
     15 "advanced-miss-self-retract"
     79 "tx-probe"
     83 "tx-stream-owed"
+    98 "outbound-key-canon"
     155 "window-joins"
     159 "rest-puts"
 }

@@ -181,7 +181,7 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     else {
         panic!("declared");
     };
-    tables.settle(row, gone);
+    tables.settle(gone);
     let mut untold = Link::with_room(8);
     assert_eq!(write(&mut tables, 1, 8, &mut untold), WriteEnd::Done);
     assert_eq!(untold.written, ["keyexpr"], "never told the entity");

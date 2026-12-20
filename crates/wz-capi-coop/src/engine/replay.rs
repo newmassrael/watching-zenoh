@@ -76,6 +76,8 @@ use wz_session_core::declare_form::GroupDeclaration;
 use wz_session_core::extbound::{
     declaration_interest, DeclarationCause, DeclaredFace, INITIAL_INTEREST_ID,
 };
+#[cfg(feature = "group")]
+use wz_session_core::lent_control::LentDeclaration;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::link_life::LinkPhase;
 #[cfg(feature = "interest-answer")]
@@ -85,13 +87,13 @@ use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::locality::Locality;
 #[cfg(feature = "group")]
 use wz_session_core::multicast_reply_sink::MulticastReply;
-#[cfg(feature = "group")]
-use wz_session_core::multicast_tx::DeclarationReply;
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_core::named_key::KeyShape;
 use wz_session_core::named_key::NamedKey;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+use wz_session_core::pubsub::LinkKey;
 #[cfg(feature = "interest-answer")]
-use wz_session_core::pubsub::{LinkInterest, LinkKey, SubscriberPeer};
+use wz_session_core::pubsub::{LinkInterest, SubscriberPeer};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 #[cfg(any(feature = "group", feature = "interest-answer"))]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
@@ -100,8 +102,10 @@ use wz_session_core::wireexpr_resolve::KeyexprBuf;
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
 #[cfg(not(wz_told_at_once))]
-use wz_session_core::session_tables::told::{Owed, Telling};
+use wz_session_core::session_tables::told::Owed;
+use wz_session_core::session_tables::told::Telling;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
+#[cfg(any(feature = "interest-answer", feature = "group", feature = "liveliness"))]
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(
     feature = "interest-answer",
@@ -711,13 +715,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ))]
     fn excluded_faces(&mut self) -> usize;
 
-    /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
-    /// failed under the lock, and no group is told of it then. Where the session is a client
-    /// ([`fails_whole`]), a refusal a write finds after it fails it too, which the write reports
-    /// to the caller (`Session::planned_whole`): a plan's, after the lock, and one of a change a
-    /// link had no room for.
-    fn announce_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
-
     /// Owe every face the declaration `declared` names, written by the one writer of what a face
     /// is owed ([`Self::tell_owed`]), and tell each group the declaration's links reach, in the
     /// group's own words (`GroupFace::tell`), as its row says it, a write filter's ask of the
@@ -726,10 +723,22 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// as zenoh-pico's peer sends a declaration to each of its peers and reads no peer's refusal
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); only where the session is a client,
-    /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]),
-    /// which its caller takes back ([`Self::announce_whole`]). Call it once for each
-    /// declaration.
-    fn announce(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+    /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]), where
+    /// its caller takes back a declaration that fails (`whole`): whether it failed under the lock,
+    /// no group told of it then. A refusal a write finds after the lock fails such a one too, which
+    /// the write reports to the caller (`Session::planned_whole`): a plan's, and one of a change a
+    /// link had no room for. Call it once for each declaration.
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
+    /// Tell the declaration `declared` names, which stands, again: each face as
+    /// [`Self::reannounce`] does and each group its links reach, a refusal that destination's and
+    /// the declaration standing where it was told before.
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Every face may be owed the declaration `declared` names, written by the one writer of what
     /// a face is owed ([`Self::tell_owed`]).
@@ -737,6 +746,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn owe_declared(&mut self, declared: DeclaredRow);
 
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
+    #[cfg(not(wz_told_at_once))]
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
@@ -751,36 +761,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// [`Self::reannounce`] of any declaration that stands, a key expression's among them, the
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
-
-    /// The faces' half of [`Self::announce_whole`]: whether a client's one link failed the
-    /// declaration `declared` names whole, which no group is told of then.
-    fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
-
-    /// Tell a key expression declaration a key step answered, the row `declared` names: once more
-    /// (`again`), as the program declared what it declares again, to each face
-    /// [`Self::tell_faces_again`] tells, a refusal that link's and the declaration standing where
-    /// it was told before; else as [`Self::announce_whole`] tells a new one. Each group its links
-    /// reach is told either way, in the group's own words. Whether a client's one link failed it
-    /// whole, no group told then.
-    fn announce_key(
-        &mut self,
-        declared: DeclaredRow,
-        again: bool,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool;
-
-    /// A write filter went, with `interest`, the Interest it held last, and `asked_groups`, the id
-    /// it asked the groups by, told through the faces `links` (its set, read while it stood)
-    /// admits: tell each group asked it its Final through `legs` ([`Self::retract`]); the faces are
-    /// owed it off the going of `row`, the filter's.
-    fn end_interest(
-        &mut self,
-        row: DeclaredRow,
-        interest: Option<EntityId>,
-        asked_groups: Option<EntityId>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-    );
 
     /// The declaration `row` named was removed: tell `gone`, its retraction when there is one, to
     /// each group `links` (the declaration's, read while it stood) reaches, through `legs`. The
@@ -1002,24 +982,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
-    fn announce_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
-        if self.tell_faces_whole(declared, legs) {
+    // Told off the one read of its row, the faces and then the groups.
+    #[cfg(wz_told_at_once)]
+    #[inline(never)]
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        let tables = super::tables(&self.app);
+        let Some(change) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) else {
+            return false;
+        };
+        let links = tables.links_of(declared);
+        let refused = at_once::tell(self, declared, links, &change, legs);
+        if whole && fails_whole(refused, self.engine.config.whatami) {
             return true;
         }
-        self.tell_groups_declared(declared, legs);
+        #[cfg(feature = "group")]
+        self.tell_groups(&change, links, legs);
         false
     }
 
-    fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
-        #[cfg(wz_told_at_once)]
-        if at_once::declared(self, declared, legs) && fails_whole(true, self.engine.config.whatami)
-        {
-            return true;
-        }
-        #[cfg(not(wz_told_at_once))]
+    // Out of line where groups are told: a key step's rows and the entity's are told by this one
+    // body, the groups' telling laid out once.
+    #[cfg(not(wz_told_at_once))]
+    #[cfg_attr(feature = "group", inline(never))]
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
         self.owe_declared(declared);
-        #[cfg(not(wz_told_at_once))]
-        if fails_whole(true, self.engine.config.whatami) {
+        if fails_whole(whole, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
             // Written now where the sends are made under the take, so its refusal takes it back
             // under the same take: left to a later one, the row would stand owed, and a write that
@@ -1029,35 +1026,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
         }
-        false
-    }
-
-    // Out of line where groups are told: a key step's rows and the one it tells again are told by
-    // this one body, the groups' telling laid out once. Without groups the call costs more than
-    // the faces' half it shares.
-    #[cfg_attr(feature = "group", inline(never))]
-    fn announce_key(
-        &mut self,
-        declared: DeclaredRow,
-        again: bool,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool {
-        if again {
-            self.tell_faces_again(declared, legs);
-        } else if self.tell_faces_whole(declared, legs) {
-            return true;
-        }
         self.tell_groups_declared(declared, legs);
         false
     }
 
-    fn announce(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
-        // A refusal is the refusing face's miss alone.
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(wz_told_at_once)]
-        let _ = at_once::declared(self, declared, legs);
+        self.announce(declared, false, legs);
         #[cfg(not(wz_told_at_once))]
-        self.owe_declared(declared);
-        self.tell_groups_declared(declared, legs);
+        {
+            self.tell_faces_again(declared, legs);
+            self.tell_groups_declared(declared, legs);
+        }
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1070,11 +1050,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::tables_mut(&mut self.app).owe_declared(declared);
     }
 
+    #[cfg(not(wz_told_at_once))]
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
             let tables = super::tables(&self.app);
-            if let Some(delta) = tables.declared_as::<Delta<'_>>(declared) {
+            if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.
                 let links = tables.links_of(declared);
                 self.tell_groups(&delta, links, legs);
@@ -1098,8 +1079,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
         #[cfg(not(wz_told_at_once))]
         let _ = legs;
+        let links = super::tables(&self.app).links_of(declared);
         #[cfg(wz_told_at_once)]
-        let _ = at_once::declared(self, declared, legs);
+        if let Some(change) =
+            super::tables(&self.app).declared_as::<Delta<'_>>(declared, Telling::AsMade)
+        {
+            at_once::tell(self, declared, links, &change, legs);
+        }
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             return 0;
@@ -1107,7 +1093,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every face is owed it again, written by the one writer of what a face is owed: the faces
         // it will reach are counted.
         super::tables_mut(&mut self.app).tell_again(declared);
-        let links = super::tables(&self.app).links_of(declared);
         self.faces
             .placed()
             .filter(|(_, place)| {
@@ -1115,32 +1100,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && links.admits(link_sets::face_link(&place.row))
             })
             .count()
-    }
-
-    // Out of line: the filter's and the listener's undeclarations end their Interest alike.
-    #[inline(never)]
-    fn end_interest(
-        &mut self,
-        row: DeclaredRow,
-        interest: Option<EntityId>,
-        asked_groups: Option<EntityId>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) {
-        // The groups were asked by the id the filter spent, the links' Interest's where it held
-        // one, so one id ends both.
-        #[cfg(feature = "group")]
-        let ends = interest.or(asked_groups).map(|id| Delta::InterestEnds {
-            id: u64::from(id),
-            links: interest.is_some(),
-            groups: asked_groups.map(|_| super::group::Asked::Filter),
-        });
-        #[cfg(not(feature = "group"))]
-        let ends = {
-            let _ = asked_groups;
-            interest.map(|id| Delta::InterestEnds { id: u64::from(id) })
-        };
-        self.retract(row, ends, links, legs);
     }
 
     fn retract(
@@ -1154,11 +1113,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(gone) = &gone {
             self.tell_groups(gone, links, legs);
         }
-        #[cfg(all(wz_told_at_once, feature = "group"))]
-        let gone = gone.filter(Delta::tells_links);
         #[cfg(wz_told_at_once)]
         if let Some(gone) = &gone {
-            at_once::retracted(self, row, links, gone, legs);
+            // The row went: a retraction a link refuses is told by none.
+            at_once::tell(self, row, links, gone, legs);
         }
         #[cfg(not(any(feature = "group", wz_told_at_once)))]
         let _ = (&gone, links, &legs);
@@ -1921,7 +1879,7 @@ fn answer_interest<Abi: EngineCallbacks>(
     from: usize,
     made_from: Option<EntityId>,
 ) -> Option<usize> {
-    use wz_session_core::session_tables::told::{Telling, ToldTable};
+    use wz_session_core::session_tables::told::ToldTable;
     let mut at = from;
     loop {
         let here = at;
@@ -2061,7 +2019,7 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
         let asked = core::num::NonZero::new(id).filter(|_| asks && self.asked.meets(key));
         if let Some(mapping_id) = asked {
             self.reply(MulticastReply::Declaration(
-                DeclarationReply::Keyexpr {
+                LentDeclaration::KeyexprReply {
                     interest_id: self.asked.id,
                     mapping_id,
                     keyexpr: key,
@@ -2096,7 +2054,7 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
 
     fn end(&mut self) {
         self.reply(MulticastReply::Declaration(
-            DeclarationReply::Final {
+            LentDeclaration::FinalReply {
                 interest_id: self.asked.id,
             },
             self.answering.form.get(),
@@ -2120,7 +2078,7 @@ fn entity_reply(
 ) -> Option<MulticastReply<'_>> {
     match what {
         GroupDeclaration::Subscriber => Some(MulticastReply::Declaration(
-            DeclarationReply::Subscriber {
+            LentDeclaration::SubscriberReply {
                 interest_id,
                 subscriber_id: id,
                 keyexpr,
@@ -2129,7 +2087,7 @@ fn entity_reply(
         )),
         #[cfg(feature = "queryable")]
         GroupDeclaration::Queryable { complete } => Some(MulticastReply::Declaration(
-            DeclarationReply::Queryable {
+            LentDeclaration::QueryableReply {
                 interest_id,
                 queryable_id: id,
                 keyexpr,
@@ -2138,12 +2096,14 @@ fn entity_reply(
             form,
         )),
         #[cfg(feature = "liveliness")]
-        GroupDeclaration::Token => Some(MulticastReply::Token {
-            token_id: id,
-            keyexpr,
-            interest_id,
+        GroupDeclaration::Token => Some(MulticastReply::Declaration(
+            LentDeclaration::TokenReply {
+                token_id: id,
+                keyexpr,
+                interest_id,
+            },
             form,
-        }),
+        )),
         #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
         _ => None,
     }
@@ -2326,8 +2286,11 @@ pub(super) struct OwedAnswer {
     tokens: bool,
     #[cfg(feature = "interest-answer")]
     aggregate: bool,
-    key: OwedKey,
-    /// The key's text when `key` is [`OwedKey::Key`], empty otherwise: the row's one place for
+    /// The key its Interest restricts it to, a member's `Option` among them, its text in
+    /// `key_text`. A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`) and
+    /// is kept as every key.
+    key: LinkKey<()>,
+    /// The key's text when `key` is [`LinkKey::Key`], empty otherwise: the row's one place for
     /// it, in a buffer of the build's longest key (`MAX_KEYEXPR_BYTES`).
     key_text: KeyexprBuf,
     #[cfg(feature = "interest-answer")]
@@ -2406,19 +2369,6 @@ impl PutOff {
     }
 }
 
-/// The key an owed answer's Interest restricts it to ([`LinkKey`], a member's `Option`); a key
-/// itself is the text the row holds in [`OwedAnswer::key_text`], so no form of it carries a
-/// buffer of its own. A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`)
-/// and is kept as every key.
-#[cfg(any(feature = "interest-answer", feature = "group"))]
-#[derive(Clone, Copy)]
-enum OwedKey {
-    Every,
-    Key,
-    #[cfg(feature = "interest-answer")]
-    PastBound,
-}
-
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 impl OwedAnswer {
     /// Keep `asked`, a group member's Interest whose answer stopped where `progress` says, in
@@ -2439,7 +2389,7 @@ impl OwedAnswer {
             tokens: asked.tokens,
             #[cfg(feature = "interest-answer")]
             aggregate: false,
-            key: OwedKey::Every,
+            key: LinkKey::Every,
             key_text: KeyexprBuf::new(),
             #[cfg(feature = "interest-answer")]
             kept: None,
@@ -2453,7 +2403,7 @@ impl OwedAnswer {
                 *owed = None;
                 return false;
             }
-            kept.key = OwedKey::Key;
+            kept.key = LinkKey::Key(());
         }
         true
     }
@@ -2482,7 +2432,7 @@ impl OwedAnswer {
             queryables: *queryables,
             tokens: *tokens,
             key: match key {
-                OwedKey::Key => Some(key_text.as_str()),
+                LinkKey::Key(()) => Some(key_text.as_str()),
                 _ => None,
             },
         };
@@ -2506,7 +2456,7 @@ impl OwedAnswer {
     #[cfg(feature = "group")]
     pub(super) fn asks_as_member(&self, ask: &MemberAsk<'_>) -> bool {
         let key = match self.key {
-            OwedKey::Key => Some(self.key_text.as_str()),
+            LinkKey::Key(()) => Some(self.key_text.as_str()),
             _ => None,
         };
         self.keyexprs == ask.keyexprs
@@ -2526,7 +2476,7 @@ impl OwedAnswer {
             queryables: self.queryables,
             tokens: self.tokens,
             key: match self.key {
-                OwedKey::Key => Some(self.key_text.as_str()),
+                LinkKey::Key(()) => Some(self.key_text.as_str()),
                 _ => None,
             },
         }
@@ -2556,12 +2506,12 @@ impl OwedAnswer {
     pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
         let mut key_text = KeyexprBuf::new();
         let key = match asked.key {
-            LinkKey::Every => OwedKey::Every,
+            LinkKey::Every => LinkKey::Every,
             LinkKey::Key(key) => {
                 key_text.push_str(key).ok()?;
-                OwedKey::Key
+                LinkKey::Key(())
             }
-            LinkKey::PastBound => OwedKey::PastBound,
+            LinkKey::PastBound => LinkKey::PastBound,
         };
         Some(Self {
             id: asked.id,
@@ -2606,9 +2556,9 @@ impl OwedAnswer {
             tokens: self.tokens,
             aggregate: self.aggregate,
             key: match self.key {
-                OwedKey::Every => LinkKey::Every,
-                OwedKey::Key => LinkKey::Key(self.key_text.as_str()),
-                OwedKey::PastBound => LinkKey::PastBound,
+                LinkKey::Every => LinkKey::Every,
+                LinkKey::Key(()) => LinkKey::Key(self.key_text.as_str()),
+                LinkKey::PastBound => LinkKey::PastBound,
             },
             kept: self.kept,
         }
@@ -3044,7 +2994,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// Mark `row` as the declaration the operation fails whole where a plan's write refuses it
-    /// ([`Replays::announce_whole`]). Sends made now find a refusal as they are made, and mark nothing.
+    /// ([`Replays::announce`]). Sends made now find a refusal as they are made, and mark nothing.
     #[cfg(not(wz_told_at_once))]
     fn fails_whole_at_write(&mut self, row: DeclaredRow) {
         #[cfg(wz_plans)]
@@ -4370,14 +4320,14 @@ mod tests {
     fn answer_line(reply: MulticastReply<'_>) -> alloc::string::String {
         match reply {
             MulticastReply::Declaration(
-                DeclarationReply::Subscriber {
+                LentDeclaration::SubscriberReply {
                     interest_id,
                     subscriber_id,
                     keyexpr,
                 },
                 _,
             ) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
-            MulticastReply::Declaration(DeclarationReply::Final { interest_id }, _) => {
+            MulticastReply::Declaration(LentDeclaration::FinalReply { interest_id }, _) => {
                 alloc::format!("final {interest_id}")
             }
             _ => alloc::string::String::from("other"),
@@ -4699,7 +4649,7 @@ mod tests {
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
             let row = DeclaredRow::of(declared.handle);
-            match tables.declared_as::<Delta<'_>>(row) {
+            match tables.declared_as::<Delta<'_>>(row, Telling::AsMade) {
                 Some(Delta::Entity {
                     kind: DeclaredKind::Subscriber,
                     id,
@@ -4713,14 +4663,18 @@ mod tests {
                 row: row.row,
             };
             assert!(
-                tables.declared_as::<Delta<'_>>(elsewhere).is_none(),
+                tables
+                    .declared_as::<Delta<'_>>(elsewhere, Telling::AsMade)
+                    .is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
             let undeclared = tables.undeclare(row, wz_session_core::session_tables::Going::Told);
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(
-                tables.declared_as::<Delta<'_>>(row).is_none(),
+                tables
+                    .declared_as::<Delta<'_>>(row, Telling::AsMade)
+                    .is_none(),
                 "a row the tables hold no more names no declaration"
             );
         });
@@ -4761,7 +4715,9 @@ mod tests {
                 DeclaredTable::LivelinessSubscribers,
                 DeclaredTable::Subscribers,
             ] {
-                match tables.declared_as::<Delta<'_>>(DeclaredRow { table, row: bits }) {
+                match tables
+                    .declared_as::<Delta<'_>>(DeclaredRow { table, row: bits }, Telling::AsMade)
+                {
                     Some(Delta::Ask { id, history, .. }) => {
                         assert_eq!(id, live.id, "the row's own id is told");
                         assert!(history, "with the history it asked for");

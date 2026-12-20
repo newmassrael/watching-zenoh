@@ -865,7 +865,6 @@ mod tests {
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
-        carried!(OutboundKeyCanon, "carries-outbound-key-canon");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
         carried!(CloseTellsPeers, "carries-close-tells-peers");

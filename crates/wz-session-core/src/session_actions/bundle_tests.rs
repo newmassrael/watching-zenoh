@@ -537,7 +537,6 @@ fn params() -> SessionInitParams {
         policy: crate::policy::SessionPolicy::defaults(),
         limits: crate::limits::SessionLimits::BUILD,
         region: None,
-        key_gate: crate::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -821,42 +820,23 @@ fn the_close_of_an_established_sessions_last_link_names_what_the_build_says() {
     );
 }
 
-/// A session holds the keys it declares to canon form only where it states so
-/// (`SessionInitParams::key_gate`), in a build with the outbound key gate: a declaration of a key a
-/// zenoh-pico peer's canonizer aborts on, or of one not in canon form, is refused under `Canon` and
-/// built under `AsHeld`, as zenoh-pico sends the key it holds; a plain key is built under both.
-/// Turned red by the per-face gate read off the build alone, or by `AsHeld` judging a key.
+/// A session declares each key as it is handed it, one not in canon form and one a zenoh-pico peer's
+/// canonizer stops on included: the form is judged where the key is made, and the wire carries the
+/// text. Turned red by a send that judges its key again.
 #[cfg(all(feature = "declare-token", feature = "alloc"))]
 #[test]
-fn a_session_judges_the_keys_it_declares_only_under_its_canon_gate() {
-    use crate::named_key::NamedKey;
-    use crate::send_declare_error::SendDeclareError;
-    use crate::session_init_params::OutboundKeyGate;
-    let built = cfg!(feature = "outbound-key-canon");
-    for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
-        let link = Arc::new(CountingLink::default());
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-        let mut params = params();
-        params.key_gate = gate;
-        let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
-                .expect("the heap has room");
-        let judged = built && gate == OutboundKeyGate::Canon;
-        for (id, text) in [(1, "**/c/*"), (2, "demo//a")] {
-            let key = NamedKey::literal(text).expect("a key");
-            assert_eq!(
-                matches!(
-                    actions.prepare_declare_token(id, key),
-                    Err(SendDeclareError::Keyexpr(_))
-                ),
-                judged,
-                "{text} under {gate:?}"
-            );
-        }
-        let plain = NamedKey::literal("demo/a").expect("a key");
+fn a_session_declares_each_key_as_it_is_handed_it() {
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        Arc::new(CountingLink::default()),
+        params(),
+        StillClock,
+    )
+    .expect("the heap has room");
+    for (id, text) in [(1, "demo/a"), (2, "**/c/*"), (3, "demo//a")] {
+        let key = crate::named_key::NamedKey::literal(text).expect("a key");
         assert!(
-            actions.prepare_declare_token(3, plain).is_ok(),
-            "a plain key under {gate:?}"
+            actions.prepare_declare_token(id, key).is_ok(),
+            "{text} goes as it is held"
         );
     }
 }

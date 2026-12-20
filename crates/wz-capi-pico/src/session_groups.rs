@@ -203,11 +203,11 @@ impl GroupRow {
 /// The rows a layer of a config states, in the order they were first stated: at most
 /// [`GROUP_ROWS`], a named row replaced in place by a later row of its name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GroupRows {
+pub(crate) struct StatedGroups {
     rows: Vec<GroupRow>,
 }
 
-impl GroupRows {
+impl StatedGroups {
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
     /// held. `Z_ERR_CONFIG_FAILED_INSERT` when it replaces none and the rows are full or the heap
     /// has no room, the rows as they were.
@@ -977,7 +977,7 @@ mod tests {
             endpoint: String::from(KEY_GROUP),
             profile,
             is_shm: false,
-            declarations: GroupDeclarations::Mapped,
+            declarations: GroupDeclarations::Entities,
             slot: LinkSlot::group(0),
             loopback: None,
         };
@@ -1000,7 +1000,7 @@ mod tests {
             rows,
             true,
             profile,
-            GroupDeclarations::Mapped,
+            GroupDeclarations::Entities,
         )
         .expect("room for three joins");
         let seen: Vec<_> = joins

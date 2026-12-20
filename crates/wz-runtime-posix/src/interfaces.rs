@@ -324,10 +324,11 @@ fn interfaces_in(
 }
 
 /// The first interface `source` lists that `asked` takes, `Ok(None)` when none holds an address
-/// of the family `v6` names ([`interfaces_in`]).
-// Out of line: the walk of the host's list it makes is larger at each caller than the call.
+/// of the family `v6` names ([`interfaces_in`]). Out of line in a build that joins groups: the
+/// interface an endpoint names and the one an unpinned link takes are asked by it, each once as a
+/// link opens, where a build without groups has the first asker alone.
 #[cfg(unix)]
-#[inline(never)]
+#[cfg_attr(feature = "host-multicast", inline(never))]
 fn first_interface_in(
     source: Source<'_>,
     asked: Asked<'_>,

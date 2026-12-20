@@ -1845,9 +1845,9 @@ impl Budgets {
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
             rootless_total: 432,
-            pico_line: 277,
+            pico_line: 274,
             pico_bare: 116,
-            basename_line: 981,
+            basename_line: 974,
         }
     }
 

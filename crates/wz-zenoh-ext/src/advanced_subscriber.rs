@@ -551,10 +551,6 @@ impl<Handler> AdvancedSubscriber<Handler> {
             None => None,
         };
         let options = conf.asked.host_options(meta.as_ref())?;
-        let heartbeat = options
-            .recovery
-            .as_ref()
-            .is_some_and(|recovery| recovery.heartbeat());
         let host = SessionHost::of(conf.session)?;
         let (callback, receiver) = conf.handler.into_handler();
         let reader = host.sample_reader();
@@ -570,12 +566,6 @@ impl<Handler> AdvancedSubscriber<Handler> {
             },
         )
         .map_err(|refused| declaration_error(&key_expr, refused))?;
-        if let Err(refused) =
-            heartbeat_refusal(heartbeat, subscriber.heartbeat_channel_is_live(), &key_expr)
-        {
-            let _ = subscriber.undeclare();
-            return Err(refused);
-        }
         let id = entity_global_id(&subscriber.id())?;
         Ok(AdvancedSubscriber {
             hosted: HostedSubscriber {
@@ -670,21 +660,6 @@ impl<Handler> AdvancedSubscriber<Handler> {
     pub fn set_background(&mut self, background: bool) {
         self.set_background_impl(background)
     }
-}
-
-/// A heartbeat asked for and not subscribed refuses the subscriber, as upstream's declaration
-/// fails with the declaration of its heartbeat subscriber: the host leaves the channel out where
-/// the key it derives is one it does not send, and a subscriber that stood without it would read
-/// as recovering by heartbeat.
-fn heartbeat_refusal(asked: bool, subscribed: bool, key_expr: &KeyExpr<'_>) -> ZResult<()> {
-    if asked && !subscribed {
-        return Err(zerror!(
-            "the heartbeat of the advanced subscriber on '{}' could not be subscribed",
-            key_expr
-        )
-        .into());
-    }
-    Ok(())
 }
 
 /// The error a declaration on `key_expr` the host refused with `refused` is reported by.
