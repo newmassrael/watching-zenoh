@@ -154,13 +154,15 @@ mod wait_parked {
     use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
     /// The count of the wakes a link has had, the condition variable its waiters wait on,
-    /// whether the stack's wake was woken since a wait last took it, and the wake of another
-    /// stack's that each of these wakes as well ([`Waits::wake_beside`]).
+    /// whether the stack's wake was woken since a wait last took it, the wake of another
+    /// stack's that each of these wakes as well ([`Waits::wake_beside`]), and whether that wake
+    /// was written since the wait over it last ended ([`Waits::beside_waited`]).
     struct LinkWake {
         wakes: Mutex<u64>,
         changed: Condvar,
         woken: AtomicBool,
         beside: Mutex<Option<Waker>>,
+        beside_written: AtomicBool,
     }
 
     impl LinkWake {
@@ -170,17 +172,24 @@ mod wait_parked {
                 changed: Condvar::new(),
                 woken: AtomicBool::new(false),
                 beside: Mutex::new(None),
+                beside_written: AtomicBool::new(false),
             }
         }
 
-        /// Wake every waiter, and the wake beside these.
+        /// Wake every waiter, and the wake beside these unless it was written since the wait over
+        /// it last ended: what that wake is for is looked at after the wait ends, so a second
+        /// write before then tells nothing new.
         fn wake(&self) {
             let mut wakes = lock(&self.wakes);
             *wakes = wakes.wrapping_add(1);
             drop(wakes);
             self.changed.notify_all();
             if let Some(beside) = self.beside.lock().as_ref() {
-                beside.wake_by_ref();
+                // A swap, not a compare: one left out still publishes what its caller marked
+                // before it to the wait's own swap in `Waits::beside_waited`.
+                if !self.beside_written.swap(true, Ordering::AcqRel) {
+                    beside.wake_by_ref();
+                }
             }
         }
     }
@@ -420,6 +429,16 @@ mod wait_parked {
             true
         }
 
+        /// The wait over the wake beside these ended, after it drained that wake where it found it
+        /// written: the next wake of these writes it again. Lowered after the drain and before
+        /// anything is looked at again, so a wake left out between the two marked what that look
+        /// finds; lowered after the look, it would be lost.
+        pub(super) fn beside_waited(&self) {
+            if let Some(lent) = &self.wake {
+                lent.wake.beside_written.swap(false, Ordering::AcqRel);
+            }
+        }
+
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
         /// it the waker the program's calls wake the link's waiters by. Waits lent no wake look
         /// once.
@@ -509,6 +528,9 @@ mod wait_turns {
         pub(super) fn wake_beside(&self, _waker: &Waker) -> bool {
             false
         }
+
+        /// Nothing chained, so nothing to lower.
+        pub(super) fn beside_waited(&self) {}
 
         /// Look while what `look` looks for is pending, for a bounded number of turns whatever the
         /// clock: an image's loop comes back, and an open's own deadline on the session's clock is
@@ -1159,6 +1181,10 @@ impl LinkWaits for AppWaits {
     // so the program's call that brings a link input or room wakes `waker` through it.
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         self.wake.wake_beside(waker)
+    }
+
+    fn beside_waited(&self) {
+        self.wake.beside_waited();
     }
 
     // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
@@ -4148,6 +4174,41 @@ mod tests {
     /// last one gives it back. Turned red by links made with a wake of their own (the heap's,
     /// `AppWaits::new`), by a lent wake made elsewhere than its place, or by a waker that holds no
     /// count of it.
+    /// The links' wakes write the waker beside them once until the wait over it ends
+    /// (`LinkWaits::beside_waited`), and once more after it; the stack's waker writes it the same
+    /// way. Turned red by a wake that writes the waker beside at every wake, or by a mark the end of
+    /// the wait leaves up, after which nothing writes it.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_waker_beside_the_links_is_written_once_until_a_wait_ends() {
+        struct Count(std::sync::atomic::AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let transport = Arc::new(AppTransport::new(
+            Box::new(HostLock::new()),
+            Box::new(Unanswered),
+        ));
+        let waits = AppWaits::new(transport);
+        let written = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
+        let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
+        let links = waits.wake.waker().expect("the waits' wake").clone();
+        let stack = LinkWaits::wake(&waits).expect("the stack's wake").waker;
+        links.wake_by_ref();
+        links.wake_by_ref();
+        stack.wake_by_ref();
+        assert_eq!(writes(), 1, "once until a wait ends");
+        waits.beside_waited();
+        stack.wake_by_ref();
+        links.wake_by_ref();
+        assert_eq!(writes(), 2, "once more after it");
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_wait_on_the_wake_the_session_lends() {

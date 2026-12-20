@@ -852,14 +852,21 @@ pub trait LinkWaits: Send + Sync {
         None
     }
 
-    /// Have every wake of this stack's links wake `waker` as well, from now on: how a wait made
-    /// by another stack beside these links ends for their input and room as for its own
+    /// Have every wake of this stack's links wake `waker` as well, from now on, once until the
+    /// wait beside them ends ([`Self::beside_waited`]): how a wait made by another stack beside
+    /// these links ends for their input and room as for its own
     /// (`crate::either_links::JoinedWaits`). `true` once it does; `false` for a stack that
     /// cannot, the provided form's, whose links a wait beside them looks at between bounded waits.
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         let _ = waker;
         false
     }
+
+    /// A wait over the stack whose waker [`Self::wake_beside`] named ended, after it drained that
+    /// wake where it found it written: the next wake of these links wakes it again. Until then a
+    /// wake of these wakes it no more, since what it is for is looked at after that wait ends. The
+    /// provided form does nothing, as a stack that names no waker beside its links.
+    fn beside_waited(&self) {}
 
     /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later

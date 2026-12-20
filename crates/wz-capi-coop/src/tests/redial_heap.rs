@@ -345,6 +345,10 @@ impl LinkWaits for KeptWaits {
         self.inner.wake_beside(waker)
     }
 
+    fn beside_waited(&self) {
+        self.inner.beside_waited();
+    }
+
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         self.inner.any_ready(on)
     }
