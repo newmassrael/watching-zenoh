@@ -5972,7 +5972,7 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
 /// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
 /// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
 /// on or its stack's wait ends at once, since a caller that asked again at once would spin. One body
-/// for each such wait: a flush's (`Session::batch_written`), a change told as it is made
+/// for each such wait: a flush's (`Session::batch_written`, `Session::written_or_wait`), a change told as it is made
 /// (`replay::at_once`), and the looks of a send that waits for its links' room
 /// (`Session::look_for_room`, `Session::passes_until_room`).
 #[cfg(wz_blocking_waits)]
@@ -9762,6 +9762,10 @@ struct WindowOwes {
     failed: bool,
     /// A link still owes its stack bytes of it.
     owing: bool,
+    /// What the first link that still owes names to wait on for it (`None` where it names
+    /// nothing), as a client holds the one face.
+    #[cfg(any(wz_face_places, wz_send_lock))]
+    on: Option<WaitOn>,
 }
 
 /// What `step` leaves the program's batch window as: open after a start, closed after a stop,
@@ -23954,14 +23958,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::batch_all`], and whether a client's link wrote what the step handed it: a flush
     /// and a stop return once it did, or once a message that may not be dropped would have
-    /// given up its wait for room (`Self::batch_written`), as zenoh-pico's client writes its
+    /// given up its wait for room (`Self::step_written`), as zenoh-pico's client writes its
     /// batch to its blocking socket before the step returns
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
-        let stepped = self.window_step(step);
-        let written = self.window_written(step, &stepped);
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        let (took, written) = self.step_written(step, false).unwrap_or((Ok(0), false));
+        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        let (took, written) = {
+            let stepped = self.window_step(step);
+            let written = self.window_written(step, &stepped);
+            (stepped.took, written)
+        };
         BatchStepped {
-            took: stepped.took.unwrap_or(0),
+            took: took.unwrap_or(0),
             written,
         }
     }
@@ -23974,11 +23984,112 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A refused start leaves the window closed and a refused stop closes it, so a link that comes
     /// up later is batched by no start its program was told failed.
     pub fn batch_door(&self, step: BatchStep) -> Option<bool> {
-        let stepped = self.window_step(step);
-        if !stepped.seen && self.refuses_unlinked_step(step) {
-            return None;
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        {
+            self.step_written(step, true).map(|(_, written)| written)
         }
-        Some(self.window_written(step, &stepped))
+        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        {
+            let stepped = self.window_step(step);
+            if !stepped.seen && self.refuses_unlinked_step(step) {
+                return None;
+            }
+            Some(self.window_written(step, &stepped))
+        }
+    }
+
+    /// Make `step` on the window and wait until a client's link wrote what it handed it: how
+    /// many windows took the step, and whether it was written. A start writes nothing, and a
+    /// flush or a stop wrote it once a client's link owes its stack nothing. A link the step left
+    /// owing is waited for, and the faces are walked again for the links' debts alone (no step):
+    /// what another thread puts into the window meanwhile stays there, so the wait is for what
+    /// the links owe and not for what the window is given. The faces are walked by the step's one
+    /// walk, never under the session's lock. `None` only for a `door`'s step that no link or
+    /// group took on a session with no transport (`Self::refuses_unlinked_step`).
+    #[cfg(any(wz_face_places, wz_send_lock))]
+    #[inline(always)]
+    fn step_written(
+        &self,
+        step: BatchStep,
+        door: bool,
+    ) -> Option<(Result<usize, FanoutError>, bool)> {
+        let mut first: Option<Result<usize, FanoutError>> = None;
+        let mut until_us = None;
+        let mut walked = Some(step);
+        loop {
+            let stepped = self.window_step(walked);
+            let took = match first {
+                Some(took) => took,
+                None => {
+                    if door && !stepped.seen && self.refuses_unlinked_step(step) {
+                        return None;
+                    }
+                    if stepped.took.is_err() || step == BatchStep::Start {
+                        return Some((stepped.took, stepped.took.is_ok()));
+                    }
+                    *first.insert(stepped.took)
+                }
+            };
+            match self.written_or_wait(&stepped, &mut until_us) {
+                Some(written) => return Some((took, written)),
+                None => walked = None,
+            }
+        }
+    }
+
+    /// Whether a client's link wrote what `stepped` handed it, or `None` once the link it left
+    /// owing was waited for, within the wait of a message that may not be dropped
+    /// (`blocking_wait_us`), its end fixed in `until_us` by the first wait: the links' debts are
+    /// then written again. A peer's links are not waited on, as zenoh-pico's peer writes to sockets
+    /// that do not block
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
+    /// and its step drops what they did not take, which wz writes later whole
+    /// (`docs/upstream-parity.md` section 7). A link whose stack failed the write is not waited
+    /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write.
+    #[cfg(all(wz_blocking_waits, any(wz_face_places, wz_send_lock)))]
+    fn written_or_wait(&self, stepped: &WindowStepped, until_us: &mut Option<u64>) -> Option<bool> {
+        // Only a client waits for its link's write: a session of another kind reads nothing of its
+        // state for it, and so takes no lock a group's or a listener's step would not.
+        if !self.waits_written {
+            return Some(!self.closed.load(Ordering::Acquire));
+        }
+        let on = match stepped.owes {
+            Some(WindowOwes { failed: true, .. }) => return Some(false),
+            Some(WindowOwes {
+                owing: true, on, ..
+            }) => on,
+            Some(WindowOwes { owing: false, .. }) | None => {
+                return Some(stepped.seen || self.has_transport());
+            }
+        };
+        let Some(core) = self.live() else {
+            return Some(false);
+        };
+        let now_us = core.0.now_us();
+        let until = *until_us.get_or_insert_with(|| {
+            let config = &core.0.engine.config;
+            now_us.saturating_add(blocking_wait_us(
+                config.tx_queue.wait_before_close_us,
+                config.lease_ms,
+            ))
+        });
+        drop(core);
+        let left_us = until.saturating_sub(now_us);
+        if left_us == 0 {
+            return Some(false);
+        }
+        wait_owed(self.rooms.waits(), on, left_us);
+        None
+    }
+
+    /// A build in which no message waits for room waits for no write either.
+    #[cfg(all(not(wz_blocking_waits), any(wz_face_places, wz_send_lock)))]
+    fn written_or_wait(
+        &self,
+        _stepped: &WindowStepped,
+        _until_us: &mut Option<u64>,
+    ) -> Option<bool> {
+        Some(true)
     }
 
     /// Whether a batch door's step that no link or group took was made on a session with no
@@ -24003,6 +24114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether `stepped`, a step of the window, wrote what it handed the links: a start writes
     /// nothing, and a flush or a stop wrote it once a client's link owes its stack nothing
     /// (`Self::batch_written`).
+    #[cfg(not(any(wz_face_places, wz_send_lock)))]
     fn window_written(&self, step: BatchStep, stepped: &WindowStepped) -> bool {
         stepped.took.is_ok() && (step == BatchStep::Start || self.batch_written(stepped))
     }
@@ -24018,7 +24130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A link whose stack failed the write is not waited on. A step that wrote each link's debt
     /// under the hold it stepped the link under (`WindowStepped::owes`) is answered from what
     /// that hold read, and only a link left owing is waited for.
-    #[cfg(wz_blocking_waits)]
+    #[cfg(all(wz_blocking_waits, not(any(wz_face_places, wz_send_lock))))]
     fn batch_written(&self, stepped: &WindowStepped) -> bool {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
         // state for it, and so takes no lock a group's or a listener's step would not.
@@ -24065,7 +24177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A build in which no message waits for room waits for no write either.
-    #[cfg(not(wz_blocking_waits))]
+    #[cfg(not(any(wz_blocking_waits, wz_face_places, wz_send_lock)))]
     fn batch_written(&self, _stepped: &WindowStepped) -> bool {
         true
     }
@@ -24077,9 +24189,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nothing of the session's lock taken, as zenoh-pico's batch takes its transmit lock alone;
     /// the groups' rows after, each under its own place. A flush or a stop of a client writes
     /// each link's debt under the same hold, so a link that owes nothing is not looked at again.
+    /// With no step the walk writes those debts alone: no window is opened, written or closed.
     #[cfg(any(wz_face_places, wz_send_lock))]
-    fn window_step(&self, step: BatchStep) -> WindowStepped {
-        if let Some(open) = window_open(step) {
+    fn window_step(&self, step: Option<BatchStep>) -> WindowStepped {
+        if let Some(open) = step.and_then(window_open) {
             self.batching.store(open, Ordering::SeqCst);
         }
         // Ordered against a link brought up meanwhile, which fences before it reads the word
@@ -24087,9 +24200,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // word this step wrote.
         crate::atomic::fence(Ordering::SeqCst);
         let steps = BatchSteps::default();
-        // Only a client's flush and stop wait for its link's write (`Self::batch_written`).
+        // Only a client's flush and stop wait for its link's write (`Self::written_or_wait`).
         #[cfg(wz_blocking_waits)]
-        let mut owes = (step != BatchStep::Start && self.waits_written).then(WindowOwes::default);
+        let mut owes =
+            (step != Some(BatchStep::Start) && self.waits_written).then(WindowOwes::default);
         if !self.closed.load(Ordering::Acquire) {
             #[cfg(wz_send_lock)]
             let send = self.send_held();
@@ -24101,7 +24215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(send);
         }
         #[cfg(feature = "group")]
-        let groups = self.on_group_rows(&mut |tx| tx.batch(step));
+        let groups = step.map_or(0, |step| self.on_group_rows(&mut |tx| tx.batch(step)));
         #[cfg(not(feature = "group"))]
         let groups = 0;
         WindowStepped {
