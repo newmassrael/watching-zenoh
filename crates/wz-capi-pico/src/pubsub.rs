@@ -995,9 +995,11 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayI
 /// # Safety
 /// `dst` is a nulled owned sample; `handle` a live kept sample's.
 pub(crate) unsafe fn lay_kept_sample(dst: *mut u8, handle: *mut c_void) {
-    (*handle.cast::<KeptSample>())
-        .marshal
-        .write_cell(dst.cast::<SampleCell>());
+    let cell = dst.cast::<SampleCell>();
+    (*handle.cast::<KeptSample>()).marshal.write_cell(cell);
+    // The handle as the owner holds it, not one made of the marshal's borrow: the owner's drop
+    // gives the kept sample's place back through it, which a shared borrow may not do.
+    core::ptr::addr_of_mut!((*cell).handle).write(handle);
 }
 
 /// How the sample cell `cell` holds the marshal it names: an owned sample's owns its kept sample,
