@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+The payload arena's bytes grow with the build's largest message, a value switch of zenoh-pico's, so the declaration states that share (grows_with: PICO_FRAG_MAX_BYTES, 20 for each) and the layout arm check explains a difference only when it equals that share exactly, instead of widening the set of numbers allowed to differ.
+'''
+changes = '''
+- deploy/wz-config.toml: [limit.grows_with] per PICO_FRAG_MAX_BYTES, each 20, with its reason, on HELD_PAYLOAD_BYTES.
+- scripts/lib/wz_config.py: grows_with in the limit schema, validate_limit_growths, grown_apart, pico_anchored_limits shared.
+- scripts/lib/pico_windows_package.py: the layout arm check reads grown_apart.
+'''
+verification = '''
+- pico_windows_package.py --selftest and --check rc 0 (the selftest failed two lines on main); wz_config.py --selftest 1076 of 1076 and --check rc 0, no generated file moved.
+- Mutants red: each = 21, one profile's bytes alone moved, the arm's bytes or switch alone moved.
+- Static gates and wz-verify facade_forward, prose_feature, deterministic_test_layer, fact_owner --check rc 0; no Rust changed.
+'''
+carry = '''
+- The Kconfig help and docs/design/limit-layers.md do not name grows_with yet.
+'''
