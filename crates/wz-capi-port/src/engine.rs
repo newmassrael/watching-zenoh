@@ -391,10 +391,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// copy of its key and lends it from the record, as the declaration answers it with the id
     /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
     /// by, when it holds one. The caller holds that declaration through the call; a count with no
-    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]). A caller that hands
-    /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
-    /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
-    /// full count for it; a refused filter leaves the hold with the caller.
+    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]).
     ///
     /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
     /// with, as given and for as long as the filter stands ([`Self::filter_schema`]); a schema

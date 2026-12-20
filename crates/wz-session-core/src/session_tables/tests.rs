@@ -15855,6 +15855,32 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
 }
 
+/// A closed key set is asked for an entity whose own declaration names its key, and not for one on
+/// a key its caller named, which its caller judged. Turned red by a declaration that asks the gate
+/// whatever its key's statement says (`KeyStated::gated`), or never.
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
+    use crate::key_gate::Refusal;
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    let mut tables = latched_tables();
+    tables.set_key_gate(KeyGate::closed(&crate::key_catalogue::tests::TABLE));
+    let asked = |stated| Asked {
+        key: "a/c",
+        stated,
+        links: None,
+    };
+    let own = asked(own_stated(OwnPrefix::Whole, None, false));
+    assert_eq!(
+        declare_in(&mut tables, own, numbered())
+            .expect_err("outside the set")
+            .at,
+        RefusedAt::Entity(Unnamed::Gate(Refusal::OutsideSet))
+    );
+    let callers = asked(given_stated(KeyexprRef::default()));
+    declare_in(&mut tables, callers, numbered()).expect("a key its caller named");
+}
+
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
 /// the rest of its key past it; one on a key the caller named by the caller's declaration. The session's rules say whether it asks at all and whether
 /// it counts the session's own entities. Turned red by an Interest named by the whole key where a

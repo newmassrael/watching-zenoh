@@ -1760,13 +1760,6 @@ impl KeyHold {
     pub fn outlived_its_session(self) {
         let Self { row: _, at: _ } = self;
     }
-
-    /// Let go of a hold the session's record of an entity took over: the key the entity was
-    /// declared with handed it and the declaration answered `Ok`, so the record gives it back with
-    /// its row, and this holder gives it back to no one.
-    pub fn handed_over(self) {
-        let Self { row: _, at: _ } = self;
-    }
 }
 
 impl KeyLoan {
