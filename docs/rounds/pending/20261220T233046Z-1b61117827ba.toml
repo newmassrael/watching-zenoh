@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The C0 gates main failed read the tree as it is now: leg filters name tests that exist, retired rows go, counts and anchors follow the code that moved.
+'''
+changes = '''
+Eight commits: C1ak/C1nh leg filters, retired leg rows and c1bnl weights, binary_freshness refusal count, a stream_link module doc, gate_reason_claims upstream count, link_drop_disposition and limit_read anchors, the test module reader allows a comment line.
+'''
+verification = '''
+leg_filter_gate --check rc 0, nondefault_legs --check rc 0, nondefault_feature_legs_gate and row_table --check rc 0; wz-verify filtered tests 39 ok and clippy rc 0; selftests of the changed gates rc 0.
+'''
+carry = '''
+Gates and their tables only; no image changes.
+'''
