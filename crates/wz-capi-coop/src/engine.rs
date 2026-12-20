@@ -18896,8 +18896,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The request `send` of a get written to each face of `to` once the take that decided it is
     /// let go of, where the faces share the session's send lock: sent as a put's leg is
     /// (`Self::send_by_passes`, `Self::write_lane` where every send ends in its call) within a
-    /// blocking message's wait, whose last want of room is the request's expiry. Each face is told what came of it (`RequestLeg`), and what a link refused
-    /// the request for is the get's to read (`GetSend::refused`).
+    /// blocking message's wait, whose last want of room is the request's expiry. Each face is told
+    /// what came of it (`RequestLeg`), and what a link refused the request for is the get's to read
+    /// (`GetSend::refused`).
     #[cfg(all(wz_send_lock, feature = "query"))]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
         let leg = RequestLeg {
