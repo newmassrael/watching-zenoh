@@ -677,6 +677,12 @@ pub mod reliability;
 // no_alloc (one trait, one payload-free error); unconditional.
 pub mod entropy;
 
+// A value whose storage the program gives, shared by holds counted beside it: what a source of the
+// program's (its entropy, its transport) lies in, so making one takes no memory of the library's.
+// Gated on the target's atomics, which its count is.
+#[cfg(target_has_atomic = "ptr")]
+pub mod program_storage;
+
 // R2914 — the time-since-epoch PORT ([`epoch::EpochSource`]): the seam a
 // profile plugs its wall clock into, beside the entropy port above and for
 // the same reason -- the source is the board's, the shape is the core's. Pure

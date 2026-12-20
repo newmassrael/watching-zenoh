@@ -475,6 +475,16 @@ typedef struct zext_entropy_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_entropy_t;
 
+/* Where an entropy source lies: storage of the program's, which it gives
+ * zext_entropy_new (zext/node.h) and keeps where it is, using it for nothing
+ * else, until the source's drop(context) ran; from that call on it is the
+ * program's again. Its bytes are the library's to write until then. The same
+ * size on every target. */
+#define ZEXT_ENTROPY_STORAGE_SIZE 32
+typedef struct zext_entropy_storage_t {
+  uint64_t _opaque[ZEXT_ENTROPY_STORAGE_SIZE / 8];
+} zext_entropy_storage_t;
+
 /* The handle of an entropy source the library holds, made by
  * zext_entropy_new (zext/node.h) from a zext_entropy_t: owned by the program
  * until its drop, lent to the functions that draw from it. */

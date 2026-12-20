@@ -1513,6 +1513,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/peer_target.rs` | S1 | |
 | `crates/wz-session-core/src/pending_get.rs` | S2 | |
 | `crates/wz-session-core/src/periodic_jobs.rs` | S7 | |
+| `crates/wz-session-core/src/program_storage.rs` | S1 | |
 | `crates/wz-session-core/src/placed.rs` | S3 | |
 | `crates/wz-session-core/src/plane_lock.rs` | S2 | |
 | `crates/wz-session-core/src/policy.rs` | S3 | |

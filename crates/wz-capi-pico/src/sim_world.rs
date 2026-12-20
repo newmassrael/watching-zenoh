@@ -639,7 +639,8 @@ impl World {
     fn give_entropy(&self, config: *mut crate::z_loaned_config_t, seed: u64, index: usize) {
         use crate::entropy::{
             zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-            zext_entropy_new, zext_entropy_t, zext_owned_entropy_t,
+            zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
+            ZEXT_ENTROPY_STORAGE_SIZE,
         };
         let source = Box::new(WorldEntropy {
             // A xorshift state is never zero.
@@ -652,11 +653,16 @@ impl World {
             fill: Some(world_fill),
             drop: Some(world_entropy_dropped),
         };
+        // The source lies past every session that draws from it, in a storage the world never
+        // takes back.
+        let storage = Box::leak(Box::new(zext_entropy_storage_t {
+            _opaque: [0; ZEXT_ENTROPY_STORAGE_SIZE / 8],
+        }));
         // SAFETY: a null handle of this frame, which the source is made in; the calls, which the
         // library copies; and the config the caller holds loaned.
         unsafe {
             let mut owned: zext_owned_entropy_t = core::mem::zeroed();
-            assert_eq!(zext_entropy_new(&mut owned, &calls), Z_OK);
+            assert_eq!(zext_entropy_new(&mut owned, storage, &calls), Z_OK);
             assert_eq!(
                 zext_config_set_entropy(config, zext_entropy_loan(&owned)),
                 Z_OK,
