@@ -2584,10 +2584,10 @@ fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
     });
 }
 
-/// A client's read gives the buffer its wait was gathered in back to the reader's room as the wait
-/// ends, its one link told nothing of it, so each read waits on the link in its turn. Turned red by
-/// a client's wait whose buffer is carried past it and dropped (`Session::pump_wait`): the next
-/// read finds none to gather in.
+/// Each of a client's reads waits on its one link in the reader's rows, cleared as each wait
+/// begins, its link told nothing of it. Turned red by a client's read that makes no wait on the
+/// link (`Session::one_face_wait`), or rows the next read finds full of the last wait's entries,
+/// which leave the link's out.
 #[cfg(not(any(feature = "listen", feature = "group")))]
 #[test]
 fn each_of_a_clients_reads_waits_on_its_link() {
@@ -2794,12 +2794,11 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
 
 /// What a read waits for is never past the earliest due of the faces as their rows hold it: each
 /// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
-/// by the holder of the face's slot through the timers' bound, which a read of several faces waits
-/// for in their place, with no row held and none read. The session's link is up, so its pump is
-/// due at its keep-alive, never at no time. Turned red by an arm that writes its entry and lowers
-/// no bound (`Session::arm_pump`), a wait that reads a due other than the bound
-/// (`Session::wait_due`), or a step that leaves its pump's due unwritten
-/// (`Session::walk`).
+/// in its row by the holder of the face's slot, which a read's wait reads off the rows it walks,
+/// with no row held. The session's link is up, so its pump is due at its keep-alive, never at no
+/// time. Turned red by an arm that leaves its entry unwritten (`Session::arm_pump`), a wait that
+/// reads a due other than the rows' (`Session::wait_due`, `Session::unlent_due_us`), or a step
+/// that leaves its pump's due unwritten (`Session::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
     each_seed(|seed| {

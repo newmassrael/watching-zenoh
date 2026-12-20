@@ -1,0 +1,15 @@
+title = "a declaration's answer carries no copy of its order or of its row"
+design = "docs/design/one-decl-layer.md"
+section = "4"
+status = "branch"
+branch = "decl-layer1-1219"
+change = "I861a081008955896bd2eb57ed83c051f6a3ec877"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# ListenerFacts, NotDeclared, Made's told, interest and listener, Made::past_take,
+# SessionTables::untell and ListenerAsk::carrying: each was inlined where it was used, so no
+# symbol of the image is named.
+estimate = [700, 1200]
+deletes = []
+after = ["ONE-decl-hold"]

@@ -1081,8 +1081,9 @@ impl LinkLeg<'_> {
     /// take the plain form (one that rewrites the keys the session originates) is sent the owned
     /// message in its place.
     // Out of line: the session's sends are inlined into this one body, and each caller pays only
-    // the call and the name set around it. One thread's one link has one caller.
-    #[cfg_attr(not(wz_one_link), inline(never))]
+    // the call and the name set around it. One thread's one link has one caller, and so has the
+    // send lock's one walk of a put's faces where every send ends in its call (`write_face`).
+    #[cfg_attr(not(any(wz_one_link, all(wz_send_lock, wz_in_place))), inline(never))]
     pub(in crate::engine) fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
@@ -2159,7 +2160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The put `put`'s plan prepared (`PreparedPuts`), `None` where none stands: for a put by
+    /// The put `put`'s plan prepared (`HeldPuts`), `None` where none stands: for a put by
     /// options, one that brings its facts, one of a session that joins a group, whose bare puts no
     /// plan writes (`Self::put_prepared_group` sends those that go to its groups alone), and one
     /// whose plan no take found standing since the last hold that moved what it stands on. What a
@@ -2167,21 +2168,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whose hold forgets every prepared put before it lets go
     /// (`Declarations::publish_verdicts`), so a put that reads one is sent as a take begun then
     /// would have sent it.
-    ///
-    /// # Safety
-    /// Where every face shares the send lock, the caller holds it: the prepared puts are written
-    /// and read under it (`held::HeldPuts`).
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(wz_prepared_puts, wz_face_places))]
     #[inline(always)]
-    unsafe fn prepared_of<'p>(&self, put: &PutOn<'p>) -> Option<PreparedPut<'p>> {
+    fn prepared_of<'p>(&self, put: &PutOn<'p>) -> Option<PreparedPut<'p>> {
         let PutBy::Bare(_) = put.by else {
             return None;
         };
-        // Where each face's place is apart the door asked already (`Self::put_prepared`).
-        #[cfg(all(feature = "group", wz_send_lock))]
-        if self.joins_groups {
-            return None;
-        }
         let filter = row_of(put.filter()?)?;
         // A prepared put is forgotten only as a hold lets go, so a put on a thread that held the
         // session would read one kept before a write of that same hold standing. The lock is not
@@ -2191,9 +2183,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(true),
             "a prepared put is read on a thread that holds its session"
         );
-        // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
-        // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs. The
-        // send lock is the caller's to hold.
+        let _puts = self.prepared_lock.lock();
+        // SAFETY: the puts' lock is held, and the filter stands across its entity's put, as a
+        // take's read of its key relies on (`Self::row_key`): its owner, the one that lets it go,
+        // cannot while the put runs.
         unsafe { self.prepared.read(filter) }
     }
 
@@ -2247,8 +2240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .put_prepared_group(put, droppable)
                 .map(|(_, sent)| sent);
         }
-        // SAFETY: no face shares a send lock here.
-        let prepared = unsafe { self.prepared_of(put) }?;
+        let prepared = self.prepared_of(put)?;
         let body = Self::prepared_body(put, &prepared);
         let leg = LinkLeg {
             put: &body,
@@ -2285,13 +2277,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
-    /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`) where every face shares
+    /// `put`'s legs sent as its plan prepared them (`HeldPuts::read`) where every face shares
     /// the session's send lock: that lock taken as a take's put takes it (`Self::send_to_publish`)
     /// and nothing of the session beside it, the faces the take that kept the put reached sent it
-    /// under the lock, as zenoh-pico's put takes its transmit lock alone: by its own lane where
-    /// every send ends in its call (`Self::write_lane`), and by passes otherwise
-    /// (`Self::put_by_passes`). A put of a row no plan
-    /// stands for takes no lock here (`HeldPuts::marked`). `None` where none stands, on a closed
+    /// under the lock, as zenoh-pico's put takes its transmit lock alone, by the walk a take's put
+    /// is sent by (`Self::put_by_passes`). A put of a row no plan stands for takes no lock here
+    /// (`HeldPuts::marked`). `None` where none stands, on a closed
     /// session and for a session that joins a group; a take sends it (`Self::put_on_faces`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
@@ -2306,7 +2297,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups {
             return None;
         }
-        if !self.prepared.marked(row_of(put.filter()?)?) {
+        let filter = row_of(put.filter()?)?;
+        if !self.prepared.marked(filter) {
             return None;
         }
         let droppable = self.drops_put(&put.by);
@@ -2334,9 +2326,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         };
-        // SAFETY: the send lock is held. One forgotten since the mark was read lets the lock go,
-        // and a take sends the put.
-        let prepared = unsafe { self.prepared_of(put) }?;
+        // A put on a thread that held the session would read one kept before a write of that same
+        // hold standing; the lock is not reentrant and no callback runs under it, so none does.
+        debug_assert_ne!(
+            wz_platform::sync::SessionHeld::held_on_this_thread(core::ptr::from_ref(self).cast()),
+            Some(true),
+            "a prepared put is read on a thread that holds its session"
+        );
+        // SAFETY: the send lock is held, and the filter stands across its entity's put
+        // (`Self::row_key`). One forgotten since the mark was read lets the lock go, and a take
+        // sends the put.
+        let prepared = unsafe { self.prepared.read(filter) }?;
         let body = Self::prepared_body(put, &prepared);
         let leg = LinkLeg {
             put: &body,
@@ -2351,26 +2351,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
             self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(wz_in_place)]
-        let sent = self.write_lane(&leg, prepared.reached(), &wait, send);
-        #[cfg(not(wz_in_place))]
         let sent = self.put_by_passes(&leg, prepared.reached(), &wait, send);
         Some(wait.answer(sent))
     }
 
-    /// A prepared put's leg `leg` written to each face of `reached` where every face shares the
-    /// session's send lock and every send ends in its call, under `held`, the caller's hold of
-    /// that lock: each face in the set's order by its one send, which waits for its link's room
-    /// within the message's own deadline (`FaceSend::Send`), its place held as a take's leg holds
+    /// A put's leg `leg` written to each face of `reached` where every face shares the session's
+    /// send lock and every send ends in its call, under `held`, the caller's hold of that lock:
+    /// each face in the set's order by its one send, which waits for its link's room within the
+    /// message's own deadline (`FaceSend::Send`), its place held as every send after a take holds
     /// it (`Self::lend_after_take`) and the face marked as the send's (`SendingOn`), as
     /// zenoh-pico's put writes each peer under its transmit lock
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). The
-    /// leg is the put's own, with no trait object and no walk of a pass: the walk a take's put
-    /// makes (`Self::send_by_passes`) writes the same faces by the same send. A face whose place
-    /// holds no link by now, or one its take did not find, passes by. What the last face that
-    /// failed came to, else `Ok(0)`; `wait` is told which links took it.
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). The one
+    /// walk of every put's legs in this form, a prepared put's and a take's alike
+    /// (`Self::put_by_passes`), with no trait object and no walk of a pass. A face whose place
+    /// holds no link by now, or one its take did not find, passes by, as the leg answers it
+    /// (`LegAfterTake::on_no_link`). What the last face that failed came to, else `Ok(0)`; `wait`
+    /// is told which links took it.
+    // Out of line: one body for both callers, each face's send inlined in it once.
     #[cfg(all(wz_send_lock, wz_in_place))]
-    #[inline(always)]
+    #[inline(never)]
     fn write_lane(
         &self,
         leg: &LinkLeg<'_>,
@@ -2396,10 +2395,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// The face at place `at` of a prepared put's lane `reached` written `leg` (`Self::write_lane`):
-    /// its place held as a take's leg holds it, the face marked as the send's, its one send waiting
-    /// for its link's room within the message's deadline. A failure is kept in `outcome`; a face
-    /// whose place holds no link by now, or one its take did not find, passes by.
+    /// The face at place `at` of a put's lane `reached` written `leg` (`Self::write_lane`): its
+    /// place held as every send after a take holds it, the face marked as the send's, its one send
+    /// waiting for its link's room within the message's deadline, and settled in the put's report
+    /// where it states one (`LegAfterTake::send_on`). A failure is kept in `outcome`; a face whose
+    /// place holds no link by now, or one its take did not find, is the leg's to answer.
     #[cfg(all(wz_send_lock, wz_in_place))]
     #[inline(always)]
     fn write_face(
@@ -2414,13 +2414,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
             #[cfg(all(test, feature = "std", feature = "push"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-            leg.send_as(actions, FaceSend::Send)
+            leg.send_on(at, actions, FaceSend::Send, 0)
         };
         let Some(sent) = self
             .direct
             .get(at)
             .and_then(|face| self.lend_after_take(face, at, reached, step))
         else {
+            <LinkLeg<'_> as LegAfterTake<C, SinkOf<L>>>::on_no_link(leg, at);
             return;
         };
         #[cfg(all(test, feature = "push"))]
@@ -2462,9 +2463,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let filter = row_of(put.filter()?)?;
-        // SAFETY: as in `Self::prepared_of`: the filter stands across its entity's put, and the
-        // caller holds the send lock where the faces share one.
-        let prepared = unsafe { self.prepared.read_group(filter) }?;
+        let prepared = {
+            #[cfg(wz_face_places)]
+            let _puts = self.prepared_lock.lock();
+            // SAFETY: as in `Self::prepared_of`: the filter stands across its entity's put, and
+            // the puts' lock is held, the caller's send lock where the faces share one.
+            unsafe { self.prepared.read_group(filter) }
+        }?;
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         let params = prepared.params();
@@ -2544,8 +2549,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 priority: record.body.send.priority,
             };
             #[cfg(wz_face_places)]
-            self.prepared
-                .keep_group(filter, record.keyexpr, mapping_id, params);
+            {
+                let _puts = self.prepared_lock.lock();
+                // SAFETY: the puts' lock is held, and the session's: the caller is a take.
+                unsafe {
+                    self.prepared
+                        .keep_group(filter, record.keyexpr, mapping_id, params);
+                }
+            }
             // SAFETY: the caller is a take made under the send lock, the session's held.
             #[cfg(wz_send_lock)]
             unsafe {
@@ -2776,8 +2787,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and go to the faces this take reached (`Self::prepared_of`): a plan stands only where
         // every face was told the declaration it names (`Self::keep_plan`, `Self::leg_of`).
         if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
-            self.prepared
-                .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
+            let _puts = self.prepared_lock.lock();
+            // SAFETY: the puts' lock is held, and the session's: this is its take.
+            unsafe {
+                self.prepared
+                    .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
+            }
         }
         if *plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
@@ -4662,10 +4677,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces' legs of a put, `leg`, sent to the faces of `reached` where every face shares the
-    /// session's send lock (`Self::put_on_faces`), as every send
-    /// of this form is (`Self::send_by_passes`) within the put's own `wait`, the first the hold
-    /// `send` its caller took. A put refused for room a sender may not wait for is counted as
-    /// dropped. What the caller answers by `wait` (`SendWait::answer`).
+    /// session's send lock, a take's (`Self::put_on_faces`) and a prepared put's
+    /// (`Self::put_prepared`) alike, within the put's own `wait`, the first the hold `send` its
+    /// caller took: where every send ends in its call by the one walk of a put's faces
+    /// (`Self::write_lane`), and by passes otherwise, as every send of that form is
+    /// (`Self::send_by_passes`), where a put refused for room a sender may not wait for is counted
+    /// as dropped. What the caller answers by `wait` (`SendWait::answer`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
     fn put_by_passes(
@@ -4675,6 +4692,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         send: SendHeld<'_>,
     ) -> Result<usize, FanoutError> {
+        #[cfg(wz_in_place)]
+        let sent = self.write_lane(leg, reached, wait, send);
+        #[cfg(not(wz_in_place))]
         let sent = self.send_by_passes(leg, reached, wait, send);
         #[cfg(not(wz_in_place))]
         if sent == Err(FanoutError::NoRoom) {

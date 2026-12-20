@@ -4291,6 +4291,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
+        // Zeroed first, so a field whose first value is zero bytes costs no store of its own: the
+        // compiler drops a store of what the memory already holds.
+        // SAFETY: `at` is valid for writes of a `SessionCore` and holds no live value.
+        unsafe { core::ptr::write_bytes(at, 0, 1) };
         write_fields!(
             at,
             SessionCore {
@@ -5832,6 +5836,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-init-body",
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
+    // Out of line: the InitSyn and the InitAck sends each inlined the sizes and the lend whole.
+    #[inline(never)]
     fn send_init_lent(
         &self,
         is_ack: bool,
@@ -5862,6 +5868,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-open-body",
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
+    // Out of line: the OpenSyn and the OpenAck sends each inlined the ring origin and the lend
+    // whole.
+    #[inline(never)]
     fn send_open_lent(
         &self,
         is_ack: bool,
@@ -5943,6 +5952,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// already handed to the writer, as the link's last write
     /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(feature = "codec-close")]
+    // Out of line: a lost lease, the session machine's close and a link told its end each
+    // inlined the drain and the hand-over whole.
+    #[inline(never)]
     fn write_close_on_this_link(&self, reason: u8) {
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
@@ -6191,22 +6203,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
-        let mut batch = 0;
-        // The reliable class last: the batch the loop leaves is the link's negotiated one.
-        for class in [
-            crate::reliability::Reliability::BestEffort,
-            crate::reliability::Reliability::Reliable,
-        ] {
-            batch = self.batch_mtu_for(peer, class);
-            let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-            self.link.tx_limits.settle(class, budget, ring);
-        }
+        self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
+        // The reliable class's batch is the link's negotiated one.
+        let batch = self.settle_class(peer, crate::reliability::Reliability::Reliable, ring);
         let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
         self.tx.shape_lanes(shape);
         shape
+    }
+
+    /// Settle the send limits of one reliability class of this link at `ring`
+    /// ([`TxLimits`]), and answer the batch they were settled from.
+    #[cfg(wz_data_send)]
+    // Out of line: the two classes of `Self::settle_tx_limits` each inlined the formula whole.
+    #[inline(never)]
+    fn settle_class(
+        &self,
+        peer: Option<PeerInitCaps>,
+        class: crate::reliability::Reliability,
+        ring: u8,
+    ) -> usize {
+        let batch = self.batch_mtu_for(peer, class);
+        let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
+        self.link.tx_limits.settle(class, budget, ring);
+        batch
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -6472,9 +6494,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> usize {
         let own = self.own_batch_advertisement() as usize;
         let link = self.link.tx.facts().mtu_for(class);
-        // A peer not heard from bounds nothing. One formula with no branch on the caps: a branch
-        // here is a condition the caller's loop over the classes is unswitched on, which writes
-        // the whole loop out once for each arm.
+        // A peer not heard from bounds nothing.
         let peer = peer.map_or(usize::MAX, |p| usize::from(p.batch_size));
         own.min(peer).min(link)
     }
@@ -11772,6 +11792,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Whether the link failed a frame so drained, which loses what it held.
     #[cfg(feature = "transport-batching")]
+    // Out of line: the writer's batch, a link told its end and a KeepAlive each inlined the
+    // route and the drain whole.
+    #[inline(never)]
     fn flush_open_batch(&self) -> bool {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
@@ -11804,6 +11827,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-request", feature = "storage-profile"),
         )
     ))]
+    // Out of line: each sender of an express message inlined the walk and the answer whole.
+    #[inline(never)]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
         let band =
             crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));

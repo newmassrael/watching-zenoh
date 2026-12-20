@@ -9,18 +9,26 @@ that does, and one that was not judged is judged again as it stands. The hook en
 gates that refused until 2026-12-11, so a candidate two gates refused was "not judged" and held the
 queue for an hour. scripts/lib/push-verdict.sh is where the status is made now.
 
+The queue's push waits for the hook's pipe and runs the hook again when it loses a race. So a gate's
+program runs by `_prepush_judged`, which hands it no pipe of the hook, a line the hook passed before is
+not judged again in the integrator's clone, and the same tree starts no long check twice.
+
   python3 scripts/lib/push_verdict_gate.py --check     the hook ends in 0, in 1, or by
-                                    `_prepush_settle` of push-verdict.sh, which it sources; and bash
-                                    parses both, whose error ends a script in 2
+                                    `_prepush_settle` of push-verdict.sh, which it sources; it runs
+                                    its programs by `_prepush_judged`; and bash parses both, whose
+                                    error ends a script in 2
   python3 scripts/lib/push_verdict_gate.py --selftest  push-verdict.sh's functions in bash, each
-                                    way a gate can end, and the rule of --check
+                                    way a gate can end, the rule of --check, and the hook itself in
+                                    a repository of its own, whose gates say that they ran
 
 Exit codes: 0 the hook holds; 1 a finding; 2 usage, or the hook cannot be read.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,12 +41,16 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: An `exit` in command position and the word it takes.
 EXIT = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:then|else|do)\s+)exit\b[ \t]*(?P<status>[^\s;&|)}]*)")
 SOURCES = re.compile(r"^\s*(?:source|\.)\s[^\n;]*" + re.escape(VERDICT) + r"\"?\s*$", re.M)
-DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|refuse|settle)\s*\(\)", re.M)
+DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|refuse|settle|passed_before)\s*\(\)", re.M)
+#: A program in command position, which then holds the hook's own pipe.
+HOLDS = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:if|elif|while|until|then|else|do)\s+)(?:!\s+)?"
+                   r"(?P<program>python3|bash|bx|cargo|mnemosyne-cli)\s")
 MESSAGE = re.compile(r"^\s*(?:#|echo\b|printf\b)")
 
 
 def findings(text: str) -> list[str]:
-    """What of the hook's `text` ends it in a status push-verdict.sh does not make."""
+    """What of the hook's `text` ends it in a status push-verdict.sh does not make, or hands a program
+    the pipe the push waits for."""
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         if MESSAGE.match(line):
@@ -46,6 +58,9 @@ def findings(text: str) -> list[str]:
         out += [f"{HOOK}:{n}: ends the hook in `{m['status']}`; end it in 0 or 1, or record the gate "
                 "(`_prepush_refuse`) and settle (`_prepush_settle`)"
                 for m in EXIT.finditer(line) if m["status"] not in ("0", "1")]
+        out += [f"{HOOK}:{n}: runs `{m['program']}` with the hook's own pipe, which the push waits for as "
+                "long as any process the program leaves holds it; run it by `_prepush_judged`"
+                for m in HOLDS.finditer(line)]
     if not SOURCES.search(text):
         out.append(f"{HOOK}: does not source {VERDICT}")
     if DEFINES.search(text):
@@ -97,6 +112,175 @@ HOOKS: tuple[tuple[str, int, str], ...] = (
 )
 
 
+#: The form bx gives the lines its hook passed before (bx RFC 0024, 4.6a).
+PASSED = "bx-land-pre-push-verdict 1"
+PASSED_VAR = "BX_LAND_PRE_PUSH_VERDICT"
+#: The hook's gates whose answer a push cannot take back.
+PUBLIC = frozenset({"wz_nda_scan", "wz_home_path_scan", "wz_home_path_range", "wz_ident_gate_range"})
+QUEUE_IDENT = "wz_queue_log_identity_gate"
+#: What the hook runs as it stands, and the long check whose passes are kept; every other script it
+#: names is one that says it ran.
+REAL = ("push-verdict.sh", "bash-floor.sh", "push-refs.sh", "validate_once.py", "tool_memory.py")
+LONG = "mnemosyne-cli"
+NAMED = re.compile(r"scripts/lib/([\w-]+\.(?:sh|py))")
+JUDGED = re.compile(r"_prepush_judged (?:python3 -I(?: -B)? scripts/lib/(\w+\.py)|bash scripts/wz-verify\.sh (\w+)"
+                    r"|(wz_\w+))")
+SAYS_PY = ("import os, sys\nname = os.path.basename(__file__)\n"
+           "print(name, file=open(os.environ['WZ_HOOK_LOG'], 'a'))\n"
+           "sys.exit(name == os.environ.get('WZ_HOOK_REFUSES'))\n")
+SAYS_SH = 'echo "{0}" >>"$WZ_HOOK_LOG"; [[ "{0}" != "${{WZ_HOOK_REFUSES:-}}" ]]'
+
+
+class HookRepo:
+    """The hook in a repository of its own, an integrator's clone with a commit for main on its tip."""
+
+    def __init__(self, home: Path) -> None:
+        self.home, self.root, self.log, self.bin = home, home / "r", home / "log", home / "bin"
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("GIT_", "MN_", "MNEMOSYNE")) and k not in (PASSED_VAR, "BASH_ENV", "ENV")}
+        self.env.update(HOME=str(home), WZ_HOOK_LOG=str(self.log), WZ_VALIDATE_CACHE=str(home / "kept"),
+                        PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_CONFIG_NOSYSTEM="1", **{f"GIT_{who}_{what}": f"hook{at}" for who in ("AUTHOR", "COMMITTER")
+                                                    for what, at in (("NAME", ""), ("EMAIL", "@example.invalid"))})
+        hook = (ROOT / HOOK).read_text(encoding="utf-8")
+        found = [next(filter(None, names)) for names in JUDGED.findall(hook)]
+        #: Every gate a push to main starts, as it names itself.
+        self.every = {LONG if name == "validate_once.py" else name for name in found}
+        functions = "".join(f"{f}() {{ {SAYS_SH.format(f)}; }}\n"
+                            for f in sorted({f for f in found if f.startswith("wz_")} | {QUEUE_IDENT}))
+        lib = self.root / "scripts/lib"
+        lib.mkdir(parents=True)
+        self.bin.mkdir()
+        for name in {*NAMED.findall(hook), *REAL}:
+            if name in REAL:
+                shutil.copyfile(ROOT / "scripts/lib" / name, lib / name)
+            else:
+                (lib / name).write_text(SAYS_PY if name.endswith(".py") else functions, encoding="utf-8")
+        self.put("scripts/wz-verify.sh", SAYS_SH.format("$1") + "\n")
+        self.put(HOOK, hook)
+        self.put(".gitignore", "__pycache__/\n")
+        self.put("mnemosyne.toml", "[workspace]\n")
+        self.put("docs/.atomic/workspace.atomic.json", "{}\n")
+        (self.bin / LONG).write_text(f"#!/usr/bin/env bash\n{SAYS_SH.format(LONG)}\necho 'T1 orphan total=0'\n",
+                                     encoding="utf-8")
+        (self.bin / LONG).chmod(0o755)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "wz.land-integrator", "true")
+        self.base = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.put("change", "1\n")
+        self.tip = self.commit()
+
+    def put(self, rel: str, text: str) -> None:
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_text(text, encoding="utf-8")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.root, env=self.env, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def commit(self) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "a commit")
+        return self.git("rev-parse", "HEAD")
+
+    def line(self, name: str = "HEAD", ref: str = "refs/heads/main") -> str:
+        return f"{name} {self.tip} {ref} {self.base}"
+
+    def passed(self, *lines: str, form: str = PASSED) -> str:
+        """A file of lines the hook passed before, as the queue writes it."""
+        path = self.home / "passed"
+        path.write_text("".join(f"{x}\n" for x in (form, *lines)), encoding="utf-8")
+        return str(path)
+
+    def push(self, *lines: str, passed: str = "", refuses: str = "") -> tuple[int, set[str], str]:
+        """The hook's status over a push of `lines`, the gates it started and what it said."""
+        self.log.write_text("", encoding="utf-8")
+        env = dict(self.env, WZ_HOOK_REFUSES=refuses, **({PASSED_VAR: passed} if passed else {}))
+        done = subprocess.run(["bash", HOOK, "origin", "url"], cwd=self.root, env=env, capture_output=True,
+                              input="".join(f"{x}\n" for x in lines), text=True, check=False)
+        return done.returncode, set(self.log.read_text(encoding="utf-8").split()), done.stdout + done.stderr
+
+
+def hook_cases(expect) -> None:
+    """The hook run whole: what a line it passed before skips, and what the same tree starts again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = HookRepo(Path(tmp))
+        line, every = repo.line(), repo.every
+        expect("the hook's gates are found in its text", PUBLIC < every and LONG in every and len(every) > 12, every)
+
+        def ran(name: str, want: set[str] | frozenset[str], got: tuple[int, set[str], str]) -> None:
+            # The long check's pass is kept from the first run on, so it says nothing of which gates ran.
+            expect(name, got[0] == 0 and got[1] - {LONG} == want - {LONG}, (got[0], sorted(got[1] ^ want), got[2]))
+
+        first = repo.push(line)
+        expect("a push to main runs every gate", first[0] == 0 and first[1] == every,
+               (first[0], sorted(first[1] ^ every), first[2]))
+        # Red when a tree's own long check is run again for the same tree.
+        again = repo.push(line)
+        ran("the same push runs every gate again", every, again)
+        expect("the same tree starts no long check again", LONG not in again[1], again[2])
+
+        # Red when a line passed before is judged again, or is told by the name the pusher chose.
+        ran("a line passed before runs the public gates and no other", PUBLIC,
+            repo.push(line, passed=repo.passed(line)))
+        ran("a line is told by its last three fields", PUBLIC,
+            repo.push(line, passed=repo.passed(repo.line("refs/heads/elsewhere"))))
+        ran("a queue ref beside it is graded by its own public gates", PUBLIC | {QUEUE_IDENT},
+            repo.push(repo.line("log", "refs/bx-land/main/log"), line, passed=repo.passed(line)))
+        # Red when one of the three is not compared, or the file's form is not read.
+        local, other = "HEAD", "1" * 40
+        for what, said in (("local object", f"{local} {other} refs/heads/main {repo.base}"),
+                           ("remote ref", f"{local} {repo.tip} refs/heads/maim {repo.base}"),
+                           ("remote object", f"{local} {repo.tip} refs/heads/main {other}")):
+            ran(f"another {what} is judged whole", every, repo.push(line, passed=repo.passed(said)))
+        ran("a file of another form is not believed", every,
+            repo.push(line, passed=repo.passed(line, form=PASSED.replace("1", "2"))))
+        ran("a file with no form is not believed", every, repo.push(line, passed=repo.passed(form=line)))
+        ran("a file that is not there says nothing", every, repo.push(line, passed=str(repo.home / "none")))
+        ran("a branch pushed beside the line is judged", every,
+            repo.push(line, repo.line("b", "refs/heads/b"), passed=repo.passed(line)))
+        # Red when a line passed before is let past what a push cannot take back.
+        for gate in sorted(PUBLIC):
+            code, _, said = repo.push(line, passed=repo.passed(line), refuses=gate)
+            expect(f"a line passed before is still refused by {gate}", code == 1, (code, said))
+
+        repo.tip = repo.commit()
+        got = repo.push(repo.line())
+        expect("another commit of the same tree starts no long check", got[0] == 0 and LONG not in got[1], got)
+        repo.put("change", "2\n")
+        repo.tip = repo.commit()
+        got = repo.push(repo.line())
+        expect("CONTROL: another tree starts it", got[0] == 0 and LONG in got[1], got)
+
+        # Red when a clone that is not the integrator's has the names read.
+        line = repo.line()
+        repo.git("config", "wz.land-integrator", "false")
+        code, _, said = repo.push(line, passed=repo.passed(line))
+        expect("another clone's push to main is refused with the line named",
+               code == 1 and "[gate 0p]" in said and "passed main" not in said, (code, said))
+        branch = repo.line("b", "refs/heads/b")
+        got = repo.push(branch, passed=repo.passed(branch))
+        expect("and its push of a branch is judged with the line named",
+               got[0] == 0 and "merge_keeps_parents_gate.py" in got[1], got)
+
+
+def left_running(home: Path) -> str:
+    """"" when a hook ends for who reads its pipe while a process its gate left still runs."""
+    gate = home / "gate"
+    os.mkfifo(gate)
+    body = 'source "$1"; _prepush_judged bash -c "cat \'$2\' & echo said"'
+    try:
+        done = subprocess.run(["bash", "-c", body, "hook", str(ROOT / VERDICT), str(gate)], capture_output=True,
+                              text=True, check=False, timeout=30)
+        return "" if (done.returncode, done.stderr) == (0, "said\n") else str(done)
+    except subprocess.TimeoutExpired:
+        return "its pipe was still held after 30 s"
+    finally:
+        # The process waits for a writer: this ends it.
+        gate.open("w").close()
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -122,9 +306,14 @@ def selftest() -> int:
         ("the last command's status", good + "exit\n", "ends the hook in ``"),
         ("no source of the verdict", "exit 0\n", "does not source"),
         ("a settle of its own", good + "_prepush_settle() {\n    :\n}\n", "again"),
+        ("a program that holds its pipe", good + "if ! python3 x.py; then\n    :\nfi\n", "hook's own pipe"),
+        ("a script that holds its pipe", good + "if x; then\n    :\nelif ! bash x.sh; then\n    :\nfi\n",
+         "hook's own pipe"),
     ):
         found = findings(text)
         expect(f"a hook with {name} is refused", len(found) == 1 and words in found[0], found)
+    held = good + "if ! _prepush_judged python3 x.py; then\n    :\nfi\n"
+    expect("CONTROL: a program run by `_prepush_judged` holds no pipe", findings(held) == [], findings(held))
     quoted = good + "# it ended in exit 3\necho 'the hook would exit 3'\n"
     expect("CONTROL: a status a comment or a message names is not the hook's", findings(quoted) == [],
            findings(quoted))
@@ -135,6 +324,9 @@ def selftest() -> int:
         script.write_text(good, encoding="utf-8")
         expect("a hook bash does not parse is refused, and one it parses is not",
                len(broken) == 1 and unparsed(script) == [], broken)
+        why = left_running(Path(tmp))
+        expect("a process a gate leaves running does not hold the hook's pipe", why == "", why)
+    hook_cases(expect)
     print(f"push-verdict selftest: {f'FAIL ({len(failures)})' if failures else 'OK'}")
     return EXIT_FAIL if failures else EXIT_OK
 

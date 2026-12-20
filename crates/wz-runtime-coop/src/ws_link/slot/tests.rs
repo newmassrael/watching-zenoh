@@ -113,14 +113,14 @@ impl<const V6: bool> StreamDial for Dial<V6> {
         Ok(Conn(Rc::clone(&self.0), to))
     }
 
-    fn dial_within_for(
+    fn dial_for(
         &self,
         to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait_ms: u64,
+        _peer: DialPeer<'_>,
+        wait: Option<u64>,
     ) -> Result<Conn, LinkOpenError> {
-        self.0.dial_wait.set(Some(wait_ms));
-        self.dial_for(to, peer)
+        self.0.dial_wait.set(wait);
+        self.dial(to)
     }
 }
 

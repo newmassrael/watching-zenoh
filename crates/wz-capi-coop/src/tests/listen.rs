@@ -4109,7 +4109,7 @@ fn read_until_quiet(listener: &IpEngine) {
 /// whose lease is short and whose wait bound is long, read as its read task reads it, keeps its one
 /// client's link up across eight KeepAlives while nothing but keep-alives crosses it. CONTROL: the
 /// face was found quiet, and the listener waited in quiet reads meanwhile. Turned red by a quiet
-/// read whose deadline leaves out the pump's due (`Session::timers_due_us`, or the run's own after
+/// read whose deadline leaves out the pump's due (`Session::unlent_due_us`, or the run's own after
 /// each step), which would wait past the lease the client holds the listener to, and so lose the
 /// link before the KeepAlives are sent. Run under each seed of `SEEDS`, the client handed to the
 /// world and every wait at rest spending its bound of the world's clock, so the lease is read on
@@ -4699,28 +4699,26 @@ fn an_established_faces_row_holds_its_links_due() {
     });
 }
 
-/// The session keeps one bound over every due its reads wait for: an established link's lease and
-/// keep-alive due, which its row's word holds, lies under the bound of the rows' entries, so a wait
-/// that reads the bound alone ends no later than the link asks. CONTROL: the listener holds an
-/// established face whose word holds a due. Turned red by a link's word lent a bound of its own
-/// (`DueLend` given any bound but the rows' `RowsTimers`), which the rows' bound then stands
-/// past. Run under each seed of `SEEDS`.
+/// A read's wait reads every due off the rows themselves: the earliest of an established link's
+/// lease and keep-alive due, which its row's word holds, and of the rows' entries, so a wait ends
+/// no later than the link asks and no earlier than any row is due. CONTROL: the listener holds an
+/// established face whose word holds a due. Turned red by a walk of the rows that leaves out the
+/// links' words or the entries (`Session::unlent_due_us`). Run under each seed of `SEEDS`.
 #[test]
-fn the_rows_bound_stands_under_each_links_due() {
+fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let (bound_us, dues_us) = listener.rows_bound_and_link_dues_us();
+        let (waited_us, dues_us, entries_us) = listener.rows_wait_and_link_dues_us();
         assert!(
             dues_us.iter().any(|due_us| *due_us != u64::MAX),
             "CONTROL: an established link's due, {dues_us:?}"
         );
-        for due_us in dues_us {
-            assert!(
-                bound_us <= due_us,
-                "the rows' bound {bound_us} stands past a link's due {due_us}"
-            );
-        }
+        let earliest_us = dues_us.iter().copied().fold(entries_us, u64::min);
+        assert_eq!(
+            waited_us, earliest_us,
+            "the wait {waited_us} against the rows' entries {entries_us} and links' dues {dues_us:?}"
+        );
     });
 }
 
@@ -4760,30 +4758,6 @@ fn a_faces_pump_is_due_where_its_links_word_is() {
         for (pump_us, word_us) in dues {
             assert_eq!(pump_us, word_us, "the pump due where the link's word is");
         }
-    });
-}
-
-/// A link's due word is lent with the one bound a wait reads, the rows': the lend's first write
-/// lowers it to be read at once, so a wait that reads the bound alone wakes for a link's due as
-/// for a row's entry. CONTROL: a walk of the rows left the bound at a due. Turned red by a link's
-/// word lent a bound of its own (`Session::due_bound` answering any bound but `RowsTimers`),
-/// which the rows' bound then never hears of. Run under each seed of `SEEDS`.
-#[test]
-fn a_lent_link_word_lowers_the_rows_bound() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let (walked, lent) = listener.rows_bound_around_a_lend();
-        assert_ne!(
-            walked,
-            wz_session_core::due_word::DUE_READ_ANEW,
-            "CONTROL: the walk left the bound at a due"
-        );
-        assert_eq!(
-            lent,
-            wz_session_core::due_word::DUE_READ_ANEW,
-            "the lend lowered the bound a wait reads"
-        );
     });
 }
 
@@ -4956,8 +4930,8 @@ fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
 
 /// The earliest due over the rows moves when a row goes: of two faces due at different times, the
 /// earlier one's going leaves its row due never once its link is let go of (its face stops
-/// standing as the peer's Close is read, before the link drains), and the read, once the bound
-/// that row left has passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
+/// standing as the peer's Close is read, before the link drains), and the read then waits for the
+/// later one. CONTROL: the faces are due apart, the earlier first, once the
 /// step after each face's coming up read its link's due (a due re-armed is due at once, read by
 /// the next step), and the read waits no later than it. Turned red by a link let go of with its
 /// row's entries armed
