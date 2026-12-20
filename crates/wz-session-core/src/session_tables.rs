@@ -6253,38 +6253,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let keeps = false;
         let generation = word.map(word_generation);
         let mut gone = RowGone::of(row);
-        // The bound the slot of the row told counts under while its retraction is owed.
-        let (holds, owes) = match row.table {
-            DeclaredTable::Keyexprs => (Some(KeyexprHandle::from_bits(row.row)?), None),
+        match row.table {
+            DeclaredTable::Keyexprs => {
+                gone.key =
+                    self.let_go_of_keyexpr(KeyexprHandle::from_bits(row.row)?, KeyGoes::AsRuled);
+            }
             DeclaredTable::Interests => {
                 let filter = WriteFilterHandle::from_bits(row.row)?;
-                match self.end_filter(filter, generation, &mut gone)? {
-                    Ok(ended) => ended,
-                    Err(listener) => return Some(Undone::Watched(listener)),
+                if let Err(listener) = self.end_filter(filter, generation, &mut gone)? {
+                    return Some(Undone::Watched(listener));
                 }
             }
-            _ => {
-                let (filter, quota) =
-                    self.end_entity(row, generation, tell, keeps, joins, &mut gone)?;
-                // The write filter a matching listener owns holds no declaration of its key.
-                let owes = match filter {
-                    Some(filter) => self
-                        .end_filter(filter, None, &mut gone)
-                        .and_then(Result::ok)
-                        .and_then(|(_, owes)| owes),
-                    None => Some(quota),
-                };
-                (None, owes)
-            }
-        };
-        // Owed before the retraction of the declaration the row's key was named by.
-        if let Some(quota) = owes {
-            self.owe_retraction(gone.row, gone.id, quota);
-        }
-        if let Some(held) = holds {
-            gone.key = self.let_go_of_keyexpr(held, KeyGoes::AsRuled);
-        } else if let Some(key) = gone.key.as_ref() {
-            self.owe_keyexpr_retraction(key);
+            _ => self.end_entity(row, generation, tell, keeps, joins, &mut gone)?,
         }
         Some(Undone::Gone(gone))
     }
@@ -6292,8 +6272,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The entity's step of [`Self::undeclare`]: its row, found once, retired and taken out
     /// of its slot, and its hold of its one declaration ([`EntityKey::holds`]), found once, read for
     /// the form its retraction names and given back, with what the caller drops and what the
-    /// retractions are told by written into `gone`; the write filter a matching listener owns, which
-    /// goes with it, and the bound its retraction is owed under are handed to the caller.
+    /// retractions are told by written into `gone`; the write filter a matching listener owns goes
+    /// with it. Its retraction is owed before the one of the declaration it held last.
     /// The row's key goes to the retraction: moved out of a row that leaves its slot now, held once
     /// more for one a call of which runs, which keeps its key in its slot until that call ends.
     /// A row the close keeps (`keeps`, [`Going::Closed`]) is pinned once more, so it keeps its
@@ -6307,7 +6287,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         keeps: bool,
         joins: bool,
         gone: &mut RowGone<TakenRow<F>, P::Key>,
-    ) -> Option<(Option<WriteFilterHandle>, Quota)> {
+    ) -> Option<()> {
         let kind = row.table.listener()?;
         let keeps = keeps && kept_at_close(kind);
         // A kind the tables keep no row of names none, read before the table is.
@@ -6402,8 +6382,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
             row.listeners = row.listeners.saturating_sub(1);
         }
-        let owned = listens.and_then(|(filter, owned)| owned.then_some(filter));
-        Some((owned, quota))
+        // The write filter a matching listener owns is the one told, and holds no declaration.
+        match listens.and_then(|(filter, owned)| owned.then_some(filter)) {
+            Some(filter) => {
+                let _ = self.end_filter(filter, None, gone);
+            }
+            None => self.owe_retraction(gone.row, gone.id, quota),
+        }
+        if let Some(key) = gone.key.as_ref() {
+            self.owe_keyexpr_retraction(key);
+        }
+        Some(())
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
@@ -6420,16 +6409,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The write filter's step of [`Self::undeclare`]: its row, found once, dropped where it lies,
-    /// its going written into `gone` as the one told, its hold of the declaration its key is named
-    /// by the caller's to let go of, and the bound the retraction of its Interest is owed under,
-    /// `None` for a filter that held none. A filter a matching listener is declared on stands and
-    /// answers that listener. `None` where `filter` names no row of `generation`.
+    /// its going written into `gone` as the one told, the end of its Interest owed where it asked
+    /// one, and its hold of the declaration its key is named by given back after it. A filter a
+    /// matching listener is declared on stands and answers that listener. `None` where `filter`
+    /// names no row of `generation`.
     fn end_filter(
         &mut self,
         filter: WriteFilterHandle,
         generation: Option<u32>,
         gone: &mut RowGone<TakenRow<F>, P::Key>,
-    ) -> Option<Result<(Option<KeyexprHandle>, Option<Quota>), MatchingListenerHandle>> {
+    ) -> Option<Result<(), MatchingListenerHandle>> {
         let entry = self.kept_write_filters_mut()?.into_entry(filter)?;
         if generation.is_some_and(|named| named != entry.generation()) {
             return None;
@@ -6450,7 +6439,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         entry.discard()?;
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         self.filter_moves.moved();
-        Some(Ok((holds, owes)))
+        if let Some(quota) = owes {
+            self.owe_retraction(gone.row, gone.id, quota);
+        }
+        if let Some(held) = holds {
+            gone.key = self.let_go_of_keyexpr(held, KeyGoes::AsRuled);
+        }
+        Some(Ok(()))
     }
 
     /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a
