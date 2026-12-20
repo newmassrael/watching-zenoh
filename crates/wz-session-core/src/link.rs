@@ -2811,7 +2811,7 @@ mod own_locked {
     impl Listed for Option<super::TxQueueShape> {}
 
     #[cfg(feature = "transport-stats")]
-    impl Listed for crate::stats_registry::TransportMetrics {}
+    impl Listed for Option<crate::stats_registry::TransportMetrics> {}
 
     #[cfg(all(
         feature = "transport-stats",
@@ -2848,7 +2848,7 @@ impl OwnLocked for crate::session_actions::SessionFacts {}
 impl OwnLocked for Option<TxQueueShape> {}
 
 #[cfg(feature = "transport-stats")]
-impl OwnLocked for crate::stats_registry::TransportMetrics {}
+impl OwnLocked for Option<crate::stats_registry::TransportMetrics> {}
 
 #[cfg(all(
     feature = "transport-stats",
@@ -3117,6 +3117,12 @@ pub trait SessionRuntime: Runtime + Sized {
     /// settled only as the expiry of a wait some sender made: the link's own, or the owner's,
     /// which it names by `RoomAsk::Spent`.
     const LINKS_WAIT_FOR_ROOM: bool = true;
+
+    /// Whether every send of this profile ends in the call that makes it, its wait for room made
+    /// there by its link: no sender asks for room once and comes back, so a session names no way
+    /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
+    /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
+    const SENDS_END_IN_CALL: bool = false;
 }
 
 /// A runtime that makes its shared handle out of an owned [`SessionLinkActions`] bundle (tokio
@@ -4097,7 +4103,8 @@ mod tests {
             core::any::type_name::<T>()
         }
         assert!(
-            own_locked::<crate::stats_registry::TransportMetrics>().ends_with("TransportMetrics")
+            own_locked::<Option<crate::stats_registry::TransportMetrics>>()
+                .contains("TransportMetrics")
         );
     }
 

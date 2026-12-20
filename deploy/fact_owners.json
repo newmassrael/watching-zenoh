@@ -1467,10 +1467,11 @@
       "what": "a value: its bytes and its encoding",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/collections/bytes.h` @ `} _z_bytes_t;`",
       "owner": [
-        "wz-session-core::value::ByteBuf",
-        "wz-session-core::value::Block",
-        "wz-session-core::value::EncodingState"
+        "wz-capi-pico::bytes::ByteBuf",
+        "wz-capi-pico::bytes::Block",
+        "wz-capi-pico::encoding::EncodingState"
       ],
+      "owner_why": "the forms the shipped library holds a value in already; RED for the four other forms of wz-capi-pico, and for wz-capi-c::bytes::BytesState, which stays: that library does not link it",
       "placement": [],
       "lane": "ONE-value",
       "lane_owner": "one-owner-1218",
@@ -1493,11 +1494,9 @@
         "wz-capi-c::bytes::BytesState",
         "wz-capi-pico::bytes::Block",
         "wz-capi-pico::bytes::ByteBuf",
-        "wz-capi-pico::bytes::Flat",
         "wz-capi-pico::bytes::reservation::Reservation",
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
-        "wz-capi-pico::pubsub::Moved",
         "wz-capi-pico::pubsub::SampleParts",
         "wz-capi-pico::query::EscapedParts"
       ]
@@ -1518,11 +1517,9 @@
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},
     {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-pico::bytes::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
     {"kind": "name", "types": ["wz-capi-pico::bytes::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},
-    {"kind": "name", "types": ["wz-capi-pico::bytes::Flat", "wz-session-core::slot_map::Flat"]},
     {"kind": "name", "types": ["wz-capi-pico::bytes::reservation::Reservation", "wz-session-core::delivery_lane::Reservation", "wz-session-core::tx_ring::Reservation"]},
     {"kind": "name", "types": ["wz-capi-pico::door::Retraction", "wz-capi-port::engine::Retraction", "wz-session-core::multicast_member_scope::Retraction", "wz-session-core::reconnect::Retraction", "wz-session-core::session_tables::Retraction"]},
     {"kind": "name", "types": ["wz-capi-pico::encoding::HeldEncoding", "wz-capture::field_values::HeldEncoding"]},
-    {"kind": "name", "types": ["wz-capi-pico::pubsub::Moved", "wz-capture::field_values::Moved"]},
     {"kind": "name", "types": ["wz-capture::agg::KeyexprRow", "wz-session-core::session_tables::KeyexprRow"]},
     {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]},
     {"kind": "name", "types": ["wz-runtime-tokio::session::subscriber::SubscriberRow", "wz-session-core::session_tables::SubscriberRow"]}

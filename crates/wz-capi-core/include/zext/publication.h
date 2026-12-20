@@ -231,7 +231,9 @@ typedef struct zext_encoding_parts_t {
 
 /* The parts of encoding, in out. A NULL encoding reads as the default it is
  * taken for, zenoh/bytes with no schema. Z_OK; ZEXT_ERR_NULL for a NULL out;
- * Z_EINVAL for a struct_size short of the base, nothing written. */
+ * Z_EINVAL for a struct_size short of the base, and for a schema a held
+ * sample or a cached reply lends in pieces, which lies in no one place
+ * (z_encoding_to_string joins it), nothing written. */
 #if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_encoding_get_parts(const z_loaned_encoding_t *encoding,

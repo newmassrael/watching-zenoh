@@ -107,6 +107,47 @@ pub trait EntropySource {
     }
 }
 
+/// How the holder of a source its handles share keeps it: a source that keeps no state of the
+/// caller's between draws (a host kernel's generator, which zenoh-pico's `z_random` calls with no
+/// lock) draws through a shared reference ([`Self::SHARED`]), so its holder takes no lock for it
+/// and keeps no cell of one of no bytes; a source with state of its own (a seeded generator)
+/// draws through an exclusive reference, one draw at a time. A trait apart from
+/// [`EntropySource`], which a session reaches as a trait object: an associated constant would
+/// make it no object's.
+pub trait EntropyHolding: EntropySource {
+    /// The source's draw through a shared reference, `None` for a source whose draws need an
+    /// exclusive one.
+    const SHARED: Option<SharedDraw<Self>> = None;
+}
+
+/// A source's draw through a shared reference, which threads may make at once: made only of a
+/// source that is `Sync` ([`Self::new`]).
+pub struct SharedDraw<S: ?Sized>(fn(&S, &mut [u8]) -> Result<(), EntropyUnavailable>);
+
+impl<S: Sync + ?Sized> SharedDraw<S> {
+    /// `draw`, a fill of the whole of `buf` through a shared reference, as
+    /// [`EntropySource::try_fill_bytes`] fills it.
+    pub const fn new(draw: fn(&S, &mut [u8]) -> Result<(), EntropyUnavailable>) -> Self {
+        Self(draw)
+    }
+}
+
+impl<S: ?Sized> SharedDraw<S> {
+    /// Fill `buf` from `source`.
+    pub fn draw(&self, source: &S, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        (self.0)(source, buf)
+    }
+}
+
+// Not derived: a derive would ask `S: Clone`.
+impl<S: ?Sized> Clone for SharedDraw<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: ?Sized> Copy for SharedDraw<S> {}
+
 /// A source reached through an exclusive reference draws as the source does: what lets a
 /// session hand its one source by reference (the fixed-memory slot's `&'static mut`).
 impl<E: EntropySource + ?Sized> EntropySource for &mut E {
@@ -133,6 +174,8 @@ mod tests {
         }
     }
 
+    impl EntropyHolding for Counting {}
+
     /// A source that never produces bytes — the fail-closed half.
     struct Dry;
 
@@ -157,6 +200,36 @@ mod tests {
         let mut src = Counting(0);
         let (a, b) = (src.try_next_u64().unwrap(), src.try_next_u64().unwrap());
         assert_ne!(a, b, "two draws off one source must differ");
+    }
+
+    /// A source drawn through a shared reference states its draw, and one with state of its own
+    /// states none: what lets a holder keep the first with no lock. Turned red by a default that
+    /// states a shared draw, or by a stated draw that does not reach the source's fill.
+    #[test]
+    fn a_source_states_its_shared_draw_and_a_stateful_one_none() {
+        struct Steady;
+
+        impl Steady {
+            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(0x3c);
+                Ok(())
+            }
+        }
+
+        impl EntropySource for Steady {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.fill(buf)
+            }
+        }
+
+        impl EntropyHolding for Steady {
+            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
+        }
+
+        let mut buf = [0u8; 3];
+        let draw = Steady::SHARED.expect("a shared draw");
+        assert_eq!((draw.draw(&Steady, &mut buf), buf), (Ok(()), [0x3c; 3]));
+        assert!(Counting::SHARED.is_none(), "a stateful source states none");
     }
 
     #[test]

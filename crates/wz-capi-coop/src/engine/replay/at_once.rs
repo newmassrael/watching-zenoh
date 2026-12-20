@@ -106,10 +106,9 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// Send `change` to the link of the face at `at` through `legs`, which waits for the link's room
 /// in the send as a message that may not be dropped does. An operation waited for it before its
 /// take (`Session::wait_links_room`), so this one waits for a frame past the operation's first,
-/// and for a replay's, and asks a link that wait was spent on once, as a send whose wait was
-/// spent, which settles it by the session's expiry policy where it still finds no room. A link
-/// that took no change ends whatever that policy, for its peer was not told what stands: the next
-/// link is told it.
+/// and for a replay's, and sends nothing to a link that wait was spent on. A link that took no
+/// change ends whatever the session's expiry policy, for its peer was not told what stands: the
+/// next link is told it.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
@@ -127,18 +126,14 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     else {
         return Sent::Took;
     };
-    // A link whose wait was spent before the take is settled by its send, once.
     #[cfg(all(feature = "push", wz_send_lock))]
-    let ask = legs
-        .spent
-        .has(at)
-        .then_some(wz_session_core::session_actions::RoomAsk::Spent);
-    #[cfg(not(all(feature = "push", wz_send_lock)))]
-    let ask = None;
+    if legs.spent.has(at) {
+        core.engine.transport.links.abort_link(&core.faces, at);
+        return Sent::Refused;
+    }
     let asked = OwedSend {
         delta: change,
         push_id,
-        ask,
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };

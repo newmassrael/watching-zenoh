@@ -82,6 +82,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         self.0.facts()
     }
 
+    /// [`FaceSite::read_wrote`], which takes no key: in this form the place is a flag no holder
+    /// waits for, so the read tells the link's facts alone and never takes the place.
+    #[cfg(wz_one_lock)]
+    #[inline(always)]
+    pub(super) fn read_wrote<K>(&self, mark: WriteMark, link: &K, told: &mut ReadFacts)
+    where
+        K: ?Sized + wz_runtime_coop::session_drive::SessionDatagramLink,
+    {
+        const {
+            assert!(
+                !wz_runtime_coop::sync::FacePlace::<DirectLock, ()>::WAITS,
+                "a place the read takes with no key is one no other thread holds"
+            );
+        };
+        self.0.read_wrote(mark, link, told);
+    }
+
     /// [`FaceSite::empty_or_next`], by the holder of the face's read.
     #[inline(always)]
     pub(super) fn empty_under(&self, _key: PlaceKey<'_>) {

@@ -515,13 +515,13 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 
 /* ---- hold: the program holds at once what the preset holds for it ------------------------------- */
 
-/* The payload blocks the pico preset holds for a program at once, and a config besides the one the
- * open took (CONFIG_WZ_LIMIT_HELD_* of arm_w_preset.conf): that image of arm W reserves room for them
+/* The payloads the pico preset holds for a program at once, and a config besides the one the open
+ * took (CONFIG_WZ_LIMIT_HELD_* of arm_w_preset.conf): that image of arm W reserves room for them
  * whatever the program holds, and zenoh-pico takes from its heap what the program holds, so a cell
  * whose program holds them all reads the two libraries' RAM under the same promise. Arm W's image of
- * this program's own values has not their room and refuses the cell (MCU_SPEED_HOLDS). Each payload is the
- * most its block holds past the block's 16-byte head, the largest one the largest message a session
- * rejoins (CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES).
+ * this program's own values has not their room and refuses the cell (MCU_SPEED_HOLDS). Each payload
+ * takes a block of the payload arena of its bytes and a 16-byte head, the largest one the largest
+ * message a session rejoins (CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES).
  */
 #if MCU_SPEED_HOLDS
 #define HOLD_SMALL 128
@@ -538,9 +538,9 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
  * its own: the symbols' presence does not tell the arms apart, the arm's own definition does.
  */
 #if MCU_SPEED_ARM_W
-BUILD_ASSERT(HOLD_SMALL == CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS &&
-		     HOLD_MEDIUM == CONFIG_WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS &&
-		     HOLD_LARGE == CONFIG_WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS &&
+BUILD_ASSERT(HOLD_SMALL * (HOLD_SMALL_BYTES + 16) + HOLD_MEDIUM * (HOLD_MEDIUM_BYTES + 16) +
+			     HOLD_LARGE * (HOLD_LARGE_BYTES + 16) <=
+		     CONFIG_WZ_LIMIT_HELD_PAYLOAD_BYTES &&
 		     HOLD_CONFIGS < CONFIG_WZ_LIMIT_HELD_CONFIGS &&
 		     HOLD_LARGE_BYTES == CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES,
 	     "the hold cell holds what arm W's build holds for a program");

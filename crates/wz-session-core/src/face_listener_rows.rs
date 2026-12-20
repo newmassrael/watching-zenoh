@@ -335,16 +335,16 @@ impl<P: FaceListener> FaceListeners for ListenerRows<P> {
     }
 
     fn tell(&self, kind: FaceEventKind, told: &NumberedRow) {
-        let last = ROWS.saturating_sub(1);
-        for step in 0..ROWS {
-            let at = if kind.is_arrival() {
-                step
-            } else {
-                last.saturating_sub(step)
-            };
-            if let Some(row) = self.rows.get(at) {
-                row.tell(plane_of(at), None, kind, told);
-            }
+        // One walk for both orders, whose end is the row past either end of the rows: a step back
+        // from the first wraps past the last.
+        let (mut at, step) = if kind.is_arrival() {
+            (0, 1)
+        } else {
+            (ROWS.saturating_sub(1), usize::MAX)
+        };
+        while let Some(row) = self.rows.get(at) {
+            row.tell(plane_of(at), None, kind, told);
+            at = at.wrapping_add(step);
         }
     }
 

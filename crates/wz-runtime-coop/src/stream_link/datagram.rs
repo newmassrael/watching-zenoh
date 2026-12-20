@@ -247,14 +247,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         C: HoldsSocket<S>,
     {
         S::kept_by(socket, move |socket| {
-            Self::kind_in(
-                place,
-                ErasedSocket::datagram(socket),
-                rx_buf,
-                0,
-                tx,
-                FlowKind::datagram(DatagramPeer::new(peer)),
-            )
+            Self::kind_in(place, ErasedSocket::datagram(socket), rx_buf, 0, tx, |at| {
+                at.write(FlowKind::datagram(DatagramPeer::new(peer)))
+            })
         })
     }
 
@@ -355,7 +350,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // An accepting link takes the first `InitSyn`'s source as its peer: one whose locator the
         // build's pair of locators does not hold is not taken, so no session stands on a link it
         // cannot name.
-        if peer.binding.peer().is_none() && !ends_fit(LinkProto::Udp, self.local(), from) {
+        if peer.binding.peer().is_none() && !ends_fit(LinkProto::Udp, || self.local(), from) {
             return false;
         }
         peer.binding.admit(from, datagram).is_taken()
@@ -435,7 +430,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let mut lent = false;
             let read = self.datagram_socket().lend_recv(&mut |datagram, from| {
                 // The datagram a receive kept is at the head again, admitted already.
-                let kept = self.rx.behind.replace(Behind::UNREAD) == Behind::WHOLE;
+                let kept = self.rx.behind.replace(Behind::Unread) == Behind::Whole;
                 if !kept && !self.admit(peer, from, datagram) {
                     return true;
                 }
@@ -444,7 +439,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 f.call(datagram);
                 let keep = self.rx.asked.get() == Asked::Keep;
                 if keep {
-                    self.rx.behind.set(Behind::WHOLE);
+                    self.rx.behind.set(Behind::Whole);
                 }
                 !keep
             });
@@ -464,7 +459,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     ///
     /// On a socket whose reads time out, the wait is the read: the datagram is taken into the
     /// receive buffer in the same call that waited for it and held there whole for the receive
-    /// that follows (`Behind::WHOLE`), so a datagram crosses the stack once, as it does for
+    /// that follows (`Behind::Whole`), so a datagram crosses the stack once, as it does for
     /// zenoh-pico. Otherwise `poll` waits and the receive reads.
     fn wait_for_datagram(&self, peer: &DatagramPeer) {
         let socket = self.datagram_socket();
@@ -477,7 +472,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return;
         }
         // A datagram ahead lies where a read would be written.
-        if self.rx.behind.get() == Behind::WHOLE {
+        if self.rx.behind.get() == Behind::Whole {
             return;
         }
         // The buffer is lent out while a receive's callback runs; a wait asked for from inside one
@@ -486,19 +481,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             socket.wait_readable(SERVICE_WAIT_MS);
             return;
         };
-        let pooled = buf.is_pooled();
         // A link of a pool that holds no buffer and finds none free waits by `poll` too.
-        let Some(bytes) = buf.bytes() else {
+        let Some((bytes, holders)) = buf.bytes_watched() else {
             socket.wait_readable(SERVICE_WAIT_MS);
             return;
         };
+        let pooled = holders.is_some();
         let mut ahead = false;
         match socket.recv_waiting(bytes) {
             Ok(Some(got)) => {
                 if self.admit_whole(peer, got, bytes) && got.len > 0 {
                     self.rx.spent.set(0);
                     self.rx.held.set(got.len);
-                    self.rx.behind.set(Behind::WHOLE);
+                    self.rx.behind.set(Behind::Whole);
                     ahead = true;
                 }
             }
@@ -519,7 +514,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // A datagram the session kept, its read stopped part-way, is input the next step reads
         // at once: a wait for the socket would hold it up by the tick for nothing.
-        if self.rx.behind.get() == Behind::WHOLE {
+        if self.rx.behind.get() == Behind::Whole {
             return;
         }
         // The loop's thread owes the network stack the CPU while it has nothing to do. It gives
@@ -578,7 +573,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// stack already, or one a receive posted completed with.
     pub(super) fn datagram_held(&self) -> bool {
         let socket = self.datagram_socket();
-        self.rx.behind.get() == Behind::WHOLE
+        self.rx.behind.get() == Behind::Whole
             || socket.holds_datagram()
             || (socket.completes_into_buffer() && socket.posted_read() == PostedRead::Done)
     }

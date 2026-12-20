@@ -17,23 +17,12 @@ use std::sync::{Arc, Mutex};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 
 use super::client_config;
 use super::sim::{each_seed, Sim};
 use crate::tests::app_links;
 use crate::{CoopConfig, Session};
-
-/// The program's table of links, behind a lock of the test's own.
-struct Table(Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock().unwrap())
-    }
-}
 
 /// A program that takes every link the session asks it to open and writes whatever is sent.
 struct Taking;
@@ -58,10 +47,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let config = client_config().listen(vec!["tcp/127.0.0.1:7447".to_owned()]);
-        let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
-            Box::new(Taking),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
         let links = app_links(SessionTransport::new(transport, &config.limits));
         if let Err(refused) =
             Session::<_, _>::open_stated(links, sim.clock(), sim.entropy(), config)
@@ -136,13 +122,15 @@ mod lent_rows {
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
     /// `entropy`.
-    fn open(
+    fn open<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
         sim: &Sim,
         memory: &'static Noting,
-        entropy: impl EntropySource + Send + 'static,
-    ) -> Result<EngineHold<Session<crate::tests::AppLinks, SetClock>>, OpenError> {
+        entropy: E,
+    ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
         let config = client_config()
             .with(|config| CoopConfig {
                 zid: None,
@@ -188,10 +176,7 @@ mod lent_rows {
     fn an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
-                Box::new(Taking),
-            ));
+            let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
             let lent = || transport.with(|table| table.lent_rows());
             let memory = || -> &'static Noting {
                 Box::leak(Box::new(Noting {
@@ -458,18 +443,20 @@ mod under_way {
     fn bound_transport() -> (Arc<AppTransport>, Arc<Asked>, usize) {
         let asked = Arc::new(Asked::default());
         let transport = Arc::new(
-            AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
-                Box::new(Late(Arc::clone(&asked))),
-            )
-            .with_thread_reader(this_thread),
+            AppTransport::new(AppLinkTable::new(), Box::new(Late(Arc::clone(&asked))))
+                .with_thread_reader(this_thread),
         );
         let word = transport.bind_drive().expect("the test's thread binds");
         (transport, asked, word)
     }
 
     /// A session the application drives, over the simulated world's clock.
-    type Held = crate::EngineHold<Session<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
+    type Held = crate::EngineHold<
+        Session<
+            crate::tests::AppLinks<crate::tests::sim::SeededEntropy>,
+            crate::tests::sim::SetClock,
+        >,
+    >;
 
     /// A session opened with `config` over a bound transport.
     fn open_with(

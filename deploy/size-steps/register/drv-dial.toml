@@ -1,0 +1,12 @@
+title = "a dial begun, waited for and walked by one body, its buffers claimed once"
+design = "docs/size/steps/driver-links.md"
+section = "8.1"
+status = "branch"
+branch = "driver-cells-8-1219"
+change = "I416d7abccd9791d9bf0382ee2fc1d56222598f40"
+families = ["links"]
+cases = ["*"]
+owner = "lend-view-1219"
+deletes = ["StreamDial::dial_within_for", "StreamDial::dial_started_for", "dial::dial_step", "DialCursor::walk", "DialCursor::room", "IpLinks::dial_buffers", "IpLinks::made_now", "IpLinks::stream_now", "TlsDial::dial_over"]
+# Instructions an operation at d28ff669c8, before the claim's move: declare-recv 3,522.9, put
+# 2,393.9, get asking 13,648.3, get answering 11,490.4.

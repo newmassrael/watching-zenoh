@@ -32,6 +32,7 @@
 "class c-library-form" = "none"
 "class close-scope-link" = "wire"
 "class close-tells-peers" = "wire"
+"class close-undeclarations" = "none"
 "class commit-rows" = "memory"
 "class concurrent-reads" = "lock"
 "class connect-holds-endpoint" = "none"

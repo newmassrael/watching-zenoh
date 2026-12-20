@@ -325,7 +325,9 @@ fn interfaces_in(
 
 /// The first interface `source` lists that `asked` takes, `Ok(None)` when none holds an address
 /// of the family `v6` names ([`interfaces_in`]).
+// Out of line: the walk of the host's list it makes is larger at each caller than the call.
 #[cfg(unix)]
+#[inline(never)]
 fn first_interface_in(
     source: Source<'_>,
     asked: Asked<'_>,

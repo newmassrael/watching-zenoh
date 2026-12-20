@@ -154,7 +154,7 @@ Today, a session write (`crates/wz-capi-pico/src/pubsub.rs` @ `unsafe fn session
 z_put                                                  L4 export
   session_write                                        L4: options read field by field into
                                                        PublishOptions and a PutHeld of moved parts
-    read_moved_bytes                                   L4: the payload as a ByteBuf
+    take_moved_bytes                                   L4: the payload as a ByteBuf
     wire_key_of                                        L4 -> port: WireKey
     SessionEngine::publish_on_wire_all                 port
       CoopEngine::put_on_links(PutOn { PutNamed, PutBy })  engine: the put described again

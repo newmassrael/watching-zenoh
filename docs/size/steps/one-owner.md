@@ -598,6 +598,37 @@ folded rows' low estimates leave of the gap (5.2).
 - `ONE-sub`: `Session::hand_lent_push_held`, `read_control_in_place`, `SampleParts::write_kept`, `SubscriberPlace::write_listener`: 6,508 / 4,451 / 5,141 B linked today (api / client / peer).
 - `ONE-interest`: `Telling::read_row`, `tell_rows`, `send_change`, `Replays::transfer`, `retracted`, `write_end`: 9,099 / 2,951 / 3,250 B linked today (api / client / peer) (the api image only: the client and the peer are
   under zenoh-pico's interest bytes already).
+- `ONE-value-1`: `Moved`, `Flat`, `read_moved_bytes`, `Moved::joined_for_send` (259 / 259 / 259 B). The
+  owners of a value are the forms the pico door holds it in already, `ByteBuf`, `Block` and
+  `EncodingState` of wz-capi-pico, and no form of the core's is made: zenoh-pico's `_z_bytes_t` is
+  the door's own form too. Every door that sends takes a moved payload by one body
+  (`bytes::take_moved_bytes`): the caller's as it is, a borrow as a payload that lends the same
+  bytes and holds no block, so letting it go lets go of none, and a chain joined. The entity stays
+  RED: `Reservation`, `HeldEncoding`, `SampleParts` and `EscapedParts` are forms of it still, and
+  wz-capi-c's `BytesState` stays, as the shipped library does not link it. What each of them links
+  in the api image, by the lines of its own bodies and of those that use it, is the most its
+  removal can take:
+
+  | form | its own bodies | its users | verdict |
+  |---|---:|---:|---|
+  | `BytesState` | 0 | 0 | closed: the shipped library does not link it |
+  | `Reservation` | 0 | 0 | closed: the api image links none of it |
+  | `HeldEncoding` | 66 | 374 | closed: the users keep their work without it |
+  | `SampleParts` | 1,087 | 191 | closed with `EscapedParts`, below |
+  | `EscapedParts` | 642 | 0 | closed: one body laying the bytes of both took 176 B off the api image and put 128 B on the nostd one |
+
+  The two lay their bytes through one body already (`Block::laid`). What is left apart is the
+  lending of the parts before it, which the nostd image has one caller of, and the reading of them
+  after it: a sample's payload may lie in a shared receive buffer and its timestamp is a part, a
+  query has its parameters. The parts of a reply lent for its call are laid by the same body, so a
+  kept sample and a lent reply have no laying left to share either: choosing which parts to lay
+  moves into `Block::laid` and comes back as its bytes. A step here has to take work off one
+  of the callers, not join them.
+
+  Left for the advanced subscriber's own step, as zenoh-pico's api comparison is judged on the
+  rest first: `read_head` 431, `write_head` 412, `WalkedSample::view_over` 345, `of_reply` 285 and
+  `of` 235 write one sample in three forms, 1,708 B against the 793 B of `_z_sample_copy`,
+  `_z_sample_move` and `_z_sample_duplicate`.
 
 A type in a list (`DirectFace`, `LinkSupervisor`, `FacePlace`) is the holder deleted with every
 body that is its own; its bytes are those of its named bodies, and the bodies inlined into its

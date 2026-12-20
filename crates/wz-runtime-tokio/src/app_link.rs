@@ -29,7 +29,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -39,9 +39,7 @@ use wz_session_core::app_link_table::{
 };
 #[cfg(any(feature = "transport-link-udp", feature = "transport-multicast"))]
 use wz_session_core::app_link_table::{DatagramRead, Received};
-pub use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+pub use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::link::LinkKind;
 
@@ -49,35 +47,10 @@ use crate::link_interfaces::{addressless_link_ends, addressless_link_subject};
 use crate::stream_link::{writer_task, StreamReadDriver, StreamWriteDriver};
 use crate::writer_queue::WriterHandle;
 
-/// The host's lock for a transport's table: a `std::sync::Mutex`, taken as it is when a panic left
-/// it poisoned (every table method leaves the table consistent).
-pub struct HostTableLock(Mutex<AppLinkTable>);
-
-impl HostTableLock {
-    /// `table`, behind the host's lock.
-    pub fn new(table: AppLinkTable) -> Self {
-        Self(Mutex::new(table))
-    }
-}
-
-impl TableLock for HostTableLock {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(
-            &mut self
-                .0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
-    }
-}
-
-/// A transport over `port`, under the host's lock. Each link queues at most the
+/// A transport over `port`, its table under the platform's lock. Each link queues at most the
 /// `APP_LINK_QUEUE_BYTES` of the session that opens it ([`SessionTransport`]).
 pub fn host_transport(port: Box<dyn AppPort>) -> Arc<AppTransport> {
-    Arc::new(AppTransport::new(
-        Box::new(HostTableLock::new(AppLinkTable::new())),
-        port,
-    ))
+    Arc::new(AppTransport::new(AppLinkTable::new(), port))
 }
 
 /// The address part of a locator: what follows its scheme, without its metadata.
@@ -771,6 +744,7 @@ impl crate::multicast_glue::MulticastDatagramSender for AppGroupSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use wz_session_core::app_link_table::{InboundRefusal, ProgramEvent, ProgramOpen, ProgramSend};
 
@@ -833,7 +807,7 @@ mod tests {
     fn transport() -> (Arc<Script>, Arc<AppTransport>) {
         let script = Arc::new(Script::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(HostTableLock::new(AppLinkTable::new())),
+            AppLinkTable::new(),
             Box::new(ScriptPort(Arc::clone(&script))),
         ));
         (script, transport)

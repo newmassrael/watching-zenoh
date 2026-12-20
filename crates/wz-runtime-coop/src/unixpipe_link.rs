@@ -724,6 +724,13 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
     }
 }
 
+/// The source of the stack these links wrap, whose platform they run on.
+impl<S: crate::session_runtime::LinksEntropy, O, N: CountKind> crate::session_runtime::LinksEntropy
+    for UnixpipeLinks<S, O, N>
+{
+    type Source = S::Source;
+}
+
 impl<S, O, N: CountKind> SessionLinks<N> for UnixpipeLinks<S, O, N>
 where
     S: PlacesStream<N> + 'static,

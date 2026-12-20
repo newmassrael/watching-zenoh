@@ -338,6 +338,7 @@ unsafe impl ConfinedOwner for UnderCoreLock {
     // room in place, within the message's deadline, as zenoh-pico's send waits in its socket's
     // write (`Session::on_dial`).
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
+    const SENDS_END_IN_CALL: bool = cfg!(wz_in_place);
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = OneHolderPlace;
@@ -380,6 +381,7 @@ unsafe impl ConfinedOwner for UnderFaceLocks {
     // A send waits for its link's room in place where every send ends in its call: the read steps
     // the link by its read slot, which no send holds.
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
+    const SENDS_END_IN_CALL: bool = cfg!(wz_in_place);
 }
 
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.
@@ -509,7 +511,15 @@ mod tests {
     #[test]
     fn a_stack_of_the_session_locks_count_is_an_engines_stack() {
         fn opens_over<L: crate::CoopLinks>(_: PhantomData<L>) {}
-        opens_over(PhantomData::<crate::app_link::AppLinks<super::LinkCount>>);
+        opens_over(
+            PhantomData::<
+                crate::app_link::AppLinks<
+                    super::LinkCount,
+                    crate::app_link::AppSockets,
+                    wz_runtime_posix::host::Entropy,
+                >,
+            >,
+        );
     }
 
     /// The read slot's column across two threads: a read holds its face's slot and waits for the

@@ -6769,7 +6769,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
     _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,liveliness-get,interest-answer,config-policy" --test model_sessions -- models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers models::liveliness_gets:: --test-threads=1
     _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
@@ -10744,6 +10744,14 @@ layer_c1ak_cargo_test_transport_stats() {
     # named rather than inherited from a default that does not have them.
     _runci_leg payload-size-tests -- _runci_guarded_test "C1ak payload_size_tests" cargo test -p wz-session-core \
         --features transport-stats,codec-push,codec-request --lib payload_size_tests --quiet
+    # A publication sent from its parts is counted as its owned Push. The all-features leg cannot
+    # hold the session half: its tx-lend-only sends no owned Push to compare with. The cooperative
+    # engine's registry of its links shares the leg: its form turns on what the session half needs
+    # but the trace, and no other leg compiles its tests.
+    _runci_leg publications-from-parts -- _runci_guarded_test "C1ak counted from its parts + the coop registry" cargo test -p wz-session-core -p wz-capi-coop \
+        --features wz-session-core/action-trace,wz-capi-coop/push,wz-capi-coop/transport-stats,wz-capi-coop/admin-space \
+        --lib --quiet -- counted_publications:: \
+        a_publication_written_from_its_parts_is_the_owned_builders_bytes tests::stats_registry::
     wz_test_args wz-runtime-tokio transport_stats_e2e
     _runci_leg transport-stats-e2e -- _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet
     # R2844 — the NODE registry: its lifecycle (open, closed, retired after the

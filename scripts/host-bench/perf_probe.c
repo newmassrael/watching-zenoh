@@ -793,9 +793,7 @@ static void print_parts(const z_loaned_session_t *session) {
         {ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET, "liveliness gets"},
         {ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER, "advanced publishers"},
         {ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER, "advanced subscribers"},
-        {ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK, "small payload blocks"},
-        {ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK, "medium payload blocks"},
-        {ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, "large payload blocks"},
+        {ZEXT_OBJECT_POOL_KIND_PAYLOAD, "payload bytes"},
     };
     for (size_t at = 0; at < sizeof kinds / sizeof kinds[0]; at++) {
         zext_object_pool_kind_t pool;

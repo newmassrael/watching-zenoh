@@ -65,9 +65,7 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
         decl_watches: caps::MAX_DECL_WATCHES,
         transport_events_listeners: caps::MAX_TRANSPORT_EVENTS_LISTENERS,
         link_events_listeners: caps::MAX_LINK_EVENTS_LISTENERS,
-        small_payload_blocks: each(caps::HELD_SMALL_PAYLOAD_BLOCKS),
-        medium_payload_blocks: each(caps::HELD_MEDIUM_PAYLOAD_BLOCKS),
-        large_payload_blocks: each(caps::HELD_LARGE_PAYLOAD_BLOCKS),
+        payload_bytes: each(caps::HELD_PAYLOAD_BYTES),
         // A token for each get the sessions hold pending, as the build's pools hold.
         cancellation_tokens: each(caps::HELD_SESSIONS.saturating_mul(
             caps::MAX_PENDING_QUERIES.saturating_add(caps::MAX_PENDING_LIVELINESS_GETS),
@@ -244,7 +242,7 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
     assert_eq!(one.sessions, caps::HELD_SESSIONS);
     assert_eq!(one.configs, caps::HELD_CONFIGS);
     assert_eq!(one.samples, caps::HELD_SAMPLES);
-    assert_eq!(one.large_payload_blocks, caps::HELD_LARGE_PAYLOAD_BLOCKS);
+    assert_eq!(one.payload_bytes, caps::HELD_PAYLOAD_BYTES);
     assert_eq!(one.publishers, caps::MAX_PUBLISHERS);
     assert_eq!(one.subscribers, caps::MAX_SUBSCRIPTIONS);
     let three = share(3);
@@ -257,9 +255,7 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
             counts.configs,
             counts.hellos,
             counts.encodings,
-            counts.small_payload_blocks,
-            counts.medium_payload_blocks,
-            counts.large_payload_blocks,
+            counts.payload_bytes,
         ]
     };
     assert_eq!(held(&three), held(&one).map(|count| count * 3));
@@ -281,7 +277,6 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
         ]
     };
     assert_eq!(entities(&three), entities(&one));
-    assert_eq!(three.payload_bytes, 0);
     assert!(programs() >= 1);
     let mut bytes: usize = 0;
     // SAFETY: the counts are a live struct of this build's size, `bytes` a live word.

@@ -155,6 +155,20 @@ mod models {
     /// Called on a thread of a model's run, with `streams` alive while the session is.
     #[cfg(feature = "link-tcp")]
     unsafe fn open(streams: &Arc<Streams>, key: u8) -> z_owned_session_t {
+        // SAFETY: the caller's.
+        unsafe { open_with(streams, key, |_config| ()) }
+    }
+
+    /// [`open`], `state` writing what more the session's config states.
+    ///
+    /// # Safety
+    /// As [`open`].
+    #[cfg(feature = "link-tcp")]
+    unsafe fn open_with(
+        streams: &Arc<Streams>,
+        key: u8,
+        state: impl FnOnce(&mut z_owned_config_t),
+    ) -> z_owned_session_t {
         // SAFETY: each object is the test's own, made here before it is used.
         unsafe {
             let mut config: z_owned_config_t = std::mem::zeroed();
@@ -167,6 +181,7 @@ mod models {
                 ),
                 Z_OK
             );
+            state(&mut config);
             streams.carry(&mut config);
             let mut session: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
@@ -1605,6 +1620,231 @@ mod models {
     #[test]
     fn a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers() {
         model::check_with(LONG, || get_timeout(false));
+    }
+
+    /// Liveliness gets of a session whose peer answers its Interests, as its `interest-answer`
+    /// policy states.
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "interest-answer",
+        feature = "config-policy"
+    ))]
+    mod liveliness_gets {
+        use wz_capi_pico::config_policy::zext_config_set_policy;
+        use wz_capi_pico::liveliness::{
+            z_liveliness_get, z_liveliness_get_options_default, z_liveliness_get_options_t,
+        };
+
+        use super::*;
+
+        /// The key the far end's token is on, which the gets below ask for.
+        const ALIVE: &CStr = c"demo/alive";
+
+        /// What a liveliness get's closure saw: the tokens it was handed, the error replies, and its
+        /// ends, with the last one's time.
+        #[derive(Default)]
+        struct Got {
+            tokens: AtomicUsize,
+            errors: AtomicUsize,
+            ends: AtomicUsize,
+            ended_ns: AtomicU64,
+        }
+
+        impl Got {
+            /// The tokens, the errors and the ends so far.
+            fn counts(&self) -> (usize, usize, usize) {
+                (
+                    self.tokens.load(Ordering::SeqCst),
+                    self.errors.load(Ordering::SeqCst),
+                    self.ends.load(Ordering::SeqCst),
+                )
+            }
+        }
+
+        unsafe extern "C" fn on_got(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+            // SAFETY: the context the test made, leaked; the reply is the call's.
+            let (got, is_token) = unsafe {
+                (
+                    &*context.cast::<Got>(),
+                    wz_capi_pico::get::z_reply_is_ok(reply),
+                )
+            };
+            let count = if is_token { &got.tokens } else { &got.errors };
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn on_got_over(context: *mut c_void) {
+            // SAFETY: as above.
+            let got = unsafe { &*context.cast::<Got>() };
+            got.ended_ns.store(model::now_ns(), Ordering::SeqCst);
+            got.ends.fetch_add(1, Ordering::SeqCst);
+        }
+
+        /// Ask `session`'s peer for its tokens on [`ALIVE`] with a timeout of [`GET_TIMEOUT_MS`] and
+        /// wait for the get's end: what its closure saw, and how long the get took on the model's
+        /// clock, in milliseconds.
+        ///
+        /// # Safety
+        /// `session` is an open session of the test's, on a thread of a model's run.
+        unsafe fn ask_alive(session: &z_owned_session_t) -> (&'static Got, u64) {
+            let got: &'static Got = Box::leak(Box::default());
+            let asked_ns = model::now_ns();
+            // SAFETY: the caller's; the context is leaked, every other object made here.
+            unsafe {
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_reply(
+                        &mut closure,
+                        Some(on_got),
+                        Some(on_got_over),
+                        core::ptr::from_ref(got).cast_mut().cast()
+                    ),
+                    Z_OK
+                );
+                let view = key(ALIVE);
+                let mut options: z_liveliness_get_options_t = std::mem::zeroed();
+                assert_eq!(z_liveliness_get_options_default(&mut options), Z_OK);
+                options.timeout_ms = GET_TIMEOUT_MS;
+                assert_eq!(
+                    z_liveliness_get(
+                        z_session_loan(session),
+                        z_view_keyexpr_loan(&view),
+                        z_closure_reply_move(&mut closure),
+                        &mut options,
+                    ),
+                    Z_OK,
+                    "a liveliness get is taken"
+                );
+            }
+            assert!(
+                until(|| got.ends.load(Ordering::SeqCst) != 0),
+                "a liveliness get did not end"
+            );
+            let took_ms = (got.ended_ns.load(Ordering::SeqCst) - asked_ns) / 1_000_000;
+            (got, took_ms)
+        }
+
+        /// A session that holds a token on [`ALIVE`] and answers its peer's Interests, and one that
+        /// dialled it and was handed that token by a get.
+        ///
+        /// # Safety
+        /// Called on a thread of a model's run, with `streams` alive while the sessions are.
+        unsafe fn holder_and_asking(
+            streams: &Arc<Streams>,
+        ) -> (
+            z_owned_session_t,
+            z_owned_liveliness_token_t,
+            z_owned_session_t,
+        ) {
+            // SAFETY: the caller's; every object is made here.
+            unsafe {
+                let holder = open_with(streams, Z_CONFIG_LISTEN_KEY, |config| {
+                    assert_eq!(
+                        zext_config_set_policy(
+                            z_config_loan_mut(config),
+                            c"interest-answer".as_ptr(),
+                            c"on".as_ptr()
+                        ),
+                        Z_OK
+                    );
+                });
+                let alive = key(ALIVE);
+                let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+                assert_eq!(
+                    z_liveliness_declare_token(
+                        z_session_loan(&holder),
+                        &mut token,
+                        z_view_keyexpr_loan(&alive),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let asking = open(streams, Z_CONFIG_CONNECT_KEY);
+                assert!(
+                    until(|| ask_alive(&asking).0.counts().0 != 0),
+                    "CONTROL: no get found the holder's token, so the get under test measures \
+                     nothing"
+                );
+                (holder, token, asking)
+            }
+        }
+
+        /// A liveliness get asked right behind a run of tokens its own session declared and
+        /// undeclared, none waited for, is handed the token its peer holds and ends before its
+        /// deadline.
+        fn get_behind_tokens() {
+            /// The tokens declared and undeclared ahead of the get.
+            const AHEAD: usize = 3;
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; contexts are leaked.
+            unsafe {
+                let (holder, mut token, asking) = holder_and_asking(&streams);
+                for _ in 0..AHEAD {
+                    Plane::Liveliness.drive(&asking);
+                }
+                let (got, took_ms) = ask_alive(&asking);
+                assert_eq!(
+                    got.counts(),
+                    (1, 0, 1),
+                    "a liveliness get behind a run of tokens is handed its peer's (tokens, errors, \
+                     ends), ended after {took_ms} ms"
+                );
+                z_liveliness_token_drop(z_liveliness_token_move(&mut token));
+                close(asking);
+                close(holder);
+            }
+        }
+
+        #[test]
+        fn a_liveliness_get_behind_a_run_of_tokens_finds_its_peers_token_in_every_schedule() {
+            model::check_with(SEARCH, get_behind_tokens);
+        }
+
+        /// A liveliness get whose peer reads nothing until its deadline passed ends at that deadline
+        /// with no token and no error, as zenoh-pico drops one it timed out, so its end alone does
+        /// not say that the peer holds none. The token is not lost: once the peer reads on, its late
+        /// answer is handed to nobody and the next get finds it.
+        fn get_past_a_stall() {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; contexts are leaked.
+            unsafe {
+                let (mut holder, mut token, asking) = holder_and_asking(&streams);
+                assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut holder)), Z_OK);
+                let (stalled, took_ms) = ask_alive(&asking);
+                assert_eq!(
+                    stalled.counts(),
+                    (0, 0, 1),
+                    "a get its peer did not answer by its deadline ends with nothing (tokens, errors, ends)"
+                );
+                assert!(
+                    (GET_TIMEOUT_MS..2 * GET_TIMEOUT_MS).contains(&took_ms),
+                    "the get ended {took_ms} ms after it was asked, not at its {GET_TIMEOUT_MS} ms \
+                     timeout"
+                );
+                assert_eq!(
+                    zp_start_read_task(z_session_loan_mut(&mut holder), std::ptr::null()),
+                    Z_OK
+                );
+                assert_eq!(
+                    ask_alive(&asking).0.counts(),
+                    (1, 0, 1),
+                    "the next get finds the token (tokens, errors, ends)"
+                );
+                assert_eq!(
+                    stalled.counts(),
+                    (0, 0, 1),
+                    "an ended get is handed no late answer (tokens, errors, ends)"
+                );
+                z_liveliness_token_drop(z_liveliness_token_move(&mut token));
+                close(asking);
+                close(holder);
+            }
+        }
+
+        #[test]
+        fn a_liveliness_get_its_peer_answers_too_late_ends_at_its_deadline_with_no_token() {
+            model::check_with(LONG, get_past_a_stall);
+        }
     }
 
     /// The program's time, in nanoseconds, which the test sets and the library reads through the

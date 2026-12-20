@@ -2245,11 +2245,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if up && !routed.load(Ordering::Relaxed) {
+            // A remote the region rules cannot place, or a second north link of a client node, is
+            // refused before the router holds it, and its session closed with the reason upstream
+            // closes a transport its runtime refused with (`io/zenoh-transport/src/unicast/manager.rs`
+            // @ `self.notify_new_transport_unicast(&t),`).
+            let held = CoopFace::of(face);
+            if let Some(why) = RouterInbound::refuses_face(router, &held) {
+                wz_session_core::diag_warn!("router: refusing face {} -- {why}", id.0);
+                let _ = held.read(|actions| actions.close_refused());
+                return;
+            }
             self.advertise_ports(router);
             #[cfg(wz_router_resource_snapshot)]
             face.forget_reading();
             let said = self.hand_peer_over(face);
-            RouterInbound::register(router, id, &CoopFace::of(face));
+            RouterInbound::register(router, id, &held);
             RouterInbound::adopt(router, id, &said);
             routed.store(true, Ordering::Relaxed);
         }

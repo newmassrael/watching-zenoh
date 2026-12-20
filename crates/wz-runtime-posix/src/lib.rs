@@ -303,6 +303,22 @@ impl wz_session_core::entropy::EntropySource for PosixEntropy {
         &mut self,
         buf: &mut [u8],
     ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+        self.fill(buf)
+    }
+}
+
+/// The kernel's generator keeps no state of the caller's: threads draw it at once, and a
+/// session's handles hold it with no lock and, of no bytes, in no cell.
+#[cfg(unix)]
+impl wz_session_core::entropy::EntropyHolding for PosixEntropy {
+    const SHARED: Option<wz_session_core::entropy::SharedDraw<Self>> =
+        Some(wz_session_core::entropy::SharedDraw::new(Self::fill));
+}
+
+#[cfg(unix)]
+impl PosixEntropy {
+    /// Fill `buf` whole from the kernel's generator, through a shared reference.
+    fn fill(&self, buf: &mut [u8]) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
         let mut filled = 0;
         while filled < buf.len() {
             let rest = &mut buf[filled..];

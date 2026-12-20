@@ -2279,8 +2279,8 @@ The D2 guard's message now names the fixed-memory profile's channel
 (`wz-tls-mbedtls`) instead of saying that profile has none.
 
 A `SessionZid` is also never zero, as upstream's id is a non-zero `u128`. The
-peer's zid a session records (`inbound_peer_zid`, `remote_peer_zid`, and the
-accept cookie that carries it) is a `SessionZid`: an INIT whose zid is zero is
+peer's zid a session records (`remote_peer_zid`, and the accept cookie that
+carries it) is a `SessionZid`: an INIT whose zid is zero is
 refused where it is parsed (`InboundParseError::InvalidZid`), as zenoh's
 decoder refuses it. The C ABI engines state their zid as one
 (`SessionEngine::session_zid`, with the padded form derived from it), so the

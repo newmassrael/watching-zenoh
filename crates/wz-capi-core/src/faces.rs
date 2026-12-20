@@ -16356,10 +16356,12 @@ mod face_match_tests {
 mod write_filter_scope_tests {
     use super::*;
     use wz_runtime_tokio_test_support::{
-        establish_pair_with_responder_engine, peer_declares_subscriber, EstablishedPair,
+        establish_pair_through_with, establish_pair_with_responder_engine,
+        peer_declares_subscriber, EstablishedPair,
     };
     use wz_session_core::inbound::InboundFrame;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
 
     /// The key every write of these tests is on.
     const KEY: &str = "wz/scope/put";
@@ -16580,8 +16582,9 @@ mod write_filter_scope_tests {
 
     /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
     /// declares nothing is sent the put. Under `session`, the CONTROL, the face is asked an
-    /// Interest and the put is held back while nothing matches. Turned red by an `off` that still
-    /// asks (`declare_write_filter`) or still holds back (`write_filter_holds_back`).
+    /// Interest and the put is held back while nothing matches. The face's session asks the peers
+    /// beside it, so its link carries what the filter asks in both. Turned red by an `off` that
+    /// still asks (`declare_write_filter`) or still holds back (`write_filter_holds_back`).
     #[tokio::test]
     async fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         for (scope, puts, interests) in [
@@ -16589,7 +16592,22 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Session, 0, 1),
         ] {
             let shared = node_under(scope);
-            let (pair, _) = establish_pair_with_responder_engine(0x41, 0x42).await;
+            let pair = establish_pair_through_with(
+                0x41,
+                0x42,
+                |params| {
+                    params
+                        .policy
+                        .select_peer_asks_peers_entities(PeerAsksPeersEntities::WhenARouter)
+                        .expect("the test build asks a peer's entities");
+                    params
+                        .policy
+                        .select_peer_ends_asks_on_peers(PeerEndsAsksOnPeers::Always)
+                        .expect("the test build ends what it asked of a peer");
+                },
+                |recorder| recorder,
+            )
+            .await;
             assert!(shared.face_up(FAR, &pair.resp_actions, false));
             let before = sends(&pair);
             let filter = shared

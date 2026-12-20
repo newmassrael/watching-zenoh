@@ -368,21 +368,23 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         // (pico's move is unconditional once the call is made). A payload a delivered sample
         // lent is read where its marshal holds it, which this call outlives: its bytes are
         // copied once, into a piece of the writer's, and never into a clone first.
-        let taken = crate::pubsub::read_moved_bytes(bytes);
-        let buf = match writer_mut(writer as *mut c_void) {
-            Some(b) => b,
-            None => return Z_ERR_NULL,
+        let mut taken = z_owned_bytes_t::null_value();
+        crate::bytes::z_bytes_take(&mut taken, bytes);
+        let payload = crate::bytes::bytes_ref(crate::bytes::z_bytes_loan(&taken));
+        let code = match (writer_mut(writer as *mut c_void), payload) {
+            // APPEND, not write: pico moves the source payload in as its
+            // own slice(s), and `z_bytes.c` walks the result expecting to
+            // see them back.
+            (Some(buf), Some(payload)) => {
+                match buf.take_with(payload.len(), |buf| buf.append(payload)) {
+                    Ok(()) => Z_OK,
+                    Err(no_room) => no_room.code(),
+                }
+            }
+            _ => Z_ERR_NULL,
         };
-        let Some(payload) = taken else {
-            return Z_ERR_NULL;
-        };
-        // APPEND, not write: pico moves the source payload in as its
-        // own slice(s), and `z_bytes.c` walks the result expecting to
-        // see them back.
-        match buf.take_with(payload.len(), |buf| buf.append(&payload)) {
-            Ok(()) => Z_OK,
-            Err(no_room) => no_room.code(),
-        }
+        crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut taken));
+        code
     })
 }
 
@@ -729,6 +731,8 @@ pub unsafe extern "C" fn ze_deserializer_is_done(deserializer: *const ze_deseria
 }
 
 /// Read a bare VLE length (pico `ze_deserializer_deserialize_sequence_length`).
+// Out of line: a record is read by its length first, through this one body.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
     deserializer: *mut ze_deserializer_t,
@@ -2162,7 +2166,7 @@ mod tests {
 
     /// A serializer's state and a writer's lie in the words of the program's own struct, so a round
     /// of either, from its empty to its finish into a payload, asks the heap for nothing once the
-    /// pools of payload blocks are reserved: with every allocation refused it answers as it does
+    /// payload arena is reserved: with every allocation refused it answers as it does
     /// with a heap. Turned red by a state boxed on the heap, which the refused heap answers with
     /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` and a null struct.
     #[test]

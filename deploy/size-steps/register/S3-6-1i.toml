@@ -1,0 +1,16 @@
+title = "a session's transport asked in one body"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-f2-1220"
+change = "Ibfe49abffa0a0164669d5c74ee6266facf545783"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# The one body of the question stands; its copies in has_transport, publish_verdicts_at,
+# refuses_unlinked_step, declaration_prologue and decide_put go, none of them a symbol of its own.
+deletes = []
+after = ["S3-6-1h"]
+# The branch's end less S3-6-1h. A build with no port and no group asks the count of its faces
+# alone, which is less than a call, and keeps it inline.
+measured = ["nostd=+0", "pdef=-656", "api=-592", "ship=-496"]

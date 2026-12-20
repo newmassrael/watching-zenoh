@@ -89,7 +89,7 @@ impl StreamDial for SlowReader {
 
 /// The slow peer's links: the host's, their streams dialled by [`SlowReader`], held as the engine's
 /// form holds a link, read as the one type it composes of them and waited for by their owner.
-type SlowLinks = <IpLinks<host::UdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
+type SlowLinks = <<IpLinks<host::UdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<host::Entropy>;
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
 fn open_slow(endpoint: String) -> EngineHold<Session<SlowLinks, host::Clock>> {
@@ -97,7 +97,8 @@ fn open_slow(endpoint: String) -> EngineHold<Session<SlowLinks, host::Clock>> {
         IpLinks::<host::UdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
-            .closed(),
+            .closed()
+            .drawing(),
         host::Clock,
         host::Entropy,
         client_config()

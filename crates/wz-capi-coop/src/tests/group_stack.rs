@@ -13,9 +13,7 @@ use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
@@ -178,15 +176,6 @@ impl AppPort for MemberStack {
     }
 }
 
-/// The table of a member's transport, under the host's lock.
-pub(super) struct Table(pub(super) Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock().unwrap())
-    }
-}
-
 /// What every member's beacon advertises: zenoh-pico's terms, beaconed often so the members
 /// learn each other within the test.
 pub(super) fn profile() -> GroupProfile {
@@ -243,10 +232,14 @@ pub(super) fn open_member_under(
 }
 
 /// The links of `member`'s session over a stack of `network`, held to `config`'s limits.
-fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppLinks {
+fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+    network: &Arc<Network>,
+    member: u8,
+    config: &CoopConfig,
+) -> AppLinks<E> {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(MemberStack {
             network: Arc::clone(network),
             member,
@@ -267,7 +260,7 @@ fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppL
     feature = "multicast-beside-unicast",
     feature = "listen"
 ))]
-pub(super) type WorldMember = Session<AppLinks, super::sim::SetClock>;
+pub(super) type WorldMember = Session<AppLinks<super::sim::SeededEntropy>, super::sim::SetClock>;
 
 /// How far the clock moves on at each turn of [`Turns`]: well inside a beacon interval
 /// ([`profile`]), so the members beacon, and lose one another, as their terms say.
@@ -318,7 +311,7 @@ impl Turns {
     #[cfg(any(feature = "interceptors", feature = "multicast-beside-unicast"))]
     pub(super) fn open_links(
         &self,
-        links: AppLinks,
+        links: AppLinks<super::sim::SeededEntropy>,
         config: crate::tests::Stated,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let engine = WorldMember::open_stated(links, self.sim.clock(), self.sim.entropy(), config)?;
@@ -347,7 +340,7 @@ impl Turns {
     ))]
     pub(super) fn open_links_begun(
         &self,
-        links: AppLinks,
+        links: AppLinks<super::sim::SeededEntropy>,
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,

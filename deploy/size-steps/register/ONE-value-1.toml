@@ -1,0 +1,14 @@
+title = "a moved payload is held as the payload alone: its tag and its one-piece type gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "value-1220"
+change = "Idbd56aa2b8b831a1fa06fee7e8257c75ba662486"
+families = ["payload"]
+cases = ["*"]
+owner = "red-b9a0-1219"
+# Moved said whether a payload is dropped and Flat whether it lies in one piece, and a ByteBuf says
+# both itself: a borrow read as a payload of no block lets go of none, and its one piece is asked of
+# it where it is sent.
+estimate = [200, 900]
+deletes = ["Moved", "Flat", "read_moved_bytes", "Moved::joined_for_send"]

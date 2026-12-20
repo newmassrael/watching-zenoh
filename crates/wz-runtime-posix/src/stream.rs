@@ -25,7 +25,7 @@
 //! holds, before it connects or binds, as upstream's tcp link sizes its socket at its making.
 
 use core::ffi::c_int;
-use core::net::SocketAddr;
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -47,7 +47,7 @@ use wz_session_core::policy_binding::PolicyValue;
 #[cfg(target_os = "macos")]
 use crate::net::set_no_sigpipe;
 use crate::net::{
-    accept_on_port, call_at, errno, family_of, name_of, open_socket, poll_writable,
+    accept_on_port, bound_at, call_at, errno, family_of, name_of, open_socket, poll_writable,
     set_close_on_exec, set_flag, set_nonblocking, set_option, PosixNetError, ACCEPT_SETS_FLAGS,
 };
 
@@ -397,7 +397,6 @@ impl StreamDial for PosixTcpDial {
 /// the closed connections the kernel still holds.
 pub struct PosixTcpListener {
     fd: c_int,
-    local: SocketAddr,
     /// Whether the port's socket and each connection it accepts are kept alive (`keep_alive`).
     keepalive: TcpKeepalive,
 }
@@ -428,11 +427,7 @@ impl PosixTcpListener {
     ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&at)?;
         // Owned from here, so an early return closes it.
-        let mut this = Self {
-            fd,
-            local: at,
-            keepalive,
-        };
+        let this = Self { fd, keepalive };
         size_buffers(fd, buffers)?;
         keep_alive(fd, keepalive)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an answer.
@@ -443,7 +438,6 @@ impl PosixTcpListener {
         if unsafe { libc::listen(fd, Self::BACKLOG) } != 0 {
             return Err(PosixNetError::Listen(errno()));
         }
-        name_of(fd, libc::getsockname, &mut this.local).map_err(PosixNetError::SockName)?;
         Ok(this)
     }
 }
@@ -552,7 +546,7 @@ impl StreamListen for PosixTcpListener {
     type Stream = PosixTcpSocket;
 
     fn local(&self) -> SocketAddr {
-        self.local
+        bound_at(self.fd)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -570,10 +564,11 @@ impl StreamListen for PosixTcpListener {
         }
         // Owned by the caller's place from here, its ends learnt there, so a connection that gave
         // up is closed by emptying the place.
+        let unlearnt = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         let socket = into.insert(PosixTcpSocket {
             fd,
-            local: self.local,
-            peer: self.local,
+            local: unlearnt,
+            peer: unlearnt,
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to
         // take, and the close is the answer its peer already has. Where the accept takes no flags,
