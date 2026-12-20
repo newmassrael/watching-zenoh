@@ -12249,7 +12249,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A look at the link's life under the session's lock: what the link brings, or the open where
     /// the life was not opened yet (`Self::look_input`), told to the life and its effects carried
-    /// out when the link brings something or the life is due. The session's bookkeeping is no
+    /// out. Whether a look is owed is its caller's to judge (`Self::row_turn`): one that brings
+    /// nothing ahead of the life's time moves nothing. The session's bookkeeping is no
     /// look's: its own entry's (`Self::serve_session`), or, where the dial role's face is the only
     /// face, the pass's (`Self::pass_books`). What the life
     /// names is carried out by the look itself: under the lock as the life names it, and what calls
@@ -12294,9 +12295,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_place_waits)]
             &mut placing,
         );
-        // The life moves on only by what the link brings or at its own time: a link that is up
-        // and brings nothing is not looked at for the rest of the bookkeeping.
-        let moves_link = input != LinkInput::Tick || now_us >= face.words.read.due.life_us();
         // The dial role's face, the one whose look the open waits on (`Self::open_links`).
         let dials = core::ptr::eq(face, self.direct.dial());
         // Whether the session ended at this look.
@@ -12307,101 +12305,99 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether this look brought the link up.
         let mut brought_up = false;
         // Whether the face's place holds nothing a later look reads: its life idle or closed, no
-        // link made and held, no dial under way. A look that reached no place reads it so.
+        // link made and held, no dial under way. A look whose face went reads it so.
         #[cfg(any(feature = "listen", feature = "group"))]
         let mut rests = true;
         // Whether the life settled with no link (`settled_without_link`).
         #[cfg(feature = "listen")]
         let mut settled = false;
-        if moves_link {
-            #[cfg(test)]
-            core.engine.link_polls.set(core.engine.link_polls.get() + 1);
-            let looked = core.look(
-                face.at(),
-                input,
-                now_us,
-                &mut DirectIo {
-                    engine: self,
-                    face,
-                    slot: &mut *slot,
-                    #[cfg(wz_place_waits)]
-                    placing: &mut placing,
-                },
-            );
-            // The face's place as the life's look left it, reached once for all the look
-            // reads of it.
-            let links = &mut core.engine.transport.links;
-            // A dial under way that the program answered between two steps, whose face is
-            // looked at by the next step.
-            let mut between = false;
-            let mut wake_us = None;
-            if let Some(place) = links.face_mut(&mut core.faces, face.at()) {
-                between = links.answered_between_steps(&place.dial);
-                // Told established and up after it: of this look's inputs, the one that brings a
-                // link up, whose peer is owed the replay's first turn.
-                brought_up =
-                    input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
-                replays = brought_up || place.replay.turn_due(now_us / 1000);
-                wake_us = place.life.wake_at(now_us);
-                #[cfg(any(feature = "listen", feature = "group"))]
-                {
-                    rests = !matches!(place.link, Link::Dialing | Link::Made(_))
-                        && matches!(place.life.phase(), LinkPhase::Idle | LinkPhase::Closed);
-                }
-                #[cfg(feature = "listen")]
-                {
-                    settled = dials && settled_without_link(&place.life);
-                }
-            }
-            match looked {
-                // The life's next look armed at the wake the answer named. A dial the program
-                // answers between two steps is asked again by the next step: the life's next
-                // look at a dial under way is paced for a stack that gives no word of it, and
-                // a step before that look would read the program's answer not at all.
-                Ok(()) => {
-                    // A row that waits on a place is looked at again as that place's holder
-                    // wakes the read (`Self::leave_placing`, `Self::pay_joined`), not at the
-                    // life's time, which asks at once for the dial it made: the read waits for
-                    // no send.
-                    #[cfg(wz_place_waits)]
-                    let wake_us = wake_us.filter(|_| !Self::waits_on_a_place(face));
-                    self.arm_life(
-                        face,
-                        between.then_some(now_us).or(wake_us).unwrap_or(u64::MAX),
-                    );
-                }
-                // The look ended the session, why the last endpoint came to no link kept: the
-                // face's life is due no more, and the link it brought up is owed nothing.
-                Err(SessionEndedBy(refusal)) => {
-                    face.words.read.due.life.clear();
-                    self.end_with_links();
-                    core.engine.ended_by = Some(walk_ended(refusal));
-                    (replays, brought_up) = (false, false);
-                    ended = true;
-                }
-            }
-            // The endpoints besides the one the dial role's face settled on are given their faces by
-            // the look that found that face up or held, under the hold it has, as zenoh-pico adds
-            // its peers once its first transport stands: no turn of the session's own entry
-            // is owed for them, and each face's first look dials. One past the session's places is
-            // given its face by the look that takes another out. A face makes a free place's row
-            // and asks no read slot, so the slot held here holds back none of them.
-            #[cfg(feature = "listen")]
-            if !ended && self.begins_dials() {
-                self.seat_besides(core);
-            }
-            // A life standing by is not at rest: it dials again once no other face holds its
-            // node, which only a look at it reads.
-            #[cfg(any(feature = "listen", feature = "group"))]
-            self.direct.set_rests(
+        #[cfg(test)]
+        core.engine.link_polls.set(core.engine.link_polls.get() + 1);
+        let looked = core.look(
+            face.at(),
+            input,
+            now_us,
+            &mut DirectIo {
+                engine: self,
                 face,
-                face.words.read.due.life_us() == u64::MAX
-                    && records_of(slot).is_none()
-                    && slot.rx().chains_due_ms() == u64::MAX
-                    && rests
-                    && !Self::waits_on_a_place(face),
-            );
+                slot: &mut *slot,
+                #[cfg(wz_place_waits)]
+                placing: &mut placing,
+            },
+        );
+        // The face's place as the life's look left it, reached once for all the look
+        // reads of it.
+        let links = &mut core.engine.transport.links;
+        // A dial under way that the program answered between two steps, whose face is
+        // looked at by the next step.
+        let mut between = false;
+        let mut wake_us = None;
+        if let Some(place) = links.face_mut(&mut core.faces, face.at()) {
+            between = links.answered_between_steps(&place.dial);
+            // Told established and up after it: of this look's inputs, the one that brings a
+            // link up, whose peer is owed the replay's first turn.
+            brought_up =
+                input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
+            replays = brought_up || place.replay.turn_due(now_us / 1000);
+            wake_us = place.life.wake_at(now_us);
+            #[cfg(any(feature = "listen", feature = "group"))]
+            {
+                rests = !matches!(place.link, Link::Dialing | Link::Made(_))
+                    && matches!(place.life.phase(), LinkPhase::Idle | LinkPhase::Closed);
+            }
+            #[cfg(feature = "listen")]
+            {
+                settled = dials && settled_without_link(&place.life);
+            }
         }
+        match looked {
+            // The life's next look armed at the wake the answer named. A dial the program
+            // answers between two steps is asked again by the next step: the life's next
+            // look at a dial under way is paced for a stack that gives no word of it, and
+            // a step before that look would read the program's answer not at all.
+            Ok(()) => {
+                // A row that waits on a place is looked at again as that place's holder
+                // wakes the read (`Self::leave_placing`, `Self::pay_joined`), not at the
+                // life's time, which asks at once for the dial it made: the read waits for
+                // no send.
+                #[cfg(wz_place_waits)]
+                let wake_us = wake_us.filter(|_| !Self::waits_on_a_place(face));
+                self.arm_life(
+                    face,
+                    between.then_some(now_us).or(wake_us).unwrap_or(u64::MAX),
+                );
+            }
+            // The look ended the session, why the last endpoint came to no link kept: the
+            // face's life is due no more, and the link it brought up is owed nothing.
+            Err(SessionEndedBy(refusal)) => {
+                face.words.read.due.life.clear();
+                self.end_with_links();
+                core.engine.ended_by = Some(walk_ended(refusal));
+                (replays, brought_up) = (false, false);
+                ended = true;
+            }
+        }
+        // The endpoints besides the one the dial role's face settled on are given their faces by
+        // the look that found that face up or held, under the hold it has, as zenoh-pico adds
+        // its peers once its first transport stands: no turn of the session's own entry
+        // is owed for them, and each face's first look dials. One past the session's places is
+        // given its face by the look that takes another out. A face makes a free place's row
+        // and asks no read slot, so the slot held here holds back none of them.
+        #[cfg(feature = "listen")]
+        if !ended && self.begins_dials() {
+            self.seat_besides(core);
+        }
+        // A life standing by is not at rest: it dials again once no other face holds its
+        // node, which only a look at it reads.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.direct.set_rests(
+            face,
+            face.words.read.due.life_us() == u64::MAX
+                && records_of(slot).is_none()
+                && slot.rx().chains_due_ms() == u64::MAX
+                && rests
+                && !Self::waits_on_a_place(face),
+        );
         // What the look hands out once its lock is let go of, read under it: the tokens a lost
         // link left to retract, the gets it ended with a link it lost, and
         // whether the engine's router holds the face's link.
