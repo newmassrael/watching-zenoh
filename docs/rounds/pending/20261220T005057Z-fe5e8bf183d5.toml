@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A submission compiles the crates it and another landing item both change, so two items git merges and no compiler takes together are refused before the queue.
+'''
+changes = '''
+scripts/lib/land_preflight.py: where the item changes a crate that origin/main gained or an item ahead changes, the merged tree's crate is compiled through bx, and a refusal names the side the item does not fit with. A compile bx could not make is said to be not judged, and nothing is submitted.
+'''
+verification = '''
+The selftest passes its 152 cases. --check on this commit ends in 25 s and compiles nothing, as it changes no crate.
+'''
+carry = '''
+Only default forms are compiled: a break in another feature form is still found by the integrator.
+'''
