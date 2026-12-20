@@ -5201,10 +5201,6 @@ mod tests {
     /// a second ask at the same priority waits its full `wait_us` and is
     /// refused, another priority is free, and a release wakes a waiter.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     fn the_block_first_slot_is_one_per_priority_and_a_release_wakes_a_waiter() {
         let (tx, _rx) = outbound_channel();
         assert!(tx.block_first_acquire(Priority::Data, 0));
@@ -5276,10 +5272,6 @@ mod tests {
     /// end on its wall clock; here it ends because the queue was sealed, and the
     /// surviving sender is held to the end of the test to prove it.
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     async fn a_seal_ends_the_writer_while_a_sender_clone_survives() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
@@ -5333,10 +5325,6 @@ mod tests {
     /// is orders of magnitude over a drain of two queued frames, so it can only
     /// expire on the property this test is about.
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     async fn dropping_the_handle_ends_the_writer_while_a_sender_clone_survives() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
@@ -5389,10 +5377,6 @@ mod tests {
     /// and a writer on the TX subsystem would spend the bound in two real
     /// seconds of wall clock while `start_paused` reported instants.
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     async fn a_write_in_flight_when_the_seal_lands_is_bounded() {
         let (tx, rx) = outbound_channel();
         let bailed = Arc::new(AtomicUsize::new(0));
@@ -5440,10 +5424,6 @@ mod tests {
     /// its `expect`. That race was latent from R2366 and armed by this round's
     /// seal-on-drop; ordering the two removes it rather than widening a window.
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     async fn a_released_handle_hands_over_what_was_already_queued() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
@@ -6021,10 +6001,6 @@ mod tests {
     /// A sender blocked on the lane's condition is woken by the room a dropped permit gives back,
     /// as it is by a permit of the older door: the release notifies.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     fn a_sender_waiting_for_room_is_woken_by_a_room_permit_that_drops() {
         let (tx, _rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
         let held = tx.try_reserve_room(Priority::Data).expect("room");
@@ -6202,10 +6178,6 @@ mod tests {
     /// waiting for a wake-up that was lost. The bound on time is the test's: a lost wake-up would
     /// hang it, and a leaked promise would leave the lane full.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[cfg_attr(
-        miri,
-        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     async fn many_tasks_reserving_and_sending_lose_no_frame_no_wakeup_and_no_room() {
         const TASKS: usize = 32;
         const PER_TASK: usize = 200;
@@ -6319,10 +6291,6 @@ mod tests {
     /// its wait; one whose wait runs out is told the lane is congested; and
     /// one waiting when the queue closes is told so.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     fn a_waiting_sender_is_woken_by_room_and_released_by_its_deadline() {
         let (tx, mut rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
         tx.send(Priority::Data, vec![1u8; 4]).expect("enqueue");
@@ -6891,11 +6859,6 @@ mod tests {
     /// is on the same stream.
     #[cfg(feature = "runtime-zero-copy")]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn a_pooled_stream_lane_queue_takes_one_lane_per_batch() {
         let (tx, rx) = outbound_channel_pooled();
         let mut rx = rx.with_stream_lanes();
@@ -6920,11 +6883,6 @@ mod tests {
     /// own, which leaves behind the control frame.
     #[cfg(feature = "runtime-zero-copy")]
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_frame_copied_in_after_the_fence_opens_a_slot_of_its_own() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(Priority::Data, b"", b"before")
@@ -6946,11 +6904,6 @@ mod tests {
     /// control frame.
     #[cfg(feature = "runtime-zero-copy")]
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_lend_made_after_the_fence_opens_a_slot_of_its_own() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(Priority::Data, b"", b"before")

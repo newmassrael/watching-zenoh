@@ -1763,10 +1763,6 @@ mod tests {
     /// lent frame, its buffer is the next one lent. Through the real writer task
     /// over a real byte stream, so the return is the writer's and not a test's.
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
-    )]
     async fn the_writer_task_gives_a_written_buffer_back_to_be_lent_again() {
         use tokio::io::AsyncReadExt;
         use wz_session_core::tx_lease::TxLease;
@@ -2090,11 +2086,6 @@ mod tests {
     /// both framings; and the u16 one is the codec's envelope.
     #[cfg(feature = "runtime-zero-copy")]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn a_pooled_frame_is_the_wire_the_heap_path_builds() {
         for lowlatency in [false, true] {
             for payload in [&b"x"[..], &[0xA5u8; 300][..], &[0x3Cu8; 20 * 1024][..]] {
@@ -2148,11 +2139,6 @@ mod tests {
     /// records it armed for the write.
     #[cfg(feature = "runtime-zero-copy")]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn a_lent_frame_is_written_from_the_slot_it_was_encoded_into() {
         use wz_session_core::tx_lease::TxLease;
         let (driver, mut rx, _flag) = pooled_driver(false);
@@ -2179,11 +2165,6 @@ mod tests {
     /// frame is the byte door's for the same payload.
     #[cfg(feature = "runtime-zero-copy")]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn a_pooled_framing_flip_is_framed_in_place_by_the_flag_as_it_stands() {
         use wz_session_core::tx_lease::TxLease;
         let (driver, mut rx, flag) = pooled_driver(false);
@@ -2225,11 +2206,6 @@ mod tests {
     /// nothing is handed.
     #[cfg(all(feature = "runtime-zero-copy", feature = "codec-push"))]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn a_push_over_the_pooled_stream_driver_is_the_envelope_of_the_heap_frame() {
         use crate::runtime_impl::TokioTime;
         use crate::session_glue::new_session_actions;

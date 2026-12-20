@@ -767,11 +767,6 @@ mod queue {
     /// the writer is handed them as one run of bytes: the concatenation, which on
     /// a byte stream is the wire.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn frames_queued_together_share_one_slot_and_leave_as_one_run() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(P, &[1, 0], b"a").expect("queued");
@@ -789,11 +784,6 @@ mod queue {
     /// The writer's walk on the pool's own states: a taken slot is ARMED, a
     /// started one BUSY, and a written one FREE again; every slot comes home.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_taken_slot_is_armed_then_busy_then_free() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(P, &[1, 0], b"x").expect("queued");
@@ -815,11 +805,6 @@ mod queue {
     /// A slot taken and never started (the writer stopped before writing it)
     /// goes home through un-arm, not through the completion edge.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_slot_taken_and_never_started_is_unarmed() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(P, &[1, 0], b"x").expect("queued");
@@ -836,11 +821,6 @@ mod queue {
     /// completion edge counted as written, and the peer reads the frames.
     #[cfg(feature = "transport-link-tcp")]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn the_writer_task_completes_every_slot_it_writes() {
         use tokio::io::AsyncReadExt;
         let (tx, rx) = outbound_channel_pooled();
@@ -871,11 +851,6 @@ mod queue {
     /// completion edge, counted as failed, and nothing is left out.
     #[cfg(feature = "transport-link-tcp")]
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     async fn a_failed_write_returns_its_slot() {
         struct Broken;
         impl tokio::io::AsyncWrite for Broken {
@@ -925,11 +900,6 @@ mod queue {
     /// dropped with frames still queued, nothing will write them, and every slot
     /// they held is free at once, though a sender still holds the queue.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn dropping_the_receiver_returns_every_queued_slot() {
         let (tx, rx) = outbound_channel_pooled();
         let big = vec![0x5Au8; SLOT_SIZE / 2 + 1];
@@ -945,11 +915,6 @@ mod queue {
     /// A lend in progress when the receiver goes keeps its slot until the lend is
     /// settled, and then the slot goes home whatever the lend says.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_lend_open_when_the_receiver_goes_is_returned_when_settled() {
         let (tx, rx) = outbound_channel_pooled();
         let lend = tx.lend(P, 16).expect("lent");
@@ -963,11 +928,6 @@ mod queue {
     /// slot until it is committed, and the committed frame follows the earlier
     /// ones in the same run.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_lend_behind_queued_frames_holds_the_writer_until_committed() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(P, &[1, 0], b"a").expect("queued");
@@ -987,11 +947,6 @@ mod queue {
     /// A lend into a FRESH slot holds no frame yet, so frames queued after it
     /// leave first; the lent frame leaves when it is committed.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn an_empty_lend_does_not_hold_back_the_frames_behind_it() {
         let (tx, mut rx) = outbound_channel_pooled();
         let lend = tx.lend(P, 8).expect("lent");
@@ -1064,11 +1019,6 @@ mod queue {
     /// WAITS for the writer to free a slot, and is released by it; and a sender
     /// waiting when the queue closes is told so.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_sender_past_the_pool_waits_for_the_writer_and_is_released_by_close() {
         let (tx, mut rx) = outbound_channel_pooled();
         let big = vec![0xA5u8; SLOT_SIZE / 2 + 1];
@@ -1113,11 +1063,6 @@ mod queue {
     /// No stream frame is too large for a slot, and the queue refuses the one
     /// that would be rather than spilling it to the heap.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn the_largest_stream_frame_is_queued_and_a_larger_one_refused() {
         let (tx, mut rx) = outbound_channel_pooled();
         let payload = vec![7u8; u16::MAX as usize];
@@ -1135,11 +1080,6 @@ mod queue {
     /// so the next frame packs behind it; an encoder that fails queues nothing
     /// and gives back the slot it was handed.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_link_encoded_frame_takes_what_it_wrote_and_a_failed_one_nothing() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_encoded(P, 1516, |dst| {
@@ -1215,11 +1155,6 @@ mod datagram {
     /// Datagrams are NOT packed: each is its own slot and its own frame, in
     /// order, and each takes the small class.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn each_datagram_is_one_slot_and_one_frame() {
         let (tx, mut rx) = outbound_channel_datagram();
         tx.send_framed(P, &[], b"one").expect("queued");
@@ -1237,11 +1172,6 @@ mod datagram {
     /// A frame larger than the small slot takes the large class; the largest
     /// datagram fits; past it, refused.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_large_datagram_takes_the_large_class() {
         let (tx, mut rx) = outbound_channel_datagram();
         tx.send_framed(P, &[], &[1u8; 1473]).expect("queued");
@@ -1261,11 +1191,6 @@ mod datagram {
     /// hold 3 small slots and 2 large ones; past them the queue says "no room",
     /// and room comes back when a slot does.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn the_shape_sets_the_slot_budget_and_room_follows_it() {
         let (tx, mut rx) = outbound_channel_datagram();
         tx.reshape(udp_shape());
@@ -1334,11 +1259,6 @@ mod datagram {
     /// A lent datagram is a slot of its own, written in place and handed to the
     /// writer as it is; the pool records it armed.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_lent_datagram_is_its_slot() {
         let (tx, mut rx) = outbound_channel_datagram();
         let lend = tx.lend(P, 64).expect("lent");
@@ -1356,11 +1276,6 @@ mod datagram {
     /// A lend after another frame on the same lane does not go behind it: the
     /// next datagram gets a fresh slot.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
-                  interpreter's strict provenance cannot turn back into a pointer"
-    )]
     fn a_lend_never_packs_behind_a_datagram() {
         let (tx, _rx) = outbound_channel_datagram();
         tx.send_framed(P, &[], b"x").expect("queued");
