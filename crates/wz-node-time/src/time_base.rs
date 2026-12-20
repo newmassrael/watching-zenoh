@@ -109,6 +109,10 @@ struct Program {
     drop: Option<DropCall>,
 }
 
+// SAFETY: the program may be read and let go of from any thread: a Rust program is `Send + Sync`
+// (`ProgramTime`), and a door's calls carry its ABI's threading contract (`over_calls`).
+unsafe impl Send for Program {}
+
 impl Program {
     /// A Rust program, its box the context of its read and its drop.
     fn of<P: ProgramTime + 'static>(program: Box<P>) -> Self {
