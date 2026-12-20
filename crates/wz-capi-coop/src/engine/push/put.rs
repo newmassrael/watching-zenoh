@@ -27,6 +27,21 @@ pub(in crate::engine) struct Publication<'a> {
     pub(in crate::engine) body: PutBody<'a>,
 }
 
+#[cfg(wz_prepared_puts)]
+impl Publication<'_> {
+    /// The plain way the take that decided the put sends it by, for the bare puts after it.
+    fn plain_params(&self) -> PlainPutParams {
+        PlainPutParams {
+            // A put a take sent to a face or a group is one its way sends past the session.
+            destination: Locality::Remote,
+            qos: self.body.meta.qos,
+            reliable: self.body.send.reliable,
+            express: self.body.send.express,
+            priority: self.body.send.priority,
+        }
+    }
+}
+
 /// What every leg of one put sends and how it rides, read from the put's options or from its plain
 /// way (`Session::put_leg`): one record, which each link's leg borrows (`LinkLeg::put`) beside the
 /// key it names, so no leg copies it.
@@ -2533,14 +2548,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let (mapping_id, rest) = record.wire.get().names_in(record.keyexpr);
         if mapping_id == 0 || rest.is_none() {
-            let params = PlainPutParams {
-                // A put a take sent to a group is one its way sends past the session.
-                destination: Locality::Remote,
-                qos: record.body.meta.qos,
-                reliable: record.body.send.reliable,
-                express: record.body.send.express,
-                priority: record.body.send.priority,
-            };
+            let params = record.plain_params();
             #[cfg(wz_face_places)]
             {
                 let _puts = self.prepared_lock.lock();
@@ -4339,8 +4347,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// take's, which holds no face's place: a link whose place another sender holds is not asked,
     /// nor waited for under the lock, so no plan is kept and the next bare put plans again. Where a
     /// put is sent as a take kept it (`Self::put_prepared`) the plan is that put (`HeldPuts::keep`),
-    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key and its
-    /// head are `record`'s, which the take that decided the put read off the row.
+    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key, its
+    /// head and how it rides are `record`'s, which the take that decided the put read off the row.
     pub(in crate::engine) fn keep_plan(
         &self,
         core: &EngineState<L, C, Abi>,
@@ -4390,12 +4398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row.keep_plan(planned);
         }
         #[cfg(wz_prepared_puts)]
-        if let (PutBy::Bare(facts), Some(head), Some(filter)) =
-            (put.by, record.body.head, put.filter().and_then(row_of))
-        {
-            let Some(params) = facts.levels().plain_params() else {
-                return;
-            };
+        if let (Some(head), Some(filter)) = (record.body.head, put.filter().and_then(row_of)) {
             if !head.names(planned.wire()) {
                 return;
             }
@@ -4406,7 +4409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // key arena while the row stands.
             unsafe {
                 self.prepared
-                    .keep(filter, record.keyexpr, head, params, reached);
+                    .keep(filter, record.keyexpr, head, record.plain_params(), reached);
             }
         }
     }
