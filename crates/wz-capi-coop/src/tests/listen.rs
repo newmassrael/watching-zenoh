@@ -1219,6 +1219,36 @@ fn a_waiting_connection_is_taken_as_the_handshake_ends(
     });
 }
 
+/// Two connections that wait on a port as one walk of the ports takes them are held to
+/// `accept_pending` as two that come apart are: the first is taken, its handshake counted as it is
+/// taken though its session is made only at its face's first look, and the second waits on the port
+/// until that handshake is let go at its bound. CONTROL: one of them is let go at the bound, so one
+/// was taken. Turned red by an accept that tells a taken link's life of it only at that look, or
+/// that reads the handshakes once for the whole walk: both are taken at once and let go together.
+/// Run under each seed of `SEEDS`.
+#[test]
+fn connections_one_walk_of_the_ports_finds_are_each_counted_as_taken() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
+        let both = [raw_dial(&endpoint, 3), raw_dial(&endpoint, 4)];
+        sim.turns_with_time(10, "CONTROL: a handshake to be let go at its bound", || {
+            both.iter().any(closed_by_peer)
+        });
+        assert!(
+            !both.iter().all(closed_by_peer),
+            "the second connection waited on its port while the first's handshake ran"
+        );
+        sim.turns_with_time(10, "the second, taken after it, to be let go", || {
+            both.iter().all(closed_by_peer)
+        });
+        assert_eq!(listener.faces_up(), 0, "no face came up of either");
+    });
+}
+
 /// A port the session holds while a handshake is under way is left out of the waits the reads
 /// that sit next make: each wait holds the ports the handshakes ask before it puts the session's
 /// entries (`AddedFaces::hold_ports_while_handshaking`), so a connection waiting on that port
