@@ -257,6 +257,16 @@ PERMISSIVE: dict[str, str] = {
 }
 PERMISSIVE_ENV = "WZ_MIRI_PROVENANCE=permissive"
 
+#: The units run without the weak memory emulation, each named by its member and a filter it holds,
+#: with why: the data race check stays, and only the stores a load may read are narrowed to the
+#: latest. A unit of one carries NO_WEAK_MEMORY_ENV, which `scripts/verify.sh` reads as the flag.
+NO_WEAK_MEMORY: dict[tuple[str, str], str] = {
+    ("wz-capi-pico", "drive_mode::world_tests::"):
+        "Miri panics in its weak memory emulation (an empty store buffer after an atomic write) on "
+        "a non-atomic write followed by an atomic store at tlsf write_free",
+}
+NO_WEAK_MEMORY_ENV = "WZ_MIRI_WEAK_MEMORY=off"
+
 
 def by_feature(crate: str, pred: Pred, table: dict[tuple[str, str], str] = SET_BY_FEATURE) -> Pred:
     """`pred` with each name `crate`'s build script sets from one feature read as that feature."""
@@ -840,10 +850,12 @@ def covered(member: Member, test: Test, written: list[Written]) -> bool:
     return False
 
 
-def assess(inv: Inventory, written: list[Written], permissive: dict[str, str] | None = None
+def assess(inv: Inventory, written: list[Written], permissive: dict[str, str] | None = None,
+           no_weak_memory: dict[tuple[str, str], str] | None = None
            ) -> tuple[list[Made], list[tuple[Module, str]]]:
     """The units the lane runs past the written ones, and each unread module with why."""
     permissive = PERMISSIVE if permissive is None else permissive
+    no_weak_memory = NO_WEAK_MEMORY if no_weak_memory is None else no_weak_memory
     by_name = {m.name: m for m in inv.members}
     groups: dict[tuple[str, frozenset[str]], list[Test]] = {}
     unread: list[tuple[Module, str]] = []
@@ -874,8 +886,10 @@ def assess(inv: Inventory, written: list[Written], permissive: dict[str, str] | 
     for crate, units in merged(by_name, groups, inv.refusals):
         for extra, tests in units:
             args = ("--features", ",".join(sorted(extra))) if extra else ()
-            env = (PERMISSIVE_ENV,) if crate in permissive else ()
-            made.append(Made(unit_name(extra), crate, args, tuple(t.filter for t in tests), env))
+            filters = tuple(t.filter for t in tests)
+            env = ((PERMISSIVE_ENV,) if crate in permissive else ()) + (
+                (NO_WEAK_MEMORY_ENV,) if any((crate, f) in no_weak_memory for f in filters) else ())
+            made.append(Made(unit_name(extra), crate, args, filters, env))
     return made, unread
 
 
@@ -1158,6 +1172,11 @@ def selftest() -> int:
     assert made and all(u.env == (PERMISSIVE_ENV,) for u in made), made
     made, _ = assess(inv, [], {"wz-other": "a library"})
     assert made and all(u.env == () for u in made), made
+    cases += 1
+    # Red if the unit that holds a filter named in NO_WEAK_MEMORY lacks its variable, or one that
+    # holds none of them carries it.
+    made, _ = assess(inv, [], {}, {("wz-r", "refused::tests::"): "an interpreter panic"})
+    assert [u.env for u in made] == [(), (NO_WEAK_MEMORY_ENV,)], made
     cases += 1
 
     print(f"miri_inventory selftest: {cases} case(s) passed")

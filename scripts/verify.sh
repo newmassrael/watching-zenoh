@@ -241,13 +241,21 @@ test_lane() {
         # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
         read -r -a ue <<<"$unit_env"
         # An interpreter's unit of a member that links code strict provenance refuses runs under
-        # permissive provenance (`PERMISSIVE` in scripts/lib/miri_inventory.py).
-        local -a provenance=()
+        # permissive provenance, and one the weak memory emulation fails runs without it
+        # (`PERMISSIVE` and `NO_WEAK_MEMORY` in scripts/lib/miri_inventory.py).
+        local -a interpreter=()
+        local unit_flags="${MIRIFLAGS:-}"
         if [[ " ${ue[*]} " == *" WZ_MIRI_PROVENANCE=permissive "* ]]; then
-            provenance=("MIRIFLAGS=${MIRIFLAGS/-Zmiri-strict-provenance/-Zmiri-permissive-provenance}")
+            unit_flags="${unit_flags/-Zmiri-strict-provenance/-Zmiri-permissive-provenance}"
+        fi
+        if [[ " ${ue[*]} " == *" WZ_MIRI_WEAK_MEMORY=off "* ]]; then
+            unit_flags="$unit_flags -Zmiri-disable-weak-memory-emulation"
+        fi
+        if [[ "$unit_flags" != "${MIRIFLAGS:-}" ]]; then
+            interpreter=("MIRIFLAGS=$unit_flags")
         fi
         if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
-            env "${ue[@]}" "${provenance[@]}" "$@"; then
+            env "${ue[@]}" "${interpreter[@]}" "$@"; then
             fail=1
         # Each filter is held to a test that passed under it: one whose tests the build left out,
         # or the interpreter ignores, reads nothing while the unit passes on the others'.
