@@ -194,11 +194,10 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
 /// through it reads.
 pub struct PlannedOpen {
     /// The config the engine opens the session from, which counts the texts [`engine_texts`]
-    /// makes of the plan's endpoints, and [`Self::groups`].
-    pub config: CoopConfig,
-    /// The groups the plan joins, which the ABI hands the open as views
+    /// makes of the plan's endpoints, and the groups the plan joins, which the ABI takes of the
+    /// plan as it does those texts and hands the open views of
     /// ([`crate::open_source::OpenInput::joining`]).
-    pub groups: Vec<wz_capi_port::group::GroupJoin>,
+    pub config: CoopConfig,
     /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
     pub policy: SessionPolicy,
     /// What the session applies itself above its links (`OpenPlan::session`).
@@ -562,7 +561,6 @@ impl PlannedOpen {
         };
         Ok(Self {
             config,
-            groups: plan.groups,
             policy: plan.session_policy,
             session: plan.session,
             admin_space: plan.admin_space,
@@ -1189,13 +1187,13 @@ mod tests {
         let governs = made("router", "on").expect("a node that governs its group opens");
         assert!(governs.config.node.is_some(), "a router is a node");
         assert!(governs.policy.govern_multicast(), "under the policy");
-        assert_eq!(governs.groups.len(), 1, "with its group");
+        assert_eq!(governs.config.groups, 1, "with its group");
         let node = made("router", "off").expect("CONTROL: a node with the policy off opens");
         assert!(node.config.node.is_some(), "CONTROL: a router is a node");
-        assert_eq!(node.groups.len(), 1, "CONTROL: with its group");
+        assert_eq!(node.config.groups, 1, "CONTROL: with its group");
         let peer = made("peer", "on").expect("CONTROL: a peer governs its own group");
         assert!(peer.policy.govern_multicast());
-        assert_eq!(peer.groups.len(), 1);
+        assert_eq!(peer.config.groups, 1);
     }
 
     /// A node joins one group, which its router holds as a face, and is refused a second by name:
@@ -1221,7 +1219,7 @@ mod tests {
         let one =
             made(r#""udp/224.0.0.224:7446#iface=lo""#).expect("CONTROL: a node of one group opens");
         assert!(one.config.node.is_some(), "CONTROL: a router is a node");
-        assert_eq!(one.groups.len(), 1, "CONTROL: with its group");
+        assert_eq!(one.config.groups, 1, "CONTROL: with its group");
         assert_eq!(
             made(r#""udp/224.0.0.224:7446#iface=lo", "udp/224.0.0.225:7447#iface=lo""#).err(),
             Some(PlanNotOpened::NotOnNode("more than one multicast group"))
@@ -2053,13 +2051,13 @@ mod tests {
         );
         #[cfg(feature = "transport-compression")]
         {
-            let open = PlannedOpen::of(joining.expect("a compressing group plans"), choices())
-                .expect("a compressing group opens");
-            assert_eq!(open.groups.len(), 1, "the one group the document lists");
+            let plan = joining.expect("a compressing group plans");
             assert!(
-                open.groups[0].profile.compression,
+                plan.groups[0].profile.compression,
                 "the group compresses as the document states"
             );
+            let open = PlannedOpen::of(plan, choices()).expect("a compressing group opens");
+            assert_eq!(open.config.groups, 1, "the one group the document lists");
         }
         #[cfg(not(feature = "transport-compression"))]
         assert_eq!(

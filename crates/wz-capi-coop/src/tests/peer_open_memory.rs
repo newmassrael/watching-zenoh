@@ -157,8 +157,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         let opened = planned(connect, listen);
         let config = &super::Stated::of(opened.config)
             .dial(connect.iter().map(|at| (*at).to_owned()))
-            .listen(listen.iter().map(|at| (*at).to_owned()))
-            .joining(opened.groups);
+            .listen(listen.iter().map(|at| (*at).to_owned()));
         let plan = plan_over::<HostLinks, host::Clock>(config).expect("the plan lays an arena out");
         std::println!(
             "peer that {name}: {} faces, {} pending, {} dials, {} listens, batch {}: {} B",
@@ -189,22 +188,13 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
     ];
     for (name, memory) in memories {
         let listen = ["tcp/127.0.0.1:0"];
-        let PlannedOpen {
-            config,
-            policy,
-            groups,
-            ..
-        } = planned(&[], &listen);
-        let groups: Vec<_> = groups
-            .iter()
-            .map(|join| join.with_endpoint(String::as_str))
-            .collect();
+        let PlannedOpen { config, policy, .. } = planned(&[], &listen);
         let before = resident_kib();
         let engine = Engine::assemble(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            OpenInput::of(config, &[], &listen).joining(&groups),
+            OpenInput::of(config, &[], &listen),
             policy,
             OpenKeyIds::none(),
             OpenStorage {

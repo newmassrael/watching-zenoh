@@ -497,9 +497,9 @@ impl CoopSession {
         // The texts the open is handed views of, made of the plan before its factory takes it.
         let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
         let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
+        let groups = plan.groups.clone();
         let PlannedOpen {
             config,
-            groups,
             policy,
             session,
             admin_space,
