@@ -100,6 +100,67 @@ fn head_of(first: &[u8]) -> Option<&Head> {
     first.get(R_HEAD..)?.first_chunk::<HEAD_BYTES>()
 }
 
+/// A value of the heap kept by a pointer and given back as this drops. Not a `Box`: a box moved
+/// into its owner claims the value as its alone, which ends every pointer into it the owner's
+/// handles keep (a hold-back's into its share, a share's into its span).
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+pub(crate) struct Kept<T>(NonNull<T>);
+
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+impl<T> Kept<T> {
+    /// `value`, moved to the heap.
+    pub(crate) fn new(value: T) -> Self {
+        Self(NonNull::from(alloc::boxed::Box::leak(
+            alloc::boxed::Box::new(value),
+        )))
+    }
+
+    /// Where the value lies, for as long as this lives.
+    pub(crate) fn at(&self) -> NonNull<T> {
+        self.0
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+impl<T> Drop for Kept<T> {
+    fn drop(&mut self) {
+        // SAFETY: the value `Self::new` leaked, given back once, here.
+        drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+// SAFETY: the value is this one's alone, as a box's is.
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+unsafe impl<T: Send> Send for Kept<T> {}
+// SAFETY: as for `Send`.
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+unsafe impl<T: Sync> Sync for Kept<T> {}
+
 /// The subscriber's hold-back: its table of chunks, by its address, and where the chunks lie. A
 /// handle: every operation reaches the table for itself alone and forms no reference that
 /// outlives it, so a host that reads a kept record with the state let go of reads it while a walk
