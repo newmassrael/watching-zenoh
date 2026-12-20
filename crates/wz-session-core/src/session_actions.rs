@@ -11221,6 +11221,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         let DispatchPass { stage, own } = pass;
+        // A send that ends in its call waits for its room there, so it asks one way.
+        let stage = if R::SENDS_END_IN_CALL {
+            DispatchStage::Fresh
+        } else {
+            stage
+        };
         let crate::transport_tx::OutboundMessage {
             outbound:
                 crate::transport_tx::Outbound {
@@ -11674,6 +11680,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 held,
                 reserved,
+                #[cfg(not(feature = "transport-qos"))]
+                express: qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
                 control: message_priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
@@ -11870,12 +11878,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     // Out of line: each sender of an express message inlined the walk and the answer whole.
-    #[inline(never)]
+    #[cfg_attr(feature = "transport-qos", inline(never))]
+    #[cfg_attr(not(feature = "transport-qos"), inline(always))]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
-        let band =
-            crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
-        let drained = self.route().drain_conduits(&|idx| idx <= band, true);
-        self.answer_loss(drained.lost)
+        // One conduit: the place sent the message's frame as it wrote it (`TxRoute::write`).
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            let _ = priority;
+            Ok(())
+        }
+        #[cfg(feature = "transport-qos")]
+        {
+            let band = crate::transport_tx::TxConduits::<R>::conduit_index(
+                self.conduit_priority(priority),
+            );
+            let drained = self.route().drain_conduits(&|idx| idx <= band, true);
+            self.answer_loss(drained.lost)
+        }
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's
@@ -14504,8 +14523,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             #[cfg(not(feature = "transport-batching"))]
             let _ = express;
-            let PutAsk::Asked(how) = ask else {
-                return Some(sent.map(Probed::of));
+            // A send that ends in its call asked the one way there is, and goes round once.
+            let how = match ask {
+                PutAsk::Asked(how) if !R::SENDS_END_IN_CALL => how,
+                _ => return Some(sent.map(Probed::of)),
             };
             let own = match sent {
                 #[cfg(feature = "transport-fragmentation")]

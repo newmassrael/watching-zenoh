@@ -2251,6 +2251,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             self.write(batch, on, emit, body)
         };
         let conduits = &self.tx.conduits;
+        // A send that ends in its call is made under its transport's lock: no other sender is
+        // inside the conduit, and a flush that is lets go once it has written.
+        if R::SENDS_END_IN_CALL {
+            return conduits.with_conduit(on.priority, write);
+        }
         // A probe's one try is the first try of a take that tries until the lock is free, through
         // the one body of the try: a try of its own would carry the write inlined once more.
         let held_drop = match take {
@@ -2318,7 +2323,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// holds it, `reserved`), writes the frame where the link lends a slot for it and numbers it
     /// once it is written, keeps it open for the messages after it in the window or sends it at
     /// once, and cuts a message past the budget into a chain. An express message leaves with what
-    /// its sender drains after it, the more urgent conduits first, so the place keeps it as any.
+    /// its sender drains after it, the more urgent conduits first, so the place keeps it as any;
+    /// in a build of one conduit the place sends it with the frame it joined.
     /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
     /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
     #[cfg(wz_data_send)]
@@ -2337,7 +2343,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             reserved,
             ..
         } = on;
-        let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
+        // Read only by a sender that tries the conduit's lock.
+        let _sender = (!R::SENDS_END_IN_CALL)
+            .then(|| SenderInside::mark(self.tx.conduits.sender_flag(priority)));
         #[cfg(feature = "transport-batching")]
         let windows = self.tx.conduits.windows();
         #[cfg(feature = "transport-batching")]
@@ -2366,6 +2374,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let message = PlaceMessage {
             priority,
             reliable: emit.reliable,
+            #[cfg(not(feature = "transport-qos"))]
+            express: on.express,
+            #[cfg(feature = "transport-qos")]
             express: false,
             droppable: emit.deadline.droppable(),
             #[cfg(feature = "link-loss-detail")]
@@ -2389,7 +2400,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         );
         match pushed {
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
+            Ok(crate::tx_deadline::PushOutcome::Congested)
+                if !R::SENDS_END_IN_CALL && wire.put_chain_down() =>
+            {
                 Pushed::ChainPutDown
             }
             Ok(crate::tx_deadline::PushOutcome::Pushed) if ahead_lost => {
@@ -3158,6 +3171,9 @@ impl<R: SessionRuntime> GroupTx<R> {
                 priority,
                 held: false,
                 reserved,
+                // The group's sender drains after an express message itself.
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: message.conduit.priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
@@ -4705,6 +4721,10 @@ pub(crate) struct PushOn {
     pub(crate) priority: Priority,
     pub(crate) held: bool,
     pub(crate) reserved: bool,
+    /// The message leaves at once with the frame it is written in, there being no other conduit
+    /// whose frame its sender drains first.
+    #[cfg(not(feature = "transport-qos"))]
+    pub(crate) express: bool,
     /// The message is a control message, whatever conduit it rides
     /// ([`crate::send_place::PlaceMessage`]).
     #[cfg(feature = "link-loss-detail")]

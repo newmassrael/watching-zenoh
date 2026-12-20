@@ -143,7 +143,8 @@ impl RingLend {
         #[cfg(not(feature = "room-promises"))]
         let (answer, record) =
             BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
-        if let Some(deadline) = room {
+        // A send that ends in its call has its whole wait at each write (`PlaceState::chain_from`).
+        if let Some(deadline) = room.filter(|_| !R::SENDS_END_IN_CALL) {
             deadline.spend(answer.waited_us);
         }
         if answer.room != LinkRoom::Free {

@@ -12686,6 +12686,8 @@ mod group_tx_tests {
                     priority: Priority::DEFAULT,
                     held: false,
                     reserved: false,
+                    #[cfg(not(feature = "transport-qos"))]
+                    express: false,
                     #[cfg(feature = "link-loss-detail")]
                     control: false,
                     #[cfg(feature = "transport-lowlatency")]
@@ -17030,6 +17032,8 @@ mod ring_lend {
                 priority: Priority::DEFAULT,
                 held: false,
                 reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
