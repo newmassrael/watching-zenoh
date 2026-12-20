@@ -394,8 +394,8 @@ impl WriteFilter {
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
     /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, the row's
-    /// facts) goes the plain way the row keeps from the declaration, or the general way by those
-    /// facts where it is not plain on the node.
+    /// facts) goes the plain way the row keeps from the declaration, and is answered `NotPlain`,
+    /// nothing sent, where it is not plain on the node.
     pub(crate) fn publish(
         &self,
         engine: &EngineHold,

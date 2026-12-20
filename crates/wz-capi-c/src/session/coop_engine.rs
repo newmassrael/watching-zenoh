@@ -3426,10 +3426,11 @@ mod tests {
     /// A publisher's put that brings nothing of its own goes the plain way its filter's row keeps,
     /// whatever its key is named by and whether or not a subscriber was declared: zenoh's
     /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants is
-    /// sent the general way by the session and reaches it, and a publisher that writes to its own
+    /// sent with the publisher's options and reaches it, and a publisher that writes to its own
     /// session alone keeps no plain way. Turned red by a publisher that states no plain way or
     /// leaves its filter holding (`publisher::declare_publisher_stated`), or by a bare put sent
-    /// the plain way past the session's own subscriber (`Session::publish_as_kept` not taken).
+    /// the plain way past the session's own subscriber, or left unsent where it is not plain
+    /// (`PublisherState::put_bare`).
     #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
@@ -3490,7 +3491,7 @@ mod tests {
                             std::ptr::null_mut(),
                         )
                     }),
-                    "the session sends its bare put the general way to its own subscriber"
+                    "its bare put reaches the session's own subscriber"
                 );
                 assert_eq!(
                     crate::sub::z_undeclare_subscriber(

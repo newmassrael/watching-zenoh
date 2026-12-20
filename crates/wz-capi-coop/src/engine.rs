@@ -3600,10 +3600,6 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
-    /// The bare puts not plain on the session, sent the general way by their row's facts
-    /// (`Session::put_as_kept`).
-    #[cfg(feature = "push")]
-    pub(crate) kept: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
     /// (`direct`).
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,

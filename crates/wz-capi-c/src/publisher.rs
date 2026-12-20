@@ -549,22 +549,23 @@ impl PublisherState {
         })
     }
 
-    /// Put `payload` with nothing of its own as the publisher's filter's row keeps it, `facts`
-    /// the row's: the plain way the row keeps, or the general way by those facts where the put is
-    /// not plain on this session, which its session sends itself.
+    /// Put `payload` with nothing of its own the plain way the publisher's filter's row keeps,
+    /// `facts` the row's: `None`, nothing sent, where the put is not plain on this session, which
+    /// its caller sends with options ([`Self::publish`]).
     pub(crate) fn put_bare(
         &self,
         payload: &[u8],
         facts: &FilterFacts,
-    ) -> Result<usize, wz_capi_port::FanoutError> {
+    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
         use wz_capi_port::{FilteredPut, FilteredWrite};
         match self
             .engine
             .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts))
         {
-            FilteredPut::Sent(sent) => sent,
+            FilteredPut::Sent(sent) => Some(sent),
             // A lifted filter holds nothing back: one that answers so went with its session.
-            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+            FilteredPut::Suppressed => Some(Ok(0)),
+            FilteredPut::NotPlain => None,
         }
     }
 
@@ -1103,9 +1104,8 @@ pub unsafe extern "C" fn z_publisher_put(
                 Err(why) => publish_refusal(why),
             };
         }
-        // A put that brings nothing of its own goes as its filter's row keeps it: the plain way,
-        // or the general way by the row's facts where it is not plain on this session, which the
-        // session sends itself.
+        // A put that brings nothing of its own goes the plain way its filter's row keeps, and with
+        // options, as any other, where it is not plain on this session.
         let bare = match &payload {
             crate::bytes::Outbound::Bytes(bytes) => {
                 (overrides.is_empty() && state.rides_bare(facts)).then_some(bytes)
@@ -1116,8 +1116,8 @@ pub unsafe extern "C" fn z_publisher_put(
             ))]
             crate::bytes::Outbound::Chunk(_) => None,
         };
-        if let Some(bytes) = bare {
-            return match state.put_bare(bytes, facts) {
+        if let Some(sent) = bare.and_then(|bytes| state.put_bare(bytes, facts)) {
+            return match sent {
                 Ok(_) => Z_OK,
                 Err(why) => publish_refusal(why),
             };

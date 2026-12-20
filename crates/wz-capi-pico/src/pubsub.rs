@@ -2503,36 +2503,36 @@ impl PlainPublisher {
         if refused != Z_OK {
             return refused;
         }
-        // A bare write is the row's facts, which the engine reads how it rides by before it takes
-        // anything, and sends the general way by where it is not plain on the node. One whose
-        // publisher carries more than those facts (its record, the session's time) is sent with
-        // all of it, over what every put starts from.
-        let mut bare;
-        // Held until the write is sent.
-        let _lending;
-        let write = match (opts, self.facts(engine)) {
-            (None, Some(facts))
-                if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() =>
-            {
-                FilteredWrite::Bare(facts)
-            }
-            (opts, _) => {
-                let opts = match opts {
-                    Some(opts) => opts,
-                    None => {
-                        bare = put_options();
-                        &mut bare
+        let put = 'put: {
+            // A bare write is the row's facts, which the engine reads how it rides by before it
+            // takes anything. One that is not plain on the node, or whose publisher carries more
+            // than those facts (its record, the session's time), is sent with all of it, over what
+            // every put starts from.
+            let mut bare;
+            let opts = match opts {
+                Some(opts) => opts,
+                None => {
+                    if let Some(facts) = self.facts(engine).filter(|facts| {
+                        !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more()
+                    }) {
+                        let put = filter.publish(engine, payload, FilteredWrite::Bare(facts));
+                        if put != FilteredPut::NotPlain {
+                            break 'put put;
+                        }
                     }
-                };
-                _lending = match self.apply(engine, opts) {
-                    Ok(lending) => lending,
-                    Err(code) => return code,
-                };
-                if let Some(stated) = stated {
-                    stated.apply(opts);
+                    bare = put_options();
+                    &mut bare
                 }
-                FilteredWrite::Options(opts)
+            };
+            // Held until the write is sent.
+            let _lending = match self.apply(engine, opts) {
+                Ok(lending) => lending,
+                Err(code) => return code,
+            };
+            if let Some(stated) = stated {
+                stated.apply(opts);
             }
+            filter.publish(engine, payload, FilteredWrite::Options(opts))
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -2546,9 +2546,9 @@ impl PlainPublisher {
             }
             Z_OK
         };
-        match filter.publish(engine, payload, write) {
+        match put {
             FilteredPut::Sent(result) => sent(result),
-            // A write of a filter's entity is never answered `NotPlain`.
+            // A write with options is never answered `NotPlain`.
             FilteredPut::Suppressed | FilteredPut::NotPlain => held_back(),
         }
     }

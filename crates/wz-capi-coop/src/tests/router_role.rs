@@ -389,7 +389,7 @@ fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (Handed
 
 /// A bare put the hub's take prepared before its router is made is sent as prepared no more once
 /// the router speaks for the session: the make of the router forgets it as its hold lets go, and a
-/// plain put is left to the general way, which the router routes by its own tables
+/// bare put is not plain, and goes with options, which the router routes by its own tables
 /// (`Session::route_own_put`). CONTROL: before the router is made, a bare put after the first two
 /// is sent as prepared. Turned red by a make of the router whose let-go leaves the put kept
 /// (`Declarations::publish_verdicts_at` and the inputs' `speaks`), or by a prepared put read
@@ -433,8 +433,11 @@ fn a_put_prepared_before_the_router_is_made_is_left_to_the_router() {
         );
         let ready = prepared();
         assert!(
-            matches!(bare_put(), FilteredPut::Sent(Ok(_))),
-            "the put after it is left to the general way, which the router routes"
+            matches!(
+                super::put_by_door(&*hub, filter, b"v", &PublishOptions::put()),
+                (FilteredPut::Sent(Ok(_)), true)
+            ),
+            "the put after it is sent with options, which the router routes"
         );
         assert_eq!(prepared(), ready, "and is not sent as prepared");
     });

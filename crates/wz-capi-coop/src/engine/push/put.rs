@@ -62,8 +62,8 @@ pub(in crate::engine) enum PutBy<'a> {
     Plain(PlainPutParams),
     /// A put of a publisher that brings nothing of its own, sent from the way its write filter's
     /// row keeps, which is read under the session's lock, and riding as the row's facts word
-    /// keeps, read before anything is taken. Where the session does not send it plain, it goes the
-    /// general way with the options those facts keep (`Session::put_as_kept`).
+    /// keeps, read before anything is taken. Where the session does not send it plain, nothing is
+    /// sent, and its caller sends it with options (`FilteredPut::NotPlain`).
     Bare(&'a wz_session_core::session_tables::FilterFacts),
 }
 
@@ -5198,8 +5198,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> FilteredPut {
         // A write with options goes the general way, written from its publisher's plain way where
         // the options leave it a plain put; one that brings nothing of its own goes the plain way
-        // its filter's row keeps, riding as the row's facts say, and where it is not plain on this
-        // session the general way with the options those facts keep (`Self::put_as_kept`).
+        // its filter's row keeps, riding as the row's facts say, and is answered `NotPlain` where
+        // it is not plain on this session.
         // Either asks its filter under the take its first leg makes. Named by the filter's row,
         // which keeps the entity's key and its wire form.
         let put = PutOn {
@@ -5213,38 +5213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
             own: None,
         };
-        match self.put_on_links(&put) {
-            FilteredPut::NotPlain => self.put_as_kept(&put),
-            sent => sent,
-        }
-    }
-
-    /// `put`, answered not plain on the session (`Self::put_on_links`), sent the general way where
-    /// it is a bare put of a write filter: with the options its row's facts keep
-    /// (`FilterFacts::options`), its QoS and destination, and the encoding it was declared with and
-    /// that encoding's schema, which the row keeps while the filter stands. A put is not plain
-    /// where a subscriber of the session wants it, where a group or the router sends it, and where
-    /// the row keeps no plain way, as every row of a build with no heap. Any other put is answered
-    /// `NotPlain` for its caller.
-    // Out of line: a put the plain way takes none of it. Called after the plain attempt returned,
-    // so the general way's frames stand where the plain way's stood, not on top of them.
-    #[inline(never)]
-    fn put_as_kept(&self, put: &PutOn<'_>) -> FilteredPut {
-        let (PutBy::Bare(facts), Some(filter)) = (put.by, put.filter()) else {
-            return FilteredPut::NotPlain;
-        };
-        #[cfg(test)]
-        self.takes.kept.fetch_add(1, Ordering::Relaxed);
-        let opts = facts.options(SampleKind::Put, &|| {
-            // SAFETY: the row keeps the schema while the filter stands, which it does while its
-            // entity writes through it, as this put does.
-            self.filter_schema(filter)
-                .map(|view| unsafe { view.bytes() })
-        });
-        self.put_on_links(&PutOn {
-            by: PutBy::Options(&opts),
-            ..*put
-        })
+        self.put_on_links(&put)
     }
 
     /// The session's [`SessionApi::publish_shm_on_wire_all`].

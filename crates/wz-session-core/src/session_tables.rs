@@ -1956,9 +1956,8 @@ impl FilterFacts {
     }
 
     /// The options a write of kind `kind` of the entity is sent the general way with, as the word
-    /// keeps them ([`Self::lay_word`]). What an engine sends a write that brings nothing of its own
-    /// by where it is not plain on the node, and what a door's own options start from.
-    // Out of line: every door and every engine that sends a write of the facts reads them by it.
+    /// keeps them ([`Self::lay_word`]): what a door's own options start from.
+    // Out of line: every write of a door that sends the facts with options reads them by it.
     #[cfg(feature = "alloc")]
     #[inline(never)]
     pub fn options<'s>(
