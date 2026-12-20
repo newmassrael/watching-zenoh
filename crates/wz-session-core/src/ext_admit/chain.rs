@@ -535,6 +535,20 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     }
 }
 
+/// The body of a network message's timestamp, which a chain reads to judge it and no reader asks.
+impl<'a> BodyHook<'a, wz_codecs::timestamp_ext::TimestampExtView<'a>> for ChainAdmission<'a> {
+    const SHOWS: bool = false;
+}
+impl<'a> BodyHook<'a, wz_codecs::source_info_ext::SourceInfoExtView<'a>> for ChainAdmission<'a> {
+    const SHOWS: bool = false;
+}
+impl<'a> BodyHook<'a, wz_codecs::responder_ext::ResponderExtView<'a>> for ChainAdmission<'a> {
+    const SHOWS: bool = false;
+}
+impl<'a> BodyHook<'a, wz_codecs::wire_expr_ext::WireExprExtView<'a>> for ChainAdmission<'a> {
+    const SHOWS: bool = false;
+}
+
 /// The hook shown a Query's chain, whose entries are the Query's own form of an extension, judged
 /// by its document as every other chain's are, by the set its rules choose, and under C33's rules
 /// the hook judges what the document cannot state.
