@@ -761,13 +761,8 @@ pub(crate) unsafe fn marshal_query(
     // SAFETY: the place is this frame's and holds none; the marshal is read no later than this
     // call's end, inside the borrow of `view`.
     unsafe {
-        QueryMarshal::write_at(
-            marshal.as_mut_ptr(),
-            &QueryShown::of(view),
-            Some(route),
-            None,
-            None,
-        );
+        let shown = &QueryShown::of(view);
+        QueryMarshal::write_at(marshal.as_mut_ptr(), shown, Some(route), None, None);
     }
     let mut cell = crate::abi::Cell::lending(marshal.as_ptr());
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed query is valid only
