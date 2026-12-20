@@ -712,13 +712,13 @@ config WZ_LIMIT_GROUP_RECEIVE_BURST
 
 config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	int "ADVANCED_CACHE_BYTES"
-	default 1712
+	default 1632
 	help
 	  The bytes the caches of a session's advanced publishers keep their samples in
-	  together, reserved when the session opens: a table of fixed chunks, each cache
-	  a queue in a chunk of its own and each sample a chain of chunks holding its
-	  header, encoding schema, payload and attachment. A cache keeps at most its own
-	  max_samples samples; a sample that finds no chunks free lets that cache's own
+	  together, reserved when the session opens: one arena, each cache a queue in a
+	  block of its own and each sample a block as long as what it has: its header,
+	  encoding schema, payload and attachment. A cache keeps at most its own
+	  max_samples samples; a sample that finds no block free lets that cache's own
 	  oldest samples go, never another cache's. A put its cache cannot hold even with
 	  all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
 	  sent, letting nothing go.
@@ -763,17 +763,17 @@ config WZ_LIMIT_MAX_ADVANCED_SOURCES
 
 config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	int "ADVANCED_SUBSCRIBER_PENDING_BYTES"
-	default 1712
+	default 1632
 	help
 	  The bytes one advanced subscriber holds samples back in while what comes
-	  before them is on its way (a recovery or history get): one ring of records,
-	  each a sample's header, key, encoding schema, payload and attachment, as long
-	  as they are. A sample that finds no room is not held: what its publisher holds
-	  goes on first, in order, with a miss reported for each hole given up, and then
-	  it. The queue of what the subscriber stages to hand on lies beside the ring,
-	  sized for the most records it holds. A subscriber the program lends bytes of
-	  its own (zext_declare_advanced_subscriber) holds its samples and that queue
-	  there instead, sized for it.
+	  before them is on its way (a recovery or history get): one block of the memory
+	  its session keeps its caches in, taken at its declaration, an arena in which
+	  each held sample is a block as long as its header, key, encoding schema,
+	  payload and attachment. A sample that finds no room is not held: what its
+	  publisher holds goes on first, in order, with a miss reported for each hole
+	  given up, and then it. A subscriber the program lends bytes of its own
+	  (zext_declare_advanced_subscriber) holds its samples there instead, sized for
+	  it.
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"

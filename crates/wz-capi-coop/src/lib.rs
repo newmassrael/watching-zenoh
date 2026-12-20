@@ -524,14 +524,15 @@ pub use engine::TransportHeld;
 #[cfg(feature = "query")]
 pub use engine::{get_row_fits, GetRowReading};
 pub use engine::{
-    AfterStart, BatchStepped, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks,
-    CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold,
-    EngineWeak, GossipAsk, HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused,
-    LeaseBesideRead, Life, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
-    OpenPersistence, OpenRetry, OpenUntil, PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session,
-    SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
-    SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
-    SessionTransport, SessionUsrPwd, StartRefused, StepReport,
+    AfterStart, BatchStepped, BlockedOwner, BuiltCallback, BuiltCallbacks, ClockMovesWord,
+    CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
+    EndpointRefusal, EngineHold, EngineWeak, GossipAsk, HeldWriteFilter, InitialFinal,
+    InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life, LivelinessToSelf, NodeAsk,
+    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
+    Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer,
+    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion, SessionSampleJudge,
+    SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused,
+    StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

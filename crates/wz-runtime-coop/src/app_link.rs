@@ -57,7 +57,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, LinkHandle, LinkInterest, OpenProgress,
-    StreamRead, DATAGRAM_MAX,
+    ReadyRows, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
@@ -122,23 +122,121 @@ use wait_turns as wait;
 /// variable are the host's (`wz-host-sync`), with `std` or without, which take no memory either.
 #[cfg(any(unix, windows))]
 mod wait_parked {
-    use crate::atomic::{AtomicBool, Ordering};
+    use crate::atomic::{AtomicBool, AtomicU32, Ordering};
     use crate::kept::Shared;
     use crate::session_drive::WakePlace;
     use core::alloc::Layout;
+    use core::marker::PhantomData;
     use core::ptr::NonNull;
     use core::task::{RawWaker, RawWakerVTable, Waker};
     use core::time::Duration;
 
-    use wz_host_sync::{Condvar, Mutex, MutexGuard};
+    use wz_host_sync::{Condvar, Mutex};
 
-    /// The count of the wakes a link has had, the condition variable its waiters wait on,
-    /// whether the stack's wake was woken since a wait last took it, the wake of another
-    /// stack's that each of these wakes as well ([`Waits::wake_beside`]), and whether that wake
-    /// was written since the wait over it last ended ([`Waits::beside_waited`]).
-    struct LinkWake {
-        wakes: Mutex<u64>,
+    /// The orders of the four accesses that keep a wake from passing a waiter by: the wake raises
+    /// the count (`COUNT`) and then reads the waiters (`LOOK`); a waiter counts itself (`RAISE`)
+    /// and then reads the count again (`AGAIN`). Each side is a store and then a load of the other
+    /// side's location, the shape of Dekker's mutual exclusion, and only one total order of the
+    /// four keeps both loads from reading the value before the other side's store (store
+    /// buffering): `Release` and `Acquire` order no store before a later load of another
+    /// location. With all four `SeqCst`, either the wake reads the waiter and takes the lock to
+    /// notify it, or the waiter's second read finds the raised count and it does not sleep. The
+    /// model checker's tests lower one of them at a time, or take the second read away
+    /// (`RECHECKS`), and each finds the waiter left asleep.
+    trait Orders {
+        const COUNT: Ordering = Ordering::SeqCst;
+        const LOOK: Ordering = Ordering::SeqCst;
+        const RAISE: Ordering = Ordering::SeqCst;
+        const AGAIN: Ordering = Ordering::SeqCst;
+        const RECHECKS: bool = true;
+    }
+
+    /// The orders a build runs with: every one above.
+    impl Orders for () {}
+
+    /// The bit of a gate's word of waiters that says a wake beside is named
+    /// ([`Waits::wake_beside`]), so a wake reads in one load whether anything waits on it.
+    const BESIDE: u32 = 1 << 31;
+
+    /// The count of a link's wakes and the threads that sleep until it moves. A wake that finds no
+    /// waiter counted raises the count and takes no lock; one that finds a waiter takes the lock
+    /// the waiters sleep under, so a waiter between its count and its sleep has gone to sleep
+    /// before the notification, and notifies them.
+    struct Gate<O: Orders = ()> {
+        wakes: AtomicU32,
+        /// The waiters counted, in the bits below [`BESIDE`], and that bit.
+        waiting: AtomicU32,
+        lock: Mutex<()>,
         changed: Condvar,
+        orders: PhantomData<O>,
+    }
+
+    impl<O: Orders> Gate<O> {
+        fn new() -> Self {
+            Self {
+                wakes: AtomicU32::new(0),
+                waiting: AtomicU32::new(0),
+                lock: Mutex::new(()),
+                changed: Condvar::new(),
+                orders: PhantomData,
+            }
+        }
+
+        /// The count, read before a waiter looks at what it waits for: a wake after the look is
+        /// a change of it, and what a wake marked before it was counted is what the look finds.
+        fn seen(&self) -> u32 {
+            self.wakes.load(Ordering::SeqCst)
+        }
+
+        /// Count a wake, and notify the waiters where any is counted: the word of waiters as the
+        /// wake read it, whose [`BESIDE`] the caller reads.
+        fn wake(&self) -> u32 {
+            self.wakes.fetch_add(1, O::COUNT);
+            let waiting = self.waiting.load(O::LOOK);
+            if waiting & !BESIDE != 0 {
+                drop(self.lock.lock());
+                self.changed.notify_all();
+            }
+            waiting
+        }
+
+        /// Sleep until the count is no longer `seen`, or `left` has passed when it is given.
+        fn wait_past(&self, seen: u32, left: Option<Duration>) {
+            let guard = self.lock.lock();
+            self.waiting.fetch_add(1, O::RAISE);
+            // The count read again after the waiter is counted, under the lock: a wake that read
+            // no waiter was counted before this read, which then finds it.
+            let mut assumed = !O::RECHECKS;
+            let mut unchanged =
+                |_: &mut ()| core::mem::take(&mut assumed) || self.wakes.load(O::AGAIN) == seen;
+            match left {
+                Some(left) => drop(self.changed.wait_timeout_while(guard, left, unchanged)),
+                None => {
+                    let mut guard = guard;
+                    while unchanged(&mut guard) {
+                        guard = self.changed.wait(guard);
+                    }
+                }
+            }
+            // A wake that still reads this waiter takes the lock and notifies nobody: a cost, not
+            // a wake lost, so the order is the least.
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+
+        /// Mark a wake beside named, for every wake from now on.
+        fn name_beside(&self) {
+            // What a wake that reads the mark wakes is read under the lock of the wake beside,
+            // which the naming took and let go of before it: the mark orders nothing of its own.
+            self.waiting.fetch_or(BESIDE, Ordering::Relaxed);
+        }
+    }
+
+    /// The count of the wakes a link has had and its waiters ([`Gate`]), whether the stack's wake
+    /// was woken since a wait last took it, the wake of another stack's that each of these wakes
+    /// as well ([`Waits::wake_beside`]), and whether that wake was written since the wait over it
+    /// last ended ([`Waits::beside_waited`]).
+    struct LinkWake {
+        gate: Gate,
         woken: AtomicBool,
         beside: Mutex<Option<Waker>>,
         beside_written: AtomicBool,
@@ -147,8 +245,7 @@ mod wait_parked {
     impl LinkWake {
         fn new() -> Self {
             Self {
-                wakes: Mutex::new(0),
-                changed: Condvar::new(),
+                gate: Gate::new(),
                 woken: AtomicBool::new(false),
                 beside: Mutex::new(None),
                 beside_written: AtomicBool::new(false),
@@ -157,18 +254,17 @@ mod wait_parked {
 
         /// Wake every waiter, and the wake beside these unless it was written since the wait over
         /// it last ended: what that wake is for is looked at after the wait ends, so a second
-        /// write before then tells nothing new.
+        /// write before then tells nothing new. With no waiter counted and the wake beside
+        /// written or none named, no lock is taken.
         fn wake(&self) {
-            let mut wakes = lock(&self.wakes);
-            *wakes = wakes.wrapping_add(1);
-            drop(wakes);
-            self.changed.notify_all();
+            // A swap, not a compare: one left out still publishes what its caller marked before
+            // it to the wait's own swap in `Waits::beside_waited`. Made before the lock, so a
+            // wake that finds the wake beside written takes none.
+            if self.gate.wake() & BESIDE == 0 || self.beside_written.swap(true, Ordering::AcqRel) {
+                return;
+            }
             if let Some(beside) = self.beside.lock().as_ref() {
-                // A swap, not a compare: one left out still publishes what its caller marked
-                // before it to the wait's own swap in `Waits::beside_waited`.
-                if !self.beside_written.swap(true, Ordering::AcqRel) {
-                    beside.wake_by_ref();
-                }
+                beside.wake_by_ref();
             }
         }
     }
@@ -239,25 +335,6 @@ mod wait_parked {
     unsafe fn let_go(word: *const ()) {
         // SAFETY: the waker's count, handed out by `waker_of` or `clone_word`, is taken back once.
         drop(unsafe { Shared::from_raw(wake_at(word)) });
-    }
-
-    /// The lock, taken as a panic left it: a count has no state a panic can leave half made.
-    fn lock(wakes: &Mutex<u64>) -> MutexGuard<'_, u64> {
-        wakes.lock()
-    }
-
-    /// Wait, with `guard` held, until the count is no longer `seen`, or `left` has passed when
-    /// it is given.
-    fn wait_past(changed: &Condvar, guard: MutexGuard<'_, u64>, seen: u64, left: Option<Duration>) {
-        match left {
-            Some(left) => drop(changed.wait_timeout_while(guard, left, |wakes| *wakes == seen)),
-            None => {
-                let mut guard = guard;
-                while *guard == seen {
-                    guard = changed.wait(guard);
-                }
-            }
-        }
     }
 
     /// The bound of a look ([`super::LOOK_US`]) as a wait counts it.
@@ -415,6 +492,7 @@ mod wait_parked {
                 return false;
             };
             *wake.beside.lock() = Some(waker.clone());
+            wake.gate.name_beside();
             true
         }
 
@@ -445,15 +523,211 @@ mod wait_parked {
             loop {
                 // The wakes counted before the look, so a wake between its answer and the wait
                 // ends the wait at once.
-                let seen = *lock(&wake.wakes);
+                let seen = wake.gate.seen();
                 if !look.pending(Some(waker)) {
                     return;
                 }
                 let Some(left) = deadline.left() else {
                     return;
                 };
-                wait_past(&wake.changed, lock(&wake.wakes), seen, left);
+                wake.gate.wait_past(seen, left);
             }
+        }
+    }
+
+    /// The wake's gate under the model checker: a wake and a waiter on two threads, every schedule
+    /// of them up to the checker's bound and every value the memory model lets each load read; and
+    /// a wake on the thread that holds the wake's locks, which a take of either leaves waiting on
+    /// itself, reported as a deadlock.
+    #[cfg(all(test, feature = "model"))]
+    mod searches {
+        extern crate std;
+
+        use super::*;
+        use alloc::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        use wz_host_sync::model::{check, scope};
+
+        /// A waker that counts the times it was woken.
+        struct Count(AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        /// A clock of the session's as a time base the program moves is one: each move wakes the
+        /// waker its moves are watched with, as the time base's batch wakes its sleepers.
+        #[derive(Default)]
+        struct Moves(std::sync::Mutex<Option<Waker>>);
+
+        impl Moves {
+            fn step(&self) {
+                let watched = self.0.lock().expect("no holder of the test's lock panics");
+                if let Some(waker) = watched.as_ref() {
+                    waker.wake_by_ref();
+                }
+            }
+        }
+
+        impl super::super::LinkClock for Moves {
+            fn now_ns(&self) -> u64 {
+                0
+            }
+
+            fn watch_moves(&self, waker: Waker) {
+                *self.0.lock().expect("no holder of the test's lock panics") = Some(waker);
+            }
+        }
+
+        /// Run `wakes` while this thread holds both locks of `wake`.
+        fn with_locks_held(wake: &LinkWake, wakes: impl FnOnce()) {
+            let _gate = wake.gate.lock.lock();
+            let _beside = wake.beside.lock();
+            wakes();
+        }
+
+        /// A wake that finds no waiter counted takes no lock: five moves of the session's clock,
+        /// as a time base's moves wake the links' waits, the links' waker and the stack's all end
+        /// while their thread holds the wake's locks, with no waker beside named, and with one
+        /// named once the first wake has written it. CONTROL: the first wake writes the waker
+        /// beside. Turned red by a wake that takes its waiters' lock with none counted (the test
+        /// of the count in `Gate::wake`), or the lock of the waker beside once it was written (the
+        /// swap ahead of it in `LinkWake::wake`).
+        #[test]
+        fn a_wake_with_no_waiter_counted_takes_no_lock() {
+            check(|| {
+                let mut waits = Waits::heap();
+                let clock = Arc::new(Moves::default());
+                waits.count_on(Arc::clone(&clock) as super::super::SharedClock);
+                let stack = waits.stack_waker().expect("the stack's waker");
+                let (links, wake) = waits.lent().expect("a wake of the heap");
+                let every = || {
+                    for _ in 0..5 {
+                        clock.step();
+                    }
+                    links.wake_by_ref();
+                    stack.wake_by_ref();
+                };
+                with_locks_held(wake, every);
+
+                let written = Arc::new(Count(AtomicUsize::new(0)));
+                let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
+                assert!(waits.wake_beside(&Waker::from(Arc::clone(&written))));
+                links.wake_by_ref();
+                assert_eq!(
+                    writes(),
+                    1,
+                    "CONTROL: the first wake writes the waker beside"
+                );
+                with_locks_held(wake, every);
+                assert_eq!(writes(), 1, "written once until the wait over it ends");
+            });
+        }
+
+        /// CONTROL of the one above: with a waiter counted, the wake takes the lock, which its
+        /// own thread holds.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_wake_with_a_waiter_counted_takes_the_lock() {
+            check(|| {
+                let waits = Waits::heap();
+                let (links, wake) = waits.lent().expect("a wake of the heap");
+                wake.gate.waiting.fetch_add(1, Ordering::SeqCst);
+                with_locks_held(wake, || links.wake_by_ref());
+            });
+        }
+
+        /// A waiter that read the count before the wake was counted sleeps past it, the wake made
+        /// on a thread of its own: a wake that passes the waiter by leaves it asleep with nothing
+        /// to wake it, which the checker reports as a deadlock.
+        fn a_wake_ends_the_wait<O: Orders + Send + Sync + 'static>(_orders: O) {
+            check(|| {
+                let gate = Gate::<O>::new();
+                let seen = gate.seen();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        gate.wake();
+                    });
+                    gate.wait_past(seen, None);
+                });
+            });
+        }
+
+        struct CountRelaxed;
+
+        impl Orders for CountRelaxed {
+            const COUNT: Ordering = Ordering::Relaxed;
+        }
+
+        struct LookRelaxed;
+
+        impl Orders for LookRelaxed {
+            const LOOK: Ordering = Ordering::Relaxed;
+        }
+
+        struct RaiseRelaxed;
+
+        impl Orders for RaiseRelaxed {
+            const RAISE: Ordering = Ordering::Relaxed;
+        }
+
+        struct AgainRelaxed;
+
+        impl Orders for AgainRelaxed {
+            const AGAIN: Ordering = Ordering::Relaxed;
+        }
+
+        struct NoRecheck;
+
+        impl Orders for NoRecheck {
+            const RECHECKS: bool = false;
+        }
+
+        /// With the orders a build runs with, no schedule leaves the waiter asleep. Turned red by
+        /// any of the faults the tests below make.
+        #[test]
+        fn no_wake_passes_a_waiter_by_in_any_schedule() {
+            a_wake_ends_the_wait(());
+        }
+
+        /// The count raised `Relaxed`: the waiter's second read may miss it while the wake reads
+        /// no waiter yet.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_count_raised_relaxed_passes_a_waiter_by() {
+            a_wake_ends_the_wait(CountRelaxed);
+        }
+
+        /// The waiters read `Relaxed`: the wake may miss the waiter its count came after.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn waiters_read_relaxed_pass_a_waiter_by() {
+            a_wake_ends_the_wait(LookRelaxed);
+        }
+
+        /// The waiter counted `Relaxed`: the wake may read no waiter after the waiter's second
+        /// read missed its count.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_waiter_counted_relaxed_is_passed_by() {
+            a_wake_ends_the_wait(RaiseRelaxed);
+        }
+
+        /// The count read again `Relaxed`: the read may miss a wake that read no waiter.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_count_read_again_relaxed_passes_a_waiter_by() {
+            a_wake_ends_the_wait(AgainRelaxed);
+        }
+
+        /// No second read after the waiter is counted: a wake counted before it, which read no
+        /// waiter, leaves the waiter asleep.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_waiter_that_does_not_read_again_is_passed_by() {
+            a_wake_ends_the_wait(NoRecheck);
         }
     }
 }
@@ -1226,6 +1500,18 @@ impl StreamSocket for AppStreamSocket {
 /// open and has not reported up.
 pub struct AppDial<N: CountKind = OneTask, P: PlacedSockets = AppSockets>(PendingAppLink<N, P>);
 
+impl<N: CountKind, P: PlacedSockets> AppDial<N, P> {
+    /// Whether the program answered the dial since its session took `ready`
+    /// ([`AppLinks::take_ready`]): up, refused or closed, each marks the link's row, so its step
+    /// asks the dial then and passes it over otherwise. A dial already answered is in none.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        self.0
+            .asked
+            .as_ref()
+            .is_some_and(|(held, _)| ready.holds(held.handle))
+    }
+}
+
 /// A link of [`AppLinks`] as its session's pump reads it: a reference that counts nothing on the
 /// link its session's sink owns, the type of a host's links that hold their sockets in the place
 /// `P` ([`IpPump`]), so a session over either stack, or both, reads and sends through one type.
@@ -1351,7 +1637,20 @@ pub struct AppDatagramSocket {
     reads_sources: bool,
 }
 
+impl AppStreamSocket {
+    /// Whether the link is among `ready`, the rows its session took ([`AppLinks::take_ready`]):
+    /// its step reads it then, and passes it over otherwise.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.held.handle)
+    }
+}
+
 impl AppDatagramSocket {
+    /// Whether the link is among `ready`, as [`AppStreamSocket::ready_in`] tells of a stream.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.held.handle)
+    }
+
     /// Take the next datagram into `buf`: its length and source, told cut where it was longer than
     /// `buf`.
     fn take(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
@@ -1782,6 +2081,25 @@ impl AppLinks {
 }
 
 impl<N: CountKind, P, E> AppLinks<N, P, E> {
+    /// The faces whose link had something come since the session last took them: input, room, a
+    /// link accepted, the answer to an open or the end, each told by the row of its link
+    /// ([`AppStreamSocket::ready_in`]). Every face where the session lent the transport no rows,
+    /// whose links no word marks. Taken before the step reads its links; what comes with time alone
+    /// is not in it.
+    pub fn take_ready(&self) -> ReadyRows {
+        self.rows
+            .as_ref()
+            .map_or(ReadyRows::ALL, RowsLease::take_ready)
+    }
+
+    /// Mark `ready` again: faces the step took ([`Self::take_ready`]) and did not read, so its
+    /// next step reads them.
+    pub fn ready_again(&self, ready: ReadyRows) {
+        if let Some(lease) = &self.rows {
+            lease.ready_again(ready);
+        }
+    }
+
     /// The same links, for sessions that count the handles on a link as `M` does: asked before a
     /// session is opened over them, which is when it lends them its cells.
     pub fn counted_by<M: CountKind>(self) -> AppLinks<M, P, E> {
@@ -2177,6 +2495,14 @@ pub struct AppListener<N: CountKind, P> {
     place: LinkPlace<N>,
     /// The place each accepted link holds its socket in, as its links' do.
     sockets: PhantomData<fn() -> P>,
+}
+
+impl<N: CountKind, P> AppListener<N, P> {
+    /// Whether the port is among `ready`, the rows its session took ([`AppLinks::take_ready`]):
+    /// a link the program accepted on it, its open's answer or its end came, so its step asks it.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.port.held.handle)
+    }
 }
 
 impl<N: CountKind, P: PlacedSockets> LinkListener<BodyOf<N, P>, N> for AppListener<N, P>

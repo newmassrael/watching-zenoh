@@ -38,7 +38,7 @@ fn subscribing(session: &wz_capi_port::PortEngine) -> Seen {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.link_peer);
@@ -58,7 +58,7 @@ fn answering(session: &HandedSession) -> Seen {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,

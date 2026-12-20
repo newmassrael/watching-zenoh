@@ -944,12 +944,11 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
 }
 
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
-/// it is opened from that plan: once the open returns the config keeps no copy of the text and the
-/// row's plan holds it as written, a member joined again is joined by the stack with the
+/// it is opened from that plan: the session's config counts the group and names none, and the
+/// row's plan holds the endpoint as written, a member joined again is joined by the stack with the
 /// endpoint as written (the stack refuses any other), and its member's link is reported by that
-/// endpoint. Turned red by a join again that reads the config's text (`GroupFaces::join_group`
-/// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
-/// open that keeps the config's copy beside the plan, or by a report read from another copy.
+/// endpoint. Turned red by a join again opened from another reading than the row's plan, by an open
+/// that leaves the row's plan without the endpoint's text, or by a report read from another copy.
 #[test]
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
@@ -962,8 +961,8 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     assert_eq!(
-        second.group_endpoint_copies(),
-        (vec![String::new()], vec![String::from(GROUP)]),
+        second.group_endpoints(),
+        vec![String::from(GROUP)],
         "the row's plan is the one copy of the endpoint, as written"
     );
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -1443,7 +1442,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -1932,7 +1931,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
             "demo/group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
         )
         .expect("a session with ids left declares");
     put_beside_the_reads(&first, "demo/group/ask", b"ask");
@@ -2528,7 +2527,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             "demo/group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -2572,7 +2571,7 @@ fn a_subscriber_of_the_session_alone_is_announced_on_no_group() {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     allowed_origin,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -2624,7 +2623,7 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
             "demo/group/told",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -2692,7 +2691,7 @@ fn a_close_tells_the_group_no_retraction_of_what_it_declared() {
             "demo/group/kept",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -2739,7 +2738,7 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
             "demo/group/zenoh",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -2884,7 +2883,7 @@ mod asked {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -2954,7 +2953,7 @@ mod asked {
                     keyexpr,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -3095,7 +3094,7 @@ mod asked {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -3182,7 +3181,7 @@ mod asked {
                     "demo/group/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -3290,7 +3289,7 @@ mod asked {
                     "demo/group/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -3410,7 +3409,7 @@ mod asked {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -3694,7 +3693,7 @@ mod asked {
                     "demo/group/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -3857,7 +3856,7 @@ mod asked {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -4322,7 +4321,7 @@ mod alive {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
+                wz_capi_port::ListenerAsk::liveliness_subscriber(history, sink),
             )
             .expect("the engine has liveliness")
             .id;
@@ -4342,7 +4341,7 @@ mod alive {
                 "demo/alive/one",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -4548,7 +4547,7 @@ mod mapped {
                 "demo/mapped/k/tail",
                 WireKey::aliased_tail(crate::tests::held_mapping(&held), "/tail".len()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -4625,7 +4624,7 @@ mod mapped {
                 "demo/mapped/told",
                 WireKey::aliased_tail(crate::tests::held_mapping(&prefix), "/told".len()),
                 Some(RetractionKey::literal()),
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -5304,7 +5303,7 @@ mod cut {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -7388,7 +7387,7 @@ mod in_place {
                 "demo/inner/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = Arc::clone(&got);
                     let inner = Arc::clone(&inner);
                     let depth = Arc::clone(&depth);
@@ -8127,7 +8126,7 @@ mod link_slots {
                     WireKey::literal(),
                     links,
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     ),
@@ -9001,7 +9000,7 @@ mod shared_memory {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
@@ -9061,7 +9060,7 @@ mod shared_memory {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -9259,6 +9258,8 @@ mod searches {
         every_schedule(|_| {
             let network = Arc::new(Network::default());
             let member = open_member(&network, 1, member_config(1, GROUP)).expect("it joins");
+            #[cfg(wz_owners)]
+            crate::tests::sim::owned_in_the_search(&member);
             let filter = member
                 .declare_write_filter(
                     FilterPlane::Subscribers,

@@ -754,9 +754,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-eth-mac-cyt4bf/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-eth-mac-lan9118/src/lib.rs` | S9 | |
 | `crates/wz-ext-pubsub/src/advanced_cache.rs` | S6 | |
-| `crates/wz-ext-pubsub/src/advanced_cache/chunks.rs` | S6 | |
-| `crates/wz-ext-pubsub/src/advanced_cache/chunks/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/memory.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/records.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/records/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_contract.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_ke.rs` | S6 | |
@@ -781,11 +781,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/lib.rs` | S6, S10 | |
 | `crates/wz-ext-pubsub/src/pico_time_range.rs` | S6 | |
-| `crates/wz-ext-pubsub/src/sample_head.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
-| `crates/wz-ext-pubsub/src/walked.rs` | S6 | |
 | `crates/wz-heap/src/atomic.rs` | excluded: test | The crate's names for the atomics of the words threads share with no lock: `core`'s, or the model checker's (`wz-host-sync`) in a test build with `model`, re-exported; no logic of its own. |
 | `crates/wz-heap/src/block.rs` | S9 | |
 | `crates/wz-heap/src/chunks.rs` | S3 | |
@@ -1126,7 +1124,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/advanced_publisher.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/advanced_subscriber.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/app_link.rs` | S12 | |
 | `crates/wz-runtime-tokio/src/capacity_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:5413-5424`). |
@@ -1291,7 +1288,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/byte_cells.rs` | S3 | |
 | `crates/wz-session-core/src/byte_log.rs` | S3 | |
 | `crates/wz-session-core/src/byte_run.rs` | S2 | |
-| `crates/wz-session-core/src/cache_chunk.rs` | S3 | |
+| `crates/wz-session-core/src/cache_arena.rs` | S3 | |
 | `crates/wz-session-core/src/callbacks.rs` | S2 | |
 | `crates/wz-session-core/src/capacity.rs` | S3 | |
 | `crates/wz-session-core/src/caps.rs` | S3 | |

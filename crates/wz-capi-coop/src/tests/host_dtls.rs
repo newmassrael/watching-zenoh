@@ -133,7 +133,7 @@ fn hear(engine: &Engine, pattern: &str) -> Heard {
             pattern,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()

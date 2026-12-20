@@ -32,7 +32,6 @@ pub mod miss_listeners;
 pub mod options;
 pub mod plans;
 pub mod state;
-pub use crate::walked;
 
 #[cfg(feature = "engine-host")]
 pub use host::{
@@ -66,4 +65,3 @@ pub use state::{
 };
 #[cfg(feature = "advanced-recovery")]
 pub use state::{PeriodicList, RecoveryRequest, SourceTag};
-pub use walked::WalkedSample;

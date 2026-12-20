@@ -327,8 +327,6 @@ wz-capi-coop:tls::tests:::b3d6faca 0  # wz-capi-coop --features <2> tls::tests::
 wz-capi-core:*:1119f98e 3  # wz-capi-core --features <2> <whole crate>
 wz-capi-core:drive::multicast_face_tests:::a128c2a0 1  # wz-capi-core --features <1> drive::multicast_face_tests::
 wz-capi-core:drive::router_node:::896e84c3 1  # wz-capi-core --features <2> drive::router_node::
-wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 0  # wz-capi-core --features <1> drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused
-wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15 1  # wz-capi-core --features <1> drive::tests::two_groups_over_the_programs_stack
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 0  # wz-capi-core --features <2> faces::declared_key_put_tests::
 wz-capi-core:faces::face_reception_tests:::e5734ccf 0  # wz-capi-core --features <3> faces::face_reception_tests::
 wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 0  # wz-capi-core --features <1> faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them
@@ -665,7 +663,6 @@ wz-runtime-tokio:--test=session_close_query:433b7d03 0  # wz-runtime-tokio --fea
 wz-runtime-tokio:--test=session_program_time:af7d6dfc 0  # wz-runtime-tokio --features <1> --test=session_program_time
 wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 0  # wz-runtime-tokio --features <1> --test=storage_manager_hosts_a_storage_e2e
 wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf 0  # wz-runtime-tokio --features <7> accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node
-wz-runtime-tokio:app_link:::61a47551 0  # wz-runtime-tokio --features <2> app_link::
 wz-runtime-tokio:face_pump::tests:::02dad6f1 0  # wz-runtime-tokio --features <1> face_pump::tests::
 wz-runtime-tokio:lifecycle_seal:::feee384c 0  # wz-runtime-tokio --features <2> lifecycle_seal::
 wz-runtime-tokio:loop_peers:::7c3b1362 0  # wz-runtime-tokio --features <4> loop_peers::
@@ -693,7 +690,6 @@ wz-session-core:address_text::tests:::912fb12d 0  # wz-session-core --features <
 wz-session-core:app_link_table:::eed4bd40 0  # wz-session-core --features <1> app_link_table::
 wz-session-core:app_transport:::eed4bd40 0  # wz-session-core --features <1> app_transport::
 wz-session-core:byte_cells::tests:::d0d5d718 0  # wz-session-core --features <1> byte_cells::tests::
-wz-session-core:byte_run::tests:::2daa451b 0  # wz-session-core --features <1> byte_run::tests::
 wz-session-core:connect_endpoints:::14392e7c 0  # wz-session-core --features <1> connect_endpoints::
 wz-session-core:credential_identity::tests:::494c216b 0  # wz-session-core --features <1> credential_identity::tests::
 wz-session-core:crossed_body:::b22c9dba 0  # wz-session-core --features <6> crossed_body::
@@ -720,7 +716,6 @@ wz-session-core:held_tick::tests:::dc630f1e 0  # wz-session-core --features <1> 
 wz-session-core:inbound::control_read_tests:::b3e96542 0  # wz-session-core --features <30> inbound::control_read_tests::
 wz-session-core:initial_sn:::9843d809 0  # wz-session-core --features <2> initial_sn::
 wz-session-core:lent_response:::eba6f4e1 0  # wz-session-core --features <2> lent_response::
-wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 0  # wz-session-core --features <5> lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole
 wz-session-core:lifecycle_query::tests::sealed:::fb23acb7 0  # wz-session-core --features <4> lifecycle_query::tests::sealed::
 wz-session-core:limits::enforcement:::46d5f62f 0  # wz-session-core --features <4> limits::enforcement::
 wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b 0  # wz-session-core --features <1> limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent

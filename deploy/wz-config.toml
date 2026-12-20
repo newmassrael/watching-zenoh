@@ -1861,7 +1861,9 @@ help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); 
 # A step of a session the program runs on its own cycle (zext_session_step and its report),
 # opened without its read task; the read task steps the session without it. Off in a build that
 # names nothing, as in the zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps
-# a session on the program's thread, and the release's twin measures zenoh-pico's API alone.
+# a session on the program's thread, and the release's twin measures zenoh-pico's API alone. Either
+# threading arm carries it: in the single-threaded one it is zp_spin_once with a bound on its wait
+# and a report of what is next due.
 [[capability]]
 id = "session-step"
 kconfig = "WZ_CAP_SESSION_STEP"
@@ -1869,13 +1871,15 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["multi-thread"]
+implies = []
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
 # How the session a config opens is driven (zext_config_set_drive, wz_capi_c_config_drive): by the
 # library's read task, or by the application on the one thread that opened it. Off in a build that
 # names nothing, as in the zenoh-pico, zenoh-c and zenoh presets, which have no such door. The
-# zenoh-c ABI carries it, and the step, on the cooperative engine alone.
+# zenoh-c ABI carries it, and the step, on the cooperative engine alone. Either threading arm of
+# the pico ABI carries it; in the single-threaded one only the calls that drive the session are the
+# drive thread's alone.
 [[capability]]
 id = "config-drive"
 kconfig = "WZ_CAP_CONFIG_DRIVE"
@@ -1883,7 +1887,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["multi-thread"]
+implies = []
 help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
 
 # A session's declarations told to its peers again (zext_session_redeclare), for a program that
@@ -2994,7 +2998,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-settings", "concurrent-reads"]
-help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on."
+help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on and the library drives it."
 
 [[capability]]
 id = "link-dispatch"
@@ -3030,7 +3034,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["session-step"]
+implies = ["session-step", "multi-thread"]
 help = "The attributes of the threads the library starts for a session's tasks (its read task, each path's receive, lease and dispatch tasks), stated task by task as the session task doors key them (zext_session_task_set_attributes, zext_task_attributes_t): the bytes of a thread's stack, the CPUs it may run on, its priority under the host's time-sharing scheduler or POSIX's first-in-first-out or round-robin policy, and its name, each the host's default where it is not stated. An attribute the host has no form of or does not take is refused, by the door where it can be judged before a thread is made and by the task's start otherwise, never left unset; a name, which only labels a thread, is shown where the host names one and left out elsewhere."
 
 [[capability]]
@@ -5828,6 +5832,11 @@ with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
 arena holds it.
 '''
 
+[limit.grows_with]
+per = "PICO_FRAG_MAX_BYTES"
+each = 20
+reason = "Beside the blocks of a build's own counts, the arena holds twenty of the largest message a session rejoins from fragments, each with its key and its 272-byte head, which zenoh-pico's value switch of that size sets (FRAG_MAX_SIZE): 20 of 4,368 bytes at its default of 4,096. A build that raises that size alone leaves its twenty large values no room, so two builds that are one another but for zenoh-pico's value switches state this twenty bytes apart for each byte they state that size apart."
+
 [limit.pico]
 bound = "none"
 reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."
@@ -6675,7 +6684,7 @@ id = "ADVANCED_CACHE_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_CACHE_BYTES"
 kind = "bound"
 driven = "local"
-default = 1712
+default = 1632
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -6683,10 +6692,10 @@ binding_fixed = "build"
 wire = "none"
 help = '''
 The bytes the caches of a session's advanced publishers keep their samples in
-together, reserved when the session opens: a table of fixed chunks, each cache
-a queue in a chunk of its own and each sample a chain of chunks holding its
-header, encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples; a sample that finds no chunks free lets that cache's own
+together, reserved when the session opens: one arena, each cache a queue in a
+block of its own and each sample a block as long as what it has: its header,
+encoding schema, payload and attachment. A cache keeps at most its own
+max_samples samples; a sample that finds no block free lets that cache's own
 oldest samples go, never another cache's. A put its cache cannot hold even with
 all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
 sent, letting nothing go.
@@ -6698,7 +6707,7 @@ reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in fixed chunks of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. 1712 holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload lies in one chunk of 96 bytes (its 80-byte header and 16 of stream; no key is kept, every sample of a cache being on its publisher's key), so ten samples and the cache's queue take eleven chunks, 1056 bytes; the open lays the table over as many whole chunks as the bytes hold, seventeen of 1712, 1632 bytes, the table itself kept beside them."
+reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. 1632 holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload takes a block of 80 bytes (a header of 20, its source's 28 and its time's 8 before the payload, in whole granules of 16; no key is kept, every sample of a cache being on its publisher's key), so ten samples take 800 bytes beside the cache's queue of 32 and the arena's control."
 
 [[limit]]
 id = "MAX_ADVANCED_PUBLISHERS"
@@ -6821,23 +6830,23 @@ id = "ADVANCED_SUBSCRIBER_PENDING_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"
 kind = "bound"
 driven = "remote"
-default = 1712
+default = 1632
 storage = "capacity"
 scope = "entity"
-# Bound in the build: the ring lies in each advanced subscriber's own part.
+# Bound in the build: each advanced subscriber's share is a block of its session's arena.
 binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
 The bytes one advanced subscriber holds samples back in while what comes
-before them is on its way (a recovery or history get): one ring of records,
-each a sample's header, key, encoding schema, payload and attachment, as long
-as they are. A sample that finds no room is not held: what its publisher holds
-goes on first, in order, with a miss reported for each hole given up, and then
-it. The queue of what the subscriber stages to hand on lies beside the ring,
-sized for the most records it holds. A subscriber the program lends bytes of
-its own (zext_declare_advanced_subscriber) holds its samples and that queue
-there instead, sized for it.
+before them is on its way (a recovery or history get): one block of the memory
+its session keeps its caches in, taken at its declaration, an arena in which
+each held sample is a block as long as its header, key, encoding schema,
+payload and attachment. A sample that finds no room is not held: what its
+publisher holds goes on first, in order, with a miss reported for each hole
+given up, and then it. A subscriber the program lends bytes of its own
+(zext_declare_advanced_subscriber) holds its samples there instead, sized for
+it.
 '''
 
 [limit.pico]
@@ -6846,7 +6855,7 @@ reason = "zenoh-pico keeps the samples an advanced subscriber holds back on its 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of one ring of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when the ring is full. 1712 is the default of the memory a session keeps its publishers' caches in (ADVANCED_CACHE_BYTES), and holds ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
+reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of an arena of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when they are full. 1632 is the default of the memory a session keeps its publishers' caches in (ADVANCED_CACHE_BYTES), and holds ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
 
 [[limit]]
 id = "MAX_LOCATOR_LEN"
@@ -11858,6 +11867,9 @@ task begins its run once a read of the program's under way has returned. On, eac
 read waits for the reader's seat, leads a pass, claims the faces with input and
 reads them while the next read leads, so faces are read in parallel, each by one
 thread at a time. A build without the concurrent-reads capability has only off.
+A session the application drives (zext_config_set_drive) has one reader, the
+program's steps on its drive thread, and no read task: the policy has nothing to
+hear there, and the session opens as one whose policy is off.
 '''
 
 [policy.original_default]

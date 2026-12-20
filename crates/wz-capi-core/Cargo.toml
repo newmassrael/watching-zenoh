@@ -377,11 +377,10 @@ object-pool-region = ["object-pool"]
 # A program's own memory for an area of the library, the pico ABI's `zext_memory_provide`; this
 # feature only carries the capability's name.
 memory-provider = []
-# A transport the program supplies: every link a session opens goes over the program's own network
-# stack, through the calls of its port, and over no socket of the system's. The model threads the
-# transport from the stance to each dial and listen config (`OpenStance::app_transport`); the
-# links themselves are the runtime's (`wz_runtime_tokio::app_link`).
-app-transport = ["reader-never-waits", "wz-runtime-tokio/transport-link-app"]
+# A transport the program supplies. The cooperative engine alone carries it
+# (`wz-capi-coop/app-transport`); this engine opens every link on the system's sockets, so this
+# feature only carries the capability's name.
+app-transport = []
 # A subscriber whose callback runs off the receive path. The model has nothing behind it: the lane
 # is the session core's (`wz_session_core::delivery_lane::copied`), fed through the subscriber
 # factory every face already takes, and the doors and the thread that runs the callback are the
@@ -899,15 +898,16 @@ link-loss-detail = ["link-facts"]
 # turns on `wz-session-core`'s `row-said-at`), and the tokio engine names them whatever is named.
 link-accessors = []
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
-# is (`deploy/wz-config.toml`); the model has what each door reaches either way.
-session-step = ["multi-thread"]
+# is (`deploy/wz-config.toml`); the model has what each door reaches either way. The step and the
+# drive are doors of either threading arm; the task attributes are the multi-threaded arm's.
+session-step = []
 # The attributes of the threads a session's tasks are started on (`deploy/wz-config.toml`, off by
 # default: wz's own door beside the session task doors, which it keys its tasks by).
-task-attributes = ["session-step"]
+task-attributes = ["session-step", "multi-thread"]
 # The deadlines of a session's read task's start and stop (`deploy/wz-config.toml`, off by
 # default: members of the struct the task attributes door reads).
 task-deadlines = ["task-attributes"]
-config-drive = ["multi-thread"]
+config-drive = []
 redeclare = ["unstable-api"]
 get-to-peer = []
 get-options = ["unstable-api"]

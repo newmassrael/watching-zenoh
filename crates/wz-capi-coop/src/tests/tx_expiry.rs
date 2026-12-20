@@ -599,7 +599,7 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         heard.fetch_add(1, Ordering::SeqCst);

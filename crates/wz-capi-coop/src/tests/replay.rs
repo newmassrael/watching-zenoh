@@ -31,7 +31,7 @@ fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -381,7 +381,7 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
             "k/named/a",
             WireKey::aliased_tail(id, "/a".len()),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -1488,7 +1488,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             "demo/stale/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,
@@ -1681,7 +1681,7 @@ fn subscriber_names(router: &Router) -> Vec<(u16, Option<String>)> {
 /// told again).
 #[test]
 fn a_replay_names_a_subscriber_by_its_own_declaration() {
-    use wz_capi_port::{DeclareRequest, OwnPrefix};
+    use wz_session_core::session_tables::{own_key::RowAsk, ListenerAsk};
     let first = Router::start(CatchAll::None);
     let port = first.port;
     let engine = open_with(config(&first).with(|config| CoopConfig {
@@ -1691,19 +1691,14 @@ fn a_replay_names_a_subscriber_by_its_own_declaration() {
     }));
     let keys = ["m/1", "m/*/x"];
     for key in keys {
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
         engine
-            .declare_entity(DeclareRequest {
-                keyexpr: key,
-                own: OwnPrefix::NonWild,
-                held: None,
-                announced: true,
-                retracts_naming_key: true,
-                links: wz_session_core::link_restriction::EntityLinks::ANY,
-                order: wz_capi_port::EntityOrder::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                ),
-            })
+            .declare_row(
+                key,
+                super::own_key(wz_capi_port::OwnPrefix::NonWild, None),
+                wz_session_core::link_restriction::EntityLinks::ANY,
+                RowAsk::Listener(&mut Some(ListenerAsk::subscriber(Locality::Any, sink))),
+            )
             .expect("a session with ids left declares");
     }
     until(&engine, "the first router to hear every subscriber", || {

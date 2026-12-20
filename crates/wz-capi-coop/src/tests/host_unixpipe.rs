@@ -90,7 +90,7 @@ fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) 
                         key,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                                 sized.store(sample.payload.len(), Ordering::SeqCst);
@@ -234,7 +234,7 @@ fn a_unixpipe_listener_s_read_waits_past_a_look_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);

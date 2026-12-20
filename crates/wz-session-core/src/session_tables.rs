@@ -909,7 +909,7 @@ pub trait PeerDeclarations {
 
     /// [`Self::declares`] of the faces whose peer is the node `node` names alone, compared as
     /// [`crate::peer_target::names_node`] compares a node: what a write filter addressed to one
-    /// node counts (`SessionTables::address_write_filter`). `false` where no face's peer is
+    /// node counts ([`WriteFilterRow::node`]). `false` where no face's peer is
     /// that node, or where the faces' peers said nothing of who they are.
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 
@@ -1825,6 +1825,19 @@ impl KeyLoan {
             core::str::from_utf8_unchecked(core::slice::from_raw_parts((*at).text, (*at).len))
         }
     }
+
+    /// The declaration the loan at `words` is lent with, where its row lies; `None` for a key lent
+    /// as its text alone.
+    ///
+    /// # Safety
+    /// As [`Self::lent_text`]'s, for `words` the ABI has written nothing over.
+    pub unsafe fn lent_with<'a>(
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<&'a KeyexprFacts> {
+        // SAFETY: the caller's: the words are a written loan, whose declaration's row stands with
+        // the row that holds it.
+        unsafe { (*words.cast::<LentKey>().as_ptr()).at.map(|at| at.as_ref()) }
+    }
 }
 
 impl core::fmt::Debug for KeyLoan {
@@ -1893,13 +1906,13 @@ impl FilterFacts {
 
     /// No fact written yet: every word zero.
     pub const fn zero() -> Self {
-        Self::of(0, 0)
+        Self::of(0, 0, 0)
     }
 
     /// The word of an entity that writes with `levels`, declared with the encoding of packed id
-    /// `encoding` (`None` for none), the declaring ABI's bits clear: what the ABI stores
-    /// ([`Self::word`]). `None` for a packed id past the [`Self::ENCODING_BITS`] the word keeps it
-    /// in, which no encoding of a 16-bit id and its schema's mark is.
+    /// `encoding` (`None` for none), the declaring ABI's bits clear: what the ABI declares it
+    /// with ([`own_key::RowAsk::WriteFilter`]). `None` for a packed id past the
+    /// [`Self::ENCODING_BITS`] the word keeps it in, which no encoding of a 16-bit id and its schema's mark is.
     pub fn word_of(levels: QosLevels, encoding: Option<u32>) -> Option<u32> {
         let encoding = match encoding {
             Some(packed_id) if packed_id >> Self::ENCODING_BITS != 0 => return None,
@@ -1909,13 +1922,16 @@ impl FilterFacts {
         Some(levels.to_bits() | encoding)
     }
 
-    /// The facts of the entity numbered `entity`, its word `word`.
-    const fn of(entity: EntityId, word: u32) -> Self {
+    /// The facts of the entity numbered `entity`, its word `word`, its gets asked with the
+    /// timeout `timeout_ms`, which a build without `storage-profile` keeps nowhere.
+    const fn of(entity: EntityId, word: u32, timeout_ms: u32) -> Self {
+        #[cfg(not(feature = "storage-profile"))]
+        let _ = timeout_ms;
         Self {
             entity: AtomicU32::new(entity),
             word: AtomicU32::new(word),
             #[cfg(feature = "storage-profile")]
-            timeout_ms: AtomicU32::new(0),
+            timeout_ms: AtomicU32::new(timeout_ms),
         }
     }
 
@@ -2016,8 +2032,8 @@ impl FilterFacts {
     /// The word that keeps what every get of a querier asks, as `query` states it: its QoS and
     /// destination, its target, the consolidation it names, whether it accepts replies on any key,
     /// and the packed id of the encoding it was declared with (`encoding`). `None` for an
-    /// encoding whose packed id the word cannot hold. Its timeout is kept beside the word
-    /// ([`Self::keep_query`]).
+    /// encoding whose packed id the word cannot hold. Its timeout is kept beside the word, as it
+    /// is declared ([`own_key::RowAsk::WriteFilter`]).
     #[cfg(feature = "storage-profile")]
     pub fn query_word(
         query: &crate::query_parts::QueryAsk<'_>,
@@ -2059,17 +2075,8 @@ impl FilterFacts {
         )
     }
 
-    /// Keep what every get of a querier asks: `word` ([`Self::query_word`]) and its timeout,
-    /// `timeout_ms`. Written once as the querier is declared, before its handle is answered.
-    #[cfg(feature = "storage-profile")]
-    pub fn keep_query(&self, word: u32, timeout_ms: u32) {
-        self.word.store(word, core::sync::atomic::Ordering::Relaxed);
-        self.timeout_ms
-            .store(timeout_ms, core::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Write into `query` what every get of the querier these facts are of asks, as
-    /// [`Self::keep_query`] kept it: its QoS, destination, target, the consolidation it names,
+    /// Write into `query` what every get of the querier these facts are of asks, as it was
+    /// declared: its QoS, destination, target, the consolidation it names,
     /// whether it accepts replies on any key and its timeout. The encoding is read apart
     /// ([`Self::encoding`]), as its schema lies in the row.
     #[cfg(feature = "storage-profile")]
@@ -2110,8 +2117,8 @@ impl FilterFacts {
         );
     }
 
-    /// The ABI's word of what every write of the entity is sent with, zero until the ABI stores
-    /// it.
+    /// The ABI's word of what every write of the entity is sent with, as it was declared and as
+    /// the ABI wrote it since.
     pub fn word(&self) -> &AtomicU32 {
         &self.word
     }
@@ -2120,13 +2127,6 @@ impl FilterFacts {
     /// zero for a filter declared apart from an entity.
     pub fn entity(&self) -> EntityId {
         self.entity.load(core::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Keep `entity` as the id of the entity the facts are of, for a filter declared apart from
-    /// one, before the entity's handle is handed out.
-    pub fn keep_entity(&self, entity: EntityId) {
-        self.entity
-            .store(entity, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
@@ -2556,10 +2556,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// ([`SessionTables::limit_write_filter_links`]).
     links: Cell<RowLinks>,
     /// The one node every write of its entity is addressed to (a publisher declared for one
-    /// node), whose face's peer alone its answer and its listeners count
-    /// ([`SessionTables::address_write_filter`]); `None` for every node.
+    /// node), whose face's peer alone its answer and its listeners count, from its put on;
+    /// `None` for every node.
     #[cfg(feature = "publish-statements")]
-    node: Cell<Option<SessionZid>>,
+    node: Option<SessionZid>,
     /// Whether the filter holds none of its entity's writes back
     /// ([`SessionTables::lift_write_filter`]).
     #[cfg(feature = "alloc")]
@@ -2871,7 +2871,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     pub fn node(&self) -> Option<SessionZid> {
         #[cfg(feature = "publish-statements")]
         {
-            self.node.get()
+            self.node
         }
         #[cfg(not(feature = "publish-statements"))]
         {
@@ -4612,9 +4612,11 @@ fn includes(superset: &str, subset: &str) -> bool {
 /// A key a table refused to keep, as the declaration's refusal.
 /// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
 /// on, whether the session's own entities and the peers' count, the schema of its entity's
-/// encoding, and what its row keeps of the entity from its put: its id (`0` for none) and how a
-/// write of it that brings nothing of its own is sent plain, with the declaration that names its
-/// key (`None` for the general way), the way made as the row is written ([`PlainWay::of`]).
+/// encoding, and what its row keeps of the entity from its put: its id (`0` for none), its word,
+/// the timeout of a querier's gets and the one node its writes are addressed to, and the
+/// declaration that names its key where a write of it that brings nothing of its own is sent
+/// plain (`None` for the general way), the way made of the word's levels as the row is written
+/// ([`PlainWay::of`]).
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
@@ -4622,8 +4624,12 @@ struct FilterAsk<'a> {
     count_peers: bool,
     schema: Option<&'a [u8]>,
     entity: EntityId,
+    word: u32,
+    timeout_ms: u32,
+    #[cfg(feature = "publish-statements")]
+    node: Option<SessionZid>,
     #[cfg(feature = "alloc")]
-    plain: Option<(QosLevels, KeyexprRef)>,
+    plain: Option<KeyexprRef>,
 }
 
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
@@ -6070,6 +6076,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     count_peers,
                     schema,
                     entity: 0,
+                    word: 0,
+                    timeout_ms: 0,
+                    #[cfg(feature = "publish-statements")]
+                    node: None,
                     #[cfg(feature = "alloc")]
                     plain: None,
                 };
@@ -6670,6 +6680,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_peers: true,
             schema: None,
             entity: 0,
+            word: 0,
+            timeout_ms: 0,
+            #[cfg(feature = "publish-statements")]
+            node: None,
             #[cfg(feature = "alloc")]
             plain: None,
         };
@@ -6707,6 +6721,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_peers: true,
             schema: None,
             entity: 0,
+            word: 0,
+            timeout_ms: 0,
+            #[cfg(feature = "publish-statements")]
+            node: None,
             #[cfg(feature = "alloc")]
             plain: None,
         };
@@ -6783,6 +6801,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_peers,
             schema,
             entity,
+            word,
+            timeout_ms,
+            #[cfg(feature = "publish-statements")]
+            node,
             #[cfg(feature = "alloc")]
             plain,
         } = ask;
@@ -6826,11 +6848,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         .admit(filters, filters_lend, key, form)?;
         #[cfg(feature = "alloc")]
-        let levels = plain.map_or(0, |(levels, _)| levels.to_bits());
-        #[cfg(feature = "alloc")]
-        let plain = plain.and_then(|(levels, named)| PlainWay::of(levels, named, key));
-        #[cfg(not(feature = "alloc"))]
-        let levels = 0;
+        let plain = plain.and_then(|named| PlainWay::of(QosLevels::of_bits(word), named, key));
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
             named: match number {
@@ -6851,7 +6869,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             listeners: 0,
             words: FilterWords {
                 loan: KeyLoan::zero(),
-                facts: FilterFacts::of(entity, levels),
+                facts: FilterFacts::of(entity, word, timeout_ms),
             },
             schema,
             #[cfg(feature = "filter-room")]
@@ -6862,7 +6880,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             verdict: Cell::new(None),
             links: Cell::new(links),
             #[cfg(feature = "publish-statements")]
-            node: Cell::new(None),
+            node,
             #[cfg(feature = "alloc")]
             lifted: Cell::new(false),
             #[cfg(feature = "alloc")]
@@ -7285,30 +7303,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         };
         row.links.set(links);
-        true
-    }
-
-    /// Address every write of write filter `filter`'s entity to the node `node` names alone (a
-    /// publisher declared for one node): stated once, when the entity is declared, before any of
-    /// its writes. From then on the filter's answer and its listeners count what that node's face
-    /// declared alone, and the filter keeps no plain way, which writes to every face
-    /// (`Self::keep_write_filter_plain`, with a heap). Whether the tables hold the filter; one
-    /// they do not keeps nothing.
-    #[cfg(feature = "publish-statements")]
-    pub fn address_write_filter(&self, filter: WriteFilterHandle, node: SessionZid) -> bool {
-        let Some(row) = self
-            .kept_write_filters()
-            .and_then(|filters| filters.get(filter))
-        else {
-            return false;
-        };
-        row.node.set(Some(node));
-        // An answer kept for every node is not the one node's.
-        row.verdict.set(None);
-        #[cfg(feature = "alloc")]
-        row.plain.set(None);
-        #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        row.planned.set(false);
         true
     }
 
