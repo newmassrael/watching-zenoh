@@ -20999,12 +20999,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 unsettled = false;
             }
-            // The last round: every leg was asked, so the issue's own leg goes too. The get's end is
+            // The last round: every leg was asked, so the issue's own leg goes too, where the first
+            // hold owed it: a row that counts its Finals would give another face's for it. The end is
             // read in every round, and only the last can end it, the issue's own leg standing until
             // then. One that owes nothing ends here, refused in this hold when the call will answer
             // an error.
             #[cfg(feature = "group")]
-            if !unsettled {
+            if asks_groups && !unsettled {
                 let _ = back.owe(
                     registry::ISSUE_PLACE,
                     wz_session_core::get_legs::LegOwes::Final,
