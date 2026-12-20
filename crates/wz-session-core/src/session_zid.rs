@@ -100,6 +100,8 @@ impl SessionZid {
     }
 
     /// The zid zero-padded to [`ZID_MAX`] bytes: the form a C ABI's `z_id_t` holds.
+    // Out of line: every door and view that says a zid in that form inlined the copy.
+    #[inline(never)]
     pub fn to_padded(&self) -> [u8; ZID_MAX] {
         self.bytes
     }

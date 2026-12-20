@@ -183,7 +183,10 @@ The table's Interest rows are one function beside `DeclaredFace` in `wz-session-
 one link:
 
 1. **A node south of this one is asked nothing and told no Final.** No policy changes it: there is
-   nothing to gain, as a client pushes what it declares to its north face unasked.
+   nothing to gain, as a client pushes what it declares to its north face unasked. Which end is
+   south is read off the two roles and the bound each end announced on its Open
+   (`extbound::LinkEnds`), as section 1 places a remote: a peer that a client gateway holds in
+   its south is told so, stands south of the gateway and asks it.
 2. **A peer beside this one** is asked what the session's policies say. The two originals differ
    there in two ways, and each difference is one policy:
    - `peer-asks-peers-entities`: `never` (zenoh, zenoh-c) or `when-a-router` (zenoh-pico),

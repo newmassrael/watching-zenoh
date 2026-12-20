@@ -83,7 +83,6 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
-use wz_session_core::keyexpr_canon::KeyexprDialect;
 #[cfg(all(feature = "publish-targets", feature = "push"))]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
@@ -6604,37 +6603,6 @@ impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
             let _ = id;
             true
         }
-    }
-}
-
-/// The dialect a door asked a key to be declared, asked or sent in, where the build carries the
-/// outbound key gate (`outbound-key-canon`), and none where it does not: such a build sends every
-/// key as the program holds it, as zenoh-pico sends the text a key holds
-/// (`vendor/zenoh-pico/src/api/api.c` @
-/// `ret = _z_write(session, &pub->_key, payload_bytes, &encoding, Z_SAMPLE_KIND_PUT, pub->_congestion_control,`),
-/// so it keeps and writes no form and holds none of the code that would.
-#[inline(always)]
-fn carried_form(canon: Option<KeyexprDialect>) -> Option<KeyexprDialect> {
-    canon.filter(|_| cfg!(feature = "outbound-key-canon"))
-}
-
-#[cfg(test)]
-mod carried_form_tests {
-    use super::{carried_form, KeyexprDialect};
-
-    /// A door's dialect reaches the engine only where the build carries the outbound key gate; a
-    /// build without it reads none, and no dialect is none either way. Turned red by
-    /// `carried_form` passing a dialect through in a build without the gate, or dropping it in one
-    /// with it.
-    #[test]
-    fn a_dialect_is_carried_only_where_the_build_sends_a_form() {
-        let carried = carried_form(Some(KeyexprDialect::Pico));
-        if cfg!(feature = "outbound-key-canon") {
-            assert_eq!(carried, Some(KeyexprDialect::Pico));
-        } else {
-            assert_eq!(carried, None, "the key goes as given");
-        }
-        assert_eq!(carried_form(None), None, "CONTROL: no dialect asked");
     }
 }
 
@@ -13757,6 +13725,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             #[cfg(not(feature = "transport-closed-whole"))]
             let _ = closed_whole;
         }
+        // Closed in the registry now, as every other read of the session has the face gone from
+        // here on: the loss, which comes once the link's Close is written, brings its last counts.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        {
+            let now_ms = self.engine.clock.now_us() / 1000;
+            if let Some(stats) = self.engine.face_stats.as_mut() {
+                stats.ended(at, now_ms);
+            }
+        }
     }
 
     #[cfg(feature = "group")]
@@ -18197,6 +18174,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
             .placed()
+            // A join that ended is closed with its last counts as its end is read
+            // (`EngineState::read_group_end`), and stays in its row until the group is joined again.
+            .filter(|(_, group)| !group.has_ended())
             .filter_map(|(at, group)| {
                 let (metrics, departed) = group.registry_partitions()?;
                 Some((at, metrics, departed))
@@ -18523,8 +18503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if released {
                 None
             } else {
-                let read = core.read_row(told::AskedRow::Untold, &self.direct)?;
-                Some((read.kind, read.told))
+                Some(core.read_row(told::AskedRow::Untold, &self.direct)?.change)
             }
         })
     }
@@ -19364,10 +19343,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // read by (`EngineHalf::entity_links`).
         links: EntityLinks,
         row: RowOrder<'k, '_, Abi>,
-        // The dialect whose canonical form of the key the entity is declared on, kept first under
-        // the take below; `None` for the key as `key` names it, as every dialect is in a build
-        // that sends no form (`carried_form`).
-        canon: Option<KeyexprDialect>,
     ) -> Result<(Declared<EntityRow>, Made), DeclareRefusal> {
         // What the key step is asked: the take below adds to it the links as the session's table
         // of sets holds them, and the tables read it where it lies.
@@ -19465,27 +19440,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             let mut stands_on: Option<(aggregation::Side, String)> = None;
             ask.links = core.engine.entity_links(links);
-            // A key declared in its canon form is kept in that form first, under this take, and
-            // the entity is declared on the form the session keeps: its row, its own declaration
-            // and its Interest read the form, which this key holds until the take ends, the
-            // row holding it by then.
-            let form = match carried_form(canon) {
-                // Refused at the key, as the key step refuses a key it cannot keep.
-                Some(dialect) => Some(core.keys.canon_key(ask.key(), dialect).map_err(|why| {
-                    DeclareRefusal::Key(unnamed(Unnamed::Table(
-                        wz_session_core::registry_error::RegisterError::of_canon_unkept(why),
-                    )))
-                })?),
-                None => None,
-            };
-            let keyed;
-            let ask = match &form {
-                Some(form) => {
-                    keyed = ask.keyed(form.as_str(), self.longest_key);
-                    &keyed
-                }
-                None => &ask,
-            };
             // What the tables write as the row beside its key. An entity's ask goes as the door
             // made it: its row's callback is made of it by `make` where the tables write the row,
             // and a refusal leaves it in the door's place whole, nothing made.
@@ -19518,7 +19472,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // no hold of its key and lends it from the row.
             let mut told = KeyTold::default();
             let made = match key_step(core, |tables, usable, mut side| {
-                let made = tables.declare(ask, entity, make, usable, &mut side, &mut told);
+                let made = tables.declare(&ask, entity, make, usable, &mut side, &mut told);
                 #[cfg(feature = "open-plan")]
                 {
                     stands_on = side.stood;
@@ -20151,12 +20105,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The one body between a get's order and its legs, of every door, ABI and kind, under `token`
     /// when it has one, its replies handed to `callback`; a query whose value lies in the buffer
-    /// of shared memory `shm` sends each link whose peer reads it the buffer's descriptor. A key
-    /// the door read must be asked in its canon form is written on a cold frame of its own
-    /// ([`wz_capi_port::in_canon_form`]) and its order issued by this body again, the form named
-    /// whole, so the frame of a get of a key in canon form, the common one, holds no room for it;
-    /// the door measured the form within the bound, so a key with none is refused as a key no row
-    /// holds. The session's life is read next: a closed session, or one whose close has begun,
+    /// of shared memory `shm` sends each link whose peer reads it the buffer's descriptor. The
+    /// session's life is read first: a closed session, or one whose close has begun,
     /// refuses it ([`Declined::Closed`]), and a session held for its program to start has no link
     /// to ask ([`Declined::NotStarted`]). A query on a session its program drives while no link of
     /// it is up asks nobody and is counted (`Self::write_unlinked`): it is over at once, its
@@ -20179,18 +20129,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        if let Some(dialect) = carried_form(order.canon) {
-            return wz_capi_port::in_canon_form(order.keyexpr, dialect, move |form| {
-                self.issue_order(
-                    &order.in_form(form, &WireKey::literal()),
-                    #[cfg(feature = "transport-shm")]
-                    shm,
-                    token,
-                    callback,
-                )
-            })
-            .unwrap_or(Err(Declined::KeyTooLong));
-        }
         let life = self.life();
         if life.is_closed() {
             return Err(Declined::Closed);
@@ -22672,7 +22610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             true => wz_capi_port::WireKey::on_held(keyexpr, held),
             false => wz_capi_port::WireKey::default(),
         };
-        self.declare_row(keyexpr, stated, links, RowOrder::Entity(order, wire), None)
+        self.declare_row(keyexpr, stated, links, RowOrder::Entity(order, wire))
             .map(|(declared, _)| declared)
     }
 
@@ -22699,7 +22637,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             node,
             plain,
-            canon,
         } = request;
         let stated = KeyStated::Own {
             cut: wz_capi_port::OwnPrefix::Whole,
@@ -22732,13 +22669,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // face (`SessionTables::address_write_filter`).
             plain,
         );
-        let (declared, stepped) = self.declare_row(
-            keyexpr,
-            stated,
-            links,
-            RowOrder::Filter(filter, &literal),
-            canon,
-        )?;
+        let (declared, stepped) =
+            self.declare_row(keyexpr, stated, links, RowOrder::Filter(filter, &literal))?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
@@ -22807,7 +22739,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             KeyStated::Given { retraction },
             links,
             RowOrder::Entity(order, wire),
-            None,
         )
         .map(|(declared, _)| declared)
         .map_err(declined)
@@ -23134,7 +23065,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 KeyStated::Given { retraction: None },
                 links,
                 RowOrder::Filter(filter, wire),
-                None,
             )
             .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
@@ -25135,10 +25065,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut core = self.live()?;
-        let read = core
+        let (_, told) = core
             .0
-            .read_row(told::AskedRow::Standing(at), &self.direct)?;
-        Some((read.told.row, read.told.texts))
+            .read_row(told::AskedRow::Standing(at), &self.direct)?
+            .change;
+        Some((told.row, told.texts))
     }
 
     /// The session's [`SessionApi::face_link_at`].
@@ -25272,8 +25203,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if core.engine.released {
             return None;
         }
-        let read = core.read_row(told::AskedRow::Announced(at), &self.direct)?;
-        Some(read.told)
+        let (_, told) = core
+            .read_row(told::AskedRow::Announced(at), &self.direct)?
+            .change;
+        Some(told)
     }
 
     /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.

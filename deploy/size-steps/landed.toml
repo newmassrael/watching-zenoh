@@ -1269,3 +1269,19 @@ change = "Ia775bef894630d3cae5e49f8c58207a35d52fa9c"
 [[landed]]
 step = "one-drive-2e"
 change = "I36603cfac6772b84afa1f59c2cffa9f35df3d182"
+
+[[landed]]
+step = "KF-1"
+change = "Id75a5cdca7025edcd96d9bb461c492e8badcfaf6"
+
+[[landed]]
+step = "KF-2"
+change = "I2460514f5ab0fdd0e366d08703c2c14d6d7bcff5"
+
+[[landed]]
+step = "ONE-value-1"
+change = "Idbd56aa2b8b831a1fa06fee7e8257c75ba662486"
+
+[[landed]]
+step = "SB-1"
+change = "If246727ced288877b01461a46b7005a898a27403"

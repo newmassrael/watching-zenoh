@@ -77,6 +77,7 @@ forms, not a run of a lane.
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import io
 import json
@@ -89,7 +90,7 @@ import tempfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, NamedTuple
+from typing import Iterable, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
@@ -113,6 +114,9 @@ LAND_FIRST = 30
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
+#: A word of a source, and what follows the name of a function where it is called or named with its types.
+WORD = re.compile(r"\w+")
+CALLED = re.compile(r"\s*(?:\(|::\s*<)")
 #: A form's command as `Form.command` writes it.
 COMMAND = re.compile(r"bx -- (?:env (?P<env>(?:\S+=\S* )+))?cargo clippy --manifest-path (?P<manifest>\S*Cargo\.toml) "
                      r"-p (?P<package>\S+)(?P<nodef> --no-default-features)?(?: --features (?P<features>\S+))? "
@@ -283,10 +287,10 @@ def definitions(src: surface.SourceFile) -> list[Defined]:
 
 
 class Use(NamedTuple):
-    """Where the uses of a changed item are looked for: in the sources under the path prefix, as
-    the word the pattern reads."""
+    """Where the uses of a changed item are looked for: in the sources under the path prefix."""
     name: str
-    pattern: str
+    #: whether the item is a function, whose name alone is no use: `name(`, `name::<` or `::name` is
+    function: bool
     prefix: str
     #: whether the packages that depend on the item's may name it
     dependents: bool
@@ -298,20 +302,49 @@ def uses_of(src: surface.SourceFile, path: str, package: str, lines: frozenset[i
     for item in definitions(src):
         if not any(item.first <= n <= item.last for n in lines):
             continue
-        word = re.escape(item.name)
-        pattern = rf"(?:\b{word}\s*(?:\(|::\s*<)|::\s*{word}\b)" if item.function else rf"\b{word}\b"
         if item.reach:
-            out.add(Use(item.name, pattern, f"{package}/" if package else "", item.reach == "pub"))
+            out.add(Use(item.name, item.function, f"{package}/" if package else "", item.reach == "pub"))
         else:
             stem = path[:-len(".rs")]
             below = posixpath.dirname(path) if posixpath.basename(path) in ("lib.rs", "main.rs", "mod.rs") else stem
-            out.add(Use(item.name, pattern, path, False))
-            out.add(Use(item.name, pattern, f"{below}/", False))
+            out.add(Use(item.name, item.function, path, False))
+            out.add(Use(item.name, item.function, f"{below}/", False))
     return out
 
 
+class Names:
+    """The items looked for in one source, found in one pass over its words: a range of some tens of
+    commits looks for some hundreds of names, and a pattern that tries each at every place reads for
+    minutes."""
+
+    def __init__(self, uses: Iterable[Use]) -> None:
+        self.calls: set[str] = set()
+        self.words: set[str] = set()
+        for u in uses:
+            (self.calls if u.function else self.words).add(u.name)
+
+    def places(self, text: str) -> Iterator[int]:
+        if (self.calls | self.words).isdisjoint(WORD.findall(text)):
+            return
+        for m in WORD.finditer(text):
+            name = m.group()
+            if name in self.calls:
+                at = m.start()
+                while at and text[at - 1].isspace():
+                    at -= 1
+                if text.startswith("::", at - 2, at):
+                    yield at - 2
+                    continue
+                if CALLED.match(text, m.end()):
+                    yield m.start()
+                    continue
+            if name in self.words:
+                yield m.start()
+
+
 class Sources:
-    """The Rust sources of one tree, each read and masked once, and the modules of its packages."""
+    """The Rust sources of one tree, each read and masked once for as long as its package is asked
+    of (`forget`), and the modules of its packages."""
 
     def __init__(self, tree) -> None:
         self.tree = tree
@@ -325,6 +358,11 @@ class Sources:
         if path not in self._read:
             self._read[path] = surface.source(self.tree.text(path) or "", PurePosixPath(path))  # type: ignore[arg-type]
         return self._read[path]
+
+    def forget(self, d: str) -> None:
+        """Let go of the sources of the package in d: a range that reaches every package of the tree
+        otherwise ends holding the text of all of them."""
+        self._read = {p: s for p, s in self._read.items() if d and not p.startswith(f"{d}/")}
 
     def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
@@ -349,17 +387,13 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
     in the packages of dirs, and the touched sources a target of theirs loads."""
     out: dict[Condition, str] = {}
     reached: set[str] = set()
-    patterns: dict[tuple[str, ...], re.Pattern[str]] = {}
 
-    def finder(path: str) -> re.Pattern[str] | None:
-        here = tuple(sorted({u.pattern for u in uses if u.dependents or path.startswith(u.prefix)}))
-        if here and here not in patterns:
-            patterns[here] = re.compile("|".join(here))
-        return patterns.get(here)
+    def names(path: str) -> Names:
+        return Names(u for u in uses if u.dependents or path.startswith(u.prefix))
 
     def holds(path: str) -> bool:
-        found = finder(path) if path.endswith(".rs") else None
-        return path in touched or bool(found and found.search(tree.text(path) or ""))
+        return path in touched or (path.endswith(".rs")
+                                   and any(True for _ in names(path).places(tree.text(path) or "")))
 
     for d in sorted(dirs):
         wanted = {p for p in tree.under(d) if holds(p)}
@@ -369,10 +403,10 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
             if path not in wanted:
                 continue
             src = sources.source(path)
-            spots: set[int] = set()
+            starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
+            spots = set(names(path).places(src.masked))
             if path in touched:
                 reached.add(path)
-                starts = [0] + [i + 1 for i, c in enumerate(src.masked) if c == "\n"]
                 gates = {s.line: s.span[0] for s in src.sites}
                 for n in touched[path]:
                     if not 1 <= n <= len(starts):
@@ -383,12 +417,10 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
                         spots.add(starts[n - 1] + len(code) - len(code.lstrip()))
                     if n in gates:
                         spots.add(gates[n])
-            found = finder(path)
-            if found is not None:
-                spots.update(m.start() for m in found.finditer(src.masked))
             for pos in sorted(spots):
                 trees = frozenset((*ctx, *surface.context_at(src.sites, pos)))
-                out.setdefault(Condition(d, beside, trees), f"{path}:{src.masked.count(chr(10), 0, pos) + 1}")
+                out.setdefault(Condition(d, beside, trees), f"{path}:{bisect.bisect_right(starts, pos)}")
+        sources.forget(d)
     return out, reached
 
 
@@ -528,7 +560,10 @@ class Reader:
         self.tree, self.ws, self.scripts = tree, ws, scripts
         self.unread: dict[str, str] = {}
         self._packages: dict[str, Package | None] = {}
-        self._sets: dict[tuple[str, tuple[str, ...]], dict[str, frozenset[str] | None]] = {}
+        self._models: dict[str, lane_graph.FeatureModel | None] = {}
+        # Of the form asked last alone: the forms are asked one after another, and some thousands of
+        # them each name the features of every package they build.
+        self._sets: tuple[Form | None, dict[str, frozenset[str] | None]] = (None, {})
 
     def package(self, key: str) -> Package | None:
         if key not in self._packages:
@@ -545,11 +580,10 @@ class Reader:
         return self._packages[key]
 
     def sets(self, form: Form) -> dict[str, frozenset[str] | None]:
-        at = (form.key, form.tokens)
-        if at not in self._sets:
-            self._sets[at] = lane_graph.feature_sets(
-                self.tree, self.ws, {form.key: lane_graph.Ask(frozenset(form.features), form.default)})
-        return self._sets[at]
+        if self._sets[0] != form:
+            self._sets = form, lane_graph.feature_sets(
+                self.tree, self.ws, {form.key: lane_graph.Ask(frozenset(form.features), form.default)}, self._models)
+        return self._sets[1]
 
     def script(self, form: Form, key: str) -> tuple[frozenset[str], dict[str, str]]:
         """What the build script of a package says in a form; Unread where it cannot be asked."""
@@ -726,6 +760,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             home = spaces[root].packages[key].dirs[0]
             if before is not None and before.has(path):
                 uses |= uses_of(before.source(path), path, home, change.old)
+                before.forget(home)
         if path in tip.entries:
             touched[path] = change.new | change.beside
     asked_all: dict[Condition, str] = {}

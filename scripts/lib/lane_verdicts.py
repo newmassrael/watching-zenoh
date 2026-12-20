@@ -56,7 +56,9 @@ of each dynamic matrix, and keeps a plan of `UNMADE_SCHEMA` with the run's conte
 evaluates each job's `if` as GitHub does on every run the workflow's triggers can start
 (`check_runs`) and names a job whose running hangs on another job's outcome. `--unjudged` reads a
 finished run for what still judged nothing: a job its plan meant to run that was skipped or is not
-listed, and one red after a job whose artifacts it reads did not pass (`unjudged`).
+listed, and one red after a job whose artifacts it reads did not pass (`unjudged`). A job a job
+needs only to run after it, on the runner it leaves (`AFTER_ONLY`), is no job whose artifacts it
+reads: `check_guards` holds each such wait to a job that makes nothing (`BOOKKEEPING`).
 
 ## The plan held to its own rule (`--sound`, docs/design/red-lifecycle.md 7)
 
@@ -181,6 +183,15 @@ BOOKKEEPING = {
 #: The jobs that do not wait for the plan, with why; one that checks something always runs.
 UNPLANNED = {
     "ci.yml:nightly-verdict": "a push's bookkeeping, which reads the API and no tree",
+}
+#: The jobs a job needs only to run after, on the runner they leave, never to read what they make,
+#: with why: a red or a skip of one is no reason the waiting job judged nothing (`unjudged`), and its
+#: `if` still runs it whatever their outcome (`check_runs`).
+AFTER_ONLY = {
+    "ci.yml:feature-gates-peel-4": {
+        "nightly-verdict": "the sixth of a push's six runners, which nightly-verdict holds for the "
+                           "minute it reads the API (ci.yml, PUSH TIER; soft_job_gate.py, PUSH_JOBS)",
+    },
 }
 #: The cache key prefix of the manifest; each record saves `<prefix><run>-<attempt>`.
 MANIFEST_PREFIX = "lane-verdicts-"
@@ -1371,12 +1382,29 @@ def product_lane_findings(docs: dict[str, dict], product_lanes: dict[str, str]) 
     return bad, notes
 
 
-def check_guards(docs: dict[str, dict]) -> tuple[list[str], list[str]]:
+def check_guards(docs: dict[str, dict], after: dict[str, dict[str, str]] | None = None
+                 ) -> tuple[list[str], list[str]]:
     """(findings, notes): every job of a planned workflow carries the plan's job guard and needs the
-    plan, every lane step of a static job carries its own step guard, and no two units share an
-    id; the notes say why each unit that cannot have a key has none."""
+    plan, every lane step of a static job carries its own step guard, no two units share an id, and
+    each wait of `after` (`AFTER_ONLY`) is on a job the waiting one needs that makes nothing
+    (`BOOKKEEPING`); the notes say why each unit that cannot have a key has none."""
+    after = AFTER_ONLY if after is None else after
     bad: list[str] = []
     notes: list[str] = []
+    for key, waits in after.items():
+        wf, _, job_id = key.partition(":")
+        if wf not in docs:
+            continue
+        jobs = {str(k): v for k, v in (docs[wf].get("jobs") or {}).items()}
+        if job_id not in jobs:
+            bad.append(f"{wf} [{job_id}]: AFTER_ONLY names it, and the workflow has no such job")
+            continue
+        for n in waits:
+            if n not in _needs(jobs[job_id]):
+                bad.append(f"{wf} [{job_id}]: AFTER_ONLY says it waits for {n}, which it does not need")
+            if f"{wf}:{n}" not in BOOKKEEPING:
+                bad.append(f"{wf} [{job_id}]: AFTER_ONLY says it waits for {n} for a runner alone, and "
+                           f"{n} is no bookkeeping job, so what it makes may be read")
     for wf, doc in docs.items():
         found = units(wf, doc, lambda job, key: ["*"])
         jobs = {str(k): v for k, v in (doc.get("jobs") or {}).items()}
@@ -2096,12 +2124,15 @@ def check_runs(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | N
     return list(dict.fromkeys(bad))
 
 
-def unjudged(doc: dict, plan: dict | None, event: str, jobs: list[dict]) -> list[str]:
+def unjudged(doc: dict, plan: dict | None, event: str, jobs: list[dict], workflow: str = "",
+             after: dict[str, dict[str, str]] | None = None) -> list[str]:
     """The jobs of a run its plan meant to run that judged nothing: each skipped or missing from
     the run, and each red after a job whose artifacts it reads did not pass. `plan` is the run's
     `lane-plan.json`; with none kept, a job meant to run on only some of the runs `event` can start
     is named too, since which of them this was is not known. `jobs` are the run's jobs as the API
-    lists them (`name`, `conclusion`)."""
+    lists them (`name`, `conclusion`). A job the workflow's file name `workflow` and `after`
+    (`AFTER_ONLY`) say a job waits for only to run after it is none whose artifacts it reads."""
+    after = AFTER_ONLY if after is None else after
     ids = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
     every = sorted(j for j in ids if j != PLAN_JOB)
     context = (plan or {}).get("context") or {}
@@ -2143,9 +2174,11 @@ def unjudged(doc: dict, plan: dict | None, event: str, jobs: list[dict]) -> list
                 continue
             if concl not in ("failure", "cancelled", "timed_out"):
                 continue
+            waits = after.get(f"{workflow}:{j}", {})
             lost = [f"{n} {'/'.join(sorted({c for _, c in seen[n]})) if seen.get(n) else 'not in the run'}"
                     for n in _needs(ids[j])
-                    if n != PLAN_JOB and (not seen.get(n) or any(c != "success" for _, c in seen[n]))]
+                    if n != PLAN_JOB and n not in waits
+                    and (not seen.get(n) or any(c != "success" for _, c in seen[n]))]
             if lost:
                 out.append(f"no verdict: {j} ({name}): {concl} after a job whose artifacts it reads did not pass "
                            f"({', '.join(lost)})")
@@ -2248,7 +2281,7 @@ def read_unjudged(repo: str, info: dict, attempt: int | None, plan_file: Path | 
     got = json.loads(gh("api", f"repos/{repo}/contents/{path}?ref={info['head_sha']}"))
     doc = yaml.safe_load(base64.b64decode(got["content"])) or {}
     plan = json.loads(plan_file.read_text()) if plan_file else _run_plan(repo, run)
-    lines = unjudged(doc, plan, str(info.get("event") or ""), jobs)
+    lines = unjudged(doc, plan, str(info.get("event") or ""), jobs, workflow)
     commit = str((plan or {}).get("commit") or info["head_sha"])
     kept = "no plan" if plan is None else ("a plan its planner did not make" if plan.get("failed") else "its plan")
     for line in lines:
@@ -3037,6 +3070,14 @@ def selftest() -> int:
     check("a lane step without its guard, a job not needing the plan and one without its guard are named",
           len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
           and any("[c]" in b for b in bad), bad)
+    bad, _ = check_guards({"x.yml": gdoc}, {"x.yml:a": {"b": "why"}, "x.yml:z": {"a": "why"},
+                                            "y.yml:a": {"b": "why"}})
+    # Red if a wait for a runner alone may name a job it does not need, a job that makes something,
+    # or a job the workflow does not have, or if one of a workflow not read is held.
+    check("a wait for a runner alone on a job not needed, one not bookkeeping and one of no job are named",
+          len(bad) == 3 and any("[a]" in b and "does not need" in b for b in bad)
+          and any("[a]" in b and "no bookkeeping job" in b for b in bad)
+          and any("[z]" in b and "no such job" in b for b in bad), bad)
     # A lane parted by a product. Red if a dynamic matrix of it passes, a lane no job runs passes,
     # or the jobs that run it are not named as its judges.
     fm_job = {"strategy": {"matrix": {"shard": [0, 1]}}, "env": {"WZ_F_SHARD": "${{ matrix.shard }}"},
@@ -3389,6 +3430,16 @@ def selftest() -> int:
     got = unjudged(rdoc, push_plan, "push", api(("Job A", "failure"), ("Job B", "failure")))
     check("a red after a job whose artifacts it reads did not pass has no verdict, and is named",
           got == ["no verdict: b (Job B): failure after a job whose artifacts it reads did not pass (a failure)"], got)
+    waits = {"x.yml:b": {"a": "its runner"}}
+    reds = api(("Job A", "failure"), ("Job B", "failure"))
+    # Red if a wait for a runner alone reads as reading the artifacts of the job waited for, or a
+    # wait of another workflow's job of that name is taken for this one's.
+    check("a red after a job waited for only for its runner is a verdict; one of another workflow is not",
+          unjudged(rdoc, push_plan, "push", reds, "x.yml", waits) == []
+          and unjudged(rdoc, push_plan, "push", reds, "y.yml", waits) == got)
+    check("a red after a job waited for only for its runner, and not in the run, is a verdict",
+          unjudged(rdoc, push_plan, "push", api(("Job B", "failure")), "x.yml", waits)
+          == ["unjudged: a: the run has no job of it, and its plan meant it to run"])
     check("a planned job the run does not list is unjudged",
           unjudged(rdoc, push_plan, "push", api(("Job A", "success")))
           == ["unjudged: b: the run has no job of it, and its plan meant it to run"])

@@ -447,7 +447,8 @@ commit is. `lane_verdicts.py --check` (`check_plan_job`) holds each plan job to 
 job to the plan's guard and every lane step to its own, each output to its fallback, and every
 call a workflow makes to the planner to the planner's own parser (`parse_call`), at each choice
 of an expression in it. One job does not wait for the plan: ci.yml's
-`nightly-verdict` (bookkeeping). The plan keys only the units of the jobs its run's event runs (a
+`nightly-verdict` (bookkeeping). One push job waits for it besides the plan, for the runner it
+leaves and nothing it makes: `feature-gates-peel-4` (`AFTER_ONLY`). The plan keys only the units of the jobs its run's event runs (a
 night's jobs on a dispatched night, the push's on every other run) and analyses only their lanes;
 it prints its seconds by phase, and `--profile` its costliest calls. It stands in front of every
 push job, so its 8 minutes and `pico-dll-windows`'s 52 (the longest of its measured runs, with

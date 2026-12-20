@@ -5785,6 +5785,383 @@
       "carry_forward_bullets": [
         "Nothing is left of this change."
       ]
+    },
+    "Round 6573": {
+      "decision_summary": "The build weights name a moved leg by the name it has now.",
+      "changes_bullets": [
+        "scripts/lib/c1bnl_build_weights.tsv: the two rows of the lwip stream legs take the wz-link-lwip names the leg weights already carry."
+      ],
+      "verification_bullets": [
+        "nondefault_legs.py --check exits 1 before and 0 after. The leg was the one C0 leg red at ad04e682e3 and green at 0d886102a7."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other 29 red legs of that C0 job were red before the landing and are with another session."
+      ]
+    },
+    "Round 6574": {
+      "decision_summary": "A build statement of the session core is read by the engine under the session core's prefix.",
+      "changes_bullets": [
+        "wz-capi-coop: the cfg the engine writes from DEP_WZ_SESSION_CORE_WALK_REPEATS is wz_core_walk_repeats, no longer the session core's own wz_walk_repeats; the rule's table gains the session core's prefix wz_core_ beside the router's and the runtime's."
+      ],
+      "verification_bullets": [
+        "dep_statements:: in wz-capi-coop: 10 passed and 1 failed at f02d751022, 11 passed after. The one test that reads the renamed cfg passes, and clippy of the default form is clean. Images were not measured: the cfg the bodies read is unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6575": {
+      "decision_summary": "A turn on a DTLS link ends after every reach made on its session.",
+      "changes_bullets": [
+        "wz-tls-mbedtls: seven bodies of the datagram module held the session's borrow in their tail expression, which is dropped after the local lock guard, so another thread could enter while the session was still borrowed and the process ended. Each borrow is named and let go of first."
+      ],
+      "verification_bullets": [
+        "a_turn_goes_after_every_reach_made_on_it lets the second thread in at the moment the first one's lock is released: red before at the first of the seven, green after; the other six were not each shown red. 19 datagram tests and clippy pass. A search of every crate's sources found the shape nowhere else. The fault entered main on 2026-12-16 and is not in release 0.1.0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Clippy of the form with dtls and without listen is red on main at wz-runtime-coop's wait.rs:580, which this item does not touch."
+      ]
+    },
+    "Round 6576": {
+      "decision_summary": "A leg of the one-thread form runs its tests on one thread because of its form, not because its row remembers to say so.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_legs.py gives --test-threads=1 to every leg whose row asks for single-thread, through cargo, the built binary and the doc tests alike; no row changes."
+      ],
+      "verification_bullets": [
+        "The selftest passes, and is red with the argument taken out. The two wz-capi-pico legs of that form had no such argument. A filtered run of that form's tests on 16 threads ended the process 300 times of 300, and on one thread never in 100: the form's lock stops a debug build when a second thread takes it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The legs themselves were not run."
+      ]
+    },
+    "Round 6577": {
+      "decision_summary": "The test of a face's change states the order the engine keeps today: the change first, then the record behind it, in one turn.",
+      "changes_bullets": [
+        "wz-capi-coop tests only: the Close and another face's sample are both laid before the listener, the world is turned once, and down then sample are asserted; a test helper turns one stand-in alone."
+      ],
+      "verification_bullets": [
+        "The test is red at f02d751022 and since 72e9b87cbe, green at its parent 26e4e2a0b2: from that commit the read that takes a Close also tells the leaving, as it was written to, where the next read told it before. It passes in the connectivity, listen, liveliness and query form and with threads and read-team added, over eight seeds each. Clippy passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6578": {
+      "decision_summary": "The form planner of a landing holds one package's sources and one form at a time, and finds the names a change reaches in one pass over each source.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: Sources.forget, Names; scripts/lib/lane_graph.py: feature_sets takes the manifests read before."
+      ],
+      "verification_bullets": [
+        "A prefix of 44 items stopped at 512 MB after 9:42 and was refused with no form judged. The same range now ends in 2:41 (CPU 548 s to 119 s) inside the budget, and names the same 378 units as the repaired planner without the one-pass search. On a range the old planner finished, the units are the same as its own. Selftest rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6579": {
+      "decision_summary": "The test of an Err under the empty key states what each form of the build puts on the wire.",
+      "changes_bullets": [
+        "wz-session-core tests only: the test runs the data-block form and the query form, and reads the bytes each writes."
+      ],
+      "verification_bullets": [
+        "Red at f02d751022 with Err replies on, 11 passed and 1 failed, 251 against 123: the test laid the query's QoS where that form has the data block's field alone. The values expected are read from the pinned zenoh-pico: _z_n_qos_make in primitives.c and _z_response_encode in network.c. Now 12 pass with the zenoh rules and 12 without; clippy passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6580": {
+      "decision_summary": "A transport that ended is not counted as open, whichever kind it was.",
+      "changes_bullets": [
+        "wz-capi-coop: the statistics registry's read passes a group whose join has ended, where it opened it again until the rejoin; a unicast link's transport is closed in the registry where its session is marked ended, no longer when the loss is handled. Two legs that run host_group::counted_when_lost and tests::stats_registry in the statistics form join the leg table, in one build and no new job."
+      ],
+      "verification_bullets": [
+        "Both tests are red before and green after: the group's on the branch it was found on, the unicast one on main at f02d751022. Nine tests of the form and clippy of the default and the statistics form pass. The group fault came with b337916826 and the unicast one with 5ca466c549, both of 2026-12-09; the release's profile builds neither, since it leaves session-counts out."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Images were not measured: every changed product line stands behind transport-stats and admin-space."
+      ]
+    },
+    "Round 6581": {
+      "decision_summary": "The write filter's test opens its pair with the two policies it speaks of switched on.",
+      "changes_bullets": [
+        "wz-capi-core tests only: both peers state peer-asks-peers-entities and peer-ends-asks-on-peers, which are never by default since 8077763edd, read in its code and not bisected."
+      ],
+      "verification_bullets": [
+        "under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put is red at f02d751022 and green here; the seven write filter scope tests pass and clippy of the crate passes. No product code changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6582": {
+      "decision_summary": "A subscriber is undeclared in one hold of the session: its name is judged and its row is taken in the same hold.",
+      "changes_bullets": [
+        "wz-capi-coop and wz-session-core: the hold taken first to see whether the row stands is gone; the generation check and the search moved into the hold that takes the row. A build with a router still reads first."
+      ],
+      "verification_bullets": [
+        "a_subscriber_is_undeclared_in_one_hold_of_the_session is red on main since ae07c48b50 and green here. Undeclare tests pass in three forms, the router's closure drops and a row closed pass, and clippy passes in the coop, session-core and capi-pico forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The fix costs bytes against main at f02d751022: nostd -92, pdef +4, api +84, ship +132, RAM +0. What stays is the check that keeps a late undeclare from taking a new row. The undeclare's instruction count was not measured."
+      ]
+    },
+    "Round 6583": {
+      "decision_summary": "A key's form is judged once, where the key is made; a door sends the text the key holds, and the engine carries no form beside a key.",
+      "changes_bullets": [
+        "wz-capi-pico: declared_form, form_within_bound, with_sent_key, canonized_then, SENDS_CANON_FORM, PartsForm::Verbatim and verbatim_parts are deleted; an owned constructor refuses a text not in canon form. wz-capi-coop and wz-session-core: carried_form, in_canon_form, declare_canonized, publish_in_form, KeySpace::canon_key, BudgetKeys::canon_key, canon_len, is_form_of, CanonUnkept and DeclareOrder::keyed are deleted. A build that states keyexpr-canonical-only off is refused by name when it is compiled. Register rows KF-1 and KF-2 and docs/size/steps/key-form.md are filed. The item stands on the declaration steps ONE-decl-hold and ONE-decl-layer-1."
+      ],
+      "verification_bullets": [
+        "KF-1 alone: nostd -176, pdef -176, api -176, ship -2608. KF-2 alone: nostd -32, pdef -32, api -240, ship -2892, with the extended library as ship. Instructions of put, get and the declares in host-peer-admin are the same with and without KF-2. At the merge 302 session_tables tests of wz-session-core and 47 keyexpr tests of wz-capi-pico pass and clippy of wz-capi-coop is clean. Two tests of wz-capi-coop are red, neither by a file this item changes: a_subscriber_is_undeclared_in_one_hold_of_the_session and the dep_statements row of wz_walk_repeats."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "KF-3 deletes the outbound key gate, its capability and its session policy. The two red tests are each with a lane."
+      ]
+    },
+    "Round 6584": {
+      "decision_summary": "A link's row is read in one match that writes its kind and its end together, and the listeners are told by one walk.",
+      "changes_bullets": [
+        "wz-capi-pico and wz-capi-coop: Pick and the second match that read the picked row again are deleted; ReadRow's kind and told columns are one pair; the listener walk's two unrolled orders are one walk. The item stands on the connectivity steps before it."
+      ],
+      "verification_bullets": [
+        "Against main: nostd -48, pdef -480, api -1872, ship -1280, static RAM +0; this step's own share of api is -1440. Instructions in host-peer-admin, net of the empty call: against main at 0d886102a7, put 2393.4 to 2395.2, get 13679.9 to 13683.4, the answering peer 11508.8 to 11509.3, a received declaration 3534.6 to 3535.0. The watched-group, short-write, multilink, face listener, face plane and connectivity tests and four clippy forms pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The router form was not built. Next are the two copies of a link's end texts."
+      ]
+    },
+    "Round 6585": {
+      "decision_summary": "What a lane queued, what a read keeps and whose link a chain belongs to are each stated once.",
+      "changes_bullets": [
+        "wz-session-core: each lane records its bytes and no longer a copy of the whole queue shape; ReadSink, EventSink::holds_datagram and datagram_in are deleted, the lent datagram says whether it is kept; inbound_peer_zid, equal to remote_peer_zid, is deleted; step_session is one body. In a Router shared by links the dialling side's chain is keyed by the peer's id, where it was keyed by an empty one. A test whose two ends carried one id is given two."
+      ],
+      "verification_bullets": [
+        "Against the step this stands on: nostd -576, pdef -256, api -928, ship -1172, static RAM +0. Instructions in host-peer-admin, net of the empty call, against main at 0d886102a7: put 2393.4 to 2394.2, a received declaration 3534.6 to 3521.1, get 13679.9 to 13570.0, the answering peer 11508.8 to 11500.6. The session core, host runtime, reassembly and allocation tests and clippy pass. A new test finds a dialled link's chain by the id its InitAck carried; it was not shown red on the old code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Clippy of the host runtime with transport-fragmentation was killed for memory once and is being run again."
+      ]
+    },
+    "Round 6586": {
+      "decision_summary": "A received value is read through one body, and a chain of one piece is settled once, when it is finished.",
+      "changes_bullets": [
+        "wz-session-core and wz-capi-pico: a placed table's spans are read in its own lookup, a sent payload's piece is read through one body, and ChainWriter::finish settles a one-piece table once, where every read looked for the piece before. deserialize_record calls the one body that reads a length, where a copy of it stood inside."
+      ],
+      "verification_bullets": [
+        "Against main at f02d751022, with the items this stands on (3100, 3104, 3108): nostd -1936, pdef -3504, api -4943, ship -6808, RAM +0 in all four. Instruction counts on host-peer-admin, net of the empty call, against main at 0d886102a7: put 2393.4 to 2345.0, get 13679.9 to 13358.8, the answering peer 11508.8 to 11534.7."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The settling in finish costs nostd 208 to 288 bytes by itself. Two other shapes were measured and left out: neither brought nostd to zero without growing pdef."
+      ]
+    },
+    "Round 6587": {
+      "decision_summary": "A scout of one window holds no second copy of what its window states.",
+      "changes_bullets": [
+        "wz-capi-coop, wz-capi-pico and wz-session-core: Scouting::window is gone, and with it the four values and the Scout copy a one-window scout kept beside its window. The body that asks again stays in the scout-survey build alone."
+      ],
+      "verification_bullets": [
+        "Against main at f02d751022: nostd +0, pdef -288, api -272, ship -612, RAM +0, measured at e902823a53; the commit above it changes the scout-survey build alone. The scouting tests pass in both forms, and a new test holds that what arrives before a Scout is sent is no answer to it. Clippy passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "That z_scout answers as zenoh-pico does was read in the code here, not run against it."
+      ]
+    },
+    "Round 6588": {
+      "decision_summary": "Three small readings keep one body each instead of a copy at every caller.",
+      "changes_bullets": [
+        "wz-codecs, wz-runtime-posix and wz-session-core: read_judged_by, first_interface_in and from_wire are one body each. The note records the candidates that were measured and left out, with their values."
+      ],
+      "verification_bullets": [
+        "Against main at f02d751022: nostd -320, pdef -1312, api -1312, ship -1308, RAM +0 in all four. Instruction counts on host-peer-admin, net of the empty call, measured at ff5ecb7836, whose code is the same: put 2394.7 to 2394.7, a received declaration 3500.5 to 3502.8, get 13680.7 to 13638.9, the answering peer 11636.2 to 11614.2. The named tests of the three crates and their clippy pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6589": {
+      "decision_summary": "An entity's id is read through one body behind every door that gives it out.",
+      "changes_bullets": [
+        "wz-capi-pico and wz-capi-coop: z_info_zid, z_timestamp_new, the entity id doors, the advanced subscriber's state and the admin space's start pad and read an id through one body each."
+      ],
+      "verification_bullets": [
+        "Against main at f02d751022: nostd -48, pdef -48, api -752, ship -1124, RAM +0. Instruction counts on host-peer-admin, net of the empty call, against the same commit: put 2394.7 to 2395.2, a received declaration 3500.5 to 3483.3, get 13680.7 to 13681.0, the answering peer 11636.2 to 11640.8. Six named tests and clippy in four forms pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6590": {
+      "decision_summary": "Repay two of the three hosted reds on main since 13619cd1a8 (runs 50486123325 and 50491944490): Layers A3 and A4. The third, the Windows package's notices, is item 3077's; this item takes that fix whole.",
+      "changes_bullets": [
+        "A3 \"status=reserved but atom GATES real code: scouting-autoconnect\": the inventory entry is active, its COMPLETE reason naming the facade test module coop_autoconnect_tests and Connecting::has_reached (since 0459df2e66).",
+        "A4: the crossimpl resolver reads \"use zenoh_pico_sys as X;\" as that crate and follows \"use crate::<module>\" to the module beside the nearest main.rs, in the script and its wz-verify port, with a selftest case each and the script's digest in retired-scripts.tsv.",
+        "The same package-notices fix written here was also written by item 3077 ahead; the merge keeps 3077's file."
+      ],
+      "verification_bullets": [
+        "Through bx on this tip: audit-catalog-status.sh rc 0, audit-crossimpl-proof.sh rc 0, wz-verify crossimpl_corpus --selftest rc 0, pico_windows_package.py --selftest rc 0.",
+        "mnemosyne-cli validate-workspace before and after the inventory change: T1 orphan total 14, new +0.",
+        "Lane: wz-verify crossimpl_corpus tests 7 and clippy -D warnings; both selftests red with the new checks off; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Windows package build itself runs on the hosted runner only; its selftest stands in locally."
+      ]
+    },
+    "Round 6591": {
+      "decision_summary": "Repay the one_face/peer_dials spin of the coop model checker (\"waited 100000 times\"): since link-refusal defaults to fin (117cb9bf94), a refused link was neither written to nor ended, so it stood to its handshake deadline.",
+      "changes_bullets": [
+        "refuse_link under fin closes the send gate, records LinkIntent::Close and carries the link intents, as end_link_beside_others does, without a Close message."
+      ],
+      "verification_bullets": [
+        "Lane: tests::listen's link-refusal test steps a stopped clock under fin; red on a branch with the test alone (the listener did not end the refused link within 4096 turns), green after; one_face 4, peer_dials 7, tests::listen 55, runtime-tokio refused 12; clippy -D warnings; static gates rc 0.",
+        "size-verdict against 0d886102a7: nostd 0, pdef 0, api 0, ship +32, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6592": {
+      "decision_summary": "Repay the budget red of the push job feature-gates-peel-2 (\"job used 97% of its 1800s budget (alarm at 90%) ... The remedy is to SPLIT a lane into its own job\"), pre-existing since 3f6fb52a29: Layer C2 grew with the workspace (168 s to 633 s) and no commit caused it.",
+      "changes_bullets": [
+        "feature-gates-peel-2 keeps C2, C1bo and C1cj (the three lanes on wz-verify), about 1090 s of 1800.",
+        "New push job feature-gates-peel-4 runs C4, C4b and C1i, about 760 s, needs [plan, nightly-verdict], so it takes the runner nightly-verdict frees and a push stays at 6 runners and 60 minutes.",
+        "lane_verdicts.py gains AFTER_ONLY: a need that waits only for a runner, so a skipped nightly-verdict is not read as no verdict; check_guards holds such a need to a real need on a bookkeeping job; three selftest cases.",
+        "ci.yml lists, cache-classes.json, the new apt list, apt_package_census rows and the two docs tables name the new job."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --selftest and --check (0 findings), soft_job_gate --check (6 of 6, 60 of 60), lanes_gate --check, job_budget_binding, workflow_preamble_gate, decline_arming_gate: rc 0; static gates rc 0.",
+        "workflow_cache_budget_gate reads one finding not of this change: apt-archives owners lack nightly.yml:pico-opcount (since 17bb979326), owned by the C0 repay; apt_package_census reads only the libxml2-dev and pkg-config shortfall of every job, asked of SCE."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C2 keeps growing with the workspace; the next split of peel-2 is C2 alone."
+      ]
+    },
+    "Round 6593": {
+      "decision_summary": "Repay the main red of zenoh api::config::tests::the_members_key_ids_are_refused_without_the_capability: the test waited for one refusal text where the session core words two, by build.",
+      "changes_bullets": [
+        "The test accepts the refusal the build in hand gives: \"key-wire-forms capability does not read\" without key-wire-forms (session core since 1670c59074), dictionary/shared-key-ids with forms only. No code changed."
+      ],
+      "verification_bullets": [
+        "Lane: that test 1 passed; api::config:: default 12 and --features shared-key-ids 12 passed (default read 11 passed, 1 failed before); clippy -p zenoh clean.",
+        "size: test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6594": {
+      "decision_summary": "Repay Z8 regions' client-gateway case: a peer that a client gateway holds south read the link's direction off the roles alone and asked no interests, so the gateway's south peers missed declarations upstream delivers.",
+      "changes_bullets": [
+        "LinkEnds places each end of a link by the roles and the bounds both Opens announce; the key-interest gate reads the same placing and its role-only twin is removed.",
+        "stands_north and stands_south call one rule, places_south, with one test each way; the match of two bounds is folded, which send_interest inlines.",
+        "The branch merges origin/main; its one conflict was a doc-link line in extbound.rs (2aa6084899), resolved in the merge alone."
+      ],
+      "verification_bullets": [
+        "Z8 regions through bx: 126 of 126 passed on 17aff5a7fc; on 5dbb6a33a9 one run read 125 (scenario5 order2 pubsub, 4 against 3), then that test passed 3 of 3 on 5dbb6a33a9 and 3 of 3 on 17aff5a7fc, so it is a pre-existing flake of that scenario, not this change.",
+        "Lane: session-core a_peers_session_asks_a_clients_link_nothing gained the client-gateway case, red on origin/main, green after; extbound:: 22 passed on the merge fbd6f235ae; coop south_interest and wire_legality 13, declare_on_interest 5; clippy -D warnings; static gates rc 0.",
+        "size-verdict against 31acbd12b3: nostd +208, pdef -48, api -48, ship +80, RAM 0 (SessionLinkActions::send_interest)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "scenario5 order2 pubsub reads one declaration too many in about one run of seven; a flake of its own to find.",
+        "coop's regions gaps (a client gateway's south, the demux spans) are on the same lane next."
+      ]
+    },
+    "Round 6595": {
+      "decision_summary": "Repay two main reds of wz-session-lwip tx_allocations whose expectations went stale: a Close is written from the stack on every profile since dfaea0cff1, and the Close closes the send gate since 1aac4eb70a, so a Put after it is TransportUnavailable.",
+      "changes_bullets": [
+        "a_close_and_a_keep_alive_are_sent_without_the_heap holds both Close sends to zero allocations on either profile; the file head names send_close_bytes.",
+        "The refusal test refuses the Close last and holds that a refused Close is not sent again once slots return, the pinned pico's one-try contract (_z_unicast_send_close, lease.c then clears the transport). No code changed."
+      ],
+      "verification_bullets": [
+        "Lane: the close test in the heap and tx-lend-only forms 1 passed each (FAILED before); the refusal test in tx-lend-only 1 passed (FAILED at :869 before); clippy of wz-session-lwip in both forms; static gates rc 0.",
+        "size: tests only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6596": {
+      "decision_summary": "The helper turn_alone is compiled where the faces tests that use it are.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/sim.rs: its cfg names connectivity."
+      ],
+      "verification_bullets": [
+        "The form access-acl-multicast,app-transport,group,query,queryable,router, red in the judgment of a prefix of 22 items on main, compiles with clippy -D warnings: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
@@ -7907,10 +8284,10 @@
       "reason": "COMPLETE: F=SCOUT+HELLO codec pair; P=zenoh-pico scouting active; C=indep of passive/static modes. R311y520 CLOSED THREE OF THE FOUR RESIDUALS -- record_hello_and_emit now records the COMPLETE decoded Hello (version, whatami off the cbyte low 2 bits, zid, and EVERY locator) into a new ScoutingActions::hellos accumulator, and records a LOCATOR-LESS Hello too, mirroring pico's HELLO arm at src/session/scout.c:88-110 which clears the locator vector rather than dropping the hello. The cbyte layout was verified against BOTH references rather than assumed: pico message.c:675-676 plus transport.c:35-37 (1 shl (b and 0x03), zidlen = ((cbyte and 0xF0) shr 4) + 1) against wz WhatAmI::from_wire. discovered_locator keeps its exact former meaning (first locator) so no existing caller changed. Proven by 3 unit tests with one damage probe each, and cross-impl by Layer M: wz decodes a REAL zenohd Hello and the demo now logs v9 router zid=2cc9ff1ea7fc082c43be07f629181ed9 -- a role and a 16-byte id zenohd itself chose. REMAINING RESIDUAL vs zenoh-pico (vendored), ONE: wz still exits the FSM on the FIRST Hello where pico collects every Hello in the window (src/net/primitives.c:79-92, src/session/scout.c:124-126, whose exit_on_first is a PARAMETER not a hardcode). That is NOT a Rust-side gap -- sources/session/scouting.scxml:128 targets Idle on hello.received, so collecting the window needs that transition to become a self-transition plus a timer-driven exit, i.e. an SCXML change with codegen and out/** regen (Layers B/B2). The hellos accumulator is already a Vec so that change is purely additive. THAT LAST RESIDUAL IS CLOSED (R311y814), and it was re-measured against the code before any edit rather than trusted: scouting.scxml:128 still targeted Idle and the generated FSM still assigned ScoutingState::Idle unconditionally. sources/session/scouting.scxml now carries BOTH arms of pico's exit_on_first, guarded natively on a typed _event.data field (new EventSchema sources/session/hello_received_schema.scxml, uint8 exit_on_first -- the same NL->IR Path A lowering reassembly_slot.scxml's `more` bit uses, so no script engine and no datamodel): the exit arm targets Idle, the survey arm RE-ENTERS AwaitingHello and only scout.timer.elapsed closes the window, which is pico's `if (!empty && exit_on_first) break;` (src/session/scout.c:121-123) split into the statechart. ScoutParams gains a REQUIRED exit_on_first field so the compiler enumerated every caller: the session-open implicit scout passes true (pico src/net/session.c:69), z_scout passes false (pico src/net/primitives.c:81). THE SURVEY ARM ALREADY HAD A CONSUMER WORKING AROUND ITS ABSENCE -- wz-capi-core and wz-capi-pico re-entered whole scouting CYCLES, re-sending a Scout per cycle and keying delivery on the zid to suppress the duplicate answers its own re-asking provoked, and wz-capi-pico carried both a second copy of that loop and a named divergence in its module doc. Both now delegate to ONE drive in wz-capi-core: a single window over the caller's whole budget, one Scout. TWO FURTHER DEFECTS WERE FOUND BY READING RATHER THAN BY THE CLAUSE. (1) The inbound Hello DECODE sat inside the transition action, where a verdict arrives AFTER the guard has already picked the target state, so on the exit-on-first arm ONE malformed datagram from anywhere on the untrusted multicast group closed the scouting window with nothing discovered; it moved to the drive loop, which is pico's own position (_z_scouting_message_decode then continue, scout.c:71-76). (2) The prior clause \"in arrival order, as zenoh-pico's _z_hello_slist_t carries them\" is FALSE: _z_hello_slist_push_empty PREPENDS (collections/list.c:287-295) and _z_scout drains from the head AFTER the window returns (net/primitives.c:81-90), so a pico closure sees the LAST responder first and is never called from inside the scouting loop. wz's accumulator stays arrival-order and wz-capi-core reverses at the one delivery seam, tested. discovered_locator became FIRST-WINS, a decision the survey arm forced. PROVEN BY: 5 new unit tests in Layer C1i (12 total; this round also COUNT-GUARDED that lane, which the guarded-lane sweep shows is the only one in run-ci.sh enabling scouting-active on a --lib run, so nothing else could have noticed these tests being deselected), 2 in wz-capi-core, 5 damage probes each failing its own claim (the survey-arm probe reproduces the defect as an outcome -- the survey reports one peer where two answered), and a NEW FOREIGN WITNESS: pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group runs upstream's own z_scout.c against TWO real zenohd routers, once linked to wz's cdylib and once to the real libzenohpico.so, and both must report both. Its one-router sibling stays GREEN under that same damage probe -- measured, not assumed -- which is why the two-responder leg had to exist. STILL PARTIAL: COMPLETE needs the whole-surface adversarial re-audit this atom has never had, and two named residuals remain -- ScoutOutcome cannot distinguish \"the survey closed with N peers\" from \"found one and stopped\", and wz drops a non-Hello scouting datagram silently at the MID filter where pico logs _Z_ERR_MESSAGE_UNEXPECTED (observability only; both keep looping). CORRECTION (R2334) -- OF THE TWO REMAINING RESIDUALS, ONE IS CLOSED AND THE OTHER IS REFUTED, and both verdicts were reached by reading the code before any edit rather than from this text. (1) CLOSED, and the clause UNDERSTATED it: the initiator had TWO silent drops, not the one at the MID filter this reason named -- the other being a Hello-MID datagram whose decode failed. Both now produce a typed verdict through wz_session_core::scout_initiator::classify_ignored_scout_rx, the twin of the responder half's answer_scout, which has reported its reason in a typed ScoutIgnored since the day it was written; the two halves of one pair disagreed about whether a discarded datagram is worth naming. The verdict is a VALUE (ScoutingActions::ignored_datagrams) and not only a log line, because a log needle dies two ways and a test that greps for one is asserting on prose; the log is emitted beside it. Four verdicts, each reachable: Undecodable and UnknownMid are upstream's two error arms; SelfEcho and ForeignScout are wz-specific and DELIBERATE -- wz sets IP_MULTICAST_LOOP so its own Scout returns and upstream sets it nowhere, and upstream's default arm cannot tell another node's Scout from an unknown MID because it does not compare the zid. Logging either at upstream's severity would warn on wz's own traffic once per cycle. THE CHECK THAT GENERALISES is not a third named site but a CONSERVATION law: hellos + ignored == observed, asserted over one window carrying all five shapes, so a future arm that forgets to account for its datagram fails whatever it logs. Damage-bound in both directions -- a recorder that logs but does not record reds exactly the conservation and self-echo tests and nothing else (12 pass), and a classifier that calls every Scout its own echo reds exactly the foreign-scout discriminator. FOUND WHILE WIRING IT, and not a scouting defect at all: the scouting-active feature never forwarded codec-scout / codec-hello to wz-session-core, where its scouting-responder sibling always has, so nothing in the core crate was reachable from the ACTIVE half; the asymmetry was invisible until something there was needed. (2) REFUTED: 'ScoutOutcome cannot distinguish the survey closed with N peers from found one and stopped' is true of the ENUM and false of the CAPABILITY, and no consumer is affected. The count has an SSOT in ScoutingActions::scouted_hellos, whose handle every caller already passes into the drive loop, and BOTH production survey consumers discard the ScoutOutcome entirely and read it -- wz-capi-core's run_scout binds the outcome to _, and the autoconnect loop computes its own peers count from that accumulator. That is also upstream's shape: its scout returns the hello LIST and drains it after the window rather than reporting a scalar verdict. Widening the enum would duplicate a count that already has one source, which is the shape that drifts. NOT closed, therefore, but withdrawn. STILL PARTIAL: COMPLETE needs the whole-surface adversarial re-audit this atom has never had, and the residual that remains is that no leg observes these verdicts from a REAL group -- the accumulator is proven socket-free. R2610 CLOSED THE NAMED RESIDUAL, FIXED A DEFECT THE RE-AUDIT FOUND IN THE ARM A SESSION OPEN RUNS, AND FOUND ONE MORE THAT KEEPS THE TAG WHERE IT IS. (1) THE RESIDUAL IS CLOSED: the initiator's ignore verdicts are now observed from a REAL group rather than only from a scripted link. `crates/wz-runtime-tokio/tests/scouting_multicast_loopback.rs` @ `async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator()` runs a survey window on a bound multicast socket while a blind ephemeral socket sends four shapes onto the group, and requires `hellos + ignored == sent + 1` with exactly one verdict of each kind. The `+ 1` is the half no script can witness: wz's OWN Scout, back because the socket asks for the loopback. CONTROL: turning that option off reds exactly this leg, at the self-echo count and nothing else, while the socket-free twin stays green at 15 of 15 -- so the discriminator between the two legs is measured rather than argued. (2) AN EARLIER CLAUSE'S PREMISE IS REFUTED AT THE PIN, AND THE BEHAVIOUR BEHIND IT WAS A DEFECT. This entry says wz records a locator-less Hello \"mirroring pico's HELLO arm ... which clears the locator vector rather than dropping the hello\". The vendored pico does not: `vendor/zenoh-pico/src/session/scout.c` @ `if ((locator_count == 0) && exit_on_first) {` returns before recording, and that file's window break reads whether a hello was RECORDED, so declining to record is declining to end the window. zenoh holds the same rule in its own vocabulary -- `zenoh/src/net/runtime/orchestrator.rs` @ `if !hello.locators.is_empty() {` takes the other branch to a debug line and continues the loop. wz ended the window in BOTH arms, so one Hello advertising no address, from anywhere on an untrusted group, closed a session-open's discovery with nothing found and left a result no caller could tell from a timeout. BUILT: `crates/wz-session-core/src/scout_initiator.rs` @ `pub fn hello_advances_window`, a pure predicate over the two quantities that decide it, plus a fifth verdict `LocatorlessHello` so the declined datagram is still accounted for and the conservation law still holds; the survey arm keeps recording it, which is the half upstream does hold. CONTROL: reverting the predicate reds exactly the two legs that assert it -- the socket-free one and the real-group one -- each with the defect's own value, a timed-out window where a peer was there to be found. Layer C1i 14 -> 15 and Layer M 4 -> 6, and that lane's invocation is now COUNT-GUARDED where it was bare: it selects a whole `#![cfg(...)]`-gated binary, which is the shape that reports green for a lane that compiled nothing. (3) NEW RESIDUAL, AND IT IS WHY THE TAG DOES NOT MOVE: wz's active scout asks on ONE interface where both references ask on every multicast-capable one. pico opens a scout link per interface -- `vendor/zenoh-pico/src/session/scout.c` @ `_z_udp_unicast_interface_iterator_next(&iter)` -- and zenoh scouts on a socket per enumerated interface -- `zenoh/src/net/runtime/orchestrator.rs` @ `let sockets: Vec<ScoutSocket> = ifaces` -- while wz binds one multicast socket whose egress the kernel's default route picks. The sharpest form is wz's own asymmetry: the RESPONDER half already binds one socket per address from `crates/wz-runtime-tokio/src/link_interfaces.rs` @ `pub fn multicast_interface_addresses` while the INITIATOR does not, so the two halves of one pair disagree about how many interfaces scouting uses; and `crates/wz-capi-core/src/scouting.rs` @ `discovery beacon must reach every interface a peer could answer on.` asserts the property its single socket does not deliver. The repair's shape is derived rather than guessed -- the enumerator is already there, so what is missing is a fan-in the window can poll over N drivers. COMPLETE still also needs the whole-surface re-audit this atom has never had; this round audited the window, the two accumulators, the exit-on-first pair and the interface axis, and the two findings above are what it produced. R2611 BUILT THE ASK SIDE OF THAT RESIDUAL AND LEFT ONE HALF OF IT UNWITNESSED. BUILT: `crates/wz-runtime-tokio/src/scouting_fanout.rs` @ `pub async fn bind_scout_sockets` binds one ask socket per offered address -- the family wildcard on port 0 with egress pinned to that address, which is what zenoh's `bind_ucast_port` is -- and `ScoutFanOut` composes them with the group socket into one `LinkDriver`, so the drive loop that consumes it needed no change at all (it was already generic over the driver). The Scout leaves by every ask member and succeeds when AT LEAST ONE sent, which is pico's own rule (`vendor/zenoh-pico/src/session/scout.c` @ `return sent ? _Z_RES_OK : _Z_ERR_TRANSPORT_TX_FAILED;`); a member reporting Lost is dropped and the window continues, because one NIC going down must not end a window three others can answer on. The group socket STAYS as a receive member and does not ask: dropping it would narrow the listen in a round that widened the ask, and letting it ask would send a second Scout out the default route, which makes one responder answer twice. WIRED, so it is not a mechanism nothing turns on: `crates/wz-capi-core/src/scouting.rs` is the C-ABI `z_scout` both ABIs shim, and its edge now names `link-interfaces` and `locator-iface` -- the two halves of a fan-out, enumerate and pin -- rather than folding them into `scouting-active`, which an embedded profile also selects and which must not grow a libc dependency for a capability that profile cannot use. TWO MEASUREMENTS SHAPED IT AND NEITHER WAS ASSUMED. (1) A same-family address this host does not hold BINDS: the kernel accepts `IP_MULTICAST_IF` for 203.0.113.1 and fails, if at all, only at send time. So the refusal list names what could not be SET UP, not what cannot carry a datagram, and upstream is in the same position because its own per-interface filter is the `ok()` of that same call. That is recorded at the function rather than left for the next reader to rediscover. (2) Without `locator-iface` the pin is not compiled -- the selector warns and returns unpinned -- so a fan-out built there would be the SAME ask sent N times, no interface gaining reach and every responder answering N times. `scout_interface_addresses` therefore reports `None`, R2219's \"the resolution could not run\", rather than offering addresses the build cannot honour. WITNESS: five arms in Layer C1i, and the load-bearing one reads the pin back FROM THE KERNEL (`crates/wz-runtime-tokio/src/lib.rs` @ `pub fn multicast_egress_v4`) rather than trusting the call that set it -- the instrument R2584 established for exactly this class, and the one that grades on a host with ONE interface, where delivery cannot discriminate. Its control sits beside it: the same constructor with nothing pinned must read the wildcard, without which the arm would pass on a build where `#iface=` did nothing. CONTROL over the whole mechanism: with the egress pin removed, exactly the two arms that assert it red -- the readback with the defect's own value (`0.0.0.0` where `127.0.0.1` was asked for) and the family refusal, which has nothing left to refuse -- while the three composition arms stay green, because they do not claim it. STILL OPEN ON THIS ATOM, and why the tag does not move: no leg shows a datagram REACHING a peer that only a second interface can hear. The pin is witnessed per socket and the composition is witnessed by value, but delivery across a second NIC needs two multicast-capable NICs or the veth pair `scripts/lib/netns-topology.sh` already builds, and that harness is its own round. A DIFFERENT ATOM OWES A CLAUSE, found here and recorded rather than dropped: upstream's LISTEN half joins the group on every interface (`zenoh/src/net/runtime/orchestrator.rs` @ `socket.join_multicast_v4(&addr, iface_addr)`, once per interface) where wz joins on `INADDR_ANY`, which is one. That is the answering half's surface, not this one's, and `scouting-responder` is tagged COMPLETE without it. R2612 CLOSED THE LAST RESIDUAL BY DELIVERY AND THE TAG MOVES TO COMPLETE. The clause above said no leg shows a datagram REACHING a peer that only a second interface can hear, and named the two things such a leg would need. Both turned out to be cheaper than that clause assumed, which is why this is the same session rather than a distant one: `scripts/lib/netns-topology.sh` leaves the HOST end of its veth pair in THIS namespace, so the root namespace gains a second `MULTICAST,UP` interface that is not the default multicast route, and no peer process inside the namespace is needed at all. MEASURED with plain sockets before the leg was written: a datagram pinned to the veth address ARRIVES at a receiver joined for the group through that address, and the identical datagram sent unpinned DOES NOT. The discrimination is a property of the topology rather than of anything wz does, which is what makes it an oracle. BUILT: `crates/wz-integration-tests/tests/wz_scout_fanout_netns.rs` @ `async fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not()` binds a receiver joined ONLY through the veth, sends first from a single group socket -- the pre-R2611 product, and the CONTROL runs first so the silence it asserts cannot be silence after a positive arm already put a datagram on the group -- and requires that datagram not to arrive; then drives the real `ScoutFanOut` over the production enumeration, having first asserted the veth is IN that enumeration so the leg cannot pass on a fan-out that never reached it, and requires its Scout to arrive. CONTROL OVER THE MECHANISM: with the ask members silenced -- the group socket alone, which is exactly what wz had -- the leg reds on the delivery assertion itself, not on an earlier one. Layer M runs it behind the same `netns_topology_probe` the sibling netns leg uses, count-guarded at 1. THE ASK SIDE IS THEREFORE WITNESSED AT THREE LEVELS, each with its own control and each grading something the others cannot: the set is one socket per address (composition, any host), each socket's egress is the address it was given (read back from `IP_MULTICAST_IF`, any host), and a Scout reaches an interface the default route does not (delivery, behind a namespace). COMPLETE ALSO REQUIRED THE WHOLE-SURFACE RE-AUDIT THIS ATOM HAD NEVER HAD, and R2610 through R2612 are it, axis by axis: the window and its deadline; one Scout per window; both accumulators and the conservation law over them; `exit_on_first` in both arms, at the drive loop AND in the statechart; the locator-less rule; the five ignore verdicts; the interface ask axis; the `what` mask on the receive side; the Scout re-send cadence; pico's scout-link cap; delivery order to consumers; and `discovered_locator` first-wins. TWO NAMED DIVERGENCES SURVIVE THAT AUDIT AND ARE DELIBERATE, both following pico where zenoh differs: zenoh drops a Hello whose role its matcher does not want (`zenoh/src/net/runtime/orchestrator.rs` @ `if matcher.matches(hello.whatami) {`) where pico does not and wz applies the same filter at its one consumer, `crates/wz-runtime-tokio/src/scouting_autoconnect.rs` @ `pub fn autoconnect_verdict`; and zenoh re-sends the Scout on a growing delay (the same file @ `let mut delay = SCOUT_INITIAL_PERIOD;`) where pico sends exactly one per window and so does wz. The second has an asymmetric consequence recorded rather than hidden: one lost datagram costs wz the window where upstream's re-send would recover it. ONE FINDING BELONGS TO A DIFFERENT ATOM and is not this tag's business: upstream's LISTEN half joins the group on every interface (`zenoh/src/net/runtime/orchestrator.rs` @ `socket.join_multicast_v4(&addr, iface_addr)`) where wz joins on `INADDR_ANY`. That is the ANSWERING half's surface, `scouting-responder`, which is tagged COMPLETE without it."
     },
     "scouting-autoconnect": {
-      "status": "reserved",
+      "status": "active",
       "section_ref": "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-3-scouting",
       "source": "zenoh autoconnect on HELLO",
-      "reason": "FOUNDATIONAL: AutoConnect policy in wz-routing-graph/src/autoconnect.rs (mirror of zenoh net/common.rs), always-on (no gate); cargo scouting-autoconnect=[routing-router] is a semantic forward. cfg=0; pico none"
+      "reason": "COMPLETE: F=a peer dials the nodes its scouting finds, as zenoh does on HELLO under scouting/multicast/autoconnect; P=zenoh runtime autoconnect, pico none; C=cargo scouting-autoconnect turns on wz-capi-coop's scout-autoconnect, the cooperative engine's autoconnect. The facade's cfg site is the test module coop_autoconnect_tests in crates/wz/src/lib.rs, which names wz-capi-coop's scout::autoconnect::Connecting::has_reached. The tokio engine's AutoConnect policy (wz-routing-graph autoconnect.rs) stays always-on. Cross-impl witness: wz_gossip_autoconnect_zenohd_interop.rs."
     },
     "scouting-gossip": {
       "status": "reserved",

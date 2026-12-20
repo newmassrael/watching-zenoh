@@ -1528,8 +1528,7 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     use wz_codecs::lent::Push;
-    use wz_session_core::drive::dispatch_datagram;
-    use wz_session_core::drive::DatagramReader;
+    use wz_session_core::drive::{dispatch_datagram_in, DatagramReader, LentDatagram};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
 
     /// A host with room for one record each time the datagram is lent.
@@ -1554,10 +1553,6 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
 
         fn takes_another(&mut self) -> bool {
             self.handed == 0
-        }
-
-        fn holds_datagram(&self) -> bool {
-            true
         }
 
         // A test hand: each unit is a take of its own.
@@ -1591,11 +1586,12 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     let mut lends = 0;
     loop {
         sink.handed = 0;
-        dispatch_datagram(
-            &unit,
+        dispatch_datagram_in(
+            LentDatagram::bytes(&unit).kept_by_link(true),
             wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
+            &mut (),
             0,
             &mut sink,
         );
@@ -1825,11 +1821,12 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
 /// Turned red by a walk that reads a first message whatever the datagram holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_datagram_is_passed_over_lent_or_kept() {
-    use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, DatagramPath};
+    use wz_session_core::drive::{
+        dispatch_datagram, dispatch_datagram_in, DatagramPath, DatagramReader, LentDatagram,
+    };
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
 
-    /// A host whose link keeps the datagram, counting what it is told.
+    /// A host counting what it is told of a datagram its link keeps.
     #[derive(Default)]
     struct Keeps {
         events: usize,
@@ -1838,10 +1835,6 @@ async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     impl EventSink for Keeps {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {
             self.events += 1;
-        }
-
-        fn holds_datagram(&self) -> bool {
-            true
         }
 
         // A test hand: each unit is a take of its own.
@@ -1876,11 +1869,12 @@ async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
     let mut keeps = Keeps::default();
-    let path = dispatch_datagram(
-        &[],
+    let path = dispatch_datagram_in(
+        LentDatagram::bytes(&[]).kept_by_link(true),
         wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
         &mut engine,
         &mut reader,
+        &mut (),
         0,
         &mut keeps,
     );

@@ -7523,7 +7523,7 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
             let engine = handle.engine()?;
             let eid = wz_capi_port::SessionApi::entity_id_of(&*engine, handle.row())?;
-            Some((wz_capi_port::SessionApi::zid(&*engine), eid))
+            Some((engine, eid))
         }),
     )
 }
@@ -7596,14 +7596,19 @@ pub unsafe extern "C" fn ze_advanced_subscriber_keyexpr(
 ///
 /// One projection for all seven accessors above so the "what does a dead handle
 /// report" answer cannot differ between them — the class of asymmetry this
-/// crate has already paid for.
+/// crate has already paid for. The zid is the session's alone, so a door hands the engine it
+/// holds and its entity's `eid`.
+// Out of line: each door inlined the read of the session's zid and the engine's let go.
 #[cfg(feature = "unstable-api")]
+#[inline(never)]
 fn entity_id_of(
-    identity: Option<([u8; 16], wz_session_core::wire_id::EntityId)>,
+    entity: Option<(EngineHold, wz_session_core::wire_id::EntityId)>,
 ) -> crate::entity::z_entity_global_id_t {
-    match identity {
-        Some((zid, eid)) => crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t { id: zid },
+    match entity {
+        Some((engine, eid)) => crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t {
+                id: wz_capi_port::SessionApi::zid(&*engine),
+            },
             eid,
         },
         None => crate::entity::z_entity_global_id_t {

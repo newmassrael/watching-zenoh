@@ -590,10 +590,10 @@ it away: one form for each value, the engine's, laid out as the C object, and no
 
   The rules a move of D1 keeps, and the tests that hold them, which every commit of D1 runs by
   name:
-  1. Every door that makes, declares or sends a key refuses a key not in canon form (owner ruling
-     2026-11-25). `key_make` calls the session core's judgement and the preset's canonizer and
-     keeps no copy of either in a door: `the_owned_constructors_refuse_a_text_not_in_canon_form`,
-     `the_outbound_gate_reads_a_canon_key_and_refuses_the_rest`,
+  1. Every door that makes a key refuses a text not in canon form, and no door judges or rewrites
+     one after (owner rulings 2026-11-25 and 2026-12-19; `docs/size/steps/key-form.md`).
+     `key_make` calls the session core's judgement and the preset's canonizer and keeps no copy
+     of either in a door: `the_owned_constructors_refuse_a_text_not_in_canon_form`,
      `every_canon_refusal_answers_picos_code`.
   2. A concatenation refuses a seam (`*` meeting `*`) first, then a result not in canon form;
      folding `key_compose` into `key_make` keeps that order:
@@ -717,6 +717,9 @@ copy. Folding it so the operation is one body leaves one call of the canonizer i
 (about 60 to 100 B each). What D1 can still delete: about -350 to -450 (client and peer) and
 -1,100 to -1,400 (api), less what the one body costs in the call it adds; to be read on a spike
 before a step is drawn, as 12.5 asks of every step.
+
+Superseded (owner, 2026-12-19): no door sends a rewriting, and `canonized_then` and every caller of
+it are deleted (`docs/size/steps/key-form.md`). What follows, and 12.7, are the design they had.
 
 **Can a key be put in canon form where it is made, so that no door sends a rewriting?** Read
 against the ABI, no, for two of the keys that reach the rewriting:

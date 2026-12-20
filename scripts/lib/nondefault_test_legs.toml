@@ -2505,6 +2505,17 @@
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2 queryable" = ""
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2 wz-session-core/limits-zenoh" = ""
 
+# A lost group read off the registry the admin space is written from (`admin-space` with
+# `transport-stats`), over a group in memory that names its addresses: no other leg builds the
+# registry beside a group's joiner.
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5" = "wz-capi-coop|hook|tests::host_group::counted_when_lost|"
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 admin-space" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 group-host" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 listen" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 query" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 queryable" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 transport-stats" = ""
+
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
 # streamed link, the CONTROL, the same.
@@ -3457,6 +3468,16 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+
+# The registry's links, in the build of `tests::host_group::counted_when_lost`'s leg: one kept, lost
+# and retired, and one that joins a face.
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5" = "wz-capi-coop|hook|tests::stats_registry::|"
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 admin-space" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 group-host" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 listen" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 query" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 queryable" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 transport-stats" = ""
 
 # A peer that never ends its initial declarations under each value of `declaration-sync-timeout`
 # (`declaration-sync-lose-link`), over a link accepted and one dialled. NOT YET MEASURED.
