@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conduit index is compiled only where its one reader is, so session-core builds with -D warnings in the forms that take no ring place.
+'''
+changes = '''
+TxConduits::conduit_index's tx-lend branch is narrowed to all(transport-tx-lend, not(wz_ring_place)), the cfg of link_place::conduit_of, its only reader there.
+'''
+verification = '''
+clippy -D warnings passes for the legs 742376dd and c2f259c3 and the default build of session-core; check passes for two forms where conduit_of compiles without a ring.
+'''
+carry = '''
+No image changes: only the cfg of code no image compiled is moved.
+'''
