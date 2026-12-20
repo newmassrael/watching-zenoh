@@ -32,7 +32,7 @@
 //! mean the same in both forms; only how they are reached differs. A holder of either flow (a link
 //! that may be of both) keeps no table either where its place names its socket's type: it keeps
 //! that type's drop alone and is read only through the view of its socket's flow
-//! ([`ErasedSocket::as_side`]).
+//! (`ErasedSocket::as_side`).
 
 #[cfg(target_has_atomic = "8")]
 use crate::atomic::AtomicBool;
@@ -271,7 +271,7 @@ pub enum DatagramSide {}
 pub enum StreamSide {}
 
 /// A holder of a socket of either flow, read through the view of its socket's flow
-/// ([`ErasedSocket::as_side`]) wherever its place names a socket type.
+/// (`ErasedSocket::as_side`) wherever its place names a socket type.
 pub enum AnySide {}
 
 impl Side for DatagramSide {
@@ -927,7 +927,7 @@ impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 /// table of its type, held beside it.
 ///
 /// Laid out as C lays out its fields, so a holder of every flow is laid out as a holder of one
-/// is, and is read as one where its socket is of that flow ([`Self::as_side`]).
+/// is, and is read as one where its socket is of that flow (`Self::as_side`).
 #[repr(C)]
 pub struct ErasedSocket<P, F: CellFlag = Cell<bool>, W = AnySide> {
     place: UnsafeCell<MaybeUninit<P>>,

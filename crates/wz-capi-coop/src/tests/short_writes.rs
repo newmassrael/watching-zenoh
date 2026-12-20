@@ -761,6 +761,151 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
     });
 }
 
+/// A client's flush that left its link owing the rest of a cut write waits for the link's room
+/// and walks the faces again, whose hold of the face's place writes the rest
+/// (`Session::written_or_wait`): the face's place is tried by the step and again by the walk
+/// after the wait, and the router hears every put whole. CONTROL: one write was cut. Turned red
+/// by a wait that writes the link's debt over the face table under the session's lock
+/// (`LinkSupervisor::write_owed_now`), which tries the face's place no second time. Run under
+/// each seed of `SEEDS`.
+#[cfg(all(
+    wz_blocking_waits,
+    any(wz_face_places, wz_send_lock),
+    any(feature = "push", all(feature = "listen", wz_face_places))
+))]
+#[test]
+fn a_clients_flush_left_owing_writes_the_rest_through_the_faces_place_again() {
+    each_seed(|seed| {
+        let cut = CUTS[0];
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
+            whatami: WhatAmI::Client,
+            ..config
+        }));
+        sim.rest(&client);
+        assert_eq!(client.batch_door(BatchStep::Start), Some(true));
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(10, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        sim.cut_the_next_write(STAND_IN_AT, cut);
+        let started = sim.clock().now_us();
+        sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+        let tries = || {
+            client
+                .takes
+                .place_tries
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = tries();
+        assert_eq!(
+            client.batch_door(BatchStep::Flush),
+            Some(true),
+            "the flush answered its window unwritten though the peer read again"
+        );
+        let tried = tries() - before;
+        assert_one_write_cut(&sim, cut);
+        assert!(
+            tried >= 2,
+            "the flush tried the face's place {tried} time(s): no walk after the wait wrote the rest"
+        );
+        assert!(
+            !client.owes_write(),
+            "the flush returned with the rest owed"
+        );
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+    });
+}
+
+/// A put made into the window while a client's flush waits for its link's room stays in the window:
+/// the flush writes what its step handed the link and no more, and returns at its one wait, so a
+/// program whose other threads go on writing into the window does not hold it. The router hears
+/// the flushed puts after the flush, and the late one after the stop. CONTROL: one write was cut,
+/// and the late put was made once, inside the wait. Turned red by a wait that flushes the window
+/// again (`Session::step_written`), which hands the link the late put too. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
+    each_seed(|seed| {
+        let cut = CUTS[0];
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
+            whatami: WhatAmI::Client,
+            ..config
+        }));
+        sim.rest(&client);
+        assert_eq!(client.batch_door(BatchStep::Start), Some(true));
+        let mut expected: Vec<_> = (0..3).map(|n| payload(11, n, WINDOWED)).collect();
+        for payload in &expected {
+            client
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    payload,
+                    &put(CongestionControl::Block),
+                )
+                .expect("a put into the window is taken");
+        }
+        sim.cut_the_next_write(STAND_IN_AT, cut);
+        let late = payload(11, 3, WINDOWED);
+        let made = std::rc::Rc::new(std::cell::Cell::new(0));
+        {
+            let (client, late) = (client.clone(), late.clone());
+            let made = std::rc::Rc::clone(&made);
+            sim.beside_withheld_room(move || {
+                room_again(STAND_IN_AT);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &late,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken while the flush waits");
+                made.set(made.get() + 1);
+            });
+        }
+        assert_eq!(
+            client.batch_door(BatchStep::Flush),
+            Some(true),
+            "the flush answered its puts unwritten though the peer read again"
+        );
+        assert_one_write_cut(&sim, cut);
+        assert_eq!(made.get(), 1, "CONTROL: one put was made inside the wait");
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the flush wrote its own puts and left the late one in the window",
+        );
+        assert_eq!(client.batch_door(BatchStep::Stop), Some(true));
+        sim.rest(&client);
+        expected.push(late);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the stop wrote the put made while the flush waited",
+        );
+    });
+}
+
 /// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
 /// answers that its link did not write the batch, once that wait is spent, and the rest is
 /// written whole once the peer reads again: the router hears every put of the window and keeps

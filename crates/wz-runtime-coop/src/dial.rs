@@ -258,7 +258,7 @@ pub(crate) fn begin_planned<D>(
     })
 }
 
-/// What a dial begun into a holder's place starts as ([`begin_in`]): the link the stack made in
+/// What a dial begun into a holder's place starts as (`begin_in`): the link the stack made in
 /// the call that began it, owned as the holder owns a link written in its place
 /// ([`MadeHold::Made`]), or the stack's dial under way.
 pub enum DialStart<D, M> {
@@ -269,7 +269,7 @@ pub enum DialStart<D, M> {
 }
 
 /// A dial begun over the links `L` into a holder's place whose made link is owned by `M`
-/// ([`begin_in`]), with the addresses of its host it passes to.
+/// (`begin_in`), with the addresses of its host it passes to.
 pub type BegunDial<L, M, N = OneTask> = Begun<DialStart<<L as SessionLinks<N>>::Dial, M>>;
 
 /// A dial begun over the links `L` by a holder that keeps each link in a cell of its own

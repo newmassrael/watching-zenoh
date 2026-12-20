@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The put each write filter's plan prepared where one lock of the session's is held by every
-//! send ([`HeldPuts`]): kept and read under that lock as plain values, beside a mark of the
-//! places that keep one, which a hold of the session's lock alone clears.
-//! [`PreparedPuts`](super::PreparedPuts) keeps the same puts for a session whose sends share no
-//! lock, word by word, each read checked against the writes beside it.
+//! The put each write filter's plan prepared ([`HeldPuts`]): kept and read as plain values under
+//! one lock, the session's send lock where every send holds it and a lock of the puts' own where
+//! each face's send is apart, beside a mark of the places that keep one, which a hold of the
+//! session's lock alone clears.
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -17,11 +16,11 @@ use crate::handed::FaceSlots;
 use crate::lent_push::PutHead;
 use crate::publish_options::PlainPutParams;
 
-/// Where a kept put goes: to the faces its take reached, written from the head, or to the
-/// session's groups, its key named by a declaration.
+/// How a kept put is written: from the head, to the faces its take reached, or to the session's
+/// groups, its key named by a declaration.
 #[derive(Clone, Copy)]
-enum Goes<const WORDS: usize> {
-    Faces(PutHead, FaceSlots<WORDS>),
+enum Goes {
+    Faces(PutHead),
     Groups(crate::wire_id::ExprId),
 }
 
@@ -32,11 +31,15 @@ struct Kept<const WORDS: usize> {
     /// The text of the row's key, where the session's key arena keeps it.
     key: NonNull<str>,
     params: PlainPutParams,
-    goes: Goes<WORDS>,
+    goes: Goes,
+    /// The faces the take reached, none for a put of the groups. Beside `goes` and not in it: the
+    /// set is aligned as a word, and in the enum its place past the head's bytes cost each slot two
+    /// words of padding.
+    reached: FaceSlots<WORDS>,
 }
 
-/// The put each write filter's plan prepared, a slot a row, every one kept and read under the one
-/// lock the session's sends share, `WORDS` the words of a set of the session's faces. A hold of
+/// The put each write filter's plan prepared, a slot a row, every one kept and read under one lock
+/// of the session's (the puts' lock), `WORDS` the words of a set of the session's faces. A hold of
 /// the session's lock that moves what a plan stands on forgets every one without that lock
 /// ([`Self::forget_all`]): a read sees the mark, which is cleared, and a read that saw it before
 /// is of a put sent as one taken before the hold was.
@@ -47,6 +50,21 @@ pub struct HeldPuts<const WORDS: usize> {
     /// The places whose slot keeps a put.
     kept: Places,
     slots: [UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS],
+    /// Set while a thread is at a slot, so that a run of the model checker in which two are there
+    /// at once, one of them without the puts' lock, fails ([`Self::at_slots`]).
+    #[cfg(feature = "model")]
+    reached_now: crate::atomic::AtomicBool,
+}
+
+/// A thread at the puts' slots in a run of the model checker ([`HeldPuts::at_slots`]).
+#[cfg(feature = "model")]
+struct AtSlots<'a>(&'a crate::atomic::AtomicBool);
+
+#[cfg(feature = "model")]
+impl Drop for AtSlots<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 // SAFETY: a slot is written and read under one lock alone (`Self::keep`, `Self::read`), so no two
@@ -68,7 +86,21 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         Self {
             kept: Places::new(),
             slots: [const { UnsafeCell::new(MaybeUninit::uninit()) }; FILTER_ROWS],
+            #[cfg(feature = "model")]
+            reached_now: crate::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The calling thread at the slots until the answer drops, a point of the model checker at
+    /// each end. The slots are plain values, whose copy the checker passes in one step, so a copy
+    /// made beside a write would go unseen; the lock both are made under is what it is asked of.
+    #[cfg(feature = "model")]
+    fn at_slots(&self) -> AtSlots<'_> {
+        assert!(
+            !self.reached_now.swap(true, Ordering::Relaxed),
+            "two threads at the prepared puts' slots at once: one holds no lock of theirs"
+        );
+        AtSlots(&self.reached_now)
     }
 
     /// Make the puts at `at`, none kept, and no slot written.
@@ -78,7 +110,11 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// while they are made.
     pub unsafe fn init_at(at: NonNull<Self>) {
         // SAFETY: the caller's contract; the slots are left as they lie, which their type allows.
-        unsafe { addr_of_mut!((*at.as_ptr()).kept).write(Places::new()) };
+        unsafe {
+            addr_of_mut!((*at.as_ptr()).kept).write(Places::new());
+            #[cfg(feature = "model")]
+            addr_of_mut!((*at.as_ptr()).reached_now).write(crate::atomic::AtomicBool::new(false));
+        }
     }
 
     /// Keep `put` at its row's place.
@@ -86,6 +122,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// # Safety
     /// As for [`Self::keep`].
     unsafe fn put(&self, put: Kept<WORDS>) {
+        #[cfg(feature = "model")]
+        let _here = self.at_slots();
         let at = put.filter.place();
         if let Some(slot) = self.slots.get(at) {
             // SAFETY: the caller holds the lock every slot is reached under.
@@ -99,8 +137,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// the plan standing reached the faces `reached`, which it goes to.
     ///
     /// # Safety
-    /// The caller holds the lock the session's sends share, which every other keep and read of
-    /// these puts is made under, and the session's lock, which [`Self::forget_all`] is.
+    /// The caller holds the puts' lock, which every other keep and read of these puts is made
+    /// under, and the session's lock, which [`Self::forget_all`] is.
     pub unsafe fn keep(
         &self,
         filter: WriteFilterHandle,
@@ -115,7 +153,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
                 filter,
                 key: NonNull::from(key),
                 params,
-                goes: Goes::Faces(head, *reached),
+                goes: Goes::Faces(head),
+                reached: *reached,
             });
         }
     }
@@ -141,12 +180,13 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
                 key: NonNull::from(key),
                 params,
                 goes: Goes::Groups(mapping_id),
+                reached: FaceSlots::none(0),
             });
         }
     }
 
     /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict moved.
-    /// Under the session's lock, before it is let go of, and not under the sends' lock.
+    /// Under the session's lock, before it is let go of, and not under the puts' lock.
     pub fn forget_all(&self) {
         self.kept.clear();
     }
@@ -163,7 +203,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// The put kept for the row `filter` names, as it lies.
     ///
     /// # Safety
-    /// The caller holds the lock the session's sends share.
+    /// The caller holds the puts' lock.
     #[inline(always)]
     unsafe fn kept(&self, filter: WriteFilterHandle) -> Option<&Kept<WORDS>> {
         let at = filter.place();
@@ -179,20 +219,22 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// forgotten since.
     ///
     /// # Safety
-    /// The caller holds the lock the session's sends share, and the row `filter` names stands for
+    /// The caller holds the puts' lock, and the row `filter` names stands for
     /// `'k`: the text its put was kept on lies in the session's key arena, unmoved while the row
     /// stands. A put of the row's own entity holds this, as the entity's owner, the one that lets
     /// the row go, cannot while its put runs.
     #[inline(always)]
     pub unsafe fn read<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedPut<'k, WORDS>> {
+        #[cfg(feature = "model")]
+        let _here = self.at_slots();
         // SAFETY: the caller's contract.
         let kept = unsafe { self.kept(filter) }?;
-        let Goes::Faces(head, reached) = kept.goes else {
+        let Goes::Faces(head) = kept.goes else {
             return None;
         };
         // SAFETY: the caller's contract: the text stands for `'k`.
         let key: &'k str = unsafe { kept.key.as_ref() };
-        PreparedPut::of(key, head, kept.params, reached)
+        PreparedPut::of(key, head, kept.params, kept.reached)
     }
 
     /// The put of the groups kept for the row `filter` names ([`Self::keep_group`]): `None` where
@@ -202,6 +244,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// As for [`Self::read`].
     #[inline(always)]
     pub unsafe fn read_group<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedGroupPut<'k>> {
+        #[cfg(feature = "model")]
+        let _here = self.at_slots();
         // SAFETY: the caller's contract.
         let kept = unsafe { self.kept(filter) }?;
         let Goes::Groups(mapping_id) = kept.goes else {
@@ -349,6 +393,17 @@ mod tests {
         );
         puts.forget_all();
         assert!(!puts.marked(row), "forgotten");
+    }
+
+    /// A slot of a set of one word is eight words, no more than its parts and no padding, on a
+    /// target of 64-bit words: a session reserves one for each filter it may declare, whether or
+    /// not a put is ever kept there. Turned red by a set of faces laid where the head's bytes or a
+    /// count as wide as a pointer leave room unused before it.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_slot_of_one_word_of_faces_is_eight_words() {
+        assert_eq!(core::mem::size_of::<Kept<1>>(), 64);
+        assert_eq!(core::mem::size_of::<Kept<2>>(), 64 + 8, "a word a word");
     }
 
     /// Puts made again where others lay keep none of them, though the slots lie as they were.

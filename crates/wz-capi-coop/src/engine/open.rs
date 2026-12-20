@@ -69,11 +69,12 @@ pub(in crate::engine) type VacantOf<T> = crate::engine::state_places::OwnVacant<
 pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     /// The place of the faces' rooms (`LinkRooms::init_at`).
     pub(in crate::engine) rooms_at: VacantOf<LinkRooms<L::Waits>>,
-    /// The place of the session's link admission, whose rows are the heap's.
+    /// The place of the session's link admission.
     #[cfg(feature = "link-admission")]
     pub(in crate::engine) admission_at: VacantOf<Admission<C>>,
-    /// The session's link admission, its rows taken of the heap before the image
-    /// ([`admission_rows`]), written in its place once nothing after it refuses.
+    /// The session's link admission, over its rows of the arena where it holds the tables and of
+    /// the heap where they take their memory on use, written in its place once nothing after it
+    /// refuses.
     #[cfg(feature = "link-admission")]
     pub(in crate::engine) admission: Admission<C>,
     /// The rows of the ports the config lists, one for each port.
@@ -136,7 +137,7 @@ pub(in crate::engine) struct Lent<
     /// session's life (`direct::ReaderOwn`): over rows of the arena where it holds the tables,
     /// which the image gives back with them, and over `wait_rows` where they take their memory on
     /// use.
-    pub(in crate::engine) room: WaitRoom,
+    pub(in crate::engine) room: WaitRows,
     /// The block of the heap the room's rows lie in, taken before the image where the tables take
     /// their memory on use, held by the reader beside the room and given back when it goes.
     #[cfg(wz_on_use)]
@@ -148,28 +149,29 @@ pub(in crate::engine) struct Lent<
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
 }
 
-/// The session's link admission, a row for each link the plan holds buffers for, `links`, of the
-/// heap: a link the session takes after its open is admitted in place. Asked of the open's `admit`
-/// before the image is taken, as it reads nothing of it: a heap that refuses the rows refuses the
-/// open there.
-#[cfg(feature = "link-admission")]
-fn admission_rows<C: ClockSource + Clone + 'static>(
-    links: usize,
-    admit: impl FnOnce(wz_session_core::limit_binding::Quota) -> Option<Admission<C>>,
-) -> Result<Admission<C>, ArenaRefused> {
-    admit(wz_session_core::limit_binding::Quota::at_most(links))
-        .ok_or_else(|| heap_refused(links.saturating_mul(LinkBook::row_bytes())))
+/// The rows of the session's link admission where the tables take their memory on use, a row of
+/// the heap for each link the plan holds buffers for, `links`: a link the session takes after its
+/// open is admitted in place. Reserved before the image is taken, as they read nothing of it: a
+/// heap that refuses the rows refuses the open there.
+#[cfg(all(feature = "link-admission", wz_on_use))]
+fn admission_rows(links: usize) -> Result<LinkBookRows<AdmissionPolicy>, ArenaRefused> {
+    LinkBookRows::try_reserved(wz_session_core::limit_binding::Quota::at_most(links)).ok_or_else(
+        || {
+            heap_refused(
+                links.saturating_mul(wz_session_core::link_admission::LinkBook::row_bytes()),
+            )
+        },
+    )
 }
 
-/// The place of each face's claim for `rows` faces, the plan's sets, of the heap before the
-/// image is taken, as the link admission's rows are.
-#[cfg(wz_leaders)]
+/// The place of each face's claim for `face_sets` sets, the plan's, of the heap before the image
+/// is taken, where the tables take their memory on use.
+#[cfg(all(wz_leaders, wz_on_use))]
 fn claim_room<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    rows: usize,
+    face_sets: usize,
 ) -> Result<direct::ClaimRoom<L, C, Abi>, ArenaRefused> {
-    let rows = rows.max(1);
-    direct::ClaimRoom::<L, C, Abi>::reserved(rows)
-        .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(rows)))
+    direct::ClaimRoom::<L, C, Abi>::reserved(face_sets)
+        .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(face_sets)))
 }
 
 /// How much of the session's state is written at the engine's place: the parts the open's lend
@@ -363,12 +365,12 @@ fn look_up(
 }
 
 /// The parts of the session's state the open makes the same way in either form, each over the
-/// places of the state (`StatePlaces`): the queryables' plane, the delivery of the plane's
-/// queries and the program's declaration watches.
+/// places of the state (`StatePlaces`): the queryables' plane, the delivery a
+/// dispatch names and the program's declaration watches.
 struct StateParts<Abi: EngineCallbacks> {
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane<Abi>>,
-    delivery: OwnGetDelivery<Abi>,
+    delivery: DispatchDelivery<Abi>,
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -426,12 +428,8 @@ unsafe fn state_parts<
     // SAFETY: the caller's contract, for the queryables' field.
     #[cfg(feature = "queryable")]
     let plane = unsafe { StatePlaces::queries(places, final_holds) };
-    let delivery = OwnGetDelivery {
+    let delivery = DispatchDelivery {
         abi: core::marker::PhantomData,
-        // SAFETY: the delivery is dropped before the plane wherever both are held: in
-        // the session's state, which holds the plane in a field after it.
-        #[cfg(feature = "local-queryable")]
-        plane: unsafe { plane.share() },
         #[cfg(test)]
         counts: registry::DispatchCounts::default(),
     };
@@ -460,35 +458,28 @@ unsafe fn state_parts<
     })
 }
 
-#[cfg(all(test, feature = "link-admission"))]
+#[cfg(all(test, feature = "link-admission", wz_on_use))]
 mod tests {
     use super::*;
+    use wz_session_core::link_admission::LinkBook;
 
-    /// A clock that does not move.
-    #[derive(Clone)]
-    struct Still;
-
-    impl ClockSource for Still {
-        fn now_us(&self) -> u64 {
-            0
-        }
-    }
-
-    /// The link admission's rows are asked of the open's `admit` at the plan's links, and a heap
-    /// that refuses them refuses the open as memory, by the bytes of the rows. Turned red by an
-    /// admission asked at another count, or a refusal of other bytes or of another kind.
+    /// Where the tables take their memory on use, the link admission's rows are the heap's, one
+    /// for each of the plan's links, and a heap that refuses them refuses the open as memory, by
+    /// the bytes of the rows. Turned red by rows of another count, or a refusal of other bytes or
+    /// of another kind.
     #[test]
-    fn the_admission_is_asked_at_the_plans_links_and_refused_as_memory() {
-        let mut asked = None;
-        let refused = admission_rows::<Still>(4, |rows| {
-            asked = rows.most();
-            None
-        });
-        assert_eq!(asked, Some(4));
+    fn the_admissions_rows_are_the_plans_links_and_their_refusal_is_memory() {
+        let order = wz_session_core::policy::SessionPolicy::defaults().link_tie_order();
+        let book = LinkBook::over(&[0x01], order, admission_rows(4).expect("four rows"));
         assert_eq!(
-            refused.err(),
+            book.rows(),
+            wz_session_core::limit_binding::Quota::at_most(4)
+        );
+        let past = usize::MAX / LinkBook::row_bytes();
+        assert_eq!(
+            admission_rows(past).err(),
             Some(ArenaRefused::NoMemory {
-                bytes: 4 * LinkBook::row_bytes()
+                bytes: past * LinkBook::row_bytes()
             })
         );
     }

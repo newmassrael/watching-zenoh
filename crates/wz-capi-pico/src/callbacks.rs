@@ -63,14 +63,15 @@ impl AbiCallbacks for PicoCallbacks {
 
 /// The row of a get before its holders folded into it, read at 2075c50226 (the fold's base on main)
 /// by `bx -- cargo check -p wz-capi-pico` on x86_64: 192 bytes, its legs 4, its key 16, with the
-/// columns `liveliness-get` and `storage-profile` add: 172 bytes else. The library builds for no
-/// 32-bit target there, so none is read.
+/// columns `liveliness-get` and `storage-profile` add: 172 bytes else. With `get-options`, whose
+/// callback holds the program's `ended` and what it is told (`PicoReply::Told`): 208 bytes, 188
+/// else. The library builds for no 32-bit target there, so none is read.
 #[cfg(feature = "query")]
-const BEFORE_FOLD: [wz_capi_coop::GetRowReading; 1] = [(64, 0b11, 172)];
+const BEFORE_FOLD: [wz_capi_coop::GetRowReading; 2] = [(64, 0b11, 172), (64, 0b10_0011, 188)];
 
 #[cfg(feature = "query")]
 const _: () = assert!(
-    wz_capi_coop::get_row_fits::<PicoCallbacks>(&BEFORE_FOLD),
+    wz_capi_coop::get_row_fits::<PicoCallbacks>(cfg!(feature = "get-options"), &BEFORE_FOLD),
     "a get's one row takes more bytes than the records of the get it folds"
 );
 
