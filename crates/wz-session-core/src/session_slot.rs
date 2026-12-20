@@ -155,6 +155,31 @@ impl HeadAt {
     }
 }
 
+/// What a handle names in its slot, kept as a pointer and not as a reference: the last handle's
+/// drop drops what it names, and a reference field of a handle passed by value still guards its
+/// referent while that drop runs.
+struct Lent<X: ?Sized + 'static>(NonNull<X>);
+
+impl<X: ?Sized + 'static> Lent<X> {
+    fn of(at: &'static X) -> Self {
+        Self(NonNull::from(at))
+    }
+
+    fn get(&self) -> &X {
+        // SAFETY: a handle keeps a `Lent` with a count on its slot, which keeps what it names
+        // until the last count goes, and the handle is borrowed for the reference.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<X: ?Sized + 'static> Clone for Lent<X> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<X: ?Sized + 'static> Copy for Lent<X> {}
+
 /// A count held on a slot, and nothing else. What the handles are made of.
 struct SlotGuard {
     head: HeadAt,
@@ -478,7 +503,7 @@ where
         let driver: &'static D = unsafe { (*self.cell.driver.get()).assume_init_ref() };
         SlotDriver {
             guard: SlotGuard::retain(HeadAt::of(self.cell)),
-            driver,
+            driver: Lent::of(driver),
         }
     }
 
@@ -534,7 +559,7 @@ where
         };
         let sink = SlotSink {
             head: HeadAt::of(cell),
-            driver,
+            driver: Lent::of(driver),
             counted: false,
         };
         let placed: &'static SessionLinkActions<R, T> = {
@@ -553,8 +578,8 @@ where
             guard: SlotGuard {
                 head: HeadAt::of(cell),
             },
-            actions: placed,
-            peers: &cell.peers,
+            actions: Lent::of(placed),
+            peers: Lent::of(&cell.peers),
         };
         (handle, entropy)
     }
@@ -582,14 +607,14 @@ pub struct SlotsFull<D, E> {
 /// `ActionsHandle`. Cloning counts; the slot is freed when the last one drops.
 pub struct SlotRef<R: SessionRuntime + 'static, T: TimeSource + 'static> {
     guard: SlotGuard,
-    actions: &'static SessionLinkActions<R, T>,
-    peers: &'static RefCell<PeerTables>,
+    actions: Lent<SessionLinkActions<R, T>>,
+    peers: Lent<RefCell<PeerTables>>,
 }
 
 impl<R: SessionRuntime + 'static, T: TimeSource + 'static> SlotRef<R, T> {
     /// Where the bundle lies, for a caller that compares two handles.
     pub fn as_ptr(&self) -> *const SessionLinkActions<R, T> {
-        self.actions
+        self.actions.0.as_ptr().cast_const()
     }
 
     /// The tables this session's PEER writes, or that are owed to it: its keyexpr
@@ -602,7 +627,7 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static> SlotRef<R, T> {
     /// while another is live is the caller's bug and panics, as it would on any
     /// other `RefCell`.
     pub fn peers(&self) -> &RefCell<PeerTables> {
-        self.peers
+        self.peers.get()
     }
 }
 
@@ -620,7 +645,7 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static> Deref for SlotRef<R, 
     type Target = SessionLinkActions<R, T>;
 
     fn deref(&self) -> &SessionLinkActions<R, T> {
-        self.actions
+        self.actions.get()
     }
 }
 
@@ -636,14 +661,14 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static> Deref for SlotRef<R, 
 /// it so the session's calls through the link are direct.
 pub struct SlotSink<D: BoxedLinkDriver + ?Sized + 'static> {
     head: HeadAt,
-    driver: &'static D,
+    driver: Lent<D>,
     counted: bool,
 }
 
 impl<D: BoxedLinkDriver + ?Sized + 'static> SlotSink<D> {
     /// The driver, for as long as this sink is borrowed.
     pub fn driver(&self) -> &D {
-        self.driver
+        self.driver.get()
     }
 }
 
@@ -721,7 +746,7 @@ impl<D: BoxedLinkDriver + 'static> DriverSlot<D> {
         self.head.refs.set(1);
         Ok(SlotSink {
             head: HeadAt::of(self),
-            driver,
+            driver: Lent::of(driver),
             counted: true,
         })
     }
@@ -748,7 +773,7 @@ unsafe fn release_driver<D: 'static>(head: HeadAt) {
 /// seam.
 pub struct SlotDriver<D: 'static> {
     guard: SlotGuard,
-    driver: &'static D,
+    driver: Lent<D>,
 }
 
 impl<D: 'static> Clone for SlotDriver<D> {
@@ -764,7 +789,7 @@ impl<D: 'static> Deref for SlotDriver<D> {
     type Target = D;
 
     fn deref(&self) -> &D {
-        self.driver
+        self.driver.get()
     }
 }
 
