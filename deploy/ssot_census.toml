@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 412
-bytes = 241516
+items = 411
+bytes = 241016
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -627,20 +627,6 @@ sites = [
   "crates/wz-storage-host/src/aligner.rs:55",
 ]
 source = "crates/wz-runtime-tokio/src/storage_aligner_service.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:AppListener"
-count = 2
-bytes = 125
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-coop/src/app_link.rs:2012",
-  "crates/wz-runtime-tokio/src/app_link.rs:426",
-]
-source = "crates/wz-runtime-coop/src/app_link.rs"
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 

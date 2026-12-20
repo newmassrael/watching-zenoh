@@ -449,7 +449,6 @@ wz-capi-core:b10f2e62 18
 wz-capi-core:drive:::67d9b8f3 55 wz-capi-core:511af954
 wz-capi-core:drive::multicast_face_tests:::a128c2a0 58 wz-capi-core:1b07ee88
 wz-capi-core:drive::router_node:::896e84c3 55 wz-capi-core:c0faa221
-wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 59 wz-capi-core:4db1f3a2
 wz-capi-core:faces:::1396b1d4 26 wz-capi-core:59a68b84
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 51 wz-capi-core:8abefe35
 wz-capi-core:faces::face_reception_tests:::e5734ccf 51 wz-capi-core:30903654
