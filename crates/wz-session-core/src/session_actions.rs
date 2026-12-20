@@ -17597,16 +17597,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
-        let sent = self.dispatch_answer(
-            DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(
-                qos,
-                true,
-                size,
-                written.class,
-                &crate::tx_buf::kept_body(bytes),
-            ),
-        );
+        let sent = self
+            .dispatch_answer(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage::reply(
+                    qos,
+                    true,
+                    size,
+                    written.class,
+                    &crate::tx_buf::kept_body(bytes),
+                ),
+            )
+            .map(|_| ());
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
             return sent.and(self.flush_express(qos.priority()));
