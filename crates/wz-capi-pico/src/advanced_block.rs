@@ -70,6 +70,7 @@ use crate::write_filter::PicoSession;
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -108,6 +109,7 @@ pub(crate) fn sequenced_adv_key(
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]

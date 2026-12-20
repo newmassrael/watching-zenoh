@@ -13,6 +13,7 @@
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "config-policy",
     feature = "peer",
     feature = "time-base"

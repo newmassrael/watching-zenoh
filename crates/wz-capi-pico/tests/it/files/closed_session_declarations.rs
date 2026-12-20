@@ -24,7 +24,8 @@
     feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 use wz_capi_pico::abi::z_owned_keyexpr_t;

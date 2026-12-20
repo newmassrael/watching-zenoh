@@ -97,7 +97,11 @@ use pipe_pair::GroupPair;
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 use pipe_pair::put;
 use pipe_pair::{
@@ -756,8 +760,12 @@ impl Round {
                 feature = "key-set-closed"
             )),
             Round::KeySetClosed => cfg!(all(feature = "config-policy", feature = "key-set-closed")),
-            Round::SessionStep => cfg!(feature = "session-step"),
-            Round::ConfigDrive => cfg!(all(feature = "config-drive", feature = "session-step")),
+            Round::SessionStep => cfg!(all(feature = "session-step", feature = "multi-thread")),
+            Round::ConfigDrive => cfg!(all(
+                feature = "config-drive",
+                feature = "session-step",
+                feature = "multi-thread"
+            )),
             Round::ObjectPoolRegion => cfg!(feature = "object-pool-region"),
             Round::LinkSettings => cfg!(feature = "link-settings"),
             Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
@@ -797,7 +805,11 @@ impl Round {
             )),
             Round::GroupPublisherPut => cfg!(feature = "multicast-transport"),
             Round::BehavedLinkTls => cfg!(all(feature = "config-policy", feature = "tls-mbedtls")),
-            Round::LinkTlsHeld => cfg!(all(feature = "tls-mbedtls", feature = "session-step")),
+            Round::LinkTlsHeld => cfg!(all(
+                feature = "tls-mbedtls",
+                feature = "session-step",
+                feature = "multi-thread"
+            )),
             Round::LogRecord => cfg!(feature = "log-sink"),
             Round::InstanceKey => {
                 cfg!(all(
@@ -5275,21 +5287,29 @@ impl Stage {
                 }
             }
             Stage::Stepped => {
-                #[cfg(feature = "session-step")]
+                #[cfg(all(feature = "session-step", feature = "multi-thread"))]
                 {
                     Some(Open::Stepped(open_stepped()))
                 }
-                #[cfg(not(feature = "session-step"))]
+                #[cfg(not(all(feature = "session-step", feature = "multi-thread")))]
                 {
                     None
                 }
             }
             Stage::Driven => {
-                #[cfg(all(feature = "config-drive", feature = "session-step"))]
+                #[cfg(all(
+                    feature = "config-drive",
+                    feature = "session-step",
+                    feature = "multi-thread"
+                ))]
                 {
                     Some(Open::Driven(open_driven()))
                 }
-                #[cfg(not(all(feature = "config-drive", feature = "session-step")))]
+                #[cfg(not(all(
+                    feature = "config-drive",
+                    feature = "session-step",
+                    feature = "multi-thread"
+                )))]
                 {
                     None
                 }
@@ -5428,11 +5448,19 @@ impl Stage {
                 }
             }
             Stage::TlsHeld => {
-                #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+                #[cfg(all(
+                    feature = "tls-mbedtls",
+                    feature = "session-step",
+                    feature = "multi-thread"
+                ))]
                 {
                     Some(Open::TlsHeld(TlsHeld::open()))
                 }
-                #[cfg(not(all(feature = "tls-mbedtls", feature = "session-step")))]
+                #[cfg(not(all(
+                    feature = "tls-mbedtls",
+                    feature = "session-step",
+                    feature = "multi-thread"
+                )))]
                 {
                     None
                 }
@@ -5600,9 +5628,13 @@ enum Open {
     Stated(Box<Stated>),
     #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
     KeySet(Pair),
-    #[cfg(feature = "session-step")]
+    #[cfg(all(feature = "session-step", feature = "multi-thread"))]
     Stepped(Pair),
-    #[cfg(all(feature = "config-drive", feature = "session-step"))]
+    #[cfg(all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    ))]
     Driven(SocketPair),
     #[cfg(feature = "object-pool-region")]
     Region(Pair),
@@ -5643,7 +5675,11 @@ enum Open {
     GroupWrites(Box<GroupWrites>),
     #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
     BehavedTls(SocketPair),
-    #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+    #[cfg(all(
+        feature = "tls-mbedtls",
+        feature = "session-step",
+        feature = "multi-thread"
+    ))]
     TlsHeld(TlsHeld),
     #[cfg(feature = "log-sink")]
     LogSink(Pair),
@@ -5705,9 +5741,13 @@ impl Open {
             Open::KeySet(pair) if round == Round::EntityLinkTable => declared_by_the_table(pair),
             #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
             Open::KeySet(pair) => pair_put_and_hear(pair),
-            #[cfg(feature = "session-step")]
+            #[cfg(all(feature = "session-step", feature = "multi-thread"))]
             Open::Stepped(pair) => put_and_step(pair),
-            #[cfg(all(feature = "config-drive", feature = "session-step"))]
+            #[cfg(all(
+                feature = "config-drive",
+                feature = "session-step",
+                feature = "multi-thread"
+            ))]
             Open::Driven(pair) => pair.put_and_hear(),
             #[cfg(feature = "object-pool-region")]
             Open::Region(pair) => region_round(pair),
@@ -5746,7 +5786,11 @@ impl Open {
             Open::GroupWrites(writes) => writes.run(round),
             #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
             Open::BehavedTls(pair) => pair.put_and_hear(),
-            #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+            #[cfg(all(
+                feature = "tls-mbedtls",
+                feature = "session-step",
+                feature = "multi-thread"
+            ))]
             Open::TlsHeld(held) => held.read_held(),
             #[cfg(feature = "log-sink")]
             Open::LogSink(_) => log_and_hand_on(),
@@ -5808,7 +5852,7 @@ impl Open {
             Open::Stated(stated) => stated.pair.close(),
             #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
             Open::KeySet(pair) => pair.close(),
-            #[cfg(feature = "session-step")]
+            #[cfg(all(feature = "session-step", feature = "multi-thread"))]
             Open::Stepped(mut pair) => {
                 assert_eq!(
                     wz_capi_pico::zp_start_read_task(
@@ -5820,7 +5864,11 @@ impl Open {
                 );
                 pair.close()
             }
-            #[cfg(all(feature = "config-drive", feature = "session-step"))]
+            #[cfg(all(
+                feature = "config-drive",
+                feature = "session-step",
+                feature = "multi-thread"
+            ))]
             Open::Driven(pair) => pair.close(),
             #[cfg(feature = "object-pool-region")]
             Open::Region(pair) => pair.close(),
@@ -5859,7 +5907,11 @@ impl Open {
             Open::GroupWrites(writes) => writes.close(),
             #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
             Open::BehavedTls(pair) => pair.close(),
-            #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+            #[cfg(all(
+                feature = "tls-mbedtls",
+                feature = "session-step",
+                feature = "multi-thread"
+            ))]
             Open::TlsHeld(held) => held.close(),
             #[cfg(feature = "log-sink")]
             Open::LogSink(pair) => close_logging(pair),
@@ -5889,7 +5941,11 @@ impl Open {
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 fn closures_dropped(counts: &pipe_pair::Counts) -> bool {
     wait_for(WAIT_BOUND, || {
@@ -6313,7 +6369,11 @@ unsafe fn pair_put_and_hear(pair: &Pair) {
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 struct SocketPair {
     counts: std::sync::Arc<pipe_pair::Counts>,
@@ -6321,7 +6381,11 @@ struct SocketPair {
     subscriber: wz_capi_pico::z_owned_subscriber_t,
     dialler: wz_capi_pico::z_owned_session_t,
     /// Whether the program drives the dialler, which then moves only when the program steps it.
-    #[cfg(all(feature = "config-drive", feature = "session-step"))]
+    #[cfg(all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    ))]
     driven: bool,
 }
 
@@ -6330,7 +6394,11 @@ struct SocketPair {
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 type Given<'a> = &'a dyn Fn(&mut wz_capi_pico::z_owned_config_t);
 
@@ -6338,7 +6406,11 @@ type Given<'a> = &'a dyn Fn(&mut wz_capi_pico::z_owned_config_t);
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 impl SocketPair {
     /// The listener on `endpoint`, its config given `listening` and its subscriber
@@ -6360,10 +6432,18 @@ impl SocketPair {
             listener,
             subscriber,
             dialler,
-            #[cfg(all(feature = "config-drive", feature = "session-step"))]
+            #[cfg(all(
+                feature = "config-drive",
+                feature = "session-step",
+                feature = "multi-thread"
+            ))]
             driven,
         };
-        #[cfg(not(all(feature = "config-drive", feature = "session-step")))]
+        #[cfg(not(all(
+            feature = "config-drive",
+            feature = "session-step",
+            feature = "multi-thread"
+        )))]
         assert!(
             !driven,
             "a build without the program's drive drives no dialler"
@@ -6384,7 +6464,11 @@ impl SocketPair {
 
     /// Let `span` pass, the dialler stepped through it when the program drives it.
     unsafe fn idle(&self, span: Duration) {
-        #[cfg(all(feature = "config-drive", feature = "session-step"))]
+        #[cfg(all(
+            feature = "config-drive",
+            feature = "session-step",
+            feature = "multi-thread"
+        ))]
         if self.driven {
             use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
             let mut report = zext_session_step_report_t::default();
@@ -6432,7 +6516,11 @@ impl SocketPair {
             Z_OK,
             "a put is taken"
         );
-        #[cfg(all(feature = "config-drive", feature = "session-step"))]
+        #[cfg(all(
+            feature = "config-drive",
+            feature = "session-step",
+            feature = "multi-thread"
+        ))]
         if self.driven {
             step_until(&self.dialler, || {
                 counts.heard.load(Ordering::SeqCst) > heard
@@ -6542,7 +6630,11 @@ unsafe fn close_logging(pair: Pair) -> (bool, bool) {
 #[cfg(any(
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
 
@@ -6551,7 +6643,11 @@ fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
     feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
-    all(feature = "config-drive", feature = "session-step")
+    all(
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "multi-thread"
+    )
 ))]
 fn loopback(scheme: &str) -> std::ffi::CString {
     std::ffi::CString::new(format!(
@@ -6622,11 +6718,19 @@ unsafe fn open_behaved_tls() -> SocketPair {
 
 /// How long a put waits for room before the link it waits on is taken to be full: far past the
 /// time a put with room takes.
-#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+#[cfg(all(
+    feature = "tls-mbedtls",
+    feature = "session-step",
+    feature = "multi-thread"
+))]
 const STALLED: Duration = Duration::from_millis(20);
 
 /// What the putting thread of `TlsHeld` shares with the rounds.
-#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+#[cfg(all(
+    feature = "tls-mbedtls",
+    feature = "session-step",
+    feature = "multi-thread"
+))]
 struct Feed {
     /// The puts the dialler took.
     taken: AtomicUsize,
@@ -6641,7 +6745,11 @@ struct Feed {
 /// Two sessions over TLS, the listening one's read task stopped so that it reads only when a round
 /// steps it, and a thread of the dialler's that puts without end, each put waiting for room: the
 /// link stays full, so the record each put seals is held until a step of the listener makes room.
-#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+#[cfg(all(
+    feature = "tls-mbedtls",
+    feature = "session-step",
+    feature = "multi-thread"
+))]
 struct TlsHeld {
     /// Boxed: the putting thread holds the dialling session's address, which then stays where it
     /// is as the stage moves.
@@ -6650,7 +6758,11 @@ struct TlsHeld {
     putter: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+#[cfg(all(
+    feature = "tls-mbedtls",
+    feature = "session-step",
+    feature = "multi-thread"
+))]
 impl TlsHeld {
     unsafe fn open() -> Self {
         let mut pair = Box::new(open_tls());
@@ -6722,7 +6834,11 @@ impl TlsHeld {
 
 /// The putting thread of `TlsHeld`: put `Feed::batch` from the dialler at `dialler`, each put
 /// waiting for room, until it is told to stop.
-#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+#[cfg(all(
+    feature = "tls-mbedtls",
+    feature = "session-step",
+    feature = "multi-thread"
+))]
 fn feed_puts(feed: &Feed, dialler: usize) {
     while !feed.quit.load(Ordering::SeqCst) {
         // SAFETY: the dialler lives in the box `TlsHeld` holds its pair in, and `TlsHeld` joins
@@ -6747,7 +6863,11 @@ fn feed_puts(feed: &Feed, dialler: usize) {
 
 /// Two sessions over TCP on the loopback, the dialler driven by the program's steps on this
 /// thread, which opened it and is its drive thread.
-#[cfg(all(feature = "config-drive", feature = "session-step"))]
+#[cfg(all(
+    feature = "config-drive",
+    feature = "session-step",
+    feature = "multi-thread"
+))]
 unsafe fn open_driven() -> SocketPair {
     let driven = |config: &mut wz_capi_pico::z_owned_config_t| {
         use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
@@ -8197,7 +8317,7 @@ unsafe fn region_round(pair: &Pair) {
 }
 
 /// The pipe pair with the listening session's read task stopped, so the program steps it.
-#[cfg(feature = "session-step")]
+#[cfg(all(feature = "session-step", feature = "multi-thread"))]
 unsafe fn open_stepped() -> Pair {
     let mut pair = Pair::open(true);
     assert_eq!(
@@ -8209,7 +8329,7 @@ unsafe fn open_stepped() -> Pair {
 }
 
 /// Put from the dialler, and step the listening session until it hears it.
-#[cfg(feature = "session-step")]
+#[cfg(all(feature = "session-step", feature = "multi-thread"))]
 unsafe fn put_and_step(pair: &Pair) {
     let counts = &pair.counts;
     let heard = counts.heard.load(Ordering::SeqCst);
@@ -8225,7 +8345,7 @@ unsafe fn put_and_step(pair: &Pair) {
 }
 
 /// Step `session` until `done`, at most `WAIT_BOUND`.
-#[cfg(feature = "session-step")]
+#[cfg(all(feature = "session-step", feature = "multi-thread"))]
 unsafe fn step_until(session: &wz_capi_pico::z_owned_session_t, done: impl Fn() -> bool) {
     use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
     let deadline = std::time::Instant::now() + WAIT_BOUND;

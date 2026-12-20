@@ -3697,6 +3697,7 @@ mod session_row_tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "time-base"
 ))]
 mod history_tests {
@@ -4564,6 +4565,7 @@ mod listener_door_tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "time-base"
 ))]
 mod accessor_tests {
