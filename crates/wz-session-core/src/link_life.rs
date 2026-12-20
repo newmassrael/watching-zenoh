@@ -2261,8 +2261,8 @@ impl<P: FaceLives> SessionState<P> {
     /// [`SessionEndedBy`] the refusal the face's place kept once the life ends the session.
     /// Under the session's lock, which the state is held under, the engine's part among it, which
     /// `io` reaches through the state each of its calls is lent.
-    // Never inlined, its one caller being the engine's look: inside that body its effects' own
-    // frame would lie under every call the look makes once it let the lock go.
+    // Never inlined: each of an engine's looks (its open's first, its read's) runs this one body,
+    // which carries every effect.
     #[inline(never)]
     pub fn look<I: FaceIo<P>>(
         &mut self,

@@ -771,7 +771,7 @@ fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no
 /// the link that did not bring the end, a loss of no peer's. The client ends at the loss of the
 /// link it dialled, with the link of an attached face still up beside it. CONTROL: both faces
 /// were up, and the read's own loss is noted. Turned red by a row closed ahead of the drain that
-/// tells its life of the close (`Session::look` without its reading of `EngineHalf::released`),
+/// tells its life of the close (`Session::close_row` without its reading of `EngineHalf::released`),
 /// which ends the attached face's link in the read and notes it as lost.
 #[cfg(feature = "listen")]
 #[test]
