@@ -52,3 +52,13 @@ alone.
 The policy `keyexpr-canonical-only` keeps its row, since the preset configurations and the built
 library state it, at `on`. A build that states it `off` is refused when it is compiled, by name:
 no body is left that would keep such a text.
+
+## 4. Tried and not kept
+
+`z_keyexpr_from_str` and `z_keyexpr_from_substr` asking `is_canon` and storing the caller's text as it
+lies, with no room, no write of the form and no comparison of it with the text. It grows
+`pico-api-coop-nostd` by 80 bytes of flash, the RAM +0: `key_from` gains 72 (464 to 536), and
+`key_make` loses nothing, since a concatenation, a join and the canonizing constructors still write
+into its room, and a text past `MAX_KEYEXPR_BYTES` still goes to it to be refused for what its form
+is. What it saves is instructions at these two doors, which were not counted: no operation of the
+probe (`scripts/host-bench/op_probe.c`) makes a key. The other images were not measured.
