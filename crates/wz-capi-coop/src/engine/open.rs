@@ -93,19 +93,23 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
 }
 
 /// What the open asks of its lend beside where it lends from ([`lend_session`]): the config, the
-/// texts of its endpoints, the session's policy where the lend reads it, the groups' rows and the
-/// keys their members hash under, and the runtime's tables over the session's clock.
+/// texts of its endpoints, the session's policy where the lend reads it, what the groups' rows are
+/// made of beside their endpoints, and the runtime's tables over the session's clock.
 pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with.
     pub(in crate::engine) config: &'a CoopConfig,
-    /// The texts of the endpoints, written into the rows the plan laid out for them.
+    /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
+    /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(feature = "reassembly-router")]
     pub(in crate::engine) policy: &'a SessionPolicy,
-    /// The rows of the groups the open makes a place for, and the keys their members hash under.
+    /// The keys the groups' members hash under.
     #[cfg(feature = "group")]
-    pub(in crate::engine) groups: (usize, group::MemberKeys),
+    pub(in crate::engine) member_keys: group::MemberKeys,
+    /// The statements of the links, each group's read beside its endpoint.
+    #[cfg(all(feature = "group", feature = "link-settings"))]
+    pub(in crate::engine) statements: &'a wz_session_core::link_settings::LinkStatements,
     /// The task and timer tables the session's runtime is made with.
     pub(in crate::engine) tables: RuntimeTables,
     /// The clock the runtime runs over.
@@ -243,7 +247,7 @@ pub(in crate::engine) enum Written {
 /// drop (`Written::Whole`) and, where the tables take their memory on use, for an open refused
 /// after its lend (`Written::Lent`), which lets go
 /// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
-/// the state's cell drops none of it.
+/// the state's cell drops none of it. The session's hold of its time base goes after every part.
 ///
 /// # Safety
 /// `core` is the place of the session's state, the parts `written` names whole there and dropped
@@ -288,6 +292,25 @@ pub(in crate::engine) unsafe fn let_go_state<
         } = state;
     };
     let whole = written == Written::Whole;
+    // The session's hold of its time base, the room of the word that its clock moved on, is taken
+    // out of the config and let go of at the end of this body, after every part, each of which may
+    // hold a copy of the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a
+    // later watch takes the place of the open's, whose drop returns once the time base holds no
+    // clone of that waker, so the wake, a field of the engine's half, closes its handles with no
+    // word of the program's left to wake them. The lend writes no config: an open refused after
+    // its lend lets go of the parts it wrote while the opener's config, which the lend borrowed
+    // (`LendAsks::config`), still holds the room.
+    #[cfg(feature = "time-base")]
+    let _clock_moves = if whole {
+        // SAFETY: the caller's, for the engine's half, which `Written::Whole` names whole.
+        let moves = unsafe { (*core).engine.config.clock_moves.take() };
+        if let Some(moves) = &moves {
+            moves.watch(core::task::Waker::noop().clone());
+        }
+        moves
+    } else {
+        None
+    };
     // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
     unsafe {
         if whole {

@@ -578,7 +578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group holds no unicast link beside it where the build
         // holds a group or links, not both.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if !guard.0.engine.config.groups.is_empty() {
+        if guard.0.engine.config.groups > 0 {
             return Err(refused(Refusal::GroupBesideLinks));
         }
         // The dial keeps the endpoint's text as its own, in a row's length, as the open keeps the

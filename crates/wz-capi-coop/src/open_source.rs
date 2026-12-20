@@ -12,6 +12,7 @@
 //! body that writes the rows is the engine's, and the rows are the one place the session reads an
 //! endpoint from once it is open.
 
+use wz_capi_port::group::GroupJoin;
 #[cfg(wz_on_use)]
 use wz_runtime_coop::faces::EndpointTextRefused;
 use wz_runtime_coop::faces::EndpointTexts;
@@ -64,7 +65,7 @@ impl Counted {
 }
 
 /// The texts of a session's endpoints where the ABI keeps them: the endpoints to dial, in the
-/// order the session dials them, then those to listen on. A value of no
+/// order the session dials them, then those to listen on, and the groups it joins. A value of no
 /// type of the ABI's, so the open writes the rows in one body for every ABI.
 #[derive(Clone, Copy)]
 pub struct OpenEndpoints<'a> {
@@ -72,6 +73,9 @@ pub struct OpenEndpoints<'a> {
     pub dial: &'a [&'a str],
     /// The endpoints to listen on, as views of where the ABI keeps them.
     pub listen: &'a [&'a str],
+    /// The groups to join, in the order of their rows, each endpoint a view of where the ABI
+    /// keeps it.
+    pub groups: &'a [GroupJoin<&'a str>],
 }
 
 impl OpenEndpoints<'static> {
@@ -79,6 +83,7 @@ impl OpenEndpoints<'static> {
     pub const NONE: Self = Self {
         dial: &[],
         listen: &[],
+        groups: &[],
     };
 }
 
@@ -337,20 +342,32 @@ pub struct OpenInput<'a> {
 
 impl<'a> OpenInput<'a> {
     /// The input of `config` whose endpoints' texts are `dial` and `listen`, held as views by
-    /// the ABI, in the order the session dials and listens on them, and which states no link apart
-    /// from the session's. The config counts the lists as they are, so its count is never another
-    /// list's.
+    /// the ABI, in the order the session dials and listens on them, and which joins no group and
+    /// states no link apart from the session's. The config counts the lists as they are, so its
+    /// count is never another list's.
     pub fn of(config: CoopConfig, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
         Self {
             config: CoopConfig {
                 endpoints: Counted::of(dial.iter().copied()),
                 listen: Counted::of(listen.iter().copied()),
+                groups: 0,
                 ..config
             },
-            endpoints: OpenEndpoints { dial, listen },
+            endpoints: OpenEndpoints {
+                dial,
+                listen,
+                groups: &[],
+            },
             #[cfg(feature = "link-settings")]
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
         }
+    }
+
+    /// This input, joining `groups`, which its config counts.
+    pub fn joining(mut self, groups: &'a [GroupJoin<&'a str>]) -> Self {
+        self.config.groups = groups.len();
+        self.endpoints.groups = groups;
+        self
     }
 }
 
@@ -407,7 +424,11 @@ mod tests {
 
     /// Endpoints whose texts are `dial` and `listen`.
     fn written<'a>(dial: &'a [&'a str], listen: &'a [&'a str]) -> OpenEndpoints<'a> {
-        OpenEndpoints { dial, listen }
+        OpenEndpoints {
+            dial,
+            listen,
+            groups: &[],
+        }
     }
 
     /// `endpoints` admitted against `rows` (dials, listens) and written into rows of that count, as

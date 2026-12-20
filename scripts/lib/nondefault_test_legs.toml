@@ -2004,7 +2004,7 @@
 # The tables of the session's own declarations in the pico C library's form, where each change is
 # told as it is made (`wz_told_at_once`, `wz_in_place`) and a refusal excludes
 # (`declaration-refusal-excludes`): a declaration and a retraction a link refuses end a peer's
-# link there (`at_once::excluded`), which no other leg of that form reaches.
+# link there (`at_once::tell`), which no other leg of that form reaches.
 "wz-capi-coop:tests::entity_tables:::e0f31c71" = "wz-capi-coop|hook|tests::entity_tables::|"
 "wz-capi-coop:tests::entity_tables:::e0f31c71 -default" = ""
 "wz-capi-coop:tests::entity_tables:::e0f31c71 c-library-form" = ""
@@ -3735,15 +3735,6 @@
 "wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383" = "wz-capi-core|lane|drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says|"
 "wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on" = ""
 "wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 router-node" = ""
-
-# Two multicast groups over the program's transport (`app-transport` beside the default `peer`
-# and `multicast-transport`).
-"wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused|"
-"wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 app-transport" = ""
-
-# The same build as the leg of `two_groups_on_one_port_over_the_programs_transport_are_refused`, for its sibling test.
-"wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_over_the_programs_stack|"
-"wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15 app-transport" = ""
 
 # The model with no capability of its defaults, the build a caller that names the ones it wants
 # starts from: no peer, no query, no liveliness and no group, each the refusal or the stand-in the
@@ -7463,13 +7454,6 @@
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf transport-link-tcp" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf transport-link-tls" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf transport-unicast" = ""
-
-# Links over a transport the program supplies (`app_link::`, 13): the module is
-# `transport-link-app`'s, its datagram tests `transport-link-udp`'s (a default) and its group
-# test `transport-multicast`'s.
-"wz-runtime-tokio:app_link:::61a47551" = "wz-runtime-tokio|hook|app_link::|"
-"wz-runtime-tokio:app_link:::61a47551 transport-link-app" = ""
-"wz-runtime-tokio:app_link:::61a47551 transport-multicast" = ""
 
 # A face its own thread steps, its units read where they lie (`face_pump::tests::`).
 "wz-runtime-tokio:face_pump::tests:::02dad6f1" = "wz-runtime-tokio|hook|face_pump::tests::|"

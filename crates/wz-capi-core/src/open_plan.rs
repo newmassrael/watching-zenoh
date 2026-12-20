@@ -142,10 +142,6 @@ impl IntoArguments for OpenPlan {
                 // where it is made.
                 // zenoh's API holds as many gets pending as the heap holds.
                 pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
-                // A plan reads a zenoh configuration document, which names no transport of the
-                // program's.
-                #[cfg(feature = "app-transport")]
-                app_transport: None,
                 link_defaults: wz_runtime_tokio::link_socket::LinkDefaults::of_stream_buffers(
                     self.link_socket_buffers.tcp(),
                     self.link_socket_buffers.tls(),

@@ -2914,7 +2914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        let to_group = !core.0.engine.config.groups.is_empty();
+        let to_group = core.0.engine.config.groups > 0;
         // The groups' members after the faces, read under the take, where the groups are sent it.
         #[cfg(all(feature = "group", wz_write_reports))]
         if let Some(report) = leg.report {
@@ -4121,7 +4121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the session's lock where the faces share it, and where they share its send lock,
             // under that lock alone once the session's is let go of (`Self::put_on_faces`).
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-            if !core.0.engine.config.groups.is_empty() {
+            if core.0.engine.config.groups > 0 {
                 #[cfg(not(wz_send_lock))]
                 return self
                     .put_on_group_rows_held(
@@ -4493,7 +4493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group has no link to send the put on: the put is the
         // group's one write, on the group whose face lies at its fixed place.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if !core.engine.config.groups.is_empty() {
+        if core.engine.config.groups > 0 {
             let group_put = Self::group_put(
                 put,
                 leg.put.send,

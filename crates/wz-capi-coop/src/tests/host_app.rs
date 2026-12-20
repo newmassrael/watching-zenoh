@@ -346,6 +346,7 @@ fn an_app_listener_s_read_waits_past_a_look_between_puts() {
     feature = "transport-shm"
 ))]
 mod beside_a_group {
+    use wz_session_core::driver_loop::RX_LENT_ONLY;
     use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 
     use super::*;
@@ -364,9 +365,10 @@ mod beside_a_group {
     /// each write of the put: the put counts the group's leg only where the group's row says it
     /// sends the descriptor, so the group's leg, which sends the bytes, leaves no reference of the
     /// plan behind while the reader may read the buffer. The CONTROL is that the publisher joined
-    /// its group and the reader is handed the buffer as shared memory. Turned red by a count of
-    /// every group the session joined (the header then counts a reference for the group's leg
-    /// until the put returns).
+    /// its group and the reader is sent the buffer as its descriptor: it is handed shared memory, or,
+    /// where the build's receive hands on only what it can lend (`RX_LENT_ONLY`), it is handed
+    /// nothing and counts the descriptor refused. Turned red by a count of every group the session
+    /// joined (the header then counts a reference for the group's leg until the put returns).
     #[test]
     fn a_buffer_given_up_beside_a_group_not_of_shared_memory_is_held_by_its_reader_alone() {
         let bridge = Arc::new(Bridge::default());
@@ -447,6 +449,7 @@ mod beside_a_group {
                     .all(|state| *state == Some(ReferenceState::Held(1))),
             "the header at each write of the put: {seen:?}"
         );
+        let refused = || RX_LENT_ONLY && reader.in_place_fallbacks().sliced > 0;
         let stalled = Instant::now() + STALL;
         let handed = loop {
             let handed: Vec<bool> = kept
@@ -456,7 +459,7 @@ mod beside_a_group {
                 .filter(|(bytes, _)| bytes.as_slice() == IN_BUFFER)
                 .map(|(_, shm)| *shm)
                 .collect();
-            if !handed.is_empty() {
+            if !handed.is_empty() || refused() {
                 break handed;
             }
             assert!(
@@ -467,8 +470,8 @@ mod beside_a_group {
         };
         assert_eq!(
             (handed, bridge.groups_of(Side::Listener)),
-            (vec![true], 1),
-            "CONTROL: the reader handed the buffer as shared memory, the publisher its one group"
+            (if RX_LENT_ONLY { vec![] } else { vec![true] }, 1),
+            "CONTROL: the reader was sent the buffer's descriptor, the publisher its one group"
         );
         drop(reader);
         drop(publisher);

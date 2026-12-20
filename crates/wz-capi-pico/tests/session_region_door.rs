@@ -6,7 +6,8 @@
     feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 //! A session's arena over a region of the program's memory (`zext_config_set_session_region`),
