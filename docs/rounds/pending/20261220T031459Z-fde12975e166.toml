@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay a defect zenoh-pico's z_test_peer_unicast found once it played on the shipped configuration: a coop peer dialled a gossiped node again at an endpoint its own connect configuration was already dialling, so the node held two faces to it and its subscribers read each sample twice.
+'''
+changes = '''
+- dial_gossip_node leaves a node's locator to the session's own dial of it, as upstream Runtime::connect filters configured locators out of gossiped ones (orchestrator.rs, 1.10.2); EndpointTexts::dials_locator reads the locator before '#'.
+- The pico upstream runner drops only the "Z_FEATURE_LOCAL_SUBSCRIBER == 0" term of the two peer tests' outer gate (local_delivery_guard, built as tls_guard), so both play on local-delivery headers; the test bodies already set Z_LOCALITY_REMOTE there.
+- A session that gossips opens with link-admission on: the link-admission policy states held_on_by = ["gossip"], the gossip capability implies peer and link-admission (wz_config checks the pair), and assemble selects it at the one open site for a non-client session with gossip; the gossip feature pulls link-admission in coop, pico and c.
+'''
+verification = '''
+- Lane: tests::gossip::a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it red before the fix (2,3,3 against 2,2,2), green after; faces::tests::an_endpoint_the_session_dials_names_its_locator_without_the_configuration; clippy of wz-capi-coop push,gossip and wz-runtime-coop session-unicast,alloc; runner --selftest 450/450; static gates rc 0.
+- pico upstream programs on host-peer-all through bx: z_test_peer_unicast and z_test_peer_multicast PASS on wz and on the control (unicast failed before the gossip fix, and passed with gossip off).- size-verdict of 3dc2c46e1b against 00ab254105: nostd 0, pdef 0, api 0, ship 0, RAM 0 (all four images are built without gossip).
+- Second fix: two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other red at the test commit ((2,3,3) against (2,2,2)), green after; on the combined tree tests::gossip:: 6 passed, clippy -D warnings coop push,gossip and pico gossip, wz_config --check and --selftest 1047/1047, z_test_peer_unicast and z_test_peer_multicast PASS on wz and control (host-peer-all, bx); size 0/0/0/0, RAM 0.
+'''
+carry = '''
+- Two listening peers dialling each other by gossip at once can still hold two faces: upstream refuses a second transport per zid in its transport layer, which the coop engine lacks.
+'''
