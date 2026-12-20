@@ -417,9 +417,7 @@ impl Deliveries {
     #[cfg(any(
         all(test, feature = "std"),
         feature = "ticker",
-        feature = "query",
         feature = "advanced",
-        feature = "local-queryable",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "connectivity"

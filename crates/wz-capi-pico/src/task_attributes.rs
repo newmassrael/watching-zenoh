@@ -171,7 +171,8 @@ fn no_deadline_stated(raw: &zext_task_attributes_t) -> Result<(), ZResult> {
 
 /// The code an attribute the host does not take is refused with: `ZEXT_ERR_UNSUPPORTED` for one
 /// it has no form of, `Z_EINVAL` for a value it does not take, zenoh-pico's code of a task not
-/// started for one refused to the process or a host that gives no thread, and, with
+/// started for one refused to the process or a host that gives no thread, its out of memory for a
+/// heap with no room for the thread's record, and, with
 /// `task-deadlines`, `Z_ETIMEDOUT` for a thread that did not begin by the start's deadline.
 pub(crate) fn refusal_code(refused: AttributeRefused) -> ZResult {
     match refused {
@@ -180,6 +181,7 @@ pub(crate) fn refusal_code(refused: AttributeRefused) -> ZResult {
         AttributeRefused::NotPermitted | AttributeRefused::NoThread => {
             crate::result::Z_ERR_FAILED_TO_SPAWN_TASK
         }
+        AttributeRefused::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         #[cfg(feature = "task-deadlines")]
         AttributeRefused::TimedOut => Z_ETIMEDOUT,
     }
@@ -460,6 +462,7 @@ mod tests {
         assert_eq!(refusal_code(AttributeRefused::OutOfRange), Z_EINVAL);
         assert_eq!(refusal_code(AttributeRefused::NotPermitted), -121);
         assert_eq!(refusal_code(AttributeRefused::NoThread), -121);
+        assert_eq!(refusal_code(AttributeRefused::NoRoom), -78);
         #[cfg(feature = "task-deadlines")]
         assert_eq!(refusal_code(AttributeRefused::TimedOut), Z_ETIMEDOUT);
     }

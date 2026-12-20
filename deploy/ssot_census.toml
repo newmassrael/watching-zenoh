@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 411
-bytes = 240811
+items = 410
+bytes = 240561
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -2577,20 +2577,6 @@ sites = [
 source = ""
 register = []
 why = "one name in 3 crates, 8 members in common"
-
-[[type_twin]]
-key = "name:ProgramCalls"
-count = 2
-bytes = 250
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/program_port.rs:53",
-  "crates/wz-node-time/src/time_base/program_calls.rs:23",
-]
-source = "crates/wz-node-time/src/time_base/program_calls.rs"
-register = ["OP-8"]
-why = "one compound name in 2 crates, 2 member(s) in common"
 
 [[type_twin]]
 key = "name:PtrInSegment"

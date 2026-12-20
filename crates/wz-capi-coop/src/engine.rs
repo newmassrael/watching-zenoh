@@ -7083,7 +7083,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The hold as a step keeps one between two records ([`Self::of`]): made by [`Session::live`] or
     /// by `of`, so it took no send lock.
-    #[cfg(feature = "threads")]
+    #[cfg(any(feature = "threads", feature = "query"))]
     #[inline(always)]
     fn into_guard(self) -> CoreGuard<'a, L, C, Abi> {
         let mut this = core::mem::ManuallyDrop::new(self);
@@ -7385,6 +7385,7 @@ pub(crate) fn wait_by<'a, T>(
 fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
     use wz_capi_port::AttributeRefusal;
     match refused {
+        os::AttributeRefused::NoRoom => ReadTaskStartRefused::NoRoom,
         os::AttributeRefused::NoThread => ReadTaskStartRefused::NoThread,
         #[cfg(feature = "task-deadlines")]
         os::AttributeRefused::TimedOut => ReadTaskStartRefused::TimedOut,
@@ -7397,6 +7398,15 @@ fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
         os::AttributeRefused::NotPermitted => {
             ReadTaskStartRefused::AttributesRefused(AttributeRefusal::NotPermitted)
         }
+    }
+}
+
+/// What a start of a session's task answers for a thread that was not started.
+#[cfg(all(feature = "threads", not(feature = "task-attributes")))]
+fn start_refusal(refused: os::ThreadRefused) -> ReadTaskStartRefused {
+    match refused {
+        os::ThreadRefused::NoRoom => ReadTaskStartRefused::NoRoom,
+        os::ThreadRefused::NoThread => ReadTaskStartRefused::NoThread,
     }
 }
 
@@ -18157,21 +18167,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn end_gets(&self, ended: Option<EndedGets>) {
         if let Some(ended) = ended {
-            self.hand_ended_gets(ended);
+            self.hand_ended_gets(ended, None);
         }
     }
 
-    /// Let go of `held`, then hand out the gets its hold ended ([`Self::end_gets`]): whether there
-    /// was any.
+    /// Hand out the gets `held` ended, the first taken out of the table under it, as zenoh-pico
+    /// counts a Final and takes its query out in one hold (`vendor/zenoh-pico/src/session/query.c` @
+    /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`), or let go of it where it ended none:
+    /// whether there was any.
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) -> bool {
-        let ended = self.ended_gets(&mut held.0);
-        drop(held);
-        let called = ended.is_some();
-        self.end_gets(ended);
-        called
+    fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) -> bool {
+        let Some(ended) = self.ended_gets(&mut held.0) else {
+            drop(held);
+            return false;
+        };
+        self.hand_ended_gets(ended, Some(held.into_guard()));
+        true
     }
 
     /// See the build with gets: one without lets go of the hold alone.
@@ -18193,13 +18206,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ended it (`Self::end_gets`). A step that ended the session (its link lost with nothing to
     /// dial) ended the gets asked over that link with it, and the delivery after the step hands
     /// them out as one of a session that goes on does, as it hands that loss's retractions: the
-    /// session is reached past its end until the program's close ([`Self::unreleased`]). Out of
-    /// line: every producer of a get's end calls this one body.
+    /// session is reached past its end until the program's close ([`Self::unreleased`]). `held` is
+    /// the hold that ended them where its caller has it still: the first get is taken under it, so
+    /// no other hold of the session comes between its end and its hand-out. The delivery is entered
+    /// under the hold, uncounted on the read's thread, as it hands any record. Out of line: every
+    /// producer of a get's end calls this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn hand_ended_gets(&self, ended: EndedGets) {
+    fn hand_ended_gets<'a>(&'a self, ended: EndedGets, held: Option<CoreGuard<'a, L, C, Abi>>) {
+        let core = match held {
+            Some(core) => core,
+            None => {
+                let Some(core) = self.unreleased() else {
+                    return;
+                };
+                #[cfg(test)]
+                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
+                core
+            }
+        };
         self.deliveries
-            .within(|_| self.retire_gets_by(GetsPicked::Claim(ended), false));
+            .hand(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
     }
 
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): a read of
@@ -18908,7 +18935,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     #[inline(always)]
     fn cancel_get(&self, get: PendingGetHandle) {
-        self.retire_gets_by(GetsPicked::One(get), self.joins());
+        let joins = self.joins();
+        if let Some(core) = self.unreleased() {
+            self.retire_gets_by(GetsPicked::One(get), joins, core);
+        }
     }
 
     /// End the gets `picked` names, one get a take of the session (`SessionTables::take_get`): each
@@ -18927,12 +18957,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_unregister_pending_query(_Z_RC_IN_VAL(&s_rc), a->_qid);`, and
     /// `vendor/zenoh-pico/src/net/primitives.c` @
     /// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`). The close
-    /// ends them after it let go of the session, under a hold no other walk reaches.
+    /// ends them after it let go of the session, under a hold no other walk reaches. The first get
+    /// is taken under `core`, its caller's hold.
     // Out of line: the hand-out of the ended gets, a token's cancellation of its one get, an
     // owner's cancellation and the close end their gets through this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn retire_gets_by(&self, picked: GetsPicked, joins: bool) {
+    fn retire_gets_by<'a>(
+        &'a self,
+        picked: GetsPicked,
+        joins: bool,
+        mut core: CoreGuard<'a, L, C, Abi>,
+    ) {
         const {
             assert!(
                 <crate::RowPolicy as wz_session_core::bounded::Storage>::ROWS_STAY_APART,
@@ -18949,19 +18985,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the last get handed held, given back under the next hold the walk takes.
         let mut lent = None;
         loop {
-            let mut core = match picked {
-                GetsPicked::Each => self.lock_called(),
-                GetsPicked::Owner(_) | GetsPicked::One(_) | GetsPicked::Claim(_) => {
-                    match self.unreleased() {
-                        Some(core) => core,
-                        None => break,
-                    }
-                }
-            };
-            #[cfg(test)]
-            if ended_walk {
-                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
-            }
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.app);
             if let Some(held) = lent.take() {
@@ -19010,6 +19033,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             if !taken.more {
                 break;
+            }
+            core = match picked {
+                GetsPicked::Each => self.lock_called(),
+                GetsPicked::Owner(_) | GetsPicked::One(_) | GetsPicked::Claim(_) => {
+                    match self.unreleased() {
+                        Some(core) => core,
+                        None => break,
+                    }
+                }
+            };
+            #[cfg(test)]
+            if ended_walk {
+                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
         }
         // What the last get handed held goes back under a hold of its own; a session closed
@@ -24095,7 +24131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
         // for the callbacks in flight; from inside a delivery by the call that ends last.
         #[cfg(feature = "query")]
-        self.retire_gets_by(GetsPicked::Each, joins);
+        self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
         self.let_go_of_rows(joins);
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
@@ -24175,7 +24211,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(not(feature = "task-attributes"))]
             {
-                os::spawn_as(&READ_TASK, run).ok_or(ReadTaskStartRefused::NoThread)
+                os::spawn_as(&READ_TASK, run).map_err(start_refusal)
             }
         })
     }
@@ -24481,7 +24517,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // left to its call's end is let go of by the session's walk of its tables.
     #[cfg(feature = "query")]
     pub(crate) fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        self.retire_gets_by(GetsPicked::Owner(owner), wait && self.joins());
+        let joins = wait && self.joins();
+        if let Some(core) = self.unreleased() {
+            self.retire_gets_by(GetsPicked::Owner(owner), joins, core);
+        }
         // A get of the owner its deadline or its answer retired before the walk, whose last call
         // or drop still runs on another thread, is out of the tables: waited for as owed.
         if wait {
