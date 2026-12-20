@@ -214,4 +214,11 @@ What stands of the old path:
 | `OpenReading` | its folding grows the image (section 2) |
 | the other holders of a session's state | `fact_owner_gate --entities` reads the session RED: 24 holders, its owner one of them, and the same 24 before step 7 |
 | the refusals 3, 5 and 7 of section 3, asked at run time | ruled to move into the build; not written |
-| the open's large values made in a frame and moved | the rows `OP-S1` to `OP-S3`, stack steps, not written |
+| the open's large values made in a frame and moved | the rows `OP-S1` to `OP-S3`, stack steps (`open-placement.md` 5) |
+
+Branches of this replacement that are not landed and are to be abandoned:
+
+| branch | reason |
+|---|---|
+| `one-thread-final-1220` (`5b263d69d9`) | the lost Final it looked for is closed on main, where the policy's tests hold it |
+| `fix-one-thread-tests-1220` (`0e1784e48c`) | `5be8866638` makes the same repair on main |

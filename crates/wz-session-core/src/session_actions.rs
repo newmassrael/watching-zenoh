@@ -2633,17 +2633,6 @@ struct DispatchPass {
     own: bool,
 }
 
-// Every declaration this session writes from its parts is one value of the one writer a group
-// writes its declarations with too.
-#[cfg(any(
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "liveliness-token"
-))]
-use crate::lent_control::LentDeclaration;
-
 /// Why [`SessionLinkActions::try_send_network_message_qos`] did not send the message it was lent,
 /// which stays its caller's.
 #[cfg(feature = "alloc")]
@@ -2963,34 +2952,22 @@ struct PushWire<'a> {
 impl crate::tx_buf::WireWrite for PushWire<'_> {
     fn write_wire(
         &self,
-        sink: &mut crate::tx_buf::TxSink<'_>,
+        out: &mut crate::tx_buf::Layout<'_>,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let (mapping_id, suffix) = self.named;
         match self.form {
-            PushForm::Head(head) => head.write(sink, self.value),
+            PushForm::Head(head) => head.write(out, self.value),
             PushForm::Plain => {
-                crate::lent_push::write_plain_put(sink, mapping_id, suffix, self.value, self.qos)
+                crate::lent_push::write_plain_put(out, mapping_id, suffix, self.value, self.qos)
             }
             #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(kind, meta) => crate::lent_push::write_publication(
-                sink, mapping_id, suffix, kind, self.value, meta,
-            ),
+            PushForm::Publication(kind, meta) => {
+                crate::lent_push::write_publication(out, mapping_id, suffix, kind, self.value, meta)
+            }
         }
     }
 }
 
-/// How a message's encoder reaches [`SessionLinkActions::dispatch_network_message_at`]: a trait
-/// object, so the dispatch (some 7 KB on a host, 1.3 KB on the slot profile) is one copy and not
-/// one per kind of message sent, at the cost of one call through a pointer per message. The object
-/// is a [`WireWrite`](crate::tx_buf::WireWrite) and not a `dyn Fn`, whose table would hold the
-/// closure's `FnMut` and `FnOnce` shims beside its body.
-///
-/// The slot profile took the closure itself, so that the stack gate could follow the direct
-/// calls from the dispatch down the image. The bound gate (`scripts/lib/stack_bound_gate.py`)
-/// follows a call through a register now, by the rule that claims its site, so the profile pays
-/// for one copy of the dispatch and not three (`stack_call_contracts.json`, `tx-encoder`).
-#[cfg(wz_data_send)]
-#[inline(always)]
 /// `msg` with `qos` in place of its own QoS: a publication's or a query's, the two kinds a QoS
 /// overwrite sets one of; any other message as it came.
 #[cfg(wz_egress_qos)]
@@ -3024,36 +3001,6 @@ fn refused(msg: &crate::network_message::NetworkMessage) -> Result<(), SendWireE
     #[cfg(not(feature = "codec-request"))]
     let _ = msg;
     Ok(())
-}
-
-// Compiled where a send writes a closure as its body: the union of its callers' gates.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "liveliness-token",
-    all(
-        feature = "storage-profile",
-        any(feature = "codec-request", feature = "codec-response")
-    ),
-    all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "declare-interest"
-        )
-    ),
-))]
-fn as_encoder<P>(encode_body: &P) -> &dyn crate::tx_buf::WireWrite
-where
-    P: Fn(&mut crate::tx_buf::TxSink<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
-{
-    encode_body
 }
 
 /// The kind of an entity the session declares on a link, as data: the one send of every
@@ -3661,14 +3608,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let sent = self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(
-                qos,
-                true,
-                size,
-                class,
-                as_encoder(&|sink| writer.encode_tx(sink)),
-            )
-            .on(self.reply_conduit(qos.priority(), true)),
+            crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer)
+                .on(self.reply_conduit(qos.priority(), true)),
         );
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
@@ -3719,7 +3660,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::TokenReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
             interest_id,
@@ -3731,7 +3672,9 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Final, None) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id })
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::FinalReply {
+            interest_id,
+        })
     }
     // With no allocator the reply is written from the caller's own text through the
     // borrowed writer of `lent_control`; a keyexpr longer than the session's
@@ -3747,7 +3690,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if !self.params.limits.max_keyexpr_bytes().admits(keyexpr.len()) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
             keyexpr,
@@ -3776,7 +3719,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
             keyexpr,
@@ -3815,7 +3758,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::QueryableReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::QueryableReply {
             interest_id,
             queryable_id,
             keyexpr,
@@ -5386,9 +5329,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
-        let encoded = crate::tx_buf::over_vec(&mut body, |buf| {
-            encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
-        });
+        let encoded = crate::tx_buf::over_vec(&mut body, |out| encode_body.write_body(out));
         if let Err(refused) = encoded {
             // The body refused its message: the slot taken for it goes back, and the caller
             // answers the refusal as a send it made itself would.
@@ -5447,9 +5388,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
-                body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
-                    sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
-                }),
+                body: &crate::tx_buf::kept_body(&body),
             },
         );
         let class = crate::reliability::Reliability::from_reliable_bool(reliable);
@@ -5525,11 +5464,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let crate::transport_tx::Outbound { conduit, qos, size } = message.outbound;
             let count = message.count;
             let mut body = Vec::with_capacity(size);
-            crate::tx_buf::over_vec(&mut body, |buf| {
-                message
-                    .body
-                    .write_body(&mut crate::tx_buf::TxSink::new(buf))
-            })?;
+            crate::tx_buf::over_vec(&mut body, |out| message.body.write_body(out))?;
             sends.defer(send_deferral::DeferredSend {
                 conduit,
                 qos,
@@ -5590,9 +5525,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
-                body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
-                    sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
-                }),
+                body: &crate::tx_buf::kept_body(&body),
             },
         );
     }
@@ -5669,7 +5602,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         want: usize,
         body: ControlBody,
     ) -> Result<(), crate::link::LinkDropCause> {
-        let write = crate::transport_tx::lent_write(|buf| self.write_control(buf, body));
+        let write = crate::transport_tx::lent_write(|room| self.write_control(room, body));
         match self.route().send_lent_on(
             &self.link.tx,
             crate::reliability::Reliability::Reliable,
@@ -5684,7 +5617,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The message `body` names, written into `buf` ([`Self::send_control_lent`]'s slot). An
+    /// The message `body` names, written into `room` ([`Self::send_control_lent`]'s slot): how many
+    /// bytes of it. An
     /// Init or an Open is written from the parameters and the chain staged for its role where
     /// they lie, under one session mutex at a time: the per-profile mutexes are not reentrant.
     /// The acceptor's InitAck and the initiator's OpenSyn are held, as written, for a replay.
@@ -5695,9 +5629,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn write_control(
         &self,
-        buf: &mut crate::tx_buf::EncodeBuf<'_>,
+        room: &mut [u8],
         body: ControlBody,
-    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
+    ) -> Result<usize, sce_forge_runtime::codec::CodecError> {
+        use crate::tx_buf::over_slice;
         match body {
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5710,33 +5645,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 cookie_override,
                 role,
             } => {
-                #[cfg(wz_held_answer)]
-                let start = crate::tx_buf::TxBuf::len(buf);
-                #[cfg(wz_ext_chains)]
-                R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
-                    crate::handshake_encode::encode_init_into(
-                        buf,
+                let len = over_slice(room, |out| {
+                    #[cfg(wz_ext_chains)]
+                    return R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
+                        crate::handshake_encode::encode_init_into(
+                            out,
+                            &self.params,
+                            caps,
+                            is_ack,
+                            crate::ext_chain::ChainRef::from(&*chain),
+                            cookie_override,
+                        )
+                    });
+                    #[cfg(not(wz_ext_chains))]
+                    crate::handshake_encode::encode_init_patch_into(
+                        out,
                         &self.params,
                         caps,
                         is_ack,
-                        crate::ext_chain::ChainRef::from(&*chain),
                         cookie_override,
                     )
                 })?;
-                #[cfg(not(wz_ext_chains))]
-                crate::handshake_encode::encode_init_patch_into(
-                    buf,
-                    &self.params,
-                    caps,
-                    is_ack,
-                    cookie_override,
-                )?;
                 #[cfg(wz_held_answer)]
-                self.hold_if_answer(role, buf, start);
+                self.hold_if_answer(role, room.get(..len).unwrap_or_default());
                 // An initiator that writes no OpenSyn holds no answer, and one of a build that
                 // stages no chain reads the role for nothing else.
                 #[cfg(not(any(wz_ext_chains, wz_held_answer)))]
                 let _ = role;
+                Ok(len)
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5754,8 +5690,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
-                #[cfg(wz_held_answer)]
-                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5765,10 +5699,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // Read before the cookie's hold: the lease is read under the same lock.
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 let lease_ms = self.own_lease_ms();
-                if echo_inbound_cookie {
-                    self.fact_inbound_cookie(|cookie| {
+                let len = over_slice(room, |out| {
+                    if echo_inbound_cookie {
+                        self.fact_inbound_cookie(|cookie| {
+                            encode_open_head_into(
+                                out,
+                                &self.params,
+                                #[cfg(all(
+                                    feature = "link-settings",
+                                    feature = "session-unicast-accept"
+                                ))]
+                                lease_ms,
+                                initial_sn,
+                                is_ack,
+                                cookie.as_deref(),
+                                has_ext,
+                            );
+                        });
+                    } else {
                         encode_open_head_into(
-                            buf,
+                            out,
                             &self.params,
                             #[cfg(all(
                                 feature = "link-settings",
@@ -5777,33 +5727,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                             lease_ms,
                             initial_sn,
                             is_ack,
-                            cookie.as_deref(),
+                            None,
                             has_ext,
-                        )
-                    })?;
-                } else {
-                    encode_open_head_into(
-                        buf,
-                        &self.params,
-                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-                        lease_ms,
-                        initial_sn,
-                        is_ack,
-                        None,
-                        has_ext,
-                    )?;
-                }
-                #[cfg(wz_ext_chains)]
-                R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
-                    crate::handshake_encode::encode_held_chain_into(
-                        buf,
-                        crate::ext_chain::ChainRef::from(&*chain),
-                    )
+                        );
+                    }
+                    #[cfg(wz_ext_chains)]
+                    R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
+                        crate::handshake_encode::encode_held_chain_into(
+                            out,
+                            crate::ext_chain::ChainRef::from(&*chain),
+                        );
+                    });
+                    #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
+                    crate::handshake_encode::encode_open_bound_into(out, bound);
+                    Ok(())
                 })?;
-                #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
-                crate::handshake_encode::encode_open_bound_into(buf, bound)?;
                 #[cfg(wz_held_answer)]
-                self.hold_if_answer(role, buf, start);
+                self.hold_if_answer(role, room.get(..len).unwrap_or_default());
+                Ok(len)
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5829,25 +5770,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if held.is_empty() {
                         return Err(sce_forge_runtime::codec::CodecError::BufferOverflow);
                     }
-                    crate::tx_buf::TxBuf::append(buf, &held[..])
-                })?;
+                    over_slice(room, crate::tx_buf::kept_body(&held[..]))
+                })
             }
         }
-        Ok(())
     }
 
-    /// Hold what `write_control` wrote for `role` from `start` on, when it is the establishment
+    /// Hold `written`, what `write_control` wrote for `role`, when it is the establishment
     /// answer a replay sends again (`holds_answer`): the acceptor's InitAck, the initiator's OpenSyn.
     /// Asked by the arm that wrote it, so a build whose every arm writes an answer has no flag that
     /// the others leave unset.
     #[cfg(all(feature = "tx-lend-only", wz_held_answer))]
-    fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
+    fn hold_if_answer(&self, role: ExtChainRole, written: &[u8]) {
         if holds_answer(role) {
-            self.hold_handshake_answer(
-                crate::tx_buf::TxBuf::as_slice(buf)
-                    .get(start..)
-                    .unwrap_or_default(),
-            );
+            self.hold_handshake_answer(written);
         }
     }
 
@@ -6020,21 +5956,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-close")]
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
-        let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-        // A build that lends outbound slots writes through its one closed handle, which a slice
-        // converts into; the heap build's handle is its vector, so there the sink holds the
-        // slice's own borrow. Either way a build writes the Close through one form of the body,
-        // and the sink ends with the block, so the slice is read only once it holds the Close.
-        let written = {
-            #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-            let mut sink = crate::tx_buf::TxSink::new(&mut buf);
-            #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
-            let mut sink = crate::tx_buf::TxSink::over(&mut buf);
-            crate::handshake_encode::write_close(&mut sink, reason, session).is_ok()
-        };
-        if written {
-            self.route()
-                .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
+        let written = crate::tx_buf::over_slice(&mut wire, |out| {
+            crate::handshake_encode::write_close(out, reason, session);
+            Ok(())
+        });
+        if let Some(close) = written.ok().and_then(|len| wire.get(..len)) {
+            self.route().send_unframed(close, message);
         }
     }
 
@@ -11210,7 +11137,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// scheduled again; a lend-only build schedules none.
     #[cfg(wz_data_send)]
     #[inline(never)]
-    // The encoder is handed over by reference through [`as_encoder`], as a trait object: a
+    // The encoder is handed over by reference, as a trait object: a
     // closure of its own for each kind of message sent made a copy of this body (some 7 KB on a
     // host build, eight copies; 1.3 KB on the slot profile, three), differing in nothing but the
     // call that writes the message. The stack bound follows the call through the pointer by the
@@ -11221,6 +11148,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         let DispatchPass { stage, own } = pass;
+        // A send that ends in its call waits for its room there, so it asks one way.
+        let stage = if R::SENDS_END_IN_CALL {
+            DispatchStage::Fresh
+        } else {
+            stage
+        };
         let crate::transport_tx::OutboundMessage {
             outbound:
                 crate::transport_tx::Outbound {
@@ -11674,6 +11607,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 held,
                 reserved,
+                #[cfg(not(feature = "transport-qos"))]
+                express: qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
                 control: message_priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
@@ -11870,12 +11805,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     // Out of line: each sender of an express message inlined the walk and the answer whole.
-    #[inline(never)]
+    #[cfg_attr(feature = "transport-qos", inline(never))]
+    #[cfg_attr(not(feature = "transport-qos"), inline(always))]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
-        let band =
-            crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
-        let drained = self.route().drain_conduits(&|idx| idx <= band, true);
-        self.answer_loss(drained.lost)
+        // One conduit: the place sent the message's frame as it wrote it (`TxRoute::write`).
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            let _ = priority;
+            Ok(())
+        }
+        #[cfg(feature = "transport-qos")]
+        {
+            let band = crate::transport_tx::TxConduits::<R>::conduit_index(
+                self.conduit_priority(priority),
+            );
+            let drained = self.route().drain_conduits(&|idx| idx <= band, true);
+            self.answer_loss(drained.lost)
+        }
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's
@@ -12835,7 +12781,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 encoded.qos(),
                 crate::transport_tx::size_hint(|| push.encoded_len()),
                 class,
-                as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| push.write(sink)),
+                &|out: &mut crate::tx_buf::Layout<'_>| {
+                    let Ok(()) = push.write(out);
+                    Ok(())
+                },
             ),
         );
         match ended {
@@ -13043,7 +12992,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Ok(1);
             };
             let body = crate::frame_encode::push_body(push);
-            match self.frames_of_body(as_encoder(&body), reliable) {
+            match self.frames_of_body(&body, reliable) {
                 // A body the codec cannot write is refused by the send itself; one frame is asked.
                 Err(SendWireError::Codec(_)) => Ok(1),
                 frames => frames,
@@ -13068,15 +13017,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         body: &dyn crate::tx_buf::WireWrite,
         reliable: bool,
     ) -> Result<usize, SendWireError> {
-        #[cfg(feature = "transport-tx-lend")]
-        let body_len = crate::tx_buf::try_encoded_len(body);
-        #[cfg(not(feature = "transport-tx-lend"))]
-        let body_len = {
-            let mut buf = alloc::vec::Vec::new();
-            let written = body.write_body(&mut crate::tx_buf::TxSink::new(&mut buf));
-            written.map(|()| buf.len())
-        };
-        let body_len = body_len.map_err(SendWireError::Codec)?;
+        let body_len = crate::tx_buf::try_encoded_len(body).map_err(SendWireError::Codec)?;
         let (mtu, _) = self
             .negotiated_tx_limits_for(crate::reliability::Reliability::from_reliable_bool(
                 reliable,
@@ -13709,10 +13650,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the session originates leaves by, in every form, where an owned `DeclareOwned` would be a
     /// heap object made only to be encoded. The routing is the one `dispatch_declare` gives a
     /// declaration a namespace decorated (`Priority::Control`, the QoS the declaration's envelope states,
-    /// [`LentDeclaration::qos`], the `Declare` stats label); only the body's source differs.
+    /// [`crate::lent_control::LentDeclaration::qos`], the `Declare` stats label); only the body's source differs.
     /// Always reliable, as `dispatch_declare`'s callers pass it.
     ///
-    /// The declaration arrives as the arguments of its writer ([`LentDeclaration`]), so
+    /// The declaration arrives as the arguments of its writer ([`crate::lent_control::LentDeclaration`]), so
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
     /// of each caller's own type would give the dispatch one copy per caller. The
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
@@ -13735,7 +13676,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
         )
     ))]
-    fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
+    fn dispatch_declare_lent(
+        &self,
+        what: &crate::lent_control::LentDeclaration<'_>,
+    ) -> Result<(), SendWireError> {
         self.dispatch_written(what.written_as(self.declare_form()))
     }
 
@@ -13769,7 +13713,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.qos(),
                 true,
                 crate::transport_tx::size_hint(|| written.encoded_len()),
-                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(&written, sink)),
+                &written,
             ),
         )
         .map(|_| ())
@@ -13833,14 +13777,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             return Ok(());
         }
-        let encode = |sink: &mut crate::tx_buf::TxSink<'_>| oam.encode(sink);
+        let encode = |out: &mut crate::tx_buf::Layout<'_>| {
+            let Ok(()) = oam.encode(out);
+            Ok(())
+        };
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::oam(
                 oam.qos(),
                 reliable,
                 crate::transport_tx::size_hint(|| oam.encoded_len()),
-                as_encoder(&encode),
+                &encode,
             ),
         )
         .map(|_| ())
@@ -14504,8 +14451,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             #[cfg(not(feature = "transport-batching"))]
             let _ = express;
-            let PutAsk::Asked(how) = ask else {
-                return Some(sent.map(Probed::of));
+            // A send that ends in its call asked the one way there is, and goes round once.
+            let how = match ask {
+                PutAsk::Asked(how) if !R::SENDS_END_IN_CALL => how,
+                _ => return Some(sent.map(Probed::of)),
             };
             let own = match sent {
                 #[cfg(feature = "transport-fragmentation")]
@@ -14704,9 +14653,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::lent_push::literal_put_len(keyexpr_suffix, value)
                     }),
                     class,
-                    as_encoder(&|sink| {
-                        crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(sink)
-                    }),
+                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                        let Ok(()) =
+                            crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(out);
+                        Ok(())
+                    },
                 ),
             )
             .map(|_| ())
@@ -14906,7 +14857,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keeps the BARE suffix for loopback resolution (transparent namespace, the zenoh model).
         let sent = self
             .dispatch_written(
-                LentDeclaration::Keyexpr {
+                crate::lent_control::LentDeclaration::Keyexpr {
                     mapping_id: declared,
                     suffix,
                 }
@@ -15001,7 +14952,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::lent_push::literal_del_len(keyexpr_suffix)
                     }),
                     crate::stats::NetworkStatsClass::unread(),
-                    as_encoder(&|sink| crate::lent_push::literal_del(keyexpr_suffix)?.encode(sink)),
+                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                        let Ok(()) = crate::lent_push::literal_del(keyexpr_suffix)?.encode(out);
+                        Ok(())
+                    },
                 ),
             )
             .map(|_| ())
@@ -15694,7 +15648,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !told {
                         return Ok(());
                     }
-                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id })
+                    self.dispatch_declare_lent(
+                        &crate::lent_control::LentDeclaration::UndeclareKeyexpr { mapping_id },
+                    )
                 })
                 .unwrap_or(Ok(()));
             // A later resolution of this id answers `None`, so the caller knows the alias is
@@ -17326,13 +17282,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let ended = self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::query(
-                qos,
-                true,
-                size,
-                class,
-                as_encoder(&|sink| writer.encode_tx(sink)),
-            ),
+            crate::transport_tx::OutboundMessage::query(qos, true, size, class, &writer),
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
@@ -17439,9 +17389,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-response-final")]
         {
             let response_final = crate::lent_control::ResponseFinalOf { request_id, qos };
-            let encode = |sink: &mut crate::tx_buf::TxSink<'_>| {
-                crate::tx_buf::WireWrite::write_wire(&response_final, sink)
-            };
             // A lend-only build measures nothing: every frame of it asks for the whole batch budget.
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
@@ -17461,7 +17408,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         sent,
                         true,
                         len,
-                        as_encoder(&encode),
+                        &response_final,
                     )
                     .on(self.reply_conduit(sent.priority(), true)),
                 )
@@ -17539,21 +17486,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
-        let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-        // A build that lends a slot writes it through the encoders' one handle, so the reply's
-        // writer is the one every other sender calls, not a copy of it over the slot's own type.
-        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::new(&mut buf));
-        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
-        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf));
-        if written.is_err() {
+        let Ok(len) = crate::tx_buf::over_slice(out, |out| {
+            crate::tx_buf::WireWrite::write_wire(&writer, out)
+        }) else {
             return Ok(None);
-        }
-        Ok(Some(WrittenReply {
-            len: crate::tx_buf::TxBuf::len(&buf),
-            qos,
-            class,
-        }))
+        };
+        Ok(Some(WrittenReply { len, qos, class }))
     }
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
@@ -17565,9 +17503,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
-            sce_forge_runtime::codec::SceSink::write_bytes(sink, bytes)
-        };
         let _ = self
             .dispatch_network_message_at(
                 DispatchStage::Fresh,
@@ -17576,7 +17511,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     true,
                     size,
                     written.class,
-                    as_encoder(&write),
+                    &crate::tx_buf::kept_body(bytes),
                 )
                 .on(self.reply_conduit(qos.priority(), true)),
             )
@@ -18383,9 +18318,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
                 {
                     let _ = names_key;
-                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr {
-                        mapping_id: *mapping_id,
-                    })
+                    self.dispatch_declare_lent(
+                        &crate::lent_control::LentDeclaration::UndeclareKeyexpr {
+                            mapping_id: *mapping_id,
+                        },
+                    )
                 }
                 #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
                 {
@@ -19314,7 +19251,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let declared = core::num::NonZero::new(mapping_id).ok_or(
                         ReplayDeclarationsError::Declare(SendDeclareError::ReservedMappingIdZero),
                     )?;
-                    let what = LentDeclaration::Keyexpr {
+                    let what = crate::lent_control::LentDeclaration::Keyexpr {
                         mapping_id: declared,
                         suffix: &suffix,
                     };
@@ -19333,7 +19270,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    let what = LentDeclaration::Subscriber {
+                    let what = crate::lent_control::LentDeclaration::Subscriber {
                         id: subscriber_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
@@ -19354,7 +19291,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 {
                     // The completeness is written with it, so a complete queryable replays
                     // complete, not silently incomplete (R311up).
-                    let what = LentDeclaration::Queryable {
+                    let what = crate::lent_control::LentDeclaration::Queryable {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
@@ -19373,7 +19310,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    let what = LentDeclaration::Token {
+                    let what = crate::lent_control::LentDeclaration::Token {
                         id: token_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
@@ -20473,8 +20410,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 // The declarations a session writes from their parts, held to the writer of the kind each names.
 #[cfg(all(test, feature = "liveliness-token"))]
 mod lent_declaration_tests {
-    use super::LentDeclaration;
-    use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
+    use crate::lent_control::LentDeclaration;
+    use crate::tx_buf::{over_slice, WireWrite};
 
     /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
     /// its envelope states, as the final reply after it does. Turned red by a `TokenReply` arm
@@ -20495,13 +20432,10 @@ mod lent_declaration_tests {
         .expect("a fixture has a borrowed view")
         .encode_to_vec();
         let mut got_bytes = [0u8; 64];
-        let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;
-        reply
-            .written_as(form)
-            .write_wire(&mut TxSink::new(&mut got))
+        let len = over_slice(&mut got_bytes, |out| reply.written_as(form).write_wire(out))
             .expect("the reply is written");
-        assert_eq!(got.as_slice(), want.as_slice());
+        assert_eq!(&got_bytes[..len], want.as_slice());
         assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
             reply.written_as(form).qos(),

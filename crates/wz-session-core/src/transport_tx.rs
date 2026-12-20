@@ -2232,7 +2232,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). It is
     /// dropped only behind another sender: a holder that is not one (the writer's flush of what is
     /// staged) lets go once it has written, and is waited for.
+    // Out of line: a link's dispatch and a group's send are the two callers of the one body, and
+    // the place's write is compiled into it once.
     #[cfg(wz_data_send)]
+    #[inline(never)]
     pub(crate) fn push(
         &self,
         take: ConduitTake,
@@ -2251,6 +2254,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             self.write(batch, on, emit, body)
         };
         let conduits = &self.tx.conduits;
+        // A send that ends in its call is made under its transport's lock: no other sender is
+        // inside the conduit, and a flush that is lets go once it has written.
+        if R::SENDS_END_IN_CALL {
+            return conduits.with_conduit(on.priority, write);
+        }
         // A probe's one try is the first try of a take that tries until the lock is free, through
         // the one body of the try: a try of its own would carry the write inlined once more.
         let held_drop = match take {
@@ -2310,20 +2318,20 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// conduit's send place over the wire of this route ([`LinkWire`]). The sender is marked
     /// inside the conduit for the whole of it, a wait for room included. One load of the windows
     /// decides whether the message joins the conduit's open frame (`held`: a reply under the hold
-    /// of the replies joins it as a message of a window does) and whether a frame it does not join
-    /// may be open; such a frame leaves first, so the message's SN follows it on the wire (an
-    /// earlier SN sent after it would read as stale to the peer's reliable channel).
+    /// of the replies joins it as a message of a window does). A frame it does not join leaves
+    /// first, sent by the place, so the message's SN follows it on the wire (an earlier SN sent
+    /// after it would read as stale to the peer's reliable channel).
     ///
     /// The place asks the conduit's link for room before a frame opens (none when the sender
     /// holds it, `reserved`), writes the frame where the link lends a slot for it and numbers it
     /// once it is written, keeps it open for the messages after it in the window or sends it at
     /// once, and cuts a message past the budget into a chain. An express message leaves with what
-    /// its sender drains after it, the more urgent conduits first, so the place keeps it as any.
+    /// its sender drains after it, the more urgent conduits first, so the place keeps it as any;
+    /// in a build of one conduit the place sends it with the frame it joined.
     /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
     /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
     #[cfg(wz_data_send)]
-    #[inline(never)]
-    pub(crate) fn write(
+    fn write(
         &self,
         batch: &mut BatchTx,
         on: PushOn,
@@ -2337,20 +2345,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             reserved,
             ..
         } = on;
-        let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
+        // Read only by a sender that tries the conduit's lock.
+        let _sender = (!R::SENDS_END_IN_CALL)
+            .then(|| SenderInside::mark(self.tx.conduits.sender_flag(priority)));
         #[cfg(feature = "transport-batching")]
-        let windows = self.tx.conduits.windows();
-        #[cfg(feature = "transport-batching")]
-        let in_window = window_joins(windows, held);
-        // A frame the link fails ahead of the message is told with the message, as a batch the
-        // message itself sends ahead is (`PushOutcome::Lost`).
-        #[cfg(feature = "transport-batching")]
-        let ahead_lost = !in_window
-            && window_may_hold_open(windows)
-            && batch.place.open_frame().is_some()
-            && self.flush_conduit(priority, batch);
-        #[cfg(not(feature = "transport-batching"))]
-        let ahead_lost = false;
+        let in_window = window_joins(self.tx.conduits.windows(), held);
         // A build without batching opens no window and holds no reply.
         #[cfg(not(feature = "transport-batching"))]
         let in_window = {
@@ -2366,6 +2365,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let message = PlaceMessage {
             priority,
             reliable: emit.reliable,
+            #[cfg(not(feature = "transport-qos"))]
+            express: on.express,
+            #[cfg(feature = "transport-qos")]
             express: false,
             droppable: emit.deadline.droppable(),
             #[cfg(feature = "link-loss-detail")]
@@ -2389,11 +2391,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         );
         match pushed {
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
+            Ok(crate::tx_deadline::PushOutcome::Congested)
+                if !R::SENDS_END_IN_CALL && wire.put_chain_down() =>
+            {
                 Pushed::ChainPutDown
-            }
-            Ok(crate::tx_deadline::PushOutcome::Pushed) if ahead_lost => {
-                Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Lost))
             }
             pushed => Pushed::Written(pushed),
         }
@@ -3158,6 +3159,9 @@ impl<R: SessionRuntime> GroupTx<R> {
                 priority,
                 held: false,
                 reserved,
+                // The group's sender drains after an express message itself.
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: message.conduit.priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
@@ -3515,8 +3519,7 @@ pub(crate) trait LentWrite {
     fn write_lent(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>;
 }
 
-/// A message written through the buffer the send places write their batches with, so a build has
-/// one writer of it.
+/// A closure that writes its message into the bytes lent.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "session-unicast",
@@ -3525,12 +3528,10 @@ pub(crate) trait LentWrite {
 ))]
 impl<F> LentWrite for F
 where
-    F: Fn(&mut crate::tx_buf::EncodeBuf<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
+    F: Fn(&mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>,
 {
     fn write_lent(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError> {
-        let mut message = crate::tx_buf::SliceTxBuf::new(room);
-        self(&mut crate::tx_buf::EncodeBuf::from(&mut message))?;
-        Ok(crate::tx_buf::TxBuf::len(&message))
+        self(room)
     }
 }
 
@@ -3544,7 +3545,7 @@ where
 ))]
 pub(crate) fn lent_write<F>(write: F) -> F
 where
-    F: Fn(&mut crate::tx_buf::EncodeBuf<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
+    F: Fn(&mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>,
 {
     write
 }
@@ -3621,14 +3622,6 @@ const WINDOW_DRAINING: u64 = 1 << 3;
 #[cfg(all(feature = "transport-batching", wz_data_send))]
 fn window_joins(windows: u64, reply: bool) -> bool {
     windows & (WINDOW_CALLER | WINDOW_LINK) != 0 || (reply && windows & WINDOW_REPLIES != 0)
-}
-
-/// Whether a conduit may hold a frame open under `windows` that a message joining none sends
-/// before itself: a window is open, or the drain of one just closed is under way. With none, no
-/// conduit holds a frame open, so such a message reads no conduit's frame for it.
-#[cfg(all(feature = "transport-batching", wz_data_send))]
-fn window_may_hold_open(windows: u64) -> bool {
-    windows != 0
 }
 
 /// Open (`open`) or close the window `bit` of `word`, leaving the others as they are: whether
@@ -4705,6 +4698,10 @@ pub(crate) struct PushOn {
     pub(crate) priority: Priority,
     pub(crate) held: bool,
     pub(crate) reserved: bool,
+    /// The message leaves at once with the frame it is written in, there being no other conduit
+    /// whose frame its sender drains first.
+    #[cfg(not(feature = "transport-qos"))]
+    pub(crate) express: bool,
     /// The message is a control message, whatever conduit it rides
     /// ([`crate::send_place::PlaceMessage`]).
     #[cfg(feature = "link-loss-detail")]
@@ -4944,10 +4941,7 @@ mod window_word_tests {
 
 #[cfg(all(test, feature = "transport-batching", wz_data_send))]
 mod window_join_tests {
-    use super::{
-        window_joins, window_may_hold_open, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_LINK,
-        WINDOW_REPLIES,
-    };
+    use super::{window_joins, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_LINK, WINDOW_REPLIES};
 
     /// Every message joins the caller's and the link's window; the hold of the replies is joined
     /// by a reply alone; with nothing open nothing joins. Turned red by a hold that a message which
@@ -4968,17 +4962,6 @@ mod window_join_tests {
             !window_joins(WINDOW_DRAINING, true),
             "a drain is no window to join"
         );
-    }
-
-    /// A frame may be open while any window is or a drain is under way, and only then: with the
-    /// word clear a message reads no conduit's frame. Turned red by a word that reads clear with a
-    /// drain under way.
-    #[test]
-    fn a_frame_may_be_open_only_while_a_window_or_a_drain_is() {
-        assert!(!window_may_hold_open(0), "nothing open");
-        for word in [WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES, WINDOW_DRAINING] {
-            assert!(window_may_hold_open(word), "{word} may leave a frame open");
-        }
     }
 }
 
@@ -5028,7 +5011,7 @@ mod outbound_message_tests {
     /// a constructor that rewrites the framing or drops the class (`OutboundMessage::new`).
     #[test]
     fn a_message_keeps_its_framing_and_its_class() {
-        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+        let body = |_: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
             Ok(())
         };
         let class = NetworkStatsClass::control(MessageLabel::Interest);
@@ -5054,7 +5037,7 @@ mod outbound_message_tests {
     #[test]
     fn each_kind_is_framed_and_labelled_by_its_one_constructor() {
         use crate::qos::CongestionControl;
-        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+        let body = |_: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
             Ok(())
         };
         let qos = QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, false);

@@ -11,9 +11,7 @@
 //! all of it), then encoding that: two heap objects whose only job is to be encoded and
 //! dropped. [`ResponseWriter`] takes the
 //! description and writes the `Response` the
-//! owned path writes, byte for byte, with the text and the payload read where they lie
-//! and the few bytes it has to make (the body of the responder and the source-info
-//! extensions) in arrays of its own.
+//! owned path writes, byte for byte, with the text and the payload read where they lie.
 //!
 //! What it mirrors, and where each choice is: the envelope is
 //! `crate::response_build::build_response_reply` /
@@ -45,14 +43,10 @@ use wz_codecs::wire_const;
 use crate::byte_run::ReplyRun;
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
-use crate::lent_layout::{chained, IdentityBody, Layout};
+use crate::lent_layout::{chained, Layout};
 use crate::reply_stage::{PartsKind, ReplyParts};
 use crate::sample::QosLevel;
-
-/// Whether a transmit buffer that hands out no window can be written: only the fragment window of
-/// `transport-fragmentation` is one. Elsewhere its branch folds away, and no reply is written
-/// into a sink in turn on the transmit path.
-const WINDOWLESS_REACHABLE: bool = cfg!(feature = "transport-fragmentation");
+use crate::tx_buf::WireWrite;
 
 /// The Reply body's header: `_Z_MID_Z_REPLY`, with no consolidation and no
 /// extension of its own (they ride the Put or Del inside it).
@@ -95,15 +89,9 @@ pub enum ResponseRefusal {
 #[cfg(all(test, feature = "alloc", feature = "query-reply-err"))]
 type ErrEncoding<'a> = Option<(u32, Option<&'a [u8]>)>;
 
-/// A reply, ready to encode: the description it borrows and the two extension
-/// bodies it makes. `encode` builds the codec's `Response` over both for the length of
-/// one call, so nothing the record holds outlives the slot it is written into.
+/// A reply, ready to encode: the description it borrows.
 pub struct ResponseWriter<'a> {
     parts: ReplyParts<'a>,
-    responder: IdentityBody,
-    // Held only under `reply-source-info`, the feature that puts the extension on the wire.
-    #[cfg(feature = "reply-source-info")]
-    source_info: IdentityBody,
     // How a link that shares key ids with its peer names the reply's key; the literal elsewhere.
     #[cfg(feature = "shared-key-ids")]
     key: crate::shared_key_ids::ReplyKey<'a>,
@@ -115,20 +103,14 @@ impl<'a> ResponseWriter<'a> {
         if parts.keyexpr.is_empty() && !parts.is_keyless_err() {
             return Err(ResponseRefusal::EmptyKeyexpr);
         }
-        let responder = match parts.responder {
-            Some((zid, eid)) => {
-                if !(1..=16).contains(&zid.len()) {
-                    return Err(ResponseRefusal::ResponderIdentity);
-                }
-                IdentityBody::new(zid, eid, None).map_err(|_| ResponseRefusal::ResponderIdentity)?
-            }
-            None => IdentityBody::NONE,
-        };
+        if parts
+            .responder
+            .is_some_and(|(zid, _)| !(1..=16).contains(&zid.len()))
+        {
+            return Err(ResponseRefusal::ResponderIdentity);
+        }
         Ok(Self {
-            #[cfg(feature = "reply-source-info")]
-            source_info: Self::source_info_body(&parts),
             parts,
-            responder,
             #[cfg(feature = "shared-key-ids")]
             key: crate::shared_key_ids::ReplyKey::Literal,
         })
@@ -174,54 +156,21 @@ impl<'a> ResponseWriter<'a> {
         }
     }
 
-    /// The source-info extension's body, when the reply carries one that names a source
-    /// (a `Default::default()` one has no zid and is skipped, as the owned builder skips
-    /// it) and the build emits it.
-    #[cfg(feature = "reply-source-info")]
-    fn source_info_body(parts: &ReplyParts<'a>) -> IdentityBody {
-        match &parts.kind {
-            PartsKind::Reply {
-                source_info: Some(info),
-                ..
-            } if !info.zid_prefix().is_empty() => {
-                // A zid of 1 to 16 bytes and two `u32`s always fit the array.
-                IdentityBody::new(info.zid_prefix(), info.eid, Some(info.sn))
-                    .unwrap_or(IdentityBody::NONE)
-            }
-            _ => IdentityBody::NONE,
-        }
-    }
     /// Encode the `Response` into any sink, in turn: the bytes the codec's generated writer writes
-    /// for the reply's parts. A transmit sink is written through [`Self::encode_tx`], which stores a
-    /// reply in one window.
+    /// for the reply's parts.
     pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
-        let mut out = Layout::in_turn(sink);
-        self.write_layout(&mut out)?;
+        let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
+        let mut out = Layout::in_turn(&mut turn);
+        self.write_wire(&mut out)?;
         out.finish()
     }
 
-    /// [`Self::encode`] into a transmit sink, which can hand out a window: the reply's bytes are
-    /// stored where they go (`lent_layout::store_tx`), into the whole room of a slot with no count
-    /// of them first, or into a window of the counted length of a buffer without one. A buffer that
-    /// hands out no window, the fragment window, is written in turn.
-    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError>>(
-        &self,
-        sink: &mut crate::tx_buf::TxSink<'_, B>,
-    ) -> Result<(), CodecError> {
-        // Every buffer of a build without fragmentation hands out a window.
-        crate::lent_layout::store_tx(
-            sink,
-            WINDOWLESS_REACHABLE,
-            &|out: &mut Layout<'_>| -> Result<(), CodecError> { self.write_layout(out) },
-        )
-    }
-
-    /// The bytes [`Self::encode_tx`] writes for this reply, its writer run into a count with
-    /// nothing written: the size a session asks its link to lend for it. A reply past a protocol
-    /// bound is refused with the error [`Self::encode_tx`] refuses it with.
+    /// The bytes the reply is written as, its writer run into a count with nothing written: the
+    /// size a session asks its link to lend for it. A reply past a protocol bound is refused with
+    /// the error its write is refused with.
     pub fn encoded_len(&self) -> Result<usize, CodecError> {
         let mut out = Layout::count();
-        self.write_layout(&mut out)?;
+        self.write_wire(&mut out)?;
         Ok(out.counted())
     }
 
@@ -231,6 +180,72 @@ impl<'a> ResponseWriter<'a> {
         self.encoded_len().unwrap_or(0)
     }
 
+    /// The body after the envelope, its fields checked against their bounds. A Reply's are each
+    /// held only in a build that writes it, as the owned builder gates it: the value's timestamp,
+    /// its encoding (a Put's only), the source info and the attachment. The descriptor of a buffer
+    /// of shared memory is the heap profile's to take: a reply of this build goes out as the
+    /// buffer's bytes, which is what a face that cannot map the segment is owed.
+    fn reply_body(&self) -> Result<ReplyBody<'_>, CodecError> {
+        let body = match &self.parts.kind {
+            PartsKind::Reply {
+                body,
+                encoding,
+                timestamp,
+                attachment,
+                source_info,
+            } => {
+                let payload = body.payload();
+                ReplyBody {
+                    header: if payload.is_some() {
+                        PUT_HEADER
+                    } else {
+                        DEL_HEADER
+                    },
+                    payload,
+                    timestamp: timestamp.filter(|_| cfg!(feature = "pubsub-timestamp")),
+                    // An encoding is a Put's only: a Del has no slot for it.
+                    encoding: encoding
+                        .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
+                    // One of no zid names no source and is left out, as the owned builder leaves it.
+                    source_info: source_info.filter(|info| {
+                        cfg!(feature = "reply-source-info") && !info.zid_prefix().is_empty()
+                    }),
+                    attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
+                }
+            }
+            #[cfg(feature = "query-reply-err")]
+            PartsKind::Err { encoding, payload } => ReplyBody {
+                header: ERR_HEADER,
+                payload: Some(ReplyRun::of(payload)),
+                timestamp: None,
+                // Its id packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
+                encoding: encoding.map(|(id, schema)| crate::reply_stage::ReplyEncoding {
+                    packed_id: id.wrapping_shl(1),
+                    schema: schema.map(ReplyRun::of),
+                }),
+                source_info: None,
+                attachment: None,
+            },
+        };
+        if body.payload.is_some_and(|payload| past_u32(payload.len()))
+            || body
+                .timestamp
+                .is_some_and(|stamp| stamp.zid.len() > TIMESTAMP_ZID_MAX)
+            || body
+                .encoding
+                .and_then(|encoding| encoding.schema)
+                .is_some_and(|schema| schema.len() > SCHEMA_MAX)
+            || body
+                .attachment
+                .is_some_and(|attachment| past_u32(attachment.len()))
+        {
+            return Err(CodecError::LengthOutOfRange);
+        }
+        Ok(body)
+    }
+}
+
+impl WireWrite for ResponseWriter<'_> {
     /// The reply's bytes into `out`, each extension written from the field that states it: the
     /// envelope (its key, then the QoS, the responder and the timestamp stack, last as upstream's
     /// codec writes it (`commons/zenoh-codec/src/network/response.rs` @
@@ -243,7 +258,7 @@ impl<'a> ResponseWriter<'a> {
     /// line, so no caller holds a copy of it. Written by hand until the codec writes typed
     /// extensions (module doc); the codec's writer replaces it then.
     #[inline(never)]
-    fn write_layout(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let parts = &self.parts;
         let name = self.key_name();
         // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused
@@ -284,10 +299,10 @@ impl<'a> ResponseWriter<'a> {
             out.byte(chained(QOS_EXT_HEADER, left));
             out.vle(u64::from(qos));
         }
-        if parts.responder.is_some() {
+        if let Some((zid, eid)) = parts.responder {
             left = left.saturating_sub(1);
             out.byte(chained(RESPONDER_EXT_HEADER, left));
-            out.zbuf(self.responder.value());
+            out.identity(zid, eid, None);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
@@ -296,70 +311,6 @@ impl<'a> ResponseWriter<'a> {
         }
         body.write(out);
         Ok(())
-    }
-
-    /// The body after the envelope, its fields checked against their bounds. A Reply's are each
-    /// held only in a build that writes it, as the owned builder gates it: the value's timestamp,
-    /// its encoding (a Put's only), the source info and the attachment. The descriptor of a buffer
-    /// of shared memory is the heap profile's to take: a reply of this build goes out as the
-    /// buffer's bytes, which is what a face that cannot map the segment is owed.
-    fn reply_body(&self) -> Result<ReplyBody<'_>, CodecError> {
-        let body = match &self.parts.kind {
-            PartsKind::Reply {
-                body,
-                encoding,
-                timestamp,
-                attachment,
-                source_info: _,
-            } => {
-                let payload = body.payload();
-                ReplyBody {
-                    header: if payload.is_some() {
-                        PUT_HEADER
-                    } else {
-                        DEL_HEADER
-                    },
-                    payload,
-                    timestamp: timestamp.filter(|_| cfg!(feature = "pubsub-timestamp")),
-                    // An encoding is a Put's only: a Del has no slot for it.
-                    encoding: encoding
-                        .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
-                    #[cfg(feature = "reply-source-info")]
-                    source_info: Some(self.source_info.value()).filter(|info| !info.is_empty()),
-                    #[cfg(not(feature = "reply-source-info"))]
-                    source_info: None,
-                    attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
-                }
-            }
-            #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, payload } => ReplyBody {
-                header: ERR_HEADER,
-                payload: Some(ReplyRun::of(payload)),
-                timestamp: None,
-                // Its id packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
-                encoding: encoding.map(|(id, schema)| crate::reply_stage::ReplyEncoding {
-                    packed_id: id.wrapping_shl(1),
-                    schema: schema.map(ReplyRun::of),
-                }),
-                source_info: None,
-                attachment: None,
-            },
-        };
-        if body.payload.is_some_and(|payload| past_u32(payload.len()))
-            || body
-                .timestamp
-                .is_some_and(|stamp| stamp.zid.len() > TIMESTAMP_ZID_MAX)
-            || body
-                .encoding
-                .and_then(|encoding| encoding.schema)
-                .is_some_and(|schema| schema.len() > SCHEMA_MAX)
-            || body
-                .attachment
-                .is_some_and(|attachment| past_u32(attachment.len()))
-        {
-            return Err(CodecError::LengthOutOfRange);
-        }
-        Ok(body)
     }
 }
 
@@ -399,8 +350,8 @@ struct ReplyBody<'r> {
     timestamp: Option<crate::reply_stage::TimestampParts<'r>>,
     /// The value's encoding, a Put's or an Err's.
     encoding: Option<crate::reply_stage::ReplyEncoding<'r>>,
-    /// The source info's identity body.
-    source_info: Option<&'r [u8]>,
+    /// The source info, of one that names its source.
+    source_info: Option<&'r crate::sample::SourceInfo>,
     /// The attachment.
     attachment: Option<ReplyRun<'r>>,
 }
@@ -439,7 +390,7 @@ impl ReplyBody<'_> {
         if let Some(info) = self.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-            out.zbuf(info);
+            out.identity(info.zid_prefix(), info.eid, Some(info.sn));
         }
         if let Some(attachment) = &self.attachment {
             // The attachment is under the id of the arm it rides.
@@ -478,6 +429,18 @@ mod codec_parts {
     /// `Local` arm at encode time, and `Z` is added when the envelope carries
     /// extensions.
     const RESPONSE_HEADER: u8 = wire_const::N_MID_RESPONSE | wire_const::FLAG_N_N;
+
+    /// The body of an identity extension, each number written by the codec's own VLE, apart from the
+    /// layout's (`Layout::identity`).
+    fn identity_bytes(zid: &[u8], eid: u32, sn: Option<u32>) -> Vec<u8> {
+        let mut body = alloc::vec![((zid.len() as u8) - 1) << 4];
+        body.extend_from_slice(zid);
+        let mut sink = sce_forge_runtime::codec::VecSink::new(&mut body);
+        for number in core::iter::once(eid).chain(sn) {
+            let Ok(()) = sink.write_vle_u64(u64::from(number));
+        }
+        body
+    }
 
     /// The arm a reply's `Response` holds, in the codec's parts: what the entry of that arm writes
     /// after the envelope.
@@ -545,8 +508,12 @@ mod codec_parts {
             let qos = ExtZintParts {
                 value: u64::from(parts.qos.raw),
             };
+            let responder_bytes = parts
+                .responder
+                .map(|(zid, eid)| identity_bytes(zid, eid, None))
+                .unwrap_or_default();
             let responder: Bytes<'_, 4294967295> =
-                crate::codec_owned::sent(self.responder.value())?;
+                crate::codec_owned::sent(responder_bytes.as_slice())?;
             let qos_entry =
                 (parts.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, qos));
             let responder_entry = parts.responder.is_some().then_some(ExtEntryParts {
@@ -676,8 +643,18 @@ mod codec_parts {
 
             // The body's extension chain: the source info, then the attachment.
             #[cfg(feature = "reply-source-info")]
+            let source_info_bytes = match self.parts.kind {
+                PartsKind::Reply {
+                    source_info: Some(info),
+                    ..
+                } if !info.zid_prefix().is_empty() => {
+                    identity_bytes(info.zid_prefix(), info.eid, Some(info.sn))
+                }
+                _ => Vec::new(),
+            };
+            #[cfg(feature = "reply-source-info")]
             let source_info: Bytes<'_, 4294967295> =
-                crate::codec_owned::sent(self.source_info.value())?;
+                crate::codec_owned::sent(source_info_bytes.as_slice())?;
             #[cfg(feature = "pubsub-attachment")]
             let attachment_bytes = attachment.map(|attachment| attachment.to_vec());
             #[cfg(feature = "pubsub-attachment")]
@@ -687,13 +664,12 @@ mod codec_parts {
                 .transpose()?;
             // The entries a build carries: the source info, then the attachment.
             #[cfg(feature = "reply-source-info")]
-            let source_info_entry =
-                (!self.source_info.value().is_empty()).then_some(ExtEntryParts {
-                    header: crate::ext_header::body_eid::SOURCE_INFO,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-                        value: Bounded::lent(&source_info),
-                    }),
-                });
+            let source_info_entry = (!source_info_bytes.is_empty()).then_some(ExtEntryParts {
+                header: crate::ext_header::body_eid::SOURCE_INFO,
+                body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+                    value: Bounded::lent(&source_info),
+                }),
+            });
             #[cfg(not(feature = "reply-source-info"))]
             let source_info_entry = None;
             #[cfg(feature = "pubsub-attachment")]
@@ -827,7 +803,7 @@ mod tests {
     use crate::query::QueryReply;
     use crate::reply_stage::{EncodingParts, PartsBody, TimestampParts};
     use crate::sample::SourceInfo;
-    use crate::tx_buf::TxBuf as _;
+    use crate::tx_buf::{over_slice, over_vec};
     use alloc::vec::Vec;
     use sce_forge_runtime::codec::SliceSink;
 
@@ -974,24 +950,16 @@ mod tests {
                             let mut sink = SliceSink::new(&mut generic);
                             writer.encode_generic(&mut sink).expect("fits");
                             let generic_len = sink.position();
-                            // The bytes through a window of a slice buffer, of one held to a
-                            // budget, and of a vector, against the codec's own encoder.
+                            // The bytes through a window of a record, and appended to a vector,
+                            // against the codec's own encoder.
                             assert_eq!(writer.direct_len(), generic_len, "the measure");
                             assert_eq!(writer.encoded_len(), Ok(generic_len), "the count");
                             let mut storage = [0u8; 2048];
-                            let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-                            let mut tx = crate::tx_buf::TxSink::over(&mut slice);
-                            writer.encode_tx(&mut tx).expect("fits");
-                            assert_eq!(slice_bytes(&slice), &generic[..generic_len], "window");
-                            let mut storage = [0u8; 4096];
-                            let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-                            slice.hold_to(2048);
-                            let mut tx = crate::tx_buf::TxSink::over(&mut slice);
-                            writer.encode_tx(&mut tx).expect("fits");
-                            assert_eq!(slice_bytes(&slice), &generic[..generic_len], "held");
+                            let len = over_slice(&mut storage, |out| writer.write_wire(out));
+                            assert_eq!(len, Ok(generic_len));
+                            assert_eq!(storage[..generic_len], generic[..generic_len], "window");
                             let mut vector: Vec<u8> = Vec::new();
-                            let mut tx = crate::tx_buf::TxSink::over(&mut vector);
-                            writer.encode_tx(&mut tx).expect("grows");
+                            over_vec(&mut vector, |out| writer.write_wire(out)).expect("grows");
                             assert_eq!(vector, &generic[..generic_len], "vector");
                             taken += 1;
                         }
@@ -1002,12 +970,8 @@ mod tests {
         assert_eq!(taken, 7 * 3 * 6 * 2 * 4, "the matrix ran whole");
     }
 
-    fn slice_bytes<B: crate::tx_buf::TxBuf + ?Sized>(buf: &B) -> &[u8] {
-        buf.as_slice()
-    }
-
-    /// A reply that does not fit is refused whole, by the window path as by the append path: the
-    /// buffer keeps the prefix it had and nothing of the reply.
+    /// A reply that does not fit is refused, one byte short as with no room at all, and stores
+    /// nothing past its room; one that ends where its room does is written.
     #[test]
     fn a_reply_that_does_not_fit_is_refused_whole() {
         let parts = ReplyParts {
@@ -1029,26 +993,21 @@ mod tests {
         let whole = writer.direct_len();
         for room in [0, 1, whole - 1] {
             let mut storage = [0u8; 256];
-            let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage[..room]);
-            let mut tx = crate::tx_buf::TxSink::over(&mut slice);
-            assert_eq!(writer.encode_tx(&mut tx), Err(CodecError::BufferOverflow));
-            assert_eq!(slice.len(), 0, "room {room}: nothing of it is kept");
-            let mut storage = [0u8; 256];
-            let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-            slice.hold_to(room);
-            let mut tx = crate::tx_buf::TxSink::over(&mut slice);
-            assert_eq!(writer.encode_tx(&mut tx), Err(CodecError::BufferOverflow));
-            assert_eq!(slice.len(), 0, "held to {room}: nothing of it is kept");
+            assert_eq!(
+                over_slice(&mut storage[..room], |out| writer.write_wire(out)),
+                Err(CodecError::BufferOverflow)
+            );
             assert!(
                 storage[room..].iter().all(|b| *b == 0),
-                "held to {room}: nothing was written past the budget"
+                "held to {room}: nothing was written past the room"
             );
         }
         let mut storage = [0u8; 256];
-        let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage[..whole]);
-        let mut tx = crate::tx_buf::TxSink::over(&mut slice);
-        writer.encode_tx(&mut tx).expect("exactly fits");
-        assert_eq!(slice.len(), whole);
+        assert_eq!(
+            over_slice(&mut storage[..whole], |out| writer.write_wire(out)),
+            Ok(whole),
+            "exactly fits"
+        );
     }
 
     /// A reply with a field past its protocol bound is refused with `LengthOutOfRange` by the
@@ -1074,8 +1033,7 @@ mod tests {
             };
             let writer = ResponseWriter::new(parts).expect("writable");
             let mut vector: Vec<u8> = Vec::new();
-            let mut tx = crate::tx_buf::TxSink::over(&mut vector);
-            let direct = writer.encode_tx(&mut tx).err();
+            let direct = over_vec(&mut vector, |out| writer.write_wire(out)).err();
             assert!(vector.is_empty(), "nothing of a refused reply is kept");
             let mut room = [0u8; 16];
             let mut sink = SliceSink::new(&mut room);
@@ -1120,17 +1078,14 @@ mod tests {
         };
         let writer = ResponseWriter::new(parts).expect("writable");
         let mut vector: Vec<u8> = Vec::new();
-        let mut tx = crate::tx_buf::TxSink::over(&mut vector);
-        writer
-            .encode_tx(&mut tx)
-            .expect("a key at the bound is written");
+        over_vec(&mut vector, |out| writer.write_wire(out)).expect("a key at the bound is written");
         assert_eq!(vector.len(), writer.direct_len());
     }
 
     /// A reply whose parts carry a timestamp stack is written with it, the last extension of its
     /// envelope, as the owned path writes it: after the QoS and the responder or alone, on a Reply
     /// and on an Err, for a stack with an interception and for one with none. Turned red by
-    /// `ResponseWriter::write_layout` leaving the stack out of the envelope, or writing it ahead of
+    /// `ResponseWriter::write_wire` leaving the stack out of the envelope, or writing it ahead of
     /// another extension.
     #[cfg(feature = "pubsub-ts-stack")]
     #[test]
@@ -1347,10 +1302,9 @@ mod tests {
         assert_eq!(writer.direct_len(), generic_len, "the measure");
         assert_eq!(writer.encoded_len(), Ok(generic_len), "the count");
         let mut storage = [0u8; 2048];
-        let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-        let mut tx = crate::tx_buf::TxSink::over(&mut slice);
-        writer.encode_tx(&mut tx).expect("fits");
-        assert_eq!(slice_bytes(&slice), &generic[..generic_len]);
+        let len = over_slice(&mut storage, |out| writer.write_wire(out));
+        assert_eq!(len, Ok(generic_len));
+        assert_eq!(storage[..generic_len], generic[..generic_len]);
     }
 
     /// The responder's identity rides the envelope beside the QoS, and the direct path writes it:
@@ -1556,7 +1510,7 @@ mod tests {
     /// transmit path (the direct writer for a plain reply), and counted alike. The literal is the
     /// CONTROL. A key past the literal's bound is refused by both sides whatever it is named by.
     ///
-    /// Turned red by a direct writer that writes the literal whatever the key (`write_layout`'s
+    /// Turned red by a direct writer that writes the literal whatever the key (`write_wire`'s
     /// header and key bytes), by a measure that counts the literal (`direct_len`), or by a
     /// `naming` that keeps no key.
     #[cfg(feature = "shared-key-ids")]
@@ -1644,8 +1598,7 @@ mod tests {
                             assert_eq!(&buffer[..len], expected.as_slice(), "{key:?}: encoder");
                             assert_eq!(writer.encoded_len(), Ok(len), "{key:?}: the count");
                             let mut vector: Vec<u8> = Vec::new();
-                            let mut tx = crate::tx_buf::TxSink::over(&mut vector);
-                            writer.encode_tx(&mut tx).expect("grows");
+                            over_vec(&mut vector, |out| writer.write_wire(out)).expect("grows");
                             assert_eq!(vector, expected, "{key:?}: transmit path");
                             compared += 1;
                         }
@@ -1683,84 +1636,5 @@ mod tests {
                 sender_mapping: false,
             });
         assert_eq!(writer.encoded_len(), Err(CodecError::LengthOutOfRange));
-    }
-
-    /// A transmit buffer that hands out no window is written in turn by the one layout, the codec's
-    /// bytes, in a build that can meet one (`transport-fragmentation`); elsewhere such a buffer is
-    /// refused whole. A buffer whose room runs out part way answers its refusal. Turned red by an
-    /// in-turn path that writes another layout than the window's, or that drops the sink's refusal.
-    #[test]
-    fn a_buffer_that_hands_out_no_window_is_written_in_turn() {
-        /// A buffer of `.1` bytes at most that hands out no window.
-        struct NoWindow(Vec<u8>, usize);
-        impl crate::tx_buf::TxBuf for NoWindow {
-            type Error = CodecError;
-            fn len(&self) -> usize {
-                self.0.len()
-            }
-            fn as_slice(&self) -> &[u8] {
-                &self.0
-            }
-            fn truncate(&mut self, len: usize) {
-                self.0.truncate(len);
-            }
-            fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-                if self.0.len() + bytes.len() > self.1 {
-                    return Err(CodecError::BufferOverflow);
-                }
-                self.0.extend_from_slice(bytes);
-                Ok(())
-            }
-        }
-        let kinds = [
-            PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"in turn")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-            PartsKind::Reply {
-                body: PartsBody::Del,
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        ];
-        let mut compared = 0usize;
-        for kind in kinds {
-            for responder in [None, Some((&[1u8, 2, 3, 4][..], 5))] {
-                let parts = ReplyParts {
-                    rid: 300,
-                    keyexpr: "demo/in/turn",
-                    responder,
-                    qos: QOS_DECLARE,
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    ts_stack: None,
-                    kind,
-                };
-                let writer = ResponseWriter::new(parts).expect("writable");
-                let mut generic = [0u8; 256];
-                let mut reference = SliceSink::new(&mut generic);
-                writer.encode_generic(&mut reference).expect("fits");
-                let len = reference.position();
-                assert_eq!(writer.direct_len(), len, "the count");
-                let mut buf = NoWindow(Vec::new(), 1024);
-                let mut tx = crate::tx_buf::TxSink::over(&mut buf);
-                let written = writer.encode_tx(&mut tx);
-                if WINDOWLESS_REACHABLE {
-                    written.expect("written in turn");
-                    assert_eq!(buf.0, &generic[..len], "{responder:?}");
-                } else {
-                    assert_eq!(written, Err(CodecError::BufferOverflow));
-                }
-                let mut short = NoWindow(Vec::new(), len - 1);
-                let mut tx = crate::tx_buf::TxSink::over(&mut short);
-                assert_eq!(writer.encode_tx(&mut tx), Err(CodecError::BufferOverflow));
-                compared += 1;
-            }
-        }
-        assert_eq!(compared, 2 * 2);
     }
 }

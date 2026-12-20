@@ -5144,6 +5144,16 @@ impl StandIn {
         }
     }
 
+    /// Whether the stand-in's session is open: the handshake it runs with the session under test is
+    /// done at its end, so what it is told to send is sent.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn established(&self) -> bool {
+        match &*self.inner.link.borrow() {
+            StandInLink::Running(running) => running.session.actions.is_established(),
+            StandInLink::Listening(_) | StandInLink::Closed => false,
+        }
+    }
+
     /// Read nothing and send nothing from now on, the end held until the stand-in is let go of,
     /// as a node that hangs: only the session's lease can end the link.
     pub(super) fn freeze(&self) {

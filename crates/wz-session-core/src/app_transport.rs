@@ -40,18 +40,22 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Waker;
 
+use crate::atomic::AtomicU32;
+
 use wz_platform::sync::Lock;
 
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
-    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, SendGate, SendStep,
+    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, Retired, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, ReadyRows, ReadyWord, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
+#[cfg(target_has_atomic = "ptr")]
+use core::ptr::NonNull;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
 /// the transport held, from a thread of the session's: the drive thread alone while the transport
@@ -117,6 +121,19 @@ pub struct AppTransport {
     /// by one that may once it made every call it could. A settle that reads it just before such
     /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
     calls_owed: AtomicBool,
+    /// Datagram sends not made since this was last taken, their thread not allowed to call the
+    /// program: counted and taken with no hold of the table.
+    sends_not_made: AtomicU32,
+}
+
+/// What a hold of the table took of what is due ([`AppTransport::take_due`]).
+enum Taken {
+    /// Nothing is due: the perform ended in that hold.
+    Done,
+    /// The last thing due, a wake: the perform ended in that hold, and the wake is made after it.
+    Last(Waker),
+    /// A thing due, more of which may follow it.
+    Next(Due),
 }
 
 impl AppTransport {
@@ -127,6 +144,7 @@ impl AppTransport {
             port,
             thread: None,
             calls_owed: AtomicBool::new(false),
+            sends_not_made: AtomicU32::new(0),
         }
     }
 
@@ -189,12 +207,12 @@ impl AppTransport {
 
     /// Count a datagram send not made because the calling thread may not call the program.
     pub fn count_send_not_made(&self) {
-        self.with(AppLinkTable::count_send_not_made);
+        self.sends_not_made.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The datagram sends not made since the last take.
+    /// The datagram sends not made since the last take, counted anew from here.
     pub fn take_sends_not_made(&self) -> u32 {
-        self.with(AppLinkTable::take_sends_not_made)
+        self.sends_not_made.swap(0, Ordering::Relaxed)
     }
 
     /// What the program hands with every group datagram of this transport
@@ -234,8 +252,14 @@ impl AppTransport {
     #[inline(never)]
     fn settle_owed(&self) {
         let word = self.caller();
-        if self.with(|table| table.may_call(word)) {
-            self.perform_due(word);
+        let mut retired = None;
+        let first = self.with(|table| {
+            table
+                .may_call(word)
+                .then(|| self.take_due(table, word, &mut retired))
+        });
+        if let Some(first) = first {
+            self.perform_from(word, first, retired);
         }
     }
 
@@ -261,36 +285,87 @@ impl AppTransport {
         if effects.is_empty() {
             return;
         }
-        self.perform_due(self.caller());
+        let word = self.caller();
+        let mut retired = None;
+        let first = self.with(|table| self.take_due(table, word, &mut retired));
+        self.perform_from(word, first, retired);
     }
 
-    /// [`Self::perform`] for the thread whose word is `word`.
-    fn perform_due(&self, word: usize) {
-        // The runs retired while this performed, whose keeps go back once the last hold is let go.
+    /// Run `f` on the table with the lock held and do what it left due ([`Self::perform`]), the
+    /// first of it taken in the same hold: a program's call that leaves one wake, or none, holds
+    /// the lock once.
+    fn held_then_performed<T>(&self, f: impl FnOnce(&mut AppLinkTable) -> (T, Effects)) -> T {
         let mut retired = None;
-        while let Some(due) = self.with(|table| {
-            let calls = table.may_call(word);
-            let due = table.next_due_where(calls);
-            if due.is_none() {
-                // The hold that ends the perform: a thread that may not call leaves what it
-                // queued for a settle, and one that may leaves none but a call behind one out.
-                self.calls_owed.store(table.owes_calls(), Ordering::Release);
-                retired = Some(table.take_retired());
+        let mut word = 0;
+        let (value, first) = self.with(|table| {
+            let (value, effects) = f(table);
+            if effects.is_empty() {
+                return (value, None);
             }
-            due
-        }) {
-            match due {
+            word = self.caller();
+            (value, Some(self.take_due(table, word, &mut retired)))
+        });
+        if let Some(first) = first {
+            self.perform_from(word, first, retired);
+        }
+        value
+    }
+
+    /// Take the next thing due for the thread whose word is `word` in this hold of the table. The
+    /// hold that finds nothing past what it takes ends the perform: a thread that may not call
+    /// leaves what it queued for a settle, one that may leaves none but a call behind one out,
+    /// and the runs retired meanwhile go to `retired`, whose keeps go back once the hold is let go.
+    fn take_due(
+        &self,
+        table: &mut AppLinkTable,
+        word: usize,
+        retired: &mut Option<Retired>,
+    ) -> Taken {
+        let calls = table.may_call(word);
+        let taken = match table.next_due_where(calls) {
+            None => Taken::Done,
+            Some(Due::Wake(waker)) if !table.has_due_where(calls) => Taken::Last(waker),
+            Some(due) => return Taken::Next(due),
+        };
+        self.calls_owed.store(table.owes_calls(), Ordering::Release);
+        *retired = Some(table.take_retired());
+        taken
+    }
+
+    /// Do `first` and what is due after it, for the thread whose word is `word`, each with the
+    /// lock let go; the report of a call and the take of what follows it are one hold.
+    fn perform_from(&self, word: usize, first: Taken, mut retired: Option<Retired>) {
+        let mut next = first;
+        loop {
+            let due = match next {
+                Taken::Done => break,
+                Taken::Last(waker) => {
+                    waker.wake();
+                    break;
+                }
+                Taken::Next(due) => due,
+            };
+            next = match due {
                 Due::Close(link) => {
                     self.call(|port| port.close(link));
-                    // What the report makes due is the table's, and this loop takes it.
-                    let _ = self.with(|table| table.close_done(link));
+                    // What the report makes due is the table's, and the take that follows finds it.
+                    self.with(|table| {
+                        let _ = table.close_done(link);
+                        self.take_due(table, word, &mut retired)
+                    })
                 }
                 Due::Drained(link) => {
                     self.call(|port| port.drained(link));
-                    let _ = self.with(|table| table.drained_done(link));
+                    self.with(|table| {
+                        let _ = table.drained_done(link);
+                        self.take_due(table, word, &mut retired)
+                    })
                 }
-                Due::Wake(waker) => waker.wake(),
-            }
+                Due::Wake(waker) => {
+                    waker.wake();
+                    self.with(|table| self.take_due(table, word, &mut retired))
+                }
+            };
         }
         drop(retired);
     }
@@ -336,13 +411,12 @@ impl AppTransport {
                 before,
             };
             let answer = self.port.send(link, bytes);
-            let (step, effects) = self.with(|table| {
+            let step = self.held_then_performed(|table| {
                 if let Some(before) = mark.before.take() {
                     table.leave_call(before);
                 }
                 table.send_answered(ticket, bytes.len(), answer)
             });
-            self.perform(effects);
             match step {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Sent::Took(taken),
@@ -366,9 +440,7 @@ impl AppTransport {
         bytes: &[u8],
         source: Option<&str>,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.received(link, bytes, source))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.received(link, bytes, source)))
     }
 
     /// [`Self::received`] with what the program hands with the datagram: a group datagram with a
@@ -379,16 +451,12 @@ impl AppTransport {
         bytes: &[u8],
         meta: DatagramMeta<'_>,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.received_meta(link, bytes, meta))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.received_meta(link, bytes, meta)))
     }
 
     /// The program says `event` happened to `link`.
     pub fn event(&self, link: LinkHandle, event: ProgramEvent) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.event(link, event))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.event(link, event)))
     }
 
     /// The program says `link` failed for `cause`: stated and closed in one step under the
@@ -399,9 +467,7 @@ impl AppTransport {
         link: LinkHandle,
         cause: crate::link::LinkCause,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.fail(link, cause))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.fail(link, cause)))
     }
 
     /// The program accepted a stream on `listener`, whose remote end it names `remote`: the
@@ -411,9 +477,10 @@ impl AppTransport {
         listener: LinkHandle,
         remote: &str,
     ) -> Result<LinkHandle, InboundRefusal> {
-        let (link, effects) = self.with(|table| table.accepted(listener, remote))?;
-        self.perform(effects);
-        Ok(link)
+        self.held_then_performed(|table| match table.accepted(listener, remote) {
+            Ok((link, effects)) => (Ok(link), effects),
+            Err(refusal) => (Err(refusal), Effects::default()),
+        })
     }
 
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
@@ -446,15 +513,22 @@ impl AppTransport {
         } else {
             ProgramOpen::Refused
         };
-        let effects = self.with(|table| table.opened(handle, answer));
-        self.perform(effects);
+        self.held_then_performed(|table| ((), table.opened(handle, answer)));
         Some(handle)
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.
     pub fn release(&self, link: LinkHandle) {
-        let effects = self.with(|table| table.release(link));
-        self.perform(effects);
+        self.held_then_performed(|table| ((), table.release(link)));
+    }
+}
+
+/// A program's call the table answered with `answer`, as [`AppTransport::held_then_performed`]
+/// takes it: nothing due where it was refused.
+fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefusal>, Effects) {
+    match answer {
+        Ok(effects) => (Ok(()), effects),
+        Err(refusal) => (Err(refusal), Effects::default()),
     }
 }
 
@@ -483,6 +557,68 @@ pub struct SessionTransport {
 pub struct RowsLease {
     transport: Arc<AppTransport>,
     lender: Lender,
+    /// The word the rows are marked in as their links have something come, in the head of the
+    /// rows' run: it stays there until the run retires, which it does only after this lease's
+    /// drop withdrew it, and the table it lies in is the transport's, which this lease holds.
+    ready: ReadyAt,
+}
+
+/// The word a session's lent rows are marked in as their links have something come
+/// ([`RowsLease::ready`]), in the head of the rows' run in the storage the session lent: what
+/// the session's waits carry, so its step takes the rows with no hold of the session's own.
+#[cfg(target_has_atomic = "ptr")]
+#[derive(Clone, Copy)]
+pub struct ReadyAt(NonNull<ReadyWord>);
+
+// SAFETY: every reach of the word is an atomic one, and its place is the caller's to keep
+// standing (`ReadyAt::take`).
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Send for ReadyAt {}
+// SAFETY: as above.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for ReadyAt {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl ReadyAt {
+    /// The rows of the session's links that had something come since the last take, cleared,
+    /// taken before the step reads them. A read that leaves something in its row marks the row
+    /// again; a row the step takes and does not read is the step's to mark again
+    /// ([`Self::ready_again`]).
+    ///
+    /// # Safety
+    /// The storage the rows were lent of stands: the lease is held, or the storage's memory is.
+    pub unsafe fn take(self) -> ReadyRows {
+        // SAFETY: the caller's.
+        ReadyRows::of_bits(unsafe { self.0.as_ref() }.take())
+    }
+
+    /// Mark `rows` again: rows a step took and did not read, so the next step reads them.
+    ///
+    /// # Safety
+    /// As [`Self::take`]'s.
+    pub unsafe fn ready_again(self, rows: ReadyRows) {
+        if !rows.is_empty() {
+            // SAFETY: the caller's.
+            unsafe { self.0.as_ref() }.mark(rows.bits());
+        }
+    }
+}
+
+// SAFETY: the lease reaches the ready word alone beside its transport, and the word is atomic, so
+// any thread may take it or mark it; the rest is the transport's, which is shared across threads.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Send for RowsLease {}
+// SAFETY: as above: every reach of the word through `&RowsLease` is an atomic one.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for RowsLease {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl RowsLease {
+    /// The word the rows are marked in, standing while this lease does, or past it while their
+    /// storage's memory does ([`ReadyAt::take`]).
+    pub fn ready(&self) -> ReadyAt {
+        self.ready
+    }
 }
 
 #[cfg(target_has_atomic = "ptr")]
@@ -536,13 +672,15 @@ impl SessionTransport {
         }
         // A keep the table does not take goes back as `hold` drops, after the lock.
         let mut hold = Some(hold);
-        let lender = self
-            .transport
-            .with(|table| table.lend_rows(queues, || hold.take().and_then(RunKeep::of)))?;
+        let (lender, ready) = self.transport.with(|table| {
+            let lender = table.lend_rows(queues, || hold.take().and_then(RunKeep::of))?;
+            Some((lender, table.ready_word(lender)?))
+        })?;
         self.rows = Some(lender);
         Some(RowsLease {
             transport: Arc::clone(&self.transport),
             lender,
+            ready: ReadyAt(ready),
         })
     }
 
@@ -886,6 +1024,47 @@ mod tests {
         assert!(session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .is_some());
+    }
+
+    /// A lease takes the rows of its session's links that had something come, cleared, and marks
+    /// again the rows its step took and did not read; marking none changes nothing. Turned red by
+    /// a lease whose word is not its run's (`SessionTransport::lend_rows`), or a mark again that
+    /// is lost (`ReadyAt::ready_again`).
+    #[test]
+    fn a_lease_takes_its_rows_and_marks_again_those_left_unread() {
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = TestSpan::lend(2, 0, queue);
+        let (_calls, transport) = transport();
+        let mut session = SessionTransport {
+            transport: Arc::new(transport),
+            queue,
+            rows: None,
+        };
+        // SAFETY: the test holds the storage past the lease.
+        let lease = session
+            .lend_rows(unsafe { queues.kept_by(()) })
+            .expect("two rows lent");
+        let first = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a lent row");
+        let second = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
+            .expect("a lent row");
+        let at = lease.ready();
+        // SAFETY: the lease stands past every take below.
+        let take = || unsafe { at.take() };
+        // SAFETY: as `take`'s.
+        let again = |rows| unsafe { at.ready_again(rows) };
+        let _ = take();
+        session.transport.received(first, b"abc", None).unwrap();
+        let ready = take();
+        assert!(ready.holds(first) && !ready.holds(second), "{ready:?}");
+        assert_eq!(take(), ReadyRows::NONE, "the take cleared it");
+        again(ReadyRows::NONE);
+        assert_eq!(take(), ReadyRows::NONE);
+        again(ready);
+        assert_eq!(take(), ready, "the rows left unread are taken again");
+        drop(lease);
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
@@ -1236,6 +1415,76 @@ mod tests {
             "an unwound call leaves no mark"
         );
         transport.release_drive(word);
+    }
+
+    /// A waker that counts its wakes.
+    struct Counted(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Counted {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn counted() -> (Arc<Counted>, Waker) {
+        let count = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
+        (Arc::clone(&count), Waker::from(count))
+    }
+
+    fn wakes(count: &Counted) -> usize {
+        count.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A program's call that leaves wakes and closes due does all of it before it returns: a
+    /// listener's end wakes the waiter of each stream accepted on it and not yet taken, and closes
+    /// each on the program, whose report is heard; nothing is left owed. One that leaves a single
+    /// wake makes it. Turned red by a perform that stops at the wake it took first
+    /// (`AppTransport::take_due` ending on a wake while more is due), one that drops the wake it
+    /// ended on, or a close whose report is not heard (`AppTransport::perform_from`).
+    #[test]
+    fn a_program_call_does_every_wake_and_close_it_leaves() {
+        use crate::app_link_table::StreamRead;
+        let (calls, transport) = transport();
+        let listener = transport.begin_open(
+            AppLinkKind::StreamListen,
+            "tcp/192.0.2.1:7447",
+            Quota::at_most(64),
+        );
+        let first = transport
+            .accepted(listener, "tcp/198.51.100.9:40001")
+            .expect("accepted");
+        let second = transport
+            .accepted(listener, "tcp/198.51.100.9:40002")
+            .expect("accepted");
+        let (on_first, first_waker) = counted();
+        let (on_second, second_waker) = counted();
+        let mut buf = [0u8; 8];
+        let wait = |link, waker: &Waker| {
+            let mut buf = [0u8; 8];
+            transport.with(|table| table.read_stream(link, &mut buf, Some(waker)))
+        };
+        assert_eq!(wait(first, &first_waker), StreamRead::Empty);
+        transport.received(first, b"abc", None).unwrap();
+        assert_eq!(wakes(&on_first), 1, "a single wake is made");
+        let _ = transport.with(|table| table.read_stream(first, &mut buf, None));
+
+        assert_eq!(wait(first, &first_waker), StreamRead::Empty);
+        assert_eq!(wait(second, &second_waker), StreamRead::Empty);
+        transport
+            .event(listener, ProgramEvent::Closed)
+            .expect("taken");
+        assert_eq!(wakes(&on_first), 2, "the first stream's waiter");
+        assert_eq!(wakes(&on_second), 1, "the second stream's waiter");
+        let closes = calls.closes.lock().unwrap().clone();
+        assert!(
+            closes.contains(&first) && closes.contains(&second),
+            "each stream is closed on the program: {closes:?}"
+        );
+        assert!(!transport.with(|table| table.owes_calls()), "nothing owed");
+        assert!(
+            transport.with(|table| table.next_due()).is_none(),
+            "nothing left due"
+        );
     }
 
     /// Datagram sends not made are counted until taken, then counted anew. Turned red by a count

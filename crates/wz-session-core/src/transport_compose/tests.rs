@@ -202,8 +202,9 @@ fn build_frame_wire_matches_begin_frame_below_the_widest_ring() {
             for reliable in [false, true] {
                 for priority in [None, Some(Priority::DataHigh)] {
                     let mut want = Vec::new();
-                    crate::tx_buf::over_vec(&mut want, |buf| {
-                        begin_frame(buf, sn, frame_flags(reliable), priority)
+                    crate::tx_buf::over_vec(&mut want, |out| {
+                        begin_frame(out, sn, frame_flags(reliable), priority);
+                        Ok(())
                     })
                     .expect("a Vec grows, so its sink is infallible");
                     want.extend_from_slice(&payload);
@@ -227,8 +228,9 @@ fn build_frame_wire_writes_the_codecs_nine_byte_vle_for_the_top_bucket() {
     let built = build_frame_wire(sn, &[], true, None);
     assert_eq!(built.len(), 1 + 9, "header and a nine-byte VLE");
     let mut tx = Vec::new();
-    crate::tx_buf::over_vec(&mut tx, |buf| {
-        begin_frame(buf, sn, wire_const::FLAG_T_FRAME_R, None)
+    crate::tx_buf::over_vec(&mut tx, |out| {
+        begin_frame(out, sn, wire_const::FLAG_T_FRAME_R, None);
+        Ok(())
     })
     .expect("a Vec grows, so its sink is infallible");
     assert_eq!(tx, built, "the TX path writes the same nine-byte VLE");

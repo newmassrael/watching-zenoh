@@ -1009,7 +1009,7 @@ what it claimed, sits again to give the row back, and stands up. D6.3 made the s
 under the session's lock when its reader sat once a run, where a take a sit cost nothing a message;
 8.4 made the leaders sit a pass. The policy came after 8.4: a build may carry `concurrent-reads`
 and a session of it have the policy off, as every session of the zenoh-pico preset has. Such a
-session has one reader (`seat::SoleRead`, `Session::sole_reader`): no read of the program's is let
+session has one reader (its policy, `Session::sole_reader`): no read of the program's is let
 in beside the read task, no face is given to the pool's owners, no path runs a receive task. It
 claims, lends, stands up, sits again and gives back for a follower that cannot come. 4.1 says what
 it should be: one reader that sits for its run.
