@@ -691,6 +691,41 @@ impl TimeBaseHold {
     pub fn advanced(&self) {
         self.base.wake(self.now_ns());
     }
+
+    /// The hold as one word, which a door's handle keeps in place of the hold: the hold is in it
+    /// until [`Self::from_raw`] takes it back. The lease is not in the word: while the hold
+    /// stands its time base is installed under that lease alone, so it is read back from there.
+    pub fn into_raw(self) -> *mut c_void {
+        let base = self.base;
+        core::mem::forget(self);
+        ptr::from_ref(base).cast_mut().cast()
+    }
+
+    /// The hold [`Self::into_raw`] put in `raw`, taken back.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a word [`Self::into_raw`] made, taken back once.
+    pub unsafe fn from_raw(raw: *mut c_void) -> Self {
+        // SAFETY: the caller's contract: a time base, held by the hold the word keeps.
+        let base: &'static TimeBase = unsafe { &*raw.cast::<TimeBase>() };
+        Self {
+            base,
+            lease: base.epoch.load(Ordering::Acquire),
+        }
+    }
+
+    /// The hold the word `raw` keeps, lent: it stays in the word, so dropping the loan lets go of
+    /// nothing.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a word [`Self::into_raw`] made and not yet taken back, and stays so for as long
+    /// as the loan is used.
+    pub unsafe fn lent(raw: *mut c_void) -> core::mem::ManuallyDrop<Self> {
+        // SAFETY: the caller's contract; the loan is never dropped as a hold.
+        core::mem::ManuallyDrop::new(unsafe { Self::from_raw(raw) })
+    }
 }
 
 /// A watch of a time base: once given a waker ([`Self::watch`]), the time base wakes it at each
@@ -1140,6 +1175,36 @@ mod tests {
             "the wait still held was let go"
         );
         assert!(poll(sleep.as_mut(), &waker).is_ready());
+    }
+
+    /// A hold kept as one word is the hold it was: lent, it is equal to it and lets go of nothing;
+    /// taken back, it is the last hold and its drop lets the program go. And the word takes no
+    /// memory. Turned red by a lease read back other than the one the hold stands under, or by a
+    /// loan whose drop lets go of the hold.
+    #[test]
+    fn a_hold_kept_as_one_word_is_the_hold_it_was() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let hold = TimeBaseHold::new(Box::new(CountsDrops(drops.clone())));
+        let before = allocations();
+        let word = hold.clone().into_raw();
+        assert_eq!(allocations(), before, "the word took memory");
+        {
+            // SAFETY: the word was just made and is taken back below, after the loan.
+            let lent = unsafe { TimeBaseHold::lent(word) };
+            assert_eq!(*lent, hold, "the loan is the hold the word keeps");
+            assert_eq!(lent.now_ns(), 7);
+        }
+        drop(hold);
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "the word's hold remains");
+        // SAFETY: as above, and once.
+        let taken = unsafe { TimeBaseHold::from_raw(word) };
+        assert_eq!(taken.now_ns(), 7);
+        drop(taken);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the word's hold was the last"
+        );
     }
 
     /// A watch of `hold`'s time base that wakes `waker`, in a place of its own.

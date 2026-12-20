@@ -30,13 +30,13 @@
 //! for as long as it runs. The program's `drop(context)` runs once, when the last of them goes.
 
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 
 use wz_node_time::time_base::TimeBaseHold;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::Box;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
@@ -89,15 +89,15 @@ impl zext_owned_time_base_t {
     }
 }
 
-/// The hold behind a loan, or `None` for a null loan or a gravestone.
+/// The hold behind a loan, lent, or `None` for a null loan or a gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loan of a live owned time base.
-unsafe fn hold_of<'a>(this_: *const zext_loaned_time_base_t) -> Option<&'a TimeBaseHold> {
+unsafe fn hold_of(this_: *const zext_loaned_time_base_t) -> Option<ManuallyDrop<TimeBaseHold>> {
     if this_.is_null() || (*this_).handle.is_null() {
         return None;
     }
-    Some(&*((*this_).handle as *const TimeBaseHold))
+    Some(TimeBaseHold::lent((*this_).handle))
 }
 
 /// A time base over the program's calls in `time_base`, which are copied no further than its
@@ -128,13 +128,9 @@ pub unsafe extern "C" fn zext_time_base_new(
         };
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
-        let hold = Box::new(wz_node_time::time_base::over_calls(
-            calls.context,
-            now_ns,
-            calls.drop,
-        ));
+        let hold = wz_node_time::time_base::over_calls(calls.context, now_ns, calls.drop);
         *this_ = zext_owned_time_base_t {
-            handle: Box::into_raw(hold) as *mut c_void,
+            handle: hold.into_raw(),
         };
         Z_OK
     })
@@ -160,7 +156,7 @@ pub unsafe extern "C" fn zext_config_set_time_base(
             return Z_ERR_NULL;
         };
         let state = &mut *((*config).handle as *mut ConfigState);
-        state.time_base = Some(hold.clone());
+        state.time_base = Some(TimeBaseHold::clone(&hold));
         Z_OK
     })
 }
@@ -224,7 +220,7 @@ pub unsafe extern "C" fn zext_time_base_drop(this_: *mut zext_moved_time_base_t)
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_time_base(handle: *mut c_void) {
-    drop(Box::from_raw(handle as *mut TimeBaseHold));
+    drop(TimeBaseHold::from_raw(handle));
 }
 
 crate::abi::impl_type_facts!(
@@ -283,7 +279,7 @@ pub(crate) unsafe fn hold_into(
         return Z_ERR_NULL;
     };
     *out = zext_owned_time_base_t {
-        handle: Box::into_raw(Box::new(hold.clone())) as *mut c_void,
+        handle: TimeBaseHold::clone(&hold).into_raw(),
     };
     Z_OK
 }
@@ -363,6 +359,7 @@ pub(crate) use wz_capi_coop::time_base::link_clock;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prelude::Box;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::abi::z_owned_config_t;
