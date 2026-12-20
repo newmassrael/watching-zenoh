@@ -266,6 +266,9 @@ NO_WEAK_MEMORY: dict[tuple[str, str], str] = {
     ("wz-capi-pico", "drive_mode::world_tests::"):
         "Miri panics in its weak memory emulation (an empty store buffer after an atomic write) on "
         "a non-atomic write followed by an atomic store at tlsf write_free",
+    ("wz-capi-pico", "device_requires::against_the_open::"):
+        "the same panic of the weak memory emulation, met in the test of a name the reader hands on "
+        "to the resolver",
 }
 NO_WEAK_MEMORY_ENV = "WZ_MIRI_WEAK_MEMORY=off"
 
