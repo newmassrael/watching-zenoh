@@ -6859,6 +6859,11 @@ mod tests {
     /// is on the same stream.
     #[cfg(feature = "runtime-zero-copy")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
+                  interpreter's strict provenance cannot turn back into a pointer"
+    )]
     async fn a_pooled_stream_lane_queue_takes_one_lane_per_batch() {
         let (tx, rx) = outbound_channel_pooled();
         let mut rx = rx.with_stream_lanes();
@@ -6883,6 +6888,11 @@ mod tests {
     /// own, which leaves behind the control frame.
     #[cfg(feature = "runtime-zero-copy")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
+                  interpreter's strict provenance cannot turn back into a pointer"
+    )]
     fn a_frame_copied_in_after_the_fence_opens_a_slot_of_its_own() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(Priority::Data, b"", b"before")
@@ -6904,6 +6914,11 @@ mod tests {
     /// control frame.
     #[cfg(feature = "runtime-zero-copy")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer queue keeps a pool slot by its address, a number, which the \
+                  interpreter's strict provenance cannot turn back into a pointer"
+    )]
     fn a_lend_made_after_the_fence_opens_a_slot_of_its_own() {
         let (tx, mut rx) = outbound_channel_pooled();
         tx.send_framed(Priority::Data, b"", b"before")
