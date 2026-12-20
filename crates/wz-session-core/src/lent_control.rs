@@ -1446,7 +1446,7 @@ pub struct WrittenDeclaration<'d, 'a> {
 impl<'d> WrittenDeclaration<'d, '_> {
     /// The declaration with its literal keys written under `namespace`, as a session whose keys
     /// carry one writes every declaration it makes: the namespace, `/` and the key are one key
-    /// ([`KeyPieces`]), and a queryable's retraction names it so. A key named by an alias, and
+    /// (`KeyPieces`), and a queryable's retraction names it so. A key named by an alias, and
     /// `None`, are written as they are held.
     #[cfg(feature = "routing-namespace")]
     pub fn under_namespace(self, namespace: Option<&'d str>) -> Self {

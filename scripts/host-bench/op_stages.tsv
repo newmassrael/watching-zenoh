@@ -137,6 +137,7 @@ get	W	register	*engine::Session<*>::get
 get	W	register	*engine::Session<*>::get_on
 get	W	register	*engine::Session<*>::ask_legs
 get	W	register	*SessionTables<*>::owe_leg
+get	W	register	*engine::Session<*>::issue_order
 get	P	register	_z_query
 get	P	register	_z_unsafe_register_pending_query
 get	P	register	_z_register_pending_query
@@ -191,6 +192,8 @@ get	W	request	<wz_runtime_coop::stream_link::tx_half::TxHalf<*
 get	W	request	*tx_buf::SliceTxBuf as *
 get	W	request	*transport_tx::ConduitTxSn as *
 get	W	request	sce_forge_runtime::cold::put_*
+get	W	request	*engine::Session<*>::send_by_passes*
+get	W	request	<wz_session_core::transport_tx::ring_lend::RingLend>::lend*
 get	*	request	send
 get	P	request	_z_send_n_msg
 get	P	request	_z_transport_tx_send_n_msg*
@@ -215,6 +218,7 @@ get	W	wait	*ClockSource>::now_us
 get	W	wait	<wz_runtime_coop::time::CoopTime<*
 get	W	wait	wz_host_sync::*
 get	W	wait	*engine::Session<*>::link_wait
+get	W	wait	*engine::Session<*>::seat_wait*
 get	W	wait	*Iter<wz_runtime_coop::session_drive::LinkWait>*
 get	*	wait	poll
 get	*	wait	select
@@ -267,6 +271,8 @@ get	W	read	<wz_session_core::drive::*
 get	W	read	*driver_loop::walk_lent_payload*
 get	W	read	*DirectSink<*> as wz_session_core::driver_loop::EventSink>::walk_lent
 get	W	read	*LinkRx<*> as wz_session_core::face_read::walk::FaceRx>::take_held*
+get	W	read	*direct::RowRx<*take_held*
+get	W	read	*engine::Session<*>::walk_read
 get	*	read	recv
 get	P	read	_z_link_socket_recv_zbuf
 get	P	read	_z_link_recv_zbuf
@@ -301,6 +307,7 @@ get	W	decode	*ExtEntryView as wz_session_core::ext_view::ExtEntryView>::*
 get	W	decode	sce_forge_runtime::cold::read_*
 get	W	decode	*sce_forge_runtime::chain::RuleScan>::*
 get	W	decode	*wireexpr::WireexprView>::read
+get	W	decode	<sce_forge_runtime::chain::ChainAdmit>::admit
 get	P	decode	_z_network_message_decode
 get	P	decode	_z_response_decode*
 get	P	decode	_z_response_final_decode
@@ -341,6 +348,8 @@ get	W	reply	wz_session_core::reply::*
 get	W	reply	wz_capi_pico::get::lend_whole
 get	W	reply	wz_capi_pico::get::hand_whole*
 get	W	reply	*ffi::InCallback>::*
+get	W	reply	*engine::Session<*>::call_pinned
+get	W	reply	wz_capi_pico::bytes::lend_runs*
 get	*	reply	z_reply_is_ok
 get	P	reply	_z_handle_network_message
 get	P	reply	_z_trigger_reply_partial
@@ -376,6 +385,9 @@ get	W	final	*SessionTables<*>::settle_leg
 get	W	final	*SessionTables<*>::answer_leg_of
 get	W	final	*SessionTables<*>::cancel_get::*
 get	W	final	wz_capi_port::let_go_c
+get	W	final	*SessionTables<*>::take_get*
+get	W	final	*SessionTables<*>::next_to_end
+get	W	final	*engine::Session<*>::end_held
 get	P	final	_z_trigger_reply_final
 get	P	final	_z_trigger_query_reply_final
 get	P	final	_z_pending_query_*

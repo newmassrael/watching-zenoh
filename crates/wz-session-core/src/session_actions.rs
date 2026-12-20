@@ -2299,7 +2299,7 @@ impl<R: SessionRuntime> LinkState<R> {
     }
 
     /// Whether this link's keepalive worker runs: what gives it a keepalive deadline, read off the
-    /// keep-alive's word ([`keepalive_start`]).
+    /// keep-alive's word (`keepalive_start`).
     #[cfg(feature = "transport-keepalive")]
     #[inline]
     pub fn keepalive_armed(&self) -> bool {
@@ -3922,7 +3922,7 @@ impl LinkSeed {
     }
 }
 
-/// The namespace a session is made in, fixed for its life ([`HalvesMaking::made_in`]). The same
+/// The namespace a session is made in, fixed for its life (`HalvesMaking::made_in`). The same
 /// type in every build, so an opener states it whatever the build: `MadeIn::default()` makes a
 /// session in none, and only a build with `routing-namespace` can name one (`MadeIn::new`).
 #[derive(Clone, Debug, Default)]
@@ -4291,6 +4291,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
+        // Zeroed first, so a field whose first value is zero bytes costs no store of its own: the
+        // compiler drops a store of what the memory already holds.
+        // SAFETY: `at` is valid for writes of a `SessionCore` and holds no live value.
+        unsafe { core::ptr::write_bytes(at, 0, 1) };
         write_fields!(
             at,
             SessionCore {
@@ -5832,6 +5836,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-init-body",
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
+    // Out of line: the InitSyn and the InitAck sends each inlined the sizes and the lend whole.
+    #[inline(never)]
     fn send_init_lent(
         &self,
         is_ack: bool,
@@ -5862,6 +5868,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-open-body",
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
+    // Out of line: the OpenSyn and the OpenAck sends each inlined the ring origin and the lend
+    // whole.
+    #[inline(never)]
     fn send_open_lent(
         &self,
         is_ack: bool,
@@ -5943,6 +5952,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// already handed to the writer, as the link's last write
     /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(feature = "codec-close")]
+    // Out of line: a lost lease, the session machine's close and a link told its end each
+    // inlined the drain and the hand-over whole.
+    #[inline(never)]
     fn write_close_on_this_link(&self, reason: u8) {
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
@@ -6191,22 +6203,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
-        let mut batch = 0;
-        // The reliable class last: the batch the loop leaves is the link's negotiated one.
-        for class in [
-            crate::reliability::Reliability::BestEffort,
-            crate::reliability::Reliability::Reliable,
-        ] {
-            batch = self.batch_mtu_for(peer, class);
-            let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-            self.link.tx_limits.settle(class, budget, ring);
-        }
+        self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
+        // The reliable class's batch is the link's negotiated one.
+        let batch = self.settle_class(peer, crate::reliability::Reliability::Reliable, ring);
         let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
         self.tx.shape_lanes(shape);
         shape
+    }
+
+    /// Settle the send limits of one reliability class of this link at `ring`
+    /// ([`TxLimits`]), and answer the batch they were settled from.
+    #[cfg(wz_data_send)]
+    // Out of line: the two classes of `Self::settle_tx_limits` each inlined the formula whole.
+    #[inline(never)]
+    fn settle_class(
+        &self,
+        peer: Option<PeerInitCaps>,
+        class: crate::reliability::Reliability,
+        ring: u8,
+    ) -> usize {
+        let batch = self.batch_mtu_for(peer, class);
+        let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
+        self.link.tx_limits.settle(class, budget, ring);
+        batch
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -6472,9 +6494,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> usize {
         let own = self.own_batch_advertisement() as usize;
         let link = self.link.tx.facts().mtu_for(class);
-        // A peer not heard from bounds nothing. One formula with no branch on the caps: a branch
-        // here is a condition the caller's loop over the classes is unswitched on, which writes
-        // the whole loop out once for each arm.
+        // A peer not heard from bounds nothing.
         let peer = peer.map_or(usize::MAX, |p| usize::from(p.batch_size));
         own.min(peer).min(link)
     }
@@ -9022,7 +9042,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// §5.21 routing-namespace — the prefix the keys this session originates are written under,
-    /// the one it was made in ([`HalvesMaking::made_in`]): `None` for a session made in
+    /// the one it was made in (`HalvesMaking::made_in`): `None` for a session made in
     /// none. Borrowed from the session, which never changes it.
     #[cfg(feature = "routing-namespace")]
     pub fn egress_namespace(&self) -> Option<&OwnedNonWildKeyExpr> {
@@ -10677,7 +10697,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The crossing rule stated for this link: the statement's of the node it answers
-    /// ([`Self::answer_nodes_with`]) where it states one, else its endpoint's
+    /// (`Self::answer_nodes_with`) where it states one, else its endpoint's
     /// ([`Self::state_crossing`]); `None` for the session's.
     #[cfg(feature = "link-settings")]
     pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
@@ -10714,7 +10734,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// How long, in microseconds, a message that may not be dropped waits for room on this link,
     /// where one is stated for it: by the statement of the node it answers
-    /// ([`Self::answer_nodes_with`]), within the lease the link advertises that node, else by its
+    /// (`Self::answer_nodes_with`), within the lease the link advertises that node, else by its
     /// endpoint's ([`Self::state_send_wait`]); `None` for the session's.
     #[cfg(feature = "link-times")]
     pub fn stated_send_wait_us(&self) -> Option<u64> {
@@ -11772,6 +11792,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Whether the link failed a frame so drained, which loses what it held.
     #[cfg(feature = "transport-batching")]
+    // Out of line: the writer's batch, a link told its end and a KeepAlive each inlined the
+    // route and the drain whole.
+    #[inline(never)]
     fn flush_open_batch(&self) -> bool {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
@@ -11804,6 +11827,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-request", feature = "storage-profile"),
         )
     ))]
+    // Out of line: each sender of an express message inlined the walk and the answer whole.
+    #[inline(never)]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
         let band =
             crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
@@ -11865,7 +11890,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// A window whose link failed what it held is refused as the link that is not there
     /// ([`SendWireError::TransportUnavailable`]) where the session answers a failed write
-    /// ([`Self::answer_loss`]), as zenoh-pico's flush answers its link's write; one that held
+    /// (`Self::answer_loss`), as zenoh-pico's flush answers its link's write; one that held
     /// nothing writes nothing, and fails nothing, as pico's flush of an empty batch does.
     pub fn batch_flush(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-batching")]
@@ -14318,7 +14343,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the link as `how` says ([`PushAsk`]): every Push the session's links are sent, in every
     /// build, is sent by this body (`docs/size/steps/s3-5-one-walk-of-a-put.md`, 3.2). The link's
     /// egress gate is asked as `how` names. The Push is then written in the one form its parts
-    /// are written in ([`PushParts::form`]) by the transport's one send of a network message
+    /// are written in (`PushParts::form`) by the transport's one send of a network message
     /// (`Self::dispatch_network_message_in`) at the stage `how` names: the congestion control, the
     /// batching window, the express flush and the fragmentation of an oversize payload are the
     /// owned message's, and where the build's sends end in the call that makes them, the want of
@@ -15233,7 +15258,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// session's `retraction-naming` gives it (`Self::retraction_names`): the one send of
     /// every entity's retraction. The reconnect replay's entry is dropped with it, and a
     /// retraction of an entry a paced replay had not told is not sent. It is written from its parts
-    /// ([`Self::write_retraction`]). What its send came to: `Ok`
+    /// (`Self::write_retraction`). What its send came to: `Ok`
     /// for one consumed with nothing to send (its gate refused it, a paced replay never told its
     /// declaration), and the link's refusal otherwise, `SendWireError::NoRoom` for a link with no
     /// room for it now, which its caller sends again once the link has room.
@@ -15880,7 +15905,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether the peer announced the key table the build was made with
-    /// ([`Self::admit_peer_key_table`]): `false` until an Init that did is admitted.
+    /// (`Self::admit_peer_key_table`): `false` until an Init that did is admitted.
     #[cfg(feature = "static-key-ids")]
     pub fn key_table_agreed(&self) -> bool {
         self.key_table_agreed

@@ -905,7 +905,7 @@ reason = "its images are linked with the machine's C start files and linker driv
 # and links the release DLL of the profile below with the cargo configuration below
 # (docs/design/size-per-landing.md).
 packages = [".:wz-capi-pico-lib"]
-decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml"]
+decl = ["configs/profiles/host-peer-admin.conf", "crates/.cargo/capi-nostd.toml"]
 
 [[lane]]
 id = "C1uw"

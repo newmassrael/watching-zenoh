@@ -1116,7 +1116,7 @@ impl<P: Storage> KeyexprOut for BoundedString<{ caps::MAX_KEYEXPR_BYTES }, P> {
 pub type KeyexprRow = BoundedString<{ caps::MAX_KEYEXPR_BYTES }, Static>;
 
 /// Where the peer's side of a table of a storage policy composes a key it cannot lend while it
-/// delivers one of the peer's messages ([`Storage::Compose`](crate::bounded::Storage::Compose)),
+/// delivers one of the peer's messages ([`Storage::Compose`]),
 /// handed the table's key arena `K`.
 pub trait ComposeRoom<K>: Default {
     /// What the delivering call keeps in its own frame for [`Self::buffer`]: the buffer itself

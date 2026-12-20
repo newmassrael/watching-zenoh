@@ -4100,7 +4100,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// group's members: its quota raised to `rows` where it admits fewer, a table whose rows are
     /// counted when it is made counted up to them where it is counted fewer and holds no alias
     /// ([`PeerIds::recount`]), and one whose rows lie in a pool admitting as many whatever one
-    /// peer's bound ([`IdMap::bind_reserved`]). A quota that admits as many is kept, and so is a
+    /// peer's bound (`IdMap::bind_reserved`). A quota that admits as many is kept, and so is a
     /// count of as many rows: a table counted when made holds no more ids than its count,
     /// whatever its quota admits, so both are asked.
     #[cfg(feature = "storage-profile")]
@@ -4560,7 +4560,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// group's members: its quota raised to `rows` where it admits fewer, a table whose rows are
     /// counted when it is made counted up to them where it is counted fewer and holds no alias
     /// ([`PeerIds::recount`]), and one whose rows lie in a pool admitting as many whatever one
-    /// peer's bound ([`IdMap::bind_reserved`]). A quota that admits as many is kept, and so is a
+    /// peer's bound (`IdMap::bind_reserved`). A quota that admits as many is kept, and so is a
     /// count of as many rows: a table counted when made holds no more ids than its count,
     /// whatever its quota admits, so both are asked.
     #[cfg(feature = "storage-profile")]

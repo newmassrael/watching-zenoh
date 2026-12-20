@@ -185,7 +185,7 @@ impl<S> SharedPort<S> {
 /// link's, and dropping it frees the lane, whose peer's datagrams are then no link's. A session's
 /// pump holds it, so the lane is free again when the session's task ends, whoever keeps the
 /// session's slot. Its drop tells the port's socket that the peer's link is gone
-/// ([`DatagramSocket::forget_peer`]): a socket that keeps a place for each peer (a `dtls/`
+/// (`DatagramSocket::forget_peer`): a socket that keeps a place for each peer (a `dtls/`
 /// port's session of it) frees it then.
 pub struct LaneHold<S: DatagramSocket + 'static> {
     port: &'static SharedPort<S>,

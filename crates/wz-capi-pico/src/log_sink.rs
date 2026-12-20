@@ -18,11 +18,11 @@
 //! program's `write` waits for the next.
 //!
 //! The ring, the sink and the marks that let one thread deliver at a time lie in the library's
-//! context (`crate::process_pool`), laid with it ([`Log`]): the process keeps of the log a
-//! pointer to it, a count of the threads reaching it ([`ATTACHED`]) and the level. The context is
+//! context (`crate::process_pool`), laid with it (`Log`): the process keeps of the log a
+//! pointer to it, a count of the threads reaching it (`ATTACHED`) and the level. The context is
 //! reserved by the program's first object or by the setting of its first sink, whichever comes
 //! first; a release refuses it while a sink is set, and waits for the threads reaching the log
-//! before its memory goes ([`Attached`]). Nothing is
+//! before its memory goes (`Attached`). Nothing is
 //! allocated once the program set its sink. A full ring drops the newest record and counts it, and
 //! the next delivery first hands on one record that says how many; a message longer than
 //! `LOG_MESSAGE_BYTES` is cut at its last whole character and marked.

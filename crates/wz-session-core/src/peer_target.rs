@@ -388,7 +388,7 @@ impl<'a> TargetNodes<'a> {
     }
 }
 
-/// Who a write is addressed to: what picks its faces and its own leg ([`Self::faces`]).
+/// Who a write is addressed to: what picks its faces and its own leg (`Self::faces`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target<'a> {
     /// Every node: each face that wants the write, and the session's own subscribers.

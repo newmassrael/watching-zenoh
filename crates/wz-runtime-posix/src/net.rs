@@ -488,19 +488,32 @@ pub(crate) fn errno() -> c_int {
 #[inline(never)]
 pub(crate) fn poll_writable(fd: c_int, timeout_us: u64) -> bool {
     let timeout_ms = c_int::try_from(timeout_us.div_ceil(1_000)).unwrap_or(c_int::MAX);
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLOUT,
-        revents: 0,
-    };
     loop {
-        // SAFETY: one live `pollfd`; the timeout bounds the wait.
-        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        let ready = poll_one(fd, libc::POLLOUT, timeout_ms);
         if ready < 0 && errno() == libc::EINTR {
             continue;
         }
-        return ready > 0 && pfd.revents != 0;
+        return ready > 0;
     }
+}
+
+/// Wait up to `timeout_ms` milliseconds for the descriptor `fd` to have input. A failed or
+/// interrupted wait is a quiet descriptor: the read that follows reads and reports the error.
+pub(crate) fn poll_readable(fd: c_int, timeout_ms: c_int) {
+    poll_one(fd, libc::POLLIN, timeout_ms);
+}
+
+/// One `poll` of `fd` for `events`, as `poll` answers: 1 once an event, an error or a hang-up is
+/// there, 0 when the time is up first, negative with `errno` set when the wait failed.
+#[inline(never)]
+fn poll_one(fd: c_int, events: libc::c_short, timeout_ms: c_int) -> c_int {
+    let mut pfd = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // SAFETY: one live `pollfd`; the timeout bounds the wait.
+    unsafe { libc::poll(&mut pfd, 1, timeout_ms) }
 }
 
 /// The calling thread's `errno`: bionic's `__errno()`, the same address by another name.
@@ -575,36 +588,33 @@ fn set_receive_timeout_ms(fd: c_int, ms: c_int) -> Result<(), c_int> {
         tv_sec: (ms / 1000) as libc::time_t,
         tv_usec: ((ms % 1000) * 1000) as libc::suseconds_t,
     };
-    // SAFETY: `timeout` is a live `timeval` and the length passed is its size.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            (&timeout as *const libc::timeval).cast(),
-            size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(errno())
-    }
+    set_option(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &timeout)
 }
 
 /// Set the socket option `name` of `level` on `fd` to `value`: the `errno` when the kernel refuses.
+#[inline(always)]
 pub(crate) fn set_option<T>(fd: c_int, level: c_int, name: c_int, value: &T) -> Result<(), c_int> {
+    let len = size_of::<T>() as libc::socklen_t;
     // SAFETY: `value` is a live `T` and the length passed is its size.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            level,
-            name,
-            (value as *const T).cast(),
-            size_of::<T>() as libc::socklen_t,
-        )
-    };
-    if rc == 0 {
+    unsafe { set_option_bytes(fd, level, name, (value as *const T).cast(), len) }
+}
+
+/// [`set_option`] of the `len` bytes at `value`. Out of line: the options are of many types, and
+/// each would carry the call and the read of `errno` of its own.
+///
+/// # Safety
+///
+/// `value` points to `len` readable bytes.
+#[inline(never)]
+unsafe fn set_option_bytes(
+    fd: c_int,
+    level: c_int,
+    name: c_int,
+    value: *const libc::c_void,
+    len: libc::socklen_t,
+) -> Result<(), c_int> {
+    // SAFETY: the caller states the bytes, which the call only reads.
+    if unsafe { libc::setsockopt(fd, level, name, value, len) } == 0 {
         Ok(())
     } else {
         Err(errno())
@@ -983,20 +993,16 @@ impl PosixUdpSocket {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
         // SAFETY: the name's bytes are live for the call and the length passed is theirs.
-        let rc = unsafe {
-            libc::setsockopt(
+        unsafe {
+            set_option_bytes(
                 self.fd,
                 libc::SOL_SOCKET,
                 libc::SO_BINDTODEVICE,
                 iface.as_ptr().cast(),
                 iface.len() as libc::socklen_t,
             )
-        };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(PosixNetError::BindDevice(errno()))
         }
+        .map_err(PosixNetError::BindDevice)
     }
 
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
@@ -1275,14 +1281,7 @@ impl DatagramSocket for PosixUdpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
-        let mut pfd = libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one live `pollfd`; the timeout bounds the wait. A failed or interrupted wait is
-        // a quiet socket here: the receive that follows reads and reports the error.
-        unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        poll_readable(self.fd, timeout_ms);
     }
 
     fn times_out(&self) -> bool {
@@ -1523,18 +1522,22 @@ mod tests {
         );
     }
 
-    /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names what
-    /// the failed call set. Turned red by a wake made of the failure and let go of, whose close of a
-    /// descriptor below zero sets `EBADF`.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_wake_whose_eventfd_failed_closes_nothing() {
-        // SAFETY: the calling thread's own `errno`, written once here.
-        unsafe { *libc::__errno_location() = libc::EMFILE };
-        assert!(FdWake::of_event(-1).is_none());
-        assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
-        let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
-        assert!(made.read >= 0 && made.read == made.write);
+    // A session's wake is a seam of the heap profile alone: a build that unifies the slot profile
+    // in has no wake to make.
+    wz_runtime_coop::with_heap_link_seams! {
+        /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names
+        /// what the failed call set. Turned red by a wake made of the failure and let go of, whose
+        /// close of a descriptor below zero sets `EBADF`.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_wake_whose_eventfd_failed_closes_nothing() {
+            // SAFETY: the calling thread's own `errno`, written once here.
+            unsafe { *libc::__errno_location() = libc::EMFILE };
+            assert!(FdWake::of_event(-1).is_none());
+            assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
+            let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
+            assert!(made.read >= 0 && made.read == made.write);
+        }
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
@@ -1925,6 +1928,15 @@ mod tests {
             Err(libc::EAFNOSUPPORT),
             "no family numbered -1"
         );
+    }
+
+    #[test]
+    fn a_poll_of_one_descriptor_tells_its_room_its_quiet_and_its_input() {
+        let (near, far) = pair();
+        assert_eq!(poll_one(near.fd(), libc::POLLOUT, 0), 1, "room to send");
+        assert_eq!(poll_one(near.fd(), libc::POLLIN, 0), 0, "nothing sent yet");
+        far.send_to(near.local, b"x").expect("sent");
+        assert_eq!(poll_one(near.fd(), libc::POLLIN, 2_000), 1, "a datagram");
     }
 
     #[test]

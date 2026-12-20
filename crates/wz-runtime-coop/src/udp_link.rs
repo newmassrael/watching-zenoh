@@ -713,11 +713,14 @@ pub fn dial_socket<S: DatagramSocket>(
         (Some(iface), UdpInterfaceBind::Address) => S::bind_on_interface(net, at, iface)
             .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
     };
-    let socket = bound.map_err(bind_refused::<S>)?;
-    if S::CONNECTS {
-        socket.connect(peer).map_err(bind_refused::<S>)?;
-    }
-    Ok(socket)
+    bound
+        .and_then(|socket| {
+            if S::CONNECTS {
+                socket.connect(peer)?;
+            }
+            Ok(socket)
+        })
+        .map_err(bind_refused::<S>)
 }
 
 /// The socket of a listener on `at`, of `endpoint`, the text listened on: bound to `at`, and,

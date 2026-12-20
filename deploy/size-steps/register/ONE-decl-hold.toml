@@ -1,0 +1,15 @@
+title = "an entity's row holds its own declaration alone, the caller's read to announce it"
+design = "docs/design/one-decl-hold.md"
+section = "3"
+status = "branch"
+branch = "decl-hold-1219"
+change = "Iff1542a868954fe0b77d3eb67028ee752f659076"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# The second hold of a row, the caller's declaration it was announced on, and what paired it with
+# the first: HeldKeyexprs, admit_key's filter of the pair and its second room check, the loop of
+# number_and_hold, the second let-go of SessionTables::undeclare, the pair of RowGone and the
+# engine's loop over it. No whole body goes, so none is named.
+estimate = [150, 400]
+deletes = []
