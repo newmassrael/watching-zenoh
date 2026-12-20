@@ -153,7 +153,6 @@ get	W	request	*SessionLinkActions*>::write_n_msg
 get	W	request	*SessionLinkActions*>::emit_on_link
 get	W	request	*engine::Session<*>::send_handed_now
 get	W	request	*tx_lease::*
-get	W	request	*TxSink*
 get	W	request	*TxLender*
 get	W	request	*>::tx_slot_*
 get	W	request	*>::write_owed
@@ -191,7 +190,6 @@ get	W	request	wz_codecs::vle::encode_*
 get	W	request	<wz_session_core::tx_ring::*
 get	W	request	<wz_runtime_coop::link_region::TxRegion<*
 get	W	request	<wz_runtime_coop::stream_link::tx_half::TxHalf<*
-get	W	request	*tx_buf::SliceTxBuf as *
 get	W	request	*transport_tx::ConduitTxSn as *
 get	W	request	sce_forge_runtime::cold::put_*
 get	W	request	*engine::Session<*>::send_by_passes*

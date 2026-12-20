@@ -7,9 +7,8 @@
 //! link sends that slot. [`BoxedLinkDriver::tx_lend`] is the link
 //! lending the slot; [`TxLease`] is the session holding it. The lease's frame
 //! ([`TxLease::frame_mut`]) is a [`TxBuf`] over the slot's memory after the
-//! headroom the link reserved, so every outbound encoder that writes to a
-//! `TxBuf` writes into the link's own slot with no change, and
-//! [`TxLease::send`] gives the slot back to the link by ownership. A lease that is dropped unsent returns the slot through
+//! headroom the link reserved, so what is written to it lies in the link's own
+//! slot, and [`TxLease::send`] gives the slot back to the link by ownership. A lease that is dropped unsent returns the slot through
 //! [`BoxedLinkDriver::tx_slot_abort`], so no path out of the encoder leaks one.
 //!
 //! The lease holds a raw pointer, which makes it neither `Send` nor `Sync`:
@@ -148,31 +147,6 @@ impl TxBuf for FrameCursor {
         }
         self.len = self.len.wrapping_add(1);
         Ok(())
-    }
-
-    /// The next `n` bytes of the slot as a window: the room is checked once, here.
-    fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
-        if self.room() < n {
-            return Err(CodecError::BufferOverflow);
-        }
-        // SAFETY: the window `[headroom + len, headroom + len + n)` lies in the slot (checked
-        // above), the slot is the session's alone (see `as_slice`), and the borrow of the
-        // window is the borrow of `self`, so nothing else touches the slot while it lives.
-        let window = unsafe { slice::from_raw_parts_mut(self.base.add(self.write_at()), n) };
-        self.len = self.len.wrapping_add(n);
-        Ok(Some(window))
-    }
-
-    /// The slot's room left, up to its budget ([`Self::hold_to`]), as one window.
-    fn reserve_rest(&mut self) -> Option<&mut [u8]> {
-        let n = self.room();
-        // SAFETY: the window `[headroom + len, headroom + capacity)` lies in the slot (`len`
-        // never passes the capacity), the slot is the session's alone (see `as_slice`), and the
-        // borrow of the window is the borrow of `self`, so nothing else touches the slot while
-        // it lives.
-        let window = unsafe { slice::from_raw_parts_mut(self.base.add(self.write_at()), n) };
-        self.len = self.capacity();
-        Some(window)
     }
 }
 
@@ -745,10 +719,6 @@ mod tests {
             Err(CodecError::BufferOverflow),
             "the hold came back with the open frame"
         );
-        assert!(matches!(
-            lease.frame_mut().reserve(1),
-            Err(CodecError::BufferOverflow)
-        ));
         assert_eq!(lease.as_slice(), &[1, 2, 3, 4, 5]);
         lease.hold_to(2);
         assert_eq!(
@@ -789,37 +759,6 @@ mod tests {
         assert_eq!(lease.as_slice(), &[1, 2, 3, 4]);
         lease.advance(9);
         assert_eq!(lease.len(), 6, "no more than the room is counted written");
-    }
-
-    /// The rest of a lease is the room up to its budget, one window from where the frame stands,
-    /// and what the writer does not fill is given back. Turned red by a `reserve_rest` that
-    /// reads the slot's whole length past a hold, or starts the window at the headroom.
-    #[test]
-    fn the_rest_of_a_lease_is_its_room_up_to_the_budget() {
-        let link = LendingLink::new();
-        let mut lease = TxLease::acquire(&link, 8, Priority::DEFAULT).unwrap();
-        lease.hold_to(6);
-        lease.frame_mut().append(&[1, 2]).unwrap();
-        let window = lease
-            .frame_mut()
-            .reserve_rest()
-            .expect("a slot hands its room out");
-        assert_eq!(window.len(), 4, "to the budget, not the slot's end");
-        window[0] = 3;
-        window[1] = 4;
-        assert_eq!(lease.len(), 6, "the window counts as written");
-        lease.truncate(4);
-        assert_eq!(lease.as_slice(), &[1, 2, 3, 4]);
-        assert_eq!(
-            lease.frame_mut().append(&[5, 6, 7]),
-            Err(CodecError::BufferOverflow)
-        );
-        let _ = lease.send(Reliability::Reliable, Priority::DEFAULT);
-        assert_eq!(
-            link.sent.borrow()[0].1,
-            [1, 2, 3, 4],
-            "the bytes the link is handed"
-        );
     }
 
     #[test]
