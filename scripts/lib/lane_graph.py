@@ -57,6 +57,10 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
                                                    nothing (`cargo metadata`) reads: every
                                                    manifest, lock, pin and cargo config, and the
                                                    paths that decide each package's targets
+    loaded(tree, ws) -> (paths, directories)       what any cargo call of the workspace touches of
+                                                   the packages it loads and does not build: their
+                                                   manifests, the files that decide their targets
+                                                   and the directories it lists for them
     graph_file(path) -> bool                       whether cargo reads what that path holds when
                                                    it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
@@ -1087,8 +1091,14 @@ def workspace_files(tree, ws: Workspace) -> list[str]:
 
 
 #: Below a package's directory, what decides the targets cargo discovers there, which `cargo
-#: metadata` lists: their presence, so the files themselves are the over-approximation.
-_DISCOVERED = ("build.rs", "src/lib.rs", "src/main.rs", "src/bin", "examples", "tests", "benches")
+#: metadata` lists: their presence, so the files themselves are the over-approximation. A root is
+#: looked for by its name; a directory is listed, and `main.rs` looked for in each one below it.
+_TARGET_ROOTS = ("build.rs", "src/lib.rs", "src/main.rs")
+_TARGET_DIRS = ("src/bin", "examples", "tests", "benches")
+_DISCOVERED = (*_TARGET_ROOTS, *_TARGET_DIRS)
+
+#: The files cargo looks for beside a manifest that names no readme.
+_READMES = ("README.md", "README.txt", "README")
 
 
 #: The paths `graph_file` holds, as a probe of a tree's paths (`git_tree.probe`).
@@ -1130,6 +1140,27 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     # What it asked: the graph's files, and each discovered place and what is below it.
     git_tree.probe(_GRAPH_FILES, *(("at", d) for d in discovered), *(("under", d) for d in discovered))
     return paths, dict(links)
+
+
+def loaded(tree, ws: Workspace) -> tuple[set[str], set[str]]:
+    """What every cargo call of the workspace touches of the packages it loads, those it builds or
+    not: (tracked paths, directories it lists). A run in a copy of the tree that holds only what it
+    is given needs all of these, where a key needs only `workspace_files`: the manifest of each
+    local package and of each directory above it, where cargo looks for its workspace, the lock,
+    and what decides the package's targets (`_DISCOVERED`)."""
+    dirs = {ws.root} | {d for p in ws.packages.values() for d in p.dirs}
+    asked = {_join(ws.root, "Cargo.lock")}
+    listed: set[str] = set()
+    for d in dirs:
+        parts = d.split("/") if d else []
+        asked.update(_join("/".join(parts[:i]), "Cargo.toml") for i in range(len(parts) + 1))
+        asked.update(_join(d, rel) for rel in (*_TARGET_ROOTS, *_READMES))
+        for place in (_join(d, rel) for rel in _TARGET_DIRS):
+            below = [p[len(place) + 1:].split("/") for p in tree.under(place) if p != place]
+            if below:
+                listed.add(place)
+                asked.update(f"{place}/{rest[0]}/main.rs" for rest in below if len(rest) > 1)
+    return {p for p in asked if p in tree.entries}, listed
 
 
 #: The files rustfmt reads beside the sources it formats: its configuration, looked for in each
@@ -2616,6 +2647,18 @@ def selftest() -> int:
             "crates/core/src/lib.rs", "tool/src/main.rs"} <= graph_paths
            and graph_links == {"vendor/sub": "1" * 40}, sorted(graph_paths))
     expect("and no other file", "README.md" not in graph_paths, sorted(graph_paths))
+    # What cargo touches of the packages it loads, built or not. Red if a package's manifest, a root
+    # it looks for, the manifest above a workspace of its own, or the list of a directory of targets
+    # is left out, if a path the tree lacks is named, or if a source no manifest reading opens is.
+    with_targets = MemoryTree({**FIXTURE, "Cargo.toml": "[workspace]\n", "crates/leaf/tests/t.rs": "",
+                               "crates/leaf/tests/big/main.rs": "", "crates/leaf/tests/big/part.rs": ""}, FIXTURE_LINKS)
+    touched, listings = loaded(with_targets, workspaces(with_targets)["crates"])
+    expect("a load touches every local package's manifest and what decides its targets",
+           {"Cargo.toml", "crates/Cargo.toml", "crates/Cargo.lock", "crates/leaf/Cargo.toml", "crates/leaf/src/lib.rs",
+            "crates/app/src/main.rs", "crates/leaf/tests/big/main.rs"} <= touched and "crates/leaf/tests" in listings
+           and touched <= set(with_targets.entries)
+           and not {"crates/leaf/tests/t.rs", "crates/leaf/tests/big/part.rs", "tool/Cargo.toml"} & touched,
+           (sorted(touched), sorted(listings)))
     bad_tree = MemoryTree({**FIXTURE, "tool/Cargo.lock": FIXTURE["tool/Cargo.lock"] + '\n[[package]]\nname = "ghost"\nversion = "0.1.0"\ndependencies = [\n "nowhere",\n]\n'}, FIXTURE_LINKS)
     # Red if a workspace that does not read is dropped silently or fails the others.
     expect("a lock whose dependency names no package of it breaks its own workspace only",
