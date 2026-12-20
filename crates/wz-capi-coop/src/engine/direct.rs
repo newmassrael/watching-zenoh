@@ -8876,7 +8876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass.now_us >= face.words.read.due.life_us()
             || face.words.end.over()
             || Self::placing_left(face)
-            || self.step_owed(face, pass)
+            || self.step_owed(face, pass, self.step_due(face, pass))
     }
 
     /// The turns of the faces a read claimed in the pass it led (`Self::lead`), made once it stood
@@ -12146,13 +12146,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if face.words.read.marks.kind() == RowKind::Group {
             return self.group_turn(face, slot, walk);
         }
+        // Judged once for the turn: whether the step is owed, and whether it serves what came.
+        let due = self.step_due(face, pass);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let owed = self.step_owed(face, pass);
+        let owed = self.step_owed(face, pass, due);
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let owed = true;
         // A step that ended the pump or moved the link's session is told the life at once, in the
         // read that made it, as zenoh-pico's read task closes the transport on the read that failed.
-        let moved = owed && self.walk(face, slot, pass, &mut walk.took);
+        let moved = owed && self.walk(face, slot, pass, due, &mut walk.took);
         // Each face is looked at in every pass until the open's wait for the dial role is over,
         // whatever the clock reads: a dial under way is asked at a look, paced on the session's
         // clock, and a clock the program moves does not move while the program waits in its open,
@@ -12224,17 +12226,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.give_owner(face.at(), on)
     }
 
+    /// Whether `face`'s own time came by `pass`'s reading, its read slot held: its pump's due, or
+    /// its link's, which its row's word holds where faces may be many. A word that came is one
+    /// re-armed from elsewhere or a deadline to judge, which the step reads and holds again.
+    #[inline(always)]
+    fn step_due(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> bool {
+        let due = pass.now_us >= face.words.read.due.pump_us();
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due = due || pass.now_us >= face.word_due_us(self.epoch_us);
+        due
+    }
+
     /// Whether a pass at `pass`'s reading steps `face`'s pump, its read slot held, with nothing of
     /// the session held: the pass's wait found the face's entry ready, or every face as
     /// ready; the face gives no entry of its own a wait could find (a link that waits in its own
     /// loop, or none); its facts say its link holds input already taken from its stack, waits for a
-    /// buffer or owes its stack a write; or its pump's due or its link's due word came. A chain
-    /// staged in its Router is the pump's due (`Self::walk`). A due word that came (re-armed
-    /// from elsewhere, or a deadline to judge) is read by the step, which reads the link's
-    /// deadlines and holds the word again.
+    /// buffer or owes its stack a write; or its own time came (`due`, `Self::step_due`). A chain
+    /// staged in its Router is the pump's due (`Self::walk`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline(always)]
-    fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> bool {
+    fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>, due: bool) -> bool {
         let facts = face.site.facts();
         let read = facts.read();
         pass.every
@@ -12243,8 +12254,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             || read.holds_input
             || read.waits_for_buffer
             || facts.owes_write()
-            || pass.now_us >= face.words.read.due.pump_us()
-            || pass.now_us >= face.word_due_us(self.epoch_us)
+            || due
     }
 
     /// A look at the link's life under the session's lock: what the link brings, or the open where
@@ -12897,13 +12907,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the transport sweeps its chains before it reads (`UnicastTransport::begin_input`). A pass
     /// between two fragments of one message then reads the face as it reads any other batch, with
     /// no look at the face's life for the chain the first fragment staged. The walk is `Due` where
-    /// the pump's due came or something was asked of its session from outside, `Resume`
-    /// otherwise, the row's Router lent to the receive for each unit it takes (`LinkRx`).
+    /// the face's time came (`due`, `Self::step_due`) or something was asked of its session from
+    /// outside, `Resume` otherwise, the row's Router lent to the receive for each unit it takes
+    /// (`LinkRx`).
     fn walk(
         &self,
         face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
         pass: &QuietPass<'_>,
+        due: bool,
         took: &mut Took,
     ) -> bool {
         let (now_us, now_ms) = (pass.now_us, pass.now_ms);
@@ -12951,9 +12963,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Read after what was owed was sent: a send past its wait may have asked the session for
         // its close (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
-        let due = now_us >= face.words.read.due.pump_us();
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let due = due || now_us >= face.word_due_us(self.epoch_us);
         let input = if due || pump.owes_out_of_band() {
             ReadInput::Due
         } else {
