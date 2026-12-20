@@ -10720,17 +10720,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let now_us = now_us.unwrap_or_else(|| core.now_us());
             self.serve_session(core, now_us)
         };
-        let calls = Some(served.calls);
         // A read that leads makes them once it stood up (`Self::lead_read`), so the next read
         // leads while a callback runs; the one reader of a session makes them here.
         #[cfg(wz_leaders)]
         let calls = match left.as_deref_mut() {
             Some(left) => {
-                *left = calls.unwrap_or_default();
+                *left = served.calls;
                 None
             }
-            None => calls,
+            None => Some(served.calls),
         };
+        #[cfg(not(wz_leaders))]
+        let calls = Some(served.calls);
         let jobs_due_ms = calls.and_then(|calls| self.make_seat_calls(calls));
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
