@@ -479,9 +479,11 @@ mod tests {
             let mut err: z_owned_reply_err_t = core::mem::zeroed();
             z_internal_reply_err_null(&mut err);
             assert!(!z_internal_reply_err_check(&err));
+            let lent_mut = z_reply_err_loan_mut(&mut err).cast_const();
+            // The shared loan is taken after the mutable one, which ends the loans before it.
             let lent = z_reply_err_loan(&err);
             assert!(!lent.is_null());
-            assert_eq!(z_reply_err_loan_mut(&mut err).cast_const(), lent);
+            assert_eq!(lent_mut, lent);
             assert!(z_reply_err_loan(core::ptr::null()).is_null());
             let payload = z_reply_err_payload(lent);
             assert!(!payload.is_null());
