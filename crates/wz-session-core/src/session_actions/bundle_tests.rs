@@ -16839,9 +16839,8 @@ mod sent_whole_lend {
     }
 }
 
-/// A link's batch in its ring's one record (`RingLend`): reserved with the frame's room and
-/// recorded on the link, written where it lies, committed whole, and lost where the link no longer
-/// records it.
+/// A link's batch in its ring's one record (`RingLend`): reserved with the frame's room, written
+/// where it lies, committed whole, and lost where the link leaves.
 #[cfg(all(
     feature = "codec-push",
     feature = "codec-frame",
@@ -16982,11 +16981,10 @@ mod ring_lend {
         }
     }
 
-    /// A batch reserved with its room is recorded on its link, its bytes the record's past the
-    /// link's headroom and held to what it asked, and committed whole from that headroom, the
-    /// record let go on the link. Turned red by a lender whose bytes take in the headroom or run
-    /// past what the batch asked, one that sends from the record's first byte, or one that leaves
-    /// the record on the link after the commit.
+    /// A batch reserved with its room has the record's bytes past the link's headroom, held to what
+    /// it asked, and is committed whole from that headroom, the record no longer the lender's.
+    /// Turned red by a lender whose bytes take in the headroom or run past what the batch asked,
+    /// one that sends from the record's first byte, or one that keeps the record past the commit.
     #[test]
     fn a_batch_is_written_in_its_record_and_committed_from_it() {
         let link = Ring::new(LinkRoom::Free);
@@ -16998,10 +16996,6 @@ mod ring_lend {
         assert_eq!(
             lend.reserve(&wire, 8, batch(), &mut deadline),
             Reserved::Claimed
-        );
-        assert!(
-            route.own.batch_slots[0].holds(TxSlot(3)),
-            "recorded on its link"
         );
         assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
         lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
@@ -17016,17 +17010,13 @@ mod ring_lend {
             PlaceOffer::Sent
         );
         assert_eq!(link.committed(), [alloc::vec![1, 2, 3, 4]]);
-        assert!(
-            !route.own.batch_slots[0].holds(TxSlot(3)),
-            "let go on the link"
-        );
+        assert!(lend.bytes().is_empty(), "the record is the link's");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
     }
 
-    /// A link with no room reserves nothing and records nothing, the record it lent with that
-    /// answer given back; a batch let go gives its record back once and lets go of it on the
-    /// link. Turned red by a lender that keeps a record lent with no room, or a release that
-    /// leaves it recorded or gives it back twice.
+    /// A link with no room reserves nothing, the record it lent with that answer given back; a
+    /// batch let go gives its record back once. Turned red by a lender that keeps a record lent
+    /// with no room, or a release that keeps it or gives it back twice.
     #[test]
     fn a_link_with_no_room_keeps_no_record_and_a_release_gives_one_back() {
         let link = Ring::new(LinkRoom::Congested);
@@ -17039,7 +17029,7 @@ mod ring_lend {
             lend.reserve(&wire, 8, batch(), &mut deadline),
             Reserved::NoRoom(LinkRoom::Congested)
         );
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert!(lend.bytes().is_empty(), "nothing claimed");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         *link.room.lock().expect("the room") = LinkRoom::Free;
         assert_eq!(
@@ -17049,7 +17039,7 @@ mod ring_lend {
         lend.release(&wire);
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert!(lend.bytes().is_empty(), "the record is the link's");
         assert!(link.committed().is_empty());
     }
 
@@ -17085,7 +17075,6 @@ mod ring_lend {
             Reserved::Unlent
         );
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
         assert!(lend.bytes().is_empty(), "nothing claimed");
     }
 
@@ -17143,8 +17132,8 @@ mod ring_lend {
 
     /// A put written into the record its link lends, behind the header of the frame it opens,
     /// leaves in the call that sends it, on each channel, whatever came before it on the conduit:
-    /// each frame counted as one written in its link's record, none kept on the link and none
-    /// given back. Turned red by a frame written and not handed over, kept or given back.
+    /// none kept and none given back. Turned red by a frame written and not handed over, kept or
+    /// given back.
     #[test]
     fn a_put_in_its_links_record_leaves_in_the_call_that_sends_it() {
         let values: [(bool, &[u8]); 4] = [
@@ -17162,13 +17151,7 @@ mod ring_lend {
                 "the put of {value:?}"
             );
         }
-        let route = group.route();
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)), "none is kept");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "none is given back");
-        let counted = route.tx.conduits.with_conduit(Priority::DEFAULT, |batch| {
-            batch.place.lend().frame_counts().slot_frames
-        });
-        assert_eq!(counted, 4, "each frame is counted");
         assert_eq!(link.committed().len(), 4, "each push is a frame of its own");
     }
 
@@ -17192,12 +17175,11 @@ mod ring_lend {
         assert_eq!(link.committed().len(), 1);
     }
 
-    /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;
-    /// a link that leaves takes the record back and the batch is lost with it. Turned red by a
-    /// lender that writes or commits a record its link let go, or a move off a link that leaves
-    /// the record lent.
+    /// A link that leaves takes its record back and the batch in it is lost with it, so nothing of
+    /// the batch is offered after, and a lender with no batch has nothing to lose. Turned red by a
+    /// move off a link that leaves it the record, or an offer of a record its link took back.
     #[test]
-    fn a_batch_whose_link_let_go_of_its_record_is_lost() {
+    fn a_batch_whose_link_leaves_is_lost_with_its_record() {
         let link = Ring::new(LinkRoom::Free);
         let group = group(&link);
         let route = group.route();
@@ -17208,23 +17190,18 @@ mod ring_lend {
             lend.reserve(&wire, 8, batch(), &mut deadline),
             Reserved::Claimed
         );
-        let _ = route.own.batch_slots[0].take();
-        assert!(!lend.holds_claim(&wire));
-        assert_eq!(lend.batch_counts().lost, 1);
+        assert!(!lend.move_off(route.own, 4, route.tx));
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
             lend.offer(&wire, 4, Priority::DEFAULT, true),
             PlaceOffer::Failed
         );
         assert!(link.committed().is_empty());
-        assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
-            Reserved::Claimed
+        assert!(
+            lend.move_off(route.own, 4, route.tx),
+            "nothing claimed is left to lose"
         );
-        assert!(!lend.move_off(route.own, 4, route.tx));
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
-        assert_eq!(lend.batch_counts().lost, 2);
-        assert!(lend.holds_claim(&wire), "nothing claimed is left to lose");
     }
 
     /// A transport message lent outside the data's room (a handshake message) is reserved with

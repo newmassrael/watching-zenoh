@@ -7082,6 +7082,97 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6654": {
+      "decision_summary": "The tests that fail only with every feature on are fixed as tests. No product defect was found behind them and no product code changes.",
+      "changes_bullets": [
+        "Tests that need a full link queue name a queue of one batch, so a build with the link pipeline fills it too",
+        "Tests whose own session must receive a shared-memory buffer are ignored, with the reason, in the C library form, which hands on only lent payloads"
+      ],
+      "verification_bullets": [
+        "Run by the lane: with every feature the changed modules give 25 passed and 16 ignored, and in the leg form they all run and pass. Clippy with every feature is green on main c83f2b1a01 merged with it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A test that hangs under load, two paced-fragment tests of wz-session-mcu and one clippy finding in engine/replay.rs are still open and are being worked on."
+      ]
+    },
+    "Round 6655": {
+      "decision_summary": "A put's frame is written in one claimed record of the link. This is step 1 of the send replacement, whose design note is docs/size/steps/send-pico.md.",
+      "changes_bullets": [
+        "RingLend::count, RingFrame, the batch_slots and Drop of LinkTx, send_on_ring and PushIo::reserve are deleted",
+        "In the api image offer_held and room_behind_held are gone",
+        "No lock is removed by this step",
+        "The register rows SND-1 and SND-2 carry this step and the rest"
+      ],
+      "verification_bullets": [
+        "Measured by the lane with scripts/size-verdict.sh at 69a4ef8ae3 against main 86d4150f2f: nostd -768, pdef -1465, api -1461 bytes, RAM 0. That is over half of the step's target and under the target itself. On the tree merged with the queue: clippy of wz-capi-coop in two feature forms, of wz-session-core and of wz-capi-pico, and the 129 arena tests, are green. The instruction count of this tip was not measured; its probe 4d300d6620 counted 2082.5 for a put against 2157.9."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SND-2 deletes the remaining send bodies in one step and is being probed. A batched put was not counted."
+      ]
+    },
+    "Round 6656": {
+      "decision_summary": "The test that hung under load is fixed in the test. Its three threads waited on each other by the order the test gave them, and the product does not deadlock there.",
+      "changes_bullets": [
+        "The helper that holds a face's send place takes it only once no replay is under way; six tests use it",
+        "engine/replay.rs says once whether a tell failed, with the same meaning, which clears a clippy finding in a build with no group"
+      ],
+      "verification_bullets": [
+        "The lane reproduced the hang 3 times in 1367 runs of a form made to hit it, took every thread's stack, and saw none in 30318 runs with the new order; the six tests pass. Clippy of wz-capi-coop is green in three forms, one with no group, on main c83f2b1a01 merged with the queue. That a send holds its place for one write only was read in the code and not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two paced-fragment tests of wz-session-mcu are still red and are being worked on."
+      ]
+    },
+    "Round 6657": {
+      "decision_summary": "What a program-driven link's program has not taken is kept in one place, the link's send ring and the session's frame tail (keeps-rest), and no longer also in the program transport table's per-link remainder: the table's remainder store and the hold, offer, lend and give-back paths around it are deleted, a put past the ring is refused whole (TX_FAILED), and a link always holds at least one largest frame (structural replacement TR, remainder step). The settle of owed program calls is gathered at a step's start and end, and its owed bit is written only where the table's state changes.",
+      "changes_bullets": [
+        "session-core app_link_table, app_transport, rows: the remainder store, LentRemainder, Offered, Held::flush and send_all's hold branch, AppLinkError::Full and the remainder share of row storage removed; calls_owed written by perform_due's last hold; settle an inline one-load check beside settle_owed.",
+        "runtime-coop app_link: AppStreamSocket::write sends once, wait_writable waits for the program's writable; app-link turns keeps-rest on.",
+        "capi-pico and capi-c drive_mode: a step settles at its start and end; AppWaits::wait and any_ready no longer settle.",
+        "session.h and deploy/wz-config.toml: APP_LINK_QUEUE_BYTES is the receive bound; a send is held in the link's send ring and refused past it; docs/abi/pending/app-driven-send-ring.toml records that fewer puts may be taken before a refusal.",
+        "Tests that read the deleted store were deleted with it; the behaviour is held by the stream_link keeps-rest tests and the new write-on, lower-bound and whole-refusal tests."
+      ],
+      "verification_bullets": [
+        "Merged onto main c83f2b1a01 (merge 44464aca8a, conflicts in runtime-coop app_link.rs only); a0a2b343dd removes the settle that main's settled_bound still made before every wait, as the step-start settle requires.",
+        "size-verdict against c83f2b1a01: nostd, pdef, api and ship flash, RAM and symbols +0.",
+        "Tests on a0a2b343dd pass: runtime-coop app_link::tests 46 and model searches 16; capi-pico settle and world 16 (the chain test ran 1 ok); capi-c settle 3; session-core app_ 99; capi-coop host_app 3; clippy runtime-coop and capi-pico rc 0.",
+        "Mutants red: write-on removed (runtime-coop 1, pico 5); step-start settle removed (a_step_body_starts_with_nothing_due); owed bit cleared regardless of the table (4).",
+        "clippy -D warnings rc 0 for session-core, runtime-coop, capi-pico, capi-c, capi-coop; check rc 0 for runtime-tokio transport-link-app, wz-zenoh app-transport program-driver, capi-port test-groups.",
+        "Static gates 14 and wz-verify --check four rc 0; fact_owner_gate --entities rc 1 as on main."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "rows (a): a withdrawn run keeps its session's storage hold until the program's last close, deleting the row move to the heap.",
+        "The program transport table goes under the session's own hold (design agreed with the coordinator; deadlock and re-entry questions answered before code).",
+        "The instruction count of this branch in the package form is measured once it is on main."
+      ]
+    },
+    "Round 6658": {
+      "decision_summary": "The key form test of wz-capi-c is built only where every door it names is built. A build with the peer role alone did not compile it, and the queue returned item 3210 for that.",
+      "changes_bullets": [
+        "tests/it/files/key_form.rs is gated on peer, query, queryable and liveliness"
+      ],
+      "verification_bullets": [
+        "Clippy of wz-capi-c with os-host, peer and zenoh-c-shared-memory failed on main c83f2b1a01 with the same errors as the returned item and passes with the gate. The test still runs and passes in the default build."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

@@ -203,10 +203,13 @@ use crate::interest_build::InterestKinds;
 use crate::push_build::*;
 // The answers of the counting accessors, gated as each accessor is.
 #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(not(wz_ring_place))]
 use crate::transport_tx::BatchLendCounts;
 #[cfg(all(feature = "transport-fragmentation", feature = "transport-tx-lend"))]
+#[cfg(not(wz_ring_place))]
 use crate::transport_tx::FragmentLendCounts;
 #[cfg(feature = "transport-tx-lend")]
+#[cfg(not(wz_ring_place))]
 use crate::transport_tx::FrameLendCounts;
 #[cfg(feature = "tx-lend-only")]
 use crate::transport_tx::TxRefusalCounts;
@@ -5264,6 +5267,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ARCHITECTURE section 9.1 -- where this session's batch frames were
     /// staged, summed over its conduits: in a lent slot, or on the heap and why.
     #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+    #[cfg(not(wz_ring_place))]
     pub fn batch_lend_counts(&self) -> BatchLendCounts {
         self.tx.conduits.batch_lend_counts()
     }
@@ -5272,6 +5276,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// written, summed over its conduits: in a lent slot, or on the heap and
     /// why.
     #[cfg(all(feature = "transport-fragmentation", feature = "transport-tx-lend"))]
+    #[cfg(not(wz_ring_place))]
     pub fn fragment_lend_counts(&self) -> FragmentLendCounts {
         self.tx.conduits.fragment_lend_counts()
     }
@@ -5280,6 +5285,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// outside a batch window, were written, summed over its conduits: in a lent
     /// slot, or on the heap.
     #[cfg(feature = "transport-tx-lend")]
+    #[cfg(not(wz_ring_place))]
     pub fn frame_lend_counts(&self) -> FrameLendCounts {
         self.tx.conduits.frame_lend_counts()
     }

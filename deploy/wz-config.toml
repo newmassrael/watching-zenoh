@@ -8138,8 +8138,8 @@ kconfig = "WZ_LIMIT_APP_LINK_QUEUE_BYTES"
 kind = "bound"
 driven = "remote"
 # The heap profile refuses past it; the fixed profile sizes each link row's storage by it when the
-# session opens (the receive queue and the remainder), so it is that profile's capacity, and no
-# bound at all is not a value a fixed build can hold.
+# session opens (the receive queue), so it is that profile's capacity, and no bound at all is not a
+# value a fixed build can hold.
 on_heap = "quota"
 default = 262144
 storage = "both"
@@ -8151,12 +8151,12 @@ read = "snapshot"
 # session has read the queue down, so a peer receives the same bytes later.
 wire = "timing"
 help = '''
-The most bytes one link of a transport the program supplies queues in either
-direction: what the program handed in and the session has not read, and what a
-session that cannot wait handed over and the program has not taken. Past it the
-program's bytes are refused with nothing taken, and the program is told when the
-session has read the queue down to half. The link takes storage of the bound
-when it opens, and a call that hands in more than the bound at once is refused.
+The most bytes one link of a transport the program supplies queues of what the
+program handed in and the session has not read. Past it the program's bytes are
+refused with nothing taken, and the program is told when the session has read
+the queue down to half. The link takes storage of the bound when it opens, and
+a call that hands in more than the bound at once is refused. What the session
+sends and the program has not taken stays in the link's send ring, not here.
 Read only by a build with the app-transport capability.
 '''
 

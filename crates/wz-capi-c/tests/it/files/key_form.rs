@@ -4,7 +4,13 @@
 //! Where the form of a key is judged, driven through the exported `z_*` symbols as a C program
 //! would: by the checked doors that make a key, and by no door that declares or asks on one.
 
-#![cfg(feature = "peer")]
+// Every door of a key: a build without one of them has no such door to hand a key to.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness"
+))]
 
 use crate::opened::Opened;
 use std::ffi::CStr;
