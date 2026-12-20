@@ -5847,13 +5847,16 @@ unsafe fn declare_publisher_into(
         publisher.retract(session.engine);
         return Err(code);
     }
+    // Each field written where it lies, so the bytes between them keep the zeros the door wrote:
+    // the block is the program's, which may copy it whole as the plain words it declares.
+    let at = out.cast::<PublisherHandle>();
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size assertion of
     // `PublisherHandle`).
     unsafe {
-        out.cast::<PublisherHandle>().write(PublisherHandle {
-            engine: crate::session::EngineHold::weak(session.engine),
-            publisher,
-        });
+        core::ptr::addr_of_mut!((*at).engine)
+            .write(crate::session::EngineHold::weak(session.engine));
+        core::ptr::addr_of_mut!((*at).publisher.filter).write(publisher.filter);
+        core::ptr::addr_of_mut!((*at).publisher.loan).write(publisher.loan);
     }
     Ok(())
 }
