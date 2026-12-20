@@ -5901,6 +5901,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         if let Some(face) = session.direct.get(at) {
             face.site.facts().tell_sorted();
+            #[cfg(feature = "threads")]
+            session.tell_sorted_behind(at);
         }
         #[cfg(feature = "threads")]
         session.wake_reader_of(at);
@@ -8534,6 +8536,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left: &mut SeatCalls,
     ) -> ControlFlow<Result<(), SessionClosed>, (PassReading, bool)> {
         own.lent.fold(&self.returned);
+        // What a face the last pass claimed sorted behind its steps, made once the read stood up
+        // (`Self::step_lent`), is turned before this pass waits, as a pass's own end turns what
+        // lands behind its walk (`Self::turn_sorted`).
+        #[cfg(feature = "udp-listen")]
+        if self.turn_sorted(&own.lent, None, ready).is_err() {
+            return ControlFlow::Break(Err(SessionClosed));
+        }
         let lent = own.lent;
         let waited = match self.pump_wait(own, lead.task, lead.most_us, ready, lent.rows()) {
             ControlFlow::Break(read) => return ControlFlow::Break(read),
@@ -8630,7 +8639,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(feature = "group")]
                     None,
                 );
-                match self.row_turn(face, &mut held.0, &mut walk, &pass) {
+                #[cfg(feature = "udp-listen")]
+                self.walk_reaches(at);
+                let step = self.row_turn(face, &mut held.0, &mut walk, &pass);
+                #[cfg(all(test, feature = "std", feature = "udp-listen"))]
+                self.hold_walk(face);
+                match step {
                     Some(FaceStep::Quiet) => read_us = Some(pass.now_us),
                     Some(FaceStep::Looked(Looked::At { now_us, .. })) => {
                         looked = true;
@@ -8668,6 +8682,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        #[cfg(feature = "udp-listen")]
+        self.walk_over();
         if closed {
             return ControlFlow::Break(Err(SessionClosed));
         }
@@ -8676,7 +8692,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A port's refusal that ends the session closes it, which the read answers as it ends
         // (`Self::read_ends`), the faces claimed turned and given back first.
-        let _ = self.end_pass(own, read_us, &pass, left);
+        if let Ok(true) = self.end_pass(own, read_us, &pass, left) {
+            looked = true;
+        }
         #[cfg(not(feature = "group"))]
         let quiet = true;
         #[cfg(test)]
@@ -8727,6 +8745,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.takes.input_pass_held.store(true, Ordering::SeqCst);
         while self.takes.holds_input_passes.load(Ordering::SeqCst) {
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Hold the walk of a pass in the seat after its turn of `face`, a quiet face, while a test
+    /// holds such walks (`Takes::walk_holds`), told as held (`Takes::walk_held`): what the test
+    /// sends then lies on the socket before the walk turns the rows after `face`.
+    #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+    fn hold_walk(&self, face: &DirectFace<L, C, Abi>) {
+        if !self.takes.walk_holds.load(Ordering::SeqCst) || !Self::face_quiet(face) {
+            return;
+        }
+        self.takes.walk_held.store(true, Ordering::SeqCst);
+        while self.takes.walk_holds.load(Ordering::SeqCst) {
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
     }
@@ -8833,7 +8865,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 None,
             );
-            match self.row_turn(face, &mut claim.held.0, &mut walk, &pass) {
+            #[cfg(feature = "udp-listen")]
+            self.walk_reaches(face.at());
+            let step = self.row_turn(face, &mut claim.held.0, &mut walk, &pass);
+            #[cfg(all(test, feature = "std", feature = "udp-listen"))]
+            self.hold_walk(face);
+            match step {
                 Some(FaceStep::Quiet) => read_us = Some(pass.now_us),
                 Some(FaceStep::Looked(Looked::At { now_us, .. })) => {
                     read = Ok(false);
@@ -8845,6 +8882,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        #[cfg(feature = "udp-listen")]
+        self.walk_over();
         self.settle_pass();
         if let Some(now_us) = read_us.filter(|_| read.is_ok()) {
             self.serve_stepped(now_us);
@@ -9902,6 +9941,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ready: &'r mut ReadyRows,
         lent: impl RowsLent,
     ) -> ControlFlow<Result<(), SessionClosed>, Waited<'r>> {
+        // What is sorted from here on is stepped by the walk after the wait.
+        #[cfg(all(feature = "threads", feature = "udp-listen"))]
+        self.walk_at.store(0, Ordering::Relaxed);
         // Only a test reads which read's wait this is (`Self::faces_all_quiet`).
         #[cfg(all(
             not(test),
@@ -10111,7 +10153,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &pass,
             )
         } else {
-            read
+            read.map(|()| false)
+        };
+        // A face turned after the walk, its input sorted behind it, looked as one the walk
+        // turned does.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let (read, again) = match read {
+            Ok(looked) => (Ok(()), again && !looked),
+            Err(closed) => (Err(closed), again),
         };
         // The jobs the pass's own entry found due run once the pass is done.
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -10192,6 +10241,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let kept_here = kind == RowKind::Face;
             #[cfg(not(feature = "group"))]
             let kept_here = true;
+            #[cfg(all(feature = "threads", feature = "udp-listen"))]
+            self.walk_reaches(face.at());
             let step = {
                 let mut taken = None;
                 let slot = match kept_slot.as_deref_mut() {
@@ -10200,6 +10251,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 self.row_turn(face, slot, &mut walk, pass)
             };
+            #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+            self.hold_walk(face);
             let turned = match step {
                 Some(FaceStep::Quiet) => {
                     #[cfg(any(feature = "listen", feature = "group"))]
@@ -10236,6 +10289,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 read_us = Some(now_us);
             }
         }
+        #[cfg(all(feature = "threads", feature = "udp-listen"))]
+        self.walk_over();
         RowsWalked {
             read,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -10246,6 +10301,110 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Where the walk of the pass under way stands, for a sort of a `udp/` link's input
+    /// (`Self::tell_sorted_behind`): the rows below `at` passed, `at` the row it turns now.
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    #[inline(always)]
+    fn walk_reaches(&self, at: usize) {
+        // A row's place is below the table's bound, far below the word's.
+        self.walk_at
+            .store((at as u32).wrapping_add(1), Ordering::Relaxed);
+    }
+
+    /// The walk of the pass under way is over, and every row passed: what the session's turn, or a
+    /// claimed face's step once the read stood up (`Self::step_lent`), sorts lands behind it,
+    /// until the next wait begins (`Self::pump_wait`), from which the next walk steps what is
+    /// sorted.
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    #[inline(always)]
+    fn walk_over(&self) {
+        self.walk_at.store(u32::MAX, Ordering::Relaxed);
+    }
+
+    /// A read of another link took input of the `udp/` link of row `at` off the socket the two
+    /// share (`Self::input_wake_raw`): where the pass's walk has passed the row already, the table's
+    /// first row is told so (`FaceMarks::leave_sort_tell`), and the pass turns the row before it
+    /// ends (`Self::turn_sorted`), rather than a pass after it waiting bounded at nothing for that
+    /// input. A row still ahead of the walk is stepped by the walk itself, its input owing the
+    /// step (`Self::step_owed`), and a sort between passes by the next walk: neither is told.
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    fn tell_sorted_behind(&self, at: usize) {
+        let walk_at = self.walk_at.load(Ordering::Relaxed);
+        if (at as u64) < u64::from(walk_at) {
+            self.direct.dial().words.read.marks.leave_sort_tell();
+            #[cfg(test)]
+            if walk_at != u32::MAX {
+                self.takes.sorts_behind_walk.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The end of the sorts behind the pass's walk (`Self::end_pass`), or before a pass's wait
+    /// of those behind the steps of the faces the last pass claimed (`Self::lead`): while the
+    /// table's first row holds a tell of one (`Self::tell_sorted_behind`), each face whose link
+    /// holds input turned at the pass's reading `pass`, or one made now over the rows `ready`
+    /// where none is given, its step owed by that input (`Self::step_owed`); a turn that sorts
+    /// another's input behind leaves the tell again. A row `lent` to another read, or whose read
+    /// slot another taker holds, is that read's to turn. One load where nothing was sorted behind.
+    /// Whether a face was looked at.
+    // One body for both callers: a tell is rare, and the load before it is all either pays.
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    #[inline(never)]
+    fn turn_sorted(
+        &self,
+        #[cfg(wz_leaders)] lent: &LentSet,
+        pass: Option<&QuietPass<'_>>,
+        ready: &ReadyRows,
+    ) -> Result<bool, SessionClosed> {
+        if !self.direct.dial().words.read.marks.sort_told() {
+            return Ok(false);
+        }
+        let made;
+        let pass = match pass {
+            Some(pass) => pass,
+            None => {
+                let Some(reading) = self.pass_reading(false) else {
+                    return Err(SessionClosed);
+                };
+                made = reading.with(ready);
+                &made
+            }
+        };
+        let mut looked = false;
+        let mut read = Ok(());
+        let mut walk = RowWalk::new(
+            #[cfg(feature = "group")]
+            None,
+        );
+        'tells: while self.direct.dial().words.read.marks.take_sort_tell() {
+            for face in self.direct.walked() {
+                let marks = &face.words.read.marks;
+                if marks.kind() != RowKind::Face
+                    || marks.rests()
+                    || !face.site.facts().read().holds_input
+                {
+                    continue;
+                }
+                #[cfg(wz_leaders)]
+                if lent.holds(face.at()) {
+                    continue;
+                }
+                let Some(mut held) = face.try_slot() else {
+                    continue;
+                };
+                match self.row_turn(face, &mut held.0, &mut walk, pass) {
+                    Some(FaceStep::Quiet) => {}
+                    Some(FaceStep::Looked(Looked::At { .. })) => looked = true,
+                    _ => {
+                        read = Err(SessionClosed);
+                        break 'tells;
+                    }
+                }
+            }
+        }
+        read.map(|()| looked)
+    }
+
     /// The end of a read's pass (`Self::turn_rows`), its faces turned and what they read handed
     /// out: the session's own entry served (`Self::session_turn`) where the pass's wait found a
     /// port ready or the scouting group's input, as it marked them in the reader's `own`
@@ -10254,7 +10413,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Where the read task does not read beside the program's calls, each pass takes the session
     /// once, for the entry. The entry is served at `read_us`, the last reading of the clock a
     /// face's look in the pass made, or else the pass's own: the clock is read for it only where
-    /// the pass read it not at all.
+    /// the pass read it not at all. `Ok(true)` where a face whose input was sorted behind
+    /// the pass's walk was looked at (`Self::turn_sorted`).
     // Inlined into its one caller, the read's pass: out of line, its call cost every received
     // message about twenty-three instructions more (pc5 receive profile).
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -10265,7 +10425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         pass: &QuietPass<'_>,
         #[cfg(wz_leaders)] left: &mut SeatCalls,
-    ) -> Result<(), SessionClosed> {
+    ) -> Result<bool, SessionClosed> {
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             // What the wait found that only the session's turn reads: a port, asked for its
@@ -10277,14 +10437,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "scout-answer")]
             let found = found || own.scouts;
             if found || self.session_came(pass.now_us) {
-                return self.session_turn(
+                self.session_turn(
                     own,
                     Some(read_us.unwrap_or(pass.now_us)),
                     #[cfg(wz_leaders)]
                     left,
-                );
+                )?;
             }
-            Ok(())
+            #[cfg(feature = "udp-listen")]
+            let looked = self.turn_sorted(
+                #[cfg(wz_leaders)]
+                &own.lent,
+                Some(pass),
+                pass.ready,
+            );
+            #[cfg(not(feature = "udp-listen"))]
+            let looked = Ok(false);
+            #[cfg(test)]
+            self.takes.passes_ended.fetch_add(1, Ordering::Release);
+            looked
         }
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         self.session_turn(
@@ -10293,6 +10464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaders)]
             left,
         )
+        .map(|_| false)
     }
 
     /// Whether the session's own entry (`SessionDue`) is owed at `now_us`: its due, as the
@@ -10470,6 +10642,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "listen")]
             if let Some(row) = entry.port_row() {
+                #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+                if self.takes.ports_kept_out.load(Ordering::SeqCst) {
+                    continue;
+                }
                 own.ports.mark(row);
                 continue;
             }
