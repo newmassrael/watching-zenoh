@@ -39,6 +39,10 @@ pub(crate) enum Live {
     /// (a mutex, a task, a link), which has no handle word of its own, and a slice's or a
     /// string's payload, whose view a take from a loan empties while its block is still held.
     Bytes,
+    /// Every block a pointer names: a value whose release passes over the null parts of a
+    /// gravestone (a link's texts), read by none of its bytes, as a value moved as its type
+    /// leaves its padding unwritten.
+    Parts,
 }
 
 /// What lets go of what a live owned block holds.
@@ -299,6 +303,7 @@ pub(crate) unsafe fn retire_with(
             Live::Bytes => core::slice::from_raw_parts(obj, size)
                 .iter()
                 .any(|&byte| byte != 0),
+            Live::Parts => true,
         };
         if !holds {
             return vacant;

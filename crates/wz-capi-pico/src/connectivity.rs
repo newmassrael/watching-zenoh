@@ -1671,7 +1671,7 @@ unsafe fn value_drop(obj: *mut u8, facts: &ValueFacts) {
         obj,
         Z_OK,
         usize::from(facts.size),
-        crate::abi::Live::Bytes,
+        crate::abi::Live::Parts,
         |obj| {
             if let Some(at) = facts.texts_at {
                 let texts = obj.add(usize::from(at)).cast::<ConnText>();
