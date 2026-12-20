@@ -166,8 +166,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 Removal::Taken(GetRow { callback, .. }) => Some(callback),
                 Removal::AfterCalls => None,
             };
+        // A claim of one get reads no row past it.
         let mut next = *cursor;
-        let more = self.next_to_end(picked, &mut next).is_some();
+        let more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {
             handle,
             end,
