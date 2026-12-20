@@ -1591,17 +1591,6 @@ fn literal_key(keyexpr: &str) -> LiteralKey<'_> {
     keyexpr
 }
 
-/// A reply as the one staging body reads an answer ([`stage_answer`]): the key it is staged
-/// under (`None`: the query's own, which needs no admission), the QoS that overrides the query's,
-/// whether the responder's clock stamps it when it states no timestamp, and what it is.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-struct Asked<'r> {
-    key: Option<&'r str>,
-    qos: Option<QosLevel>,
-    stamped: bool,
-    kind: PartsKind<'r>,
-}
-
 /// What a responder stages each answer of its query from, beside the answer itself
 /// ([`stage_answer`]): the query's request id, its key and what is true of it, the replies it
 /// accepts and its QoS, and what every reply of the responder carries.
@@ -1729,72 +1718,54 @@ fn auto_stamp(
 #[inline(always)]
 pub fn stage_answer<W: StagesReplies + ?Sized>(
     of: &AnswerOf<'_>,
-    answer: QueryAnswer<'_>,
+    answer: &QueryAnswer<'_>,
     replies: &mut W,
 ) -> Result<(), ReplyError> {
-    let asked = match answer {
-        QueryAnswer::Sample(parts) => Asked {
-            key: parts.key,
-            qos: parts.qos,
-            stamped: parts.auto_stamp,
-            kind: PartsKind::Reply {
+    let stamp;
+    let (keyexpr, qos, kind) = match answer {
+        QueryAnswer::Sample(parts) => {
+            let keyexpr = match parts.key {
+                Some(keyexpr) => {
+                    admit_reply(of, keyexpr)?;
+                    keyexpr
+                }
+                None => of.keyexpr,
+            };
+            // Minted after the admission, so a refused reply takes no time of the clock.
+            stamp = if parts.auto_stamp {
+                auto_stamp(of.reply_clock)
+            } else {
+                None
+            };
+            let kind = PartsKind::Reply {
                 body: parts.body,
                 encoding: parts.encoding,
-                timestamp: parts.timestamp,
+                timestamp: parts
+                    .timestamp
+                    .or_else(|| stamp.as_ref().map(crate::reply_stage::ReplyStamp::parts)),
                 attachment: parts.attachment,
                 source_info: parts.source_info,
-            },
-        },
+            };
+            (keyexpr, parts.qos.unwrap_or(of.qos), kind)
+        }
         #[cfg(feature = "query-reply-err")]
-        QueryAnswer::Err(parts) => Asked {
-            key: None,
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Err {
+        QueryAnswer::Err(parts) => (
+            of.keyexpr,
+            of.qos,
+            PartsKind::Err {
                 encoding: parts.encoding,
                 payload: parts.payload,
             },
-        },
+        ),
         // A build without Err replies stages none: there is no staged Err to hold one.
         #[cfg(not(feature = "query-reply-err"))]
         QueryAnswer::Err(_) => return Ok(()),
-    };
-    let keyexpr = match asked.key {
-        Some(keyexpr) => {
-            admit_reply(of, keyexpr)?;
-            keyexpr
-        }
-        None => of.keyexpr,
-    };
-    // Minted after the admission, so a refused reply takes no time of the clock.
-    let stamp = if asked.stamped {
-        auto_stamp(of.reply_clock)
-    } else {
-        None
-    };
-    let kind = match asked.kind {
-        PartsKind::Reply {
-            body,
-            encoding,
-            timestamp,
-            attachment,
-            source_info,
-        } => PartsKind::Reply {
-            body,
-            encoding,
-            timestamp: timestamp
-                .or_else(|| stamp.as_ref().map(crate::reply_stage::ReplyStamp::parts)),
-            attachment,
-            source_info,
-        },
-        #[cfg(feature = "query-reply-err")]
-        err @ PartsKind::Err { .. } => err,
     };
     replies.stage_reply(ReplyParts {
         rid: of.rid,
         keyexpr,
         responder: of.responder,
-        qos: asked.qos.unwrap_or(of.qos),
+        qos,
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: of.ts_stack,
         kind,
@@ -1908,7 +1879,7 @@ impl<'a> QueryResponder<'a> {
     /// query's facts this responder holds: the one body of its replies, which `send` and
     /// `send_err` call.
     #[inline(never)]
-    fn stage(&mut self, answer: QueryAnswer<'_>) -> Result<(), ReplyError> {
+    fn stage(&mut self, answer: &QueryAnswer<'_>) -> Result<(), ReplyError> {
         let of = AnswerOf {
             rid: self.rid,
             keyexpr: key_str(&self.keyexpr_literal),
@@ -1932,7 +1903,7 @@ impl<'a> QueryResponder<'a> {
     /// backing) with [`ReplyError::PayloadTooLarge`], counted, and a reply written where none may
     /// leave with what its writer refuses it by. Nothing is written for a refused answer.
     pub fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.stage(parts.into())
+        self.stage(&parts.into())
     }
 
     /// Stage the Err answer `parts` describe ([`ReplyOut::send_err`]) under the query's own key.
@@ -1944,7 +1915,7 @@ impl<'a> QueryResponder<'a> {
     /// one would be a public way past the gate the trait's `send_err` keeps.
     #[cfg(feature = "query-reply-err")]
     pub fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.stage(parts.into())
+        self.stage(&parts.into())
     }
 
     /// R121j-3c — attach a responder identity that every subsequent

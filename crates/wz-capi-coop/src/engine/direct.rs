@@ -2545,9 +2545,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         {
             self.in_take = begun;
-            #[cfg(not(wz_one_lock))]
             if !begun {
+                #[cfg(not(wz_one_lock))]
                 self.let_go();
+                // What the step does under the hold from here is no run of declarations, and the
+                // step's end lets go of it without telling (`Self::take_held`).
+                #[cfg(wz_one_lock)]
+                if self.held.is_some() {
+                    self.tells_run(false);
+                }
             }
         }
         #[cfg(not(feature = "threads"))]

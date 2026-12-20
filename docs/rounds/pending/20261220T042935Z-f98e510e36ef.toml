@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get's legs are owed from one set of places, and a held reply is read where it lies, once.
+'''
+changes = '''
+wz-session-core, wz-capi-coop, wz-capi-pico: the held reply's runs, the query's marshal, the reply and Err writer, the issue of a get; an open's arena is laid out under the policy it is handed.
+'''
+verification = '''
+The api image shrinks 4587 B. Instructions of the step's counted tree against main 00ab254105, net: get 13318.7 against 13695.6, its peer 11504.8 against 11637.7, put 2394.8 against 2395.0. Clippy of the crates on the merged queue rc 0.
+'''
+carry = '''
+A get still costs more instructions than zenoh-pico's 10394. Repaid by the lanes of the reply and of the drive.
+'''
