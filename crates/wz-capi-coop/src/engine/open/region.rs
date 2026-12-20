@@ -239,7 +239,8 @@ pub(in crate::engine) fn lend_session<
     // alignment.
     let (runtime, local) = unsafe { tables.laid_runtime(clock.clone(), place) };
     // The places the open fills once nothing after it refuses: the link admission's, made over the
-    // rows laid out beside it (`ArenaPlan::lay_admission`), and the faces' rooms'.
+    // rows laid out beside it (`ArenaPlan::lay_admission`), the entropy source's cell
+    // (`ArenaPlan::lay_entropy`) and the faces' rooms'.
     let places = OpenPlaces {
         rooms_at: laid.vacant::<LinkRooms<L::Waits>>(wz_session_core::bounded::At::START),
         #[cfg(feature = "link-admission")]
@@ -250,6 +251,7 @@ pub(in crate::engine) fn lend_session<
             plan.places().admission_rows_at(),
             plan.links(),
         )),
+        entropy_at: plan.places().entropy_from(&laid),
         #[cfg(feature = "listen")]
         port_rows,
         runtime,

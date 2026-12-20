@@ -582,6 +582,13 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
     }
 }
 
+/// The source of the stack these links wrap, whose platform they run on.
+impl<S: crate::session_runtime::LinksEntropy, O, N: CountKind> crate::session_runtime::LinksEntropy
+    for WsLinks<S, O, N>
+{
+    type Source = S::Source;
+}
+
 impl<S, O, N: CountKind> SessionLinks<N> for WsLinks<S, O, N>
 where
     S: PlacesStream<N> + 'static,

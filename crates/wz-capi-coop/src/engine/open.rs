@@ -77,6 +77,10 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
     /// refuses.
     #[cfg(feature = "link-admission")]
     pub(in crate::engine) admission: Admission<C>,
+    /// The place of the cell of the session's entropy source (`ArenaPlan::lay_entropy`), of the
+    /// bytes `entropy_cell_bytes` gives for the source of the links.
+    #[cfg(not(wz_on_use))]
+    pub(in crate::engine) entropy_at: core::ptr::NonNull<u8>,
     /// The rows of the ports the config lists, one for each port.
     #[cfg(feature = "listen")]
     pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,

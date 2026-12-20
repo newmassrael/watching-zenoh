@@ -328,6 +328,8 @@ impl EntropySource for SeededEntropy {
     }
 }
 
+impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
+
 /// One datagram waiting at an end: who sent it and what it carries.
 struct Datagram {
     from: SocketAddr,
@@ -1451,14 +1453,32 @@ impl SessionDatagramLink for SimEnd {
     }
 }
 
-/// The links of the session under test, on the simulated network.
-#[derive(Clone)]
-pub(super) struct SimLinks {
+/// The links of the session under test, on the simulated network, whose sessions draw from a
+/// source of `E`: the seed's, or one a test makes of its own.
+pub(super) struct SimLinks<E = SeededEntropy> {
     net: Net,
     host: IpAddr,
+    drawing: core::marker::PhantomData<fn() -> E>,
 }
 
-impl SessionLinks<crate::LinkCount> for SimLinks {
+// Not derived: a derive would ask `E: Clone` of a source no link holds.
+impl<E> Clone for SimLinks<E> {
+    fn clone(&self) -> Self {
+        Self {
+            net: self.net.clone(),
+            host: self.host,
+            drawing: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<E: wz_session_core::entropy::EntropyHolding + Send + 'static> crate::LinksEntropy
+    for SimLinks<E>
+{
+    type Source = E;
+}
+
+impl<E> SessionLinks<crate::LinkCount> for SimLinks<E> {
     type Body = SimBody;
 
     type Pump = SimPump;
@@ -2205,6 +2225,10 @@ pub(super) fn answer_told_dials() {
     }
 }
 
+impl crate::LinksEntropy for DialLinks {
+    type Source = SeededEntropy;
+}
+
 impl SessionLinks<crate::LinkCount> for DialLinks {
     type Body = SimBody;
 
@@ -2568,7 +2592,13 @@ impl Drop for SimStream {
 /// session's sink as the engine's form holds a link, read as the one type the engine composes of
 /// them (`ComposedLinks::Closed`) and waited on by their owner as the host's links the engine
 /// opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
+pub(super) type SimIpLinks<E = SeededEntropy> = <<IpLinks<
+    SimUdpSocket,
+    SimTcpDial,
+    NoDial,
+    NoGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<E>;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
@@ -3288,11 +3318,15 @@ impl Sim {
 
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
     /// owner, as [`Self::open_ip`] opens a session over.
-    pub(super) fn ip_links(&self, host: IpAddr) -> SimIpLinks {
+    pub(super) fn ip_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+        &self,
+        host: IpAddr,
+    ) -> SimIpLinks<E> {
         IpLinks::new(host, SimTcpDial::on(host))
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed()
+            .drawing()
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
@@ -3310,10 +3344,11 @@ impl Sim {
     }
 
     /// The links of a session on the simulated network.
-    pub(super) fn links(&self) -> SimLinks {
+    pub(super) fn links<E>(&self) -> SimLinks<E> {
         SimLinks {
             net: self.net.clone(),
             host: SESSION_HOST,
+            drawing: core::marker::PhantomData,
         }
     }
 
@@ -3347,13 +3382,16 @@ impl Sim {
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
     /// to its refusal as well as to what it reserves.
-    pub(super) fn try_open_made_in<S: crate::arena::RegionSet + ?Sized>(
+    pub(super) fn try_open_made_in<S: crate::arena::RegionSet + ?Sized, E>(
         &self,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: E,
         source: impl crate::open_source::OpenSource,
         policy: wz_session_core::policy::SessionPolicy,
         storage: crate::arena::OpenStorage<S>,
-    ) -> Result<EngineHold<SimEngine>, crate::OpenError> {
+    ) -> Result<EngineHold<Session<SimLinks<E>, SetClock>>, crate::OpenError>
+    where
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+    {
         Session::open_made_in(
             self.links(),
             self.clock(),

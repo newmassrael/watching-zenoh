@@ -590,6 +590,15 @@ where
     }
 }
 
+/// The source of the first stack, which the second draws from too: both run on one platform.
+impl<A, B> crate::session_runtime::LinksEntropy for EitherLinks<A, B>
+where
+    A: crate::session_runtime::LinksEntropy,
+    B: crate::session_runtime::LinksEntropy<Source = A::Source>,
+{
+    type Source = A::Source;
+}
+
 /// What a dial over one of two stacks begins as, held as the side it is on.
 type SideBegun<N, A, B> =
     DialBegun<EitherDial<<A as SessionLinks<N>>::Dial, <B as SessionLinks<N>>::Dial>>;

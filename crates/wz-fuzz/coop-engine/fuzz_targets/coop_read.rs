@@ -87,6 +87,8 @@ impl EntropySource for Counting {
     }
 }
 
+impl wz_session_core::entropy::EntropyHolding for Counting {}
+
 /// The datagrams the far end has sent and the engine not yet read.
 type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 
@@ -101,6 +103,10 @@ struct Links(Queue);
 /// table of the session's link, as the engine's form holds a link.
 type FedPump =
     wz_runtime_coop::ip_link::OwnedLink<dyn SessionDatagramLink, wz_capi_coop::LinkCount>;
+
+impl wz_capi_coop::LinksEntropy for Links {
+    type Source = Counting;
+}
 
 impl SessionLinks<wz_capi_coop::LinkCount> for Links {
     type Body = HeapBody<wz_capi_coop::LinkCount>;

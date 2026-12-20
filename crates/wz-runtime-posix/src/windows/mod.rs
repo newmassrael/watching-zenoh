@@ -114,6 +114,20 @@ impl wz_session_core::entropy::EntropySource for WindowsEntropy {
         &mut self,
         buf: &mut [u8],
     ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+        self.fill(buf)
+    }
+}
+
+/// The process's generator keeps no state of the caller's and is drawn by threads at once: a
+/// session's handles hold it with no lock and, of no bytes, in no cell.
+impl wz_session_core::entropy::EntropyHolding for WindowsEntropy {
+    const SHARED: Option<wz_session_core::entropy::SharedDraw<Self>> =
+        Some(wz_session_core::entropy::SharedDraw::new(Self::fill));
+}
+
+impl WindowsEntropy {
+    /// Fill `buf` whole from the process's generator, through a shared reference.
+    fn fill(&self, buf: &mut [u8]) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
         // SAFETY: `buf` is live and writable for the length passed, which is its own.
         let filled = unsafe {
             windows_sys::Win32::Security::Cryptography::ProcessPrng(buf.as_mut_ptr(), buf.len())

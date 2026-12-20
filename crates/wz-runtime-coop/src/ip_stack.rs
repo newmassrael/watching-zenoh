@@ -68,6 +68,8 @@ use crate::session_drive::{Accept, Bind, DriverPump, SlotStack};
 use crate::session_drive::{BodyPlace, DialBegun, LinkListener, SessionLinks};
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::session_drive::{LinkProto, Locator};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_runtime::{LinksEntropy, NoEntropy};
 #[cfg(feature = "session-slot")]
 use crate::stream_link::link_over;
 #[cfg(feature = "session-slot")]
@@ -106,6 +108,8 @@ use crate::udp_link::UDP_RX_CAPACITY;
 use crate::udp_link::{datagram_ends_fit, SERVICE_WAIT_MS};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{listen_socket, LinkSocket, UdpPort};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::entropy::EntropyHolding;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::DEFAULT_LINK_MTU;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
@@ -252,6 +256,7 @@ pub struct IpLinks<
     N: CountKind = OneTask,
     X = NoLink,
     P = IpSockets<U, D, L, N>,
+    E = NoEntropy,
 > {
     /// The network every datagram socket of these links is bound in ([`DatagramSocket::Net`]).
     net: U::Net,
@@ -270,9 +275,20 @@ pub struct IpLinks<
     /// group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     datagrams: core::marker::PhantomData<fn() -> U>,
-    /// The kind the composer holds, and the place the links' sockets are held in.
-    added: core::marker::PhantomData<fn() -> (X, P)>,
+    /// The kind the composer holds, the place the links' sockets are held in, and the entropy
+    /// source the sessions over these links draw from ([`LinksEntropy`]).
+    added: Added<X, P, E>,
 }
+
+/// What a stack of [`IpLinks`] states by type alone: the kind its composer holds, the place its
+/// links' sockets are held in, and its entropy source.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+type Added<X, P, E> = core::marker::PhantomData<fn() -> (X, P, E)>;
+
+/// [`IpLinks`] whose sockets are held in the place of the sockets they hold ([`IpSockets`]), as
+/// a builder that changes those sockets makes them.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+type OwnSockets<U, D, L, G, N, X, E> = IpLinks<U, D, L, G, N, X, IpSockets<U, D, L, N>, E>;
 
 /// What every link of a stack is given besides its socket: the buffers its frames are encoded
 /// into, and where the link is placed once made ([`LinkPlace`]). Held by the stack and copied to
@@ -569,8 +585,8 @@ where
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U: DatagramSocket, D: StreamDial, L: StreamDial, G, N: CountKind, X, P>
-    IpLinks<U, D, L, G, N, X, P>
+impl<U: DatagramSocket, D: StreamDial, L: StreamDial, G, N: CountKind, X, P, E>
+    IpLinks<U, D, L, G, N, X, P, E>
 {
     /// Whether these links open a link of `proto`: the one statement of what a stack of them
     /// carries, which a dial asks before it claims any buffer (a protocol it does not carry is
@@ -585,7 +601,7 @@ impl<U: DatagramSocket, D: StreamDial, L: StreamDial, G, N: CountKind, X, P>
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, X, P> IpLinks<U, D, L, G, N, X, P>
+impl<U, D, L, G, N: CountKind, X, P, E> IpLinks<U, D, L, G, N, X, P, E>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -603,7 +619,7 @@ where
     /// ([`SessionLinks`]'s `N`): asked before a session is opened over them, which is when it
     /// lends them its cells. Their sockets are held in the place of the sockets they count so
     /// ([`IpSockets`]), which a composer that states a wider one states after this.
-    pub fn counted_by<M: CountKind>(self) -> IpLinks<U, D, L, G, M, X> {
+    pub fn counted_by<M: CountKind>(self) -> OwnSockets<U, D, L, G, M, X, E> {
         #[cfg(feature = "udp-listen")]
         debug_assert!(
             self.ports.is_none(),
@@ -631,7 +647,7 @@ where
     /// The same links, whose `tls/` links run over the secure channels `tls` opens, held in the
     /// place of the sockets they then hold ([`IpSockets`]), which a composer that states a wider
     /// one states after this.
-    pub fn with_tls<S: StreamDial>(self, tls: S) -> IpLinks<U, D, S, G, N, X> {
+    pub fn with_tls<S: StreamDial>(self, tls: S) -> OwnSockets<U, D, S, G, N, X, E> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -652,7 +668,7 @@ where
     pub fn with_groups<J: GroupJoiner<GroupLent<N>>>(
         self,
         groups: J,
-    ) -> IpLinks<U, D, L, J, N, X, P> {
+    ) -> IpLinks<U, D, L, J, N, X, P, E> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -683,7 +699,7 @@ where
     /// where it holds none. A wrapping stack's link (`ws/`, `unixpipe/`, `serial/`) is the
     /// type's stream variant ([`PlacesStream`]).
     #[must_use]
-    pub fn closed<Y: HeldKind>(self) -> IpLinks<U, D, L, G, N, Y, P> {
+    pub fn closed<Y: HeldKind>(self) -> IpLinks<U, D, L, G, N, Y, P, E> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -704,13 +720,33 @@ where
     /// sockets of links beside them that share their body ([`crate::erased_socket`]). A place that
     /// does not hold every socket of these links ([`IpSockets`]) does not compile.
     #[must_use]
-    pub fn placed_in<Q: 'static>(self) -> IpLinks<U, D, L, G, N, X, Q> {
+    pub fn placed_in<Q: 'static>(self) -> IpLinks<U, D, L, G, N, X, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<IpSockets<U, D, L, N>>(),
                 "the place does not hold every socket of the links"
             );
         }
+        IpLinks {
+            net: self.net,
+            local: self.local,
+            dial: self.dial,
+            tls: self.tls,
+            groups: self.groups,
+            shape: self.shape,
+            #[cfg(feature = "udp-listen")]
+            ports: self.ports,
+            group_rx: self.group_rx,
+            datagrams: self.datagrams,
+            added: core::marker::PhantomData,
+        }
+    }
+
+    /// The same links, whose sessions draw from a source of `F` ([`LinksEntropy`]): the source
+    /// of the platform the links run on, which the engine over them sizes the source's place by
+    /// and is handed a value of when it opens a session.
+    #[must_use]
+    pub fn drawing<F: EntropyHolding + Send + 'static>(self) -> IpLinks<U, D, L, G, N, X, P, F> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -861,6 +897,16 @@ where
     }
 }
 
+/// The source the sessions over these links draw from, the one [`IpLinks::drawing`] named.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U: DatagramSocket, D, L, G, N: CountKind, X, P, E> LinksEntropy
+    for IpLinks<U, D, L, G, N, X, P, E>
+where
+    E: EntropyHolding + Send + 'static,
+{
+    type Source = E;
+}
+
 /// Whether a stack of datagram sockets `U`, plain streams `D` and secure channels `L` opens a
 /// link to an IPv6 end: one protocol it carries does. What `Bind::IPV6` and `SessionLinks::IPV6`
 /// answer for it.
@@ -872,7 +918,7 @@ pub(crate) const fn opens_ipv6<U: DatagramSocket, D: StreamDial, L: StreamDial>(
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, X, P> SessionLinks<N> for IpLinks<U, D, L, G, N, X, P>
+impl<U, D, L, G, N: CountKind, X, P, E> SessionLinks<N> for IpLinks<U, D, L, G, N, X, P, E>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -1157,7 +1203,7 @@ where
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, X, P> IpLinks<U, D, L, G, N, X, P>
+impl<U, D, L, G, N: CountKind, X, P, E> IpLinks<U, D, L, G, N, X, P, E>
 where
     U: DatagramSocket,
     D: StreamDial,
@@ -1202,7 +1248,7 @@ where
 /// A stack places a wrapping stack's stream link as its body's stream variant, in a cell of its
 /// own one type, handed on as it hands every link of it: no table between a read and the link.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, X, P> PlacesStream<N> for IpLinks<U, D, L, G, N, X, P>
+impl<U, D, L, G, N: CountKind, X, P, E> PlacesStream<N> for IpLinks<U, D, L, G, N, X, P, E>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -1242,7 +1288,8 @@ where
     feature = "udp-listen",
     not(feature = "session-slot")
 ))]
-impl<U, D, L, G, N: CountKind, X, P> crate::ip_link::ListensOver<N> for IpLinks<U, D, L, G, N, X, P>
+impl<U, D, L, G, N: CountKind, X, P, E> crate::ip_link::ListensOver<N>
+    for IpLinks<U, D, L, G, N, X, P, E>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,

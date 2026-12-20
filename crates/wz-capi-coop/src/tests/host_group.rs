@@ -46,7 +46,8 @@ type Links =
     IpLinks<host::UdpSocket, host::TcpDial, NoDial, HostGroups<host::UdpSocket>, crate::LinkCount>;
 
 /// [`Links`] as the engine reads them: one closed type, the group's driver its added kind.
-type ClosedLinks = <Links as crate::ComposedLinks>::Closed;
+type ClosedLinks =
+    <<Links as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<host::Entropy>;
 
 type Engine = Session<ClosedLinks, host::Clock>;
 
@@ -118,7 +119,8 @@ fn open_member_with(
     let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
         .waited_by_owner()
         .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
-        .closed();
+        .closed()
+        .drawing();
     Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the member joins the group on the host's sockets")
 }
@@ -152,7 +154,8 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
-            .closed();
+            .closed()
+            .drawing();
         Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .map(|member| wz_capi_port::SessionDrive::close(&*member))
     };
@@ -245,7 +248,8 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
-            .closed();
+            .closed()
+            .drawing();
         Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .expect("the peer opens")
     };
@@ -315,7 +319,8 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
-            .closed();
+            .closed()
+            .drawing();
         Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
             .expect("the peer opens")
     };
@@ -1105,7 +1110,8 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
         host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
-            .closed(),
+            .closed()
+            .drawing(),
         host::Clock,
         host::Entropy,
         client_config()
@@ -1411,6 +1417,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed()
+            .drawing()
     };
 
     let plain = Engine::open_stated_under(links(), host::Clock, host::Entropy, config(1), policy)

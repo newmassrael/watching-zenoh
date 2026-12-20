@@ -472,6 +472,9 @@ pub enum ArenaPart {
     /// The place of the claim of each face a read that leads a pass claims
     /// ([`ArenaPlan::lay_claims`]).
     FaceClaims,
+    /// The cell of the session's entropy source ([`ArenaPlan::lay_entropy`]).
+    #[cfg(not(wz_on_use))]
+    EntropyCell,
     /// The queues of the links over a program's transport ([`ArenaPlan::lay_program_queues`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     ProgramLinkQueues,
@@ -559,6 +562,8 @@ impl ArenaPart {
             Self::LinkAdmissionState => (c"link admission", c""),
             Self::LinkAdmissionRows => (c"link admission rows", LINK_BASIS),
             Self::FaceClaims => (c"face claims", c"MAX_FACES + 1"),
+            #[cfg(not(wz_on_use))]
+            Self::EntropyCell => (c"entropy cell", c""),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::ProgramLinkQueues => (
                 c"program link rows",
@@ -696,6 +701,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS
     + CLAIM_ROWS
+    + ENTROPY_ROWS
     + PROGRAM_QUEUE_ROWS;
 
 /// The places of each row of the ABI's places ([`ArenaPlan::holding_places`]), as
@@ -729,6 +735,9 @@ const ADMISSION_ROWS: usize = 2 * cfg!(all(feature = "link-admission", not(wz_on
 /// `wz_leaders`): none where no read leads one, nor where the tables take their memory on use,
 /// whose claims lie in an allocation of their own.
 const CLAIM_ROWS: usize = cfg!(all(wz_leaders, not(wz_on_use))) as usize;
+/// The cell of the session's entropy source (`ArenaPlan::lay_entropy`): none where the tables take
+/// their memory on use, whose source lies in a cell of the heap.
+const ENTROPY_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// The queues of the links over a program's transport (`ArenaPlan::lay_program_queues`): a build
 /// without one lays none out, nor does a session whose tables take their memory on use, whose
 /// links take their queues of the heap as they open.
@@ -2322,6 +2331,9 @@ pub struct PlaceRows {
     /// Where it laid the places of the faces' claims out, [`claim_rows`] of them.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     claims_at: At,
+    /// Where it laid the entropy source's cell out, and its bytes.
+    #[cfg(not(wz_on_use))]
+    entropy: (At, usize),
 }
 
 impl PlaceRows {
@@ -2340,6 +2352,8 @@ impl PlaceRows {
         admission_rows_at: At::START,
         #[cfg(all(wz_leaders, not(wz_on_use)))]
         claims_at: At::START,
+        #[cfg(not(wz_on_use))]
+        entropy: (At::START, 0),
     };
 
     /// The waits a read of the session makes at once, which its room holds: read where the open
@@ -2381,6 +2395,14 @@ impl PlaceRows {
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     pub(crate) const fn claims_at(&self) -> At {
         self.claims_at
+    }
+
+    /// The cell of the session's entropy source, in `laid` where the plan laid it out: a place of
+    /// the bytes the plan laid out for it, on an arena's alignment, which the session's image
+    /// holds for the session's life.
+    #[cfg(not(wz_on_use))]
+    pub(crate) fn entropy_from(&self, laid: &Laid) -> core::ptr::NonNull<u8> {
+        laid.span(self.entropy.0, self.entropy.1)
     }
 
     /// The table each look takes its place from, made in `laid` where the plan laid it out: a
@@ -3389,6 +3411,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             claim_rows(self.session.face_sets),
             bytes,
         );
+    }
+
+    /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
+    /// session draws from by a handle that counts it: the image holds it, so the open takes
+    /// nothing of the heap for it. A source of no cell (`bytes` 0: one of no bytes whose drop does
+    /// nothing, as zenoh-pico's) has no row. Laid out once, at the open, the plan not settled: a
+    /// refusal is kept for `Self::settled`.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn lay_entropy(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.places.entropy = (self.put(ArenaPart::EntropyCell, 1, bytes), bytes);
+        }
     }
 
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
