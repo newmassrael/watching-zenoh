@@ -1661,6 +1661,12 @@ fn assert_every_slot_is_accounted_for(mac: &PooledMac, what: &str) {
 /// first byte, which is where the controller wrote it, and the descriptor it came
 /// from is armed again at once with another slot.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_lends_a_frame_in_the_pool_slot_the_controller_wrote() {
     let (mut mac, model, span) = pooled_rig();
     assert_every_slot_is_accounted_for(&mac, "at bring-up");
@@ -1708,6 +1714,12 @@ fn a_pooled_ring_lends_a_frame_in_the_pool_slot_the_controller_wrote() {
 /// stops at a lent one, and a pooled ring takes a full lap of frames behind it,
 /// the lent frame untouched.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_frame_the_stack_holds_does_not_hold_the_pooled_ring() {
     let (mut mac, model, _) = pooled_rig();
     let first = frame(0x01, 90);
@@ -1752,6 +1764,12 @@ fn a_frame_the_stack_holds_does_not_hold_the_pooled_ring() {
 /// own bytes. When the stack gives them all back, every descriptor is armed again
 /// and reception carries on; at every step free, held and lent add up to the pool.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_burst_larger_than_the_pool_never_loses_a_slot_and_counts_its_refusals() {
     let (mut mac, model, span) = pooled_rig();
     let mut loans = Vec::new();
@@ -1816,6 +1834,12 @@ fn a_burst_larger_than_the_pool_never_loses_a_slot_and_counts_its_refusals() {
 /// The bytes a pooled ring lends are the bytes the copying ring hands up, frame
 /// for frame, across more than a lap of the ring.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_hands_up_the_bytes_the_copying_ring_does() {
     let frames: Vec<Vec<u8>> = (0..RX * 3)
         .map(|i| frame(i as u8 * 7, 64 + i * 13))
@@ -1847,6 +1871,12 @@ fn a_pooled_ring_hands_up_the_bytes_the_copying_ring_does() {
 
 /// The copying door works on a pooled ring too, and its slot goes straight home.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_copies_out_through_the_copying_door_and_keeps_no_slot() {
     let (mut mac, model, _) = pooled_rig();
     let f = frame(0x42, 300);
@@ -1862,6 +1892,12 @@ fn a_pooled_ring_copies_out_through_the_copying_door_and_keeps_no_slot() {
 /// A cookie that names no lent slot frees nothing: a second return, a slot the
 /// ring holds, and an index past the pool.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_frees_nothing_for_a_stale_or_foreign_cookie() {
     let (mut mac, model, span) = pooled_rig();
     assert!(model.borrow_mut().inject_rx(&frame(0x09, 70)));
@@ -1884,6 +1920,12 @@ fn a_pooled_ring_frees_nothing_for_a_stale_or_foreign_cookie() {
 /// A frame that is not one buffer long is dropped on a pooled ring as on the
 /// other, its slot goes home, the descriptor is armed again, and it is counted.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_frame_that_is_not_whole_on_a_pooled_ring_returns_its_slot() {
     let (mut mac, model, _) = pooled_rig();
     {

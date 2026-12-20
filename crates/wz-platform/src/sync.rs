@@ -276,11 +276,12 @@ mod tests {
         assert_eq!(SessionHeld::held_on_this_thread(at), marks.then_some(true));
         #[cfg(feature = "std")]
         {
-            let address = at as usize;
-            let elsewhere =
-                std::thread::spawn(move || SessionHeld::held_on_this_thread(address as *const ()))
-                    .join()
-                    .expect("the other thread reads its marks");
+            let address = at.addr();
+            let elsewhere = std::thread::spawn(move || {
+                SessionHeld::held_on_this_thread(core::ptr::without_provenance::<()>(address))
+            })
+            .join()
+            .expect("the other thread reads its marks");
             assert_eq!(
                 elsewhere,
                 marks.then_some(false),
