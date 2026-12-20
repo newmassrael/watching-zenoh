@@ -1328,8 +1328,11 @@ fn open_planned(
     // A build without the queryable refused a plan that enables one.
     #[cfg(not(feature = "queryable"))]
     let _ = admin_space;
+    // SAFETY: the clock and its copies (the links' below among them) go to this session's engine
+    // alone, opened with the word of the same time base (`clock_moves`, above), which keeps the
+    // contract (`TimeBaseClock::of`); the open reads it before that under `time_base`'s hold.
     #[cfg(feature = "time-base")]
-    let clock = SessionClock::of(time_base.as_ref(), host::clock());
+    let clock = unsafe { SessionClock::of(time_base.as_ref(), host::clock()) };
     #[cfg(not(feature = "time-base"))]
     let clock = host::clock();
     // A session opened over a client storage reads through it and advertises its protocols, so

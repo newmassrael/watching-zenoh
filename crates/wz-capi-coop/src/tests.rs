@@ -7019,6 +7019,144 @@ fn the_abis_places_drop_after_every_watcher_of_the_sessions_faces() {
     assert_eq!(drops(), ["watcher", "places"]);
 }
 
+/// What the drops of [`HoldPlaces`] and of [`WordWritesItsDrop`] wrote, in order: a log of its own,
+/// so the test beside the places' runs on its own log.
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+static HOLD_DROPS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Write `what` to [`HOLD_DROPS`].
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+fn hold_dropped(what: &'static str) {
+    HOLD_DROPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(what);
+}
+
+/// A program's word that its clock moved on, whose drop is the session's let-go of its hold of the
+/// time base (the room the word is watched from, `time_base::clock_moves`): it writes its drop to
+/// [`HOLD_DROPS`], and each watch of it, a watch of a waker that wakes nothing as "unwatched".
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+struct WordWritesItsDrop;
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl crate::ClockMoves for WordWritesItsDrop {
+    fn watch(&self, waker: core::task::Waker) {
+        hold_dropped(if waker.will_wake(core::task::Waker::noop()) {
+            "unwatched"
+        } else {
+            "watched"
+        });
+    }
+}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl Drop for WordWritesItsDrop {
+    fn drop(&mut self) {
+        hold_dropped("word");
+    }
+}
+
+/// The places of an ABI with no row, the last part of the session's state, which write their drop
+/// to [`HOLD_DROPS`].
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+struct HoldPlaces;
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl Drop for HoldPlaces {
+    fn drop(&mut self) {
+        hold_dropped("places");
+    }
+}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl wz_capi_port::AbiPlaces for HoldPlaces {
+    const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
+
+    fn laid(
+        _: &wz_session_core::bounded::Laid,
+        _: wz_session_core::bounded::At,
+        _: &wz_capi_port::KindRows,
+    ) -> Self {
+        Self
+    }
+
+    fn counted(_: &wz_capi_port::KindRows) -> Self {
+        Self
+    }
+}
+
+/// The port's callbacks, with [`HoldPlaces`] for the ABI's places.
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+enum HoldCallbacks {}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl wz_session_core::callbacks::AbiCallbacks for HoldCallbacks {
+    type Sample = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
+    type Liveliness =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+    type Matching =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Matching;
+    type Queryable =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+    type Reply = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
+    type DeclWatch =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl wz_capi_port::EngineCallbacks for HoldCallbacks {
+    type Places = HoldPlaces;
+    type FaceListeners = ();
+}
+
+/// A session lets go of its hold of the time base its clock reads, the word of its config
+/// (`CoopConfig::clock_moves`), after every other part of its state, the ABI's places, its last,
+/// among them: a part may hold a copy of the clock, which reads the program's time only while a
+/// hold of it stands. The word's watch of the session's wake goes before any part, the wake among
+/// them. Turned red by a drop of the state that lets the word go with the config, in the engine's
+/// half, its first part, or that keeps its watch past the parts (`open::let_go_state`).
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+#[test]
+fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
+    let router = Router::start(CatchAll::None);
+    let engine = Session::<HostLinks, host::Clock, HoldCallbacks>::open_made_in(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
+        config(&router).with(|config| CoopConfig {
+            clock_moves: Some(Arc::new(WordWritesItsDrop)),
+            ..config
+        }),
+        wz_session_core::policy::SessionPolicy::defaults(),
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        },
+    )
+    .expect("the session opens");
+    // What the session's close wrote: the open's watch of its wake, where its stack makes one, is
+    // left out of the log.
+    let drops = || {
+        HOLD_DROPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .filter(|what| *what != "watched")
+            .collect::<Vec<_>>()
+    };
+    assert!(drops().is_empty(), "nothing goes while the session stands");
+
+    drop(engine);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while drops().len() < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(drops(), ["unwatched", "places", "word"]);
+}
+
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is
 /// the one it holds, and letting go of it closes the session while the engine itself lives on in
 /// the other holders, as an entity declared on a session that is dropped finds it closed.
