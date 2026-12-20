@@ -4638,7 +4638,7 @@ mod tests {
 
         /// A wait bounded at a look ends within it while the session's clock stands still, on a
         /// link's input and for its room alike: a send that looks for a room nothing announces (a
-        /// slot another sender's frame holds) looks again however long the program leaves its clock
+        /// program that took nothing and has not said it is writable) looks again however long the program leaves its clock
         /// where it is. Turned red by a look counted on the session's clock, which nothing here
         /// moves: the run then ends with no thread that can go on.
         #[test]
@@ -4651,7 +4651,7 @@ mod tests {
                 waits
                     .wake
                     .count_on(Arc::new(Until::default()) as SharedClock);
-                assert_eq!(stream.write(b"abcd"), Ok(4), "the link holds its bound");
+                assert_eq!(stream.write(b"abcd"), Ok(0), "the program takes nothing");
                 let on = WaitOn::AppLink(stream.held.handle);
                 assert_eq!(
                     spent_ms(|| waits.wait(&[LinkWait::input(on)], LOOK_US)),
