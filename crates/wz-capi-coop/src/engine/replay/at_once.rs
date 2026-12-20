@@ -23,9 +23,11 @@
 use core::cell::Cell;
 
 use wz_capi_port::EngineCallbacks;
-use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 #[cfg(not(wz_in_place))]
-use wz_runtime_coop::faces::{FaceWire, LinkWire};
+use wz_runtime_coop::faces::FaceWire;
+#[cfg(any(not(wz_in_place), feature = "declaration-refusal-excludes"))]
+use wz_runtime_coop::faces::LinkWire;
+use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 #[cfg(not(wz_in_place))]
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::ClockSource;
@@ -259,19 +261,10 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     }
 }
 
-/// End the link of the face at `at`, which refused a change: its peer, which holds not what the
-/// others do, leaves the view, and its return is a join whose transfer repairs what it missed.
-#[cfg(feature = "declaration-refusal-excludes")]
-fn excluded<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    core: &EngineState<L, C, Abi>,
-    at: usize,
-) {
-    core.engine.transport.links.abort_link(&core.faces, at);
-}
-
 /// Tell the faces' peers `change`, the declaration of `row` as it is made or the retraction of the
-/// one that went, where `links`, the declaration's, admit the face, its link is up and the link's
-/// replay is past the row's place: whether a link refused it.
+/// one that went, where `links`, the declaration's, admit the face, its link is up and in the view
+/// ([`super::Replay::admits_changes`]) and the link's replay is past the row's place: whether a
+/// link refused it.
 // Out of line: each declaration and each retraction is told by this one body.
 #[inline(never)]
 pub(super) fn tell<
@@ -300,6 +293,7 @@ pub(super) fn tell<
         let told = core.faces.face(at).is_some_and(|place| {
             super::super::FaceRec::up(place).is_some()
                 && place.replay.reaches(told_at)
+                && place.replay.admits_changes()
                 && links.admits(link_sets::face_link(&place.row))
                 && place.replay.asked(row, change)
         });
@@ -310,7 +304,11 @@ pub(super) fn tell<
                 // A client's one link refusing fails the declaration whole, which takes it back.
                 && (change.is_retraction() || !super::fails_whole(true, core.engine.config.whatami))
             {
-                excluded(core, at);
+                if let Some(place) = core.faces.face(at) {
+                    if let Some(wire) = place.link.wire() {
+                        super::exclude_refusing(&place.replay, &wire);
+                    }
+                }
             }
             refused |= !matches!(sent, Sent::Took);
         }

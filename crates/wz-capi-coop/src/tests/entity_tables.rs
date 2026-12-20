@@ -1491,9 +1491,8 @@ fn a_retraction_a_link_refuses_ends_a_peers_link() {
 /// one, in every form of the session. The link's writer is lost (`Sim::lose_writes_to`): the
 /// first retraction's write is dropped, which closes the session's gate, and the second is
 /// refused at it. The CONTROL is the link in the view after the first. Turned red by a refused
-/// retraction that ends the link and leaves its face in the view (`at_once::exclude` where each
-/// change is told as it is made): the declaration is sent on the ended link, whose refusal fails
-/// it whole.
+/// retraction that ends the link and leaves its face in the view (`at_once::tell` where each change
+/// is told as it is made): the declaration is sent on the ended link, whose refusal fails it whole.
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
 #[test]
 fn a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link() {

@@ -59,7 +59,10 @@ use super::CoopLinks;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
 #[cfg(any(
-    all(feature = "query", feature = "declaration-refusal-excludes"),
+    all(
+        feature = "declaration-refusal-excludes",
+        any(feature = "query", wz_plans)
+    ),
     not(wz_told_at_once)
 ))]
 use wz_runtime_coop::faces::LinkWire;
@@ -341,7 +344,7 @@ pub(super) struct Replay {
     /// its link is ended, so its return is a join whose transfer repairs what it missed. Set only
     /// where a refusal excludes (`declaration-refusal-excludes`); gone with the link.
     #[cfg(feature = "declaration-refusal-excludes")]
-    excluded: bool,
+    excluded: core::cell::Cell<bool>,
     /// The place of the next row the replay under way tells (`SessionTables::told_place`): what
     /// the peer was told is every row before it.
     #[cfg(wz_told_at_once)]
@@ -402,7 +405,7 @@ impl Default for Replay {
             #[cfg(all(feature = "link-sets", feature = "liveliness"))]
             held_back: false,
             #[cfg(feature = "declaration-refusal-excludes")]
-            excluded: false,
+            excluded: core::cell::Cell::new(false),
             #[cfg(wz_told_at_once)]
             next: 0,
             #[cfg(feature = "liveliness")]
@@ -453,19 +456,10 @@ impl Replay {
     /// Whether a change reaches the destination: not once it refused one, where a refusal excludes
     /// (`declaration-refusal-excludes`), until its link is gone; always where a refusal is the
     /// refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
-    #[cfg(any(
-        not(wz_told_at_once),
-        all(
-            test,
-            feature = "std",
-            feature = "declaration-refusal-excludes",
-            feature = "query"
-        )
-    ))]
     pub(super) fn admits_changes(&self) -> bool {
         #[cfg(feature = "declaration-refusal-excludes")]
         {
-            !self.excluded
+            !self.excluded.get()
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
         {
@@ -688,21 +682,13 @@ impl Replay {
 /// What a face is told the session holds: the transfer of its declarations at the session's pace,
 /// the announcement of one and its retraction.
 pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The link of the face at `at` refused a change at a plan's write: whether the face leaves the
-    /// view for it, as one that refused under the lock does ([`exclude_refusing`]), where a refusal
-    /// excludes (`declaration-refusal-excludes`); its link is then the caller's to end, after the
-    /// session's lock as every end of a link is. Without the feature a refusal is the refusing
-    /// face's miss alone, and nothing leaves.
-    #[cfg(wz_plans)]
-    fn excluded_at_write(&mut self, at: usize) -> bool;
-
     /// The link of the face at `at` refused the operation's own message as it was sent, under the
-    /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
-    /// link refused it at a plan's write does (`Session::leg_refused`), where a refusal excludes
+    /// session's lock (`Legs::own`) or at a plan's write (`Session::leg_refused`): the face leaves
+    /// the view and its link is ended ([`exclude_refusing`]), where a refusal excludes
     /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
     /// later operation finds: the excluded face is told nothing more and its next link everything.
     /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", wz_plans))]
     fn exclude_refused_now(&mut self, at: usize);
 
     /// How many faces left the view for a refusal and hold their links still
@@ -942,24 +928,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Replays<L, C, Abi> for EngineState<L, C, Abi>
 {
-    #[cfg(wz_plans)]
-    fn excluded_at_write(&mut self, at: usize) -> bool {
-        #[cfg(feature = "declaration-refusal-excludes")]
-        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.replay.excluded = true;
-            return true;
-        }
-        #[cfg(not(feature = "declaration-refusal-excludes"))]
-        let _ = at;
-        false
-    }
-
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", wz_plans))]
     fn exclude_refused_now(&mut self, at: usize) {
         #[cfg(feature = "declaration-refusal-excludes")]
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             if let Some(wire) = face.link.wire() {
-                exclude_refusing(&mut face.replay, &wire);
+                exclude_refusing(&face.replay, &wire);
             }
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -1370,7 +1344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 #[cfg(feature = "declaration-refusal-excludes")]
-                exclude_refusing(&mut face.replay, &wire);
+                exclude_refusing(&face.replay, &wire);
             }
             _ => {
                 if turn {
@@ -2785,8 +2759,8 @@ fn tell_face_by<Abi: EngineCallbacks>(
 // Out of line: the one place a refusal excludes, named by the capability-cost gate.
 #[cfg(feature = "declaration-refusal-excludes")]
 #[inline(never)]
-fn exclude_refusing<W: wz_runtime_coop::faces::FaceWire + ?Sized>(replay: &mut Replay, wire: &W) {
-    replay.excluded = true;
+fn exclude_refusing<W: wz_runtime_coop::faces::FaceWire + ?Sized>(replay: &Replay, wire: &W) {
+    replay.excluded.set(true);
     wire.abort();
 }
 
@@ -3667,7 +3641,7 @@ mod tests {
         assert!(replay.admits_changes(), "CONTROL: nothing refused");
         #[cfg(feature = "declaration-refusal-excludes")]
         {
-            replay.excluded = true;
+            replay.excluded.set(true);
             assert!(
                 !replay.admits_changes(),
                 "the refusing destination left the view"
