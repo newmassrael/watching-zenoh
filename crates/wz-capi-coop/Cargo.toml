@@ -1142,7 +1142,9 @@ face-send-places = ["reader-never-waits"]
 # several faces or to none (`atomic-tx`, `publish-targets`) name it. A send that waits for no room
 # in its call comes back for a chain its link found no room for, so the chain is kept for it
 # (`wz-session-core/tx-kept-chain`).
-reader-never-waits = ["wz-session-core/tx-kept-chain"]
+# The rest of a frame a link's stream did not take is the link's to keep and write on
+# (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
+reader-never-waits = ["wz-session-core/tx-kept-chain", "wz-runtime-coop/keeps-rest"]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
 # place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,

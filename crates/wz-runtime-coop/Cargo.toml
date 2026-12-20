@@ -98,10 +98,16 @@ feature-sets = [
 # trait-skeleton-free.
 #
 # The defaults are behaviours of the links (`dial-in-flight`, `dial-address-reader`,
-# `endpoint-metadata` and `handshake-sieve`, below), which pull no dependency, so a build with default features still
-# pulls only the sync primitives.
+# `endpoint-metadata`, `handshake-sieve` and `keeps-rest`, below), which pull no dependency, so a
+# build with default features still pulls only the sync primitives.
 [features]
-default = ["dial-in-flight", "dial-address-reader", "endpoint-metadata", "handshake-sieve"]
+default = [
+    "dial-in-flight",
+    "dial-address-reader",
+    "endpoint-metadata",
+    "handshake-sieve",
+    "keeps-rest",
+]
 # R311bb — alloc lane now pulls portable-atomic{,-util} so Arc /
 # AtomicBool / AtomicU64 stay available on thumbv6m (Cortex-M0+),
 # closing the M0+ alloc gap that R311av documented. Native-atomic
@@ -322,7 +328,12 @@ serial = [
 # profile (`ws_link::WsLinks` with `alloc`, `ws_link::WsStack` with `session-slot`), so this takes
 # the unicast session and leaves the heap to the profile. Without it a `ws/` endpoint is a scheme
 # the build does not carry.
-ws = ["session-unicast", "endpoint-metadata", "wz-session-core/transport-link-ws"]
+ws = [
+    "session-unicast",
+    "endpoint-metadata",
+    "keeps-rest",
+    "wz-session-core/transport-link-ws",
+]
 
 # Links over a pair of named FIFOs on this host (`unixpipe/` locators): the locator of one, read
 # and written with the session core's grammar. The link over the FIFOs is the heap profile's, so
@@ -517,6 +528,17 @@ accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
 # without it such a message ends the link as any unit past the buffer does, as zenoh-pico refuses a
 # length its batch cannot take, and the link links none of the sieve's bodies.
 handshake-sieve = []
+# `keeps-rest`: a stream link whose stream took part of a frame keeps the rest in the frame's record
+# of its ring and writes it on once the stream has room, from whichever step finds it
+# (`stream_link::rest`), so no send and no read of a session waits for a link's peer to read. A
+# behaviour zenoh-pico's link does not have: its send waits in its socket's write until the stream
+# took the batch whole (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`), as a
+# link of a build without it does (`stream_link::in_call`), and such a build carries none of what a
+# kept rest is written by. On in a build that names nothing, and named by each engine whose reader
+# waits for no link: the pico ABI's through its capability `reader-never-waits`, the MCU shells,
+# whose one thread reads every session, and `ws`, whose client's frames wait for the answer to its
+# opening request.
+keeps-rest = []
 # No `session-close-ingress` here: the lifecycle verbs compile only beside a
 # secure channel (decision D2 of docs/session-lifecycle-intent.md), and this
 # runtime cannot promise one, so a feature naming the verbs here would name a

@@ -34,7 +34,7 @@ critical-section = { version = "1", features = ["restore-state-u32"] }
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
 
 # The stream port the witness is written against (`StreamSocket`, `StreamDial`, `StreamListen`).
-wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc"] }
+wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc", "keeps-rest"] }
 # The refusal a stream's dial answers with (`transport_refusal::LinkOpenError`).
 wz-session-core = { path = "../../../crates/wz-session-core", default-features = false }
 # The monotonic tick the listener's handshake deadline reads.
