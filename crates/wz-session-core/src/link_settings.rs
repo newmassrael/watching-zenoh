@@ -46,6 +46,8 @@ use core::num::NonZeroUsize;
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
 use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
+#[cfg(feature = "link-times")]
+use crate::session_init_params::blocking_wait_us;
 
 /// The stack a link rides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -820,11 +822,19 @@ impl LinkSettings {
 
     /// How long, in microseconds, a message that may not be dropped waits for room on a link that
     /// advertises the lease `lease_ms`, where the statement states a wait of the link's own: never
-    /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
+    /// past that lease, and where the session's other links wait behind it, no longer than the lease
+    /// and the keep-alives of those links, `behind`, leave it ([`blocking_wait_us`]).
     #[cfg(feature = "link-times")]
-    pub fn send_wait_us(&self, lease_ms: u64) -> Option<u64> {
-        self.send_ms()
-            .map(|send_ms| send_ms.min(lease_ms).saturating_mul(1_000))
+    pub fn send_wait_us(
+        &self,
+        lease_ms: u64,
+        behind: Option<(u64, crate::session_init_params::KeepAliveConf)>,
+    ) -> Option<u64> {
+        let own_us = blocking_wait_us(self.send_ms()?.saturating_mul(1_000), lease_ms, None);
+        Some(match behind {
+            None => own_us,
+            Some((lease_ms, keep_alive)) => blocking_wait_us(own_us, lease_ms, Some(keep_alive)),
+        })
     }
 
     /// This statement read inside `outer`, the layer around it: each member this one states, and
@@ -2024,17 +2034,33 @@ mod tests {
     }
 
     /// A send's wait is a link's and a group's, in microseconds where it is read, and on a link it
-    /// ends no later than the link's lease. Turned red by a kind check that names it of one kind,
-    /// a wait read as milliseconds, or one past the lease.
+    /// ends no later than the link's lease, nor than what the session's other links, which wait
+    /// behind it, leave it of theirs. Turned red by a kind check that names it of one kind, a wait
+    /// read as milliseconds, or one past either lease.
     #[cfg(feature = "link-times")]
     #[test]
     fn a_sends_wait_is_either_kinds_and_ends_within_the_lease() {
         let send = LinkSettings::default().with_send_ms(Some(400));
         assert_eq!(send.admit_under(link_under(SnResolution::Bits32)), Ok(()));
         assert_eq!(send.admit_under(group_under(None)), Ok(()));
-        assert_eq!(send.send_wait_us(10_000), Some(400_000));
-        assert_eq!(send.send_wait_us(300), Some(300_000));
-        assert_eq!(LinkSettings::default().send_wait_us(10_000), None);
+        assert_eq!(send.send_wait_us(10_000, None), Some(400_000));
+        assert_eq!(send.send_wait_us(300, None), Some(300_000));
+        assert_eq!(LinkSettings::default().send_wait_us(10_000, None), None);
+        let pico = crate::session_init_params::KeepAliveConf::PICO;
+        assert_eq!(
+            send.send_wait_us(10_000, Some((900, pico))),
+            Some(300_000),
+            "two of the other links' three intervals are left them"
+        );
+        assert_eq!(
+            send.send_wait_us(200, Some((900, pico))),
+            Some(200_000),
+            "the link's own lease is the shorter"
+        );
+        assert_eq!(
+            LinkSettings::default().send_wait_us(10_000, Some((900, pico))),
+            None
+        );
     }
 
     /// A statement of an endpoint's waits states its first and its longest, never below the

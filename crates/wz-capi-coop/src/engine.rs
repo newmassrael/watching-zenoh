@@ -229,6 +229,8 @@ use wz_session_core::policy_binding::OutsideDomain;
 #[cfg(wz_program_writes)]
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::SessionLinkActions;
+#[cfg(wz_blocking_waits)]
+use wz_session_core::session_init_params::blocking_wait_us;
 use wz_session_core::session_init_params::{
     CookieKey, HeldDrop, KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
     ZidError, ZID_MAX,
@@ -6007,19 +6009,6 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 }
 
-/// The longest a message that may not be dropped waits for a link's room with nothing held:
-/// its `wait_before_close`, and never past the session's lease, by the end of which a link whose
-/// peer reads nothing is ended anyway.
-#[cfg(wz_blocking_waits)]
-const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
-    let lease_us = lease_ms.saturating_mul(1_000);
-    if wait_before_close_us < lease_us {
-        wait_before_close_us
-    } else {
-        lease_us
-    }
-}
-
 /// Wait, with nothing of the session held, for a link that owes its stack the rest of a frame of a
 /// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
 /// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
@@ -6041,22 +6030,6 @@ fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64)
 /// (`Session::look_for_room`): a millisecond, a tick of the clocks the waits count in.
 #[cfg(wz_behind_waiters)]
 pub(crate) const ROOM_LOOK_MS: u64 = 1;
-
-#[cfg(test)]
-mod room_wait_tests {
-    /// A blocking message waits for room its `wait_before_close`, and never past the session's
-    /// lease. Turned red by a wait read off one of the two alone, or a lease read as
-    /// microseconds.
-    #[test]
-    #[cfg(wz_blocking_waits)]
-    fn a_blocking_wait_ends_at_its_wait_or_the_lease_whichever_is_first() {
-        use super::blocking_wait_us;
-        assert_eq!(blocking_wait_us(5_000_000, 10_000), 5_000_000);
-        assert_eq!(blocking_wait_us(5_000_000, 2_000), 2_000_000);
-        assert_eq!(blocking_wait_us(0, 2_000), 0);
-        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX), u64::MAX);
-    }
-}
 
 /// What a face's link made of one send of a put's leg ([`LinkLeg::send_to`]), apart from what the
 /// send means for the publish: a link that is down is skipped by the publish as one that took the
@@ -14488,12 +14461,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cookie: Default::default(),
             // Where the link waits for its room in place (`wz_links_wait`), a message
             // that may not be dropped waits within the lease, by the end of which a link whose
-            // peer reads nothing is ended anyway, as a send that waits with nothing held does.
+            // peer reads nothing is ended anyway, as a send that waits with nothing held does; where
+            // the other links' sends wait behind it, within what their keep-alives leave of it.
             #[cfg(wz_links_wait)]
             tx_queue: TxQueueConf {
                 wait_before_close_us: blocking_wait_us(
                     self.config.tx_queue.wait_before_close_us,
                     self.config.lease_ms,
+                    crate::form::LINKS_SHARE_A_SEND.then_some(self.config.keep_alive),
                 ),
                 ..self.config.tx_queue
             },
@@ -15875,6 +15850,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed_wait_us = blocking_wait_us(
             core.engine.config.tx_queue.wait_before_close_us,
             core.engine.config.lease_ms,
+            None,
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(feature = "push")]
@@ -23403,6 +23379,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 == blocking_wait_us(
                     state.config.tx_queue.wait_before_close_us,
                     state.config.lease_ms,
+                    None,
                 ),
         )]);
         Some(copies.collect())
@@ -23992,6 +23969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             now_us.saturating_add(blocking_wait_us(
                 config.tx_queue.wait_before_close_us,
                 config.lease_ms,
+                None,
             ))
         });
         drop(core);
@@ -24074,6 +24052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 now_us.saturating_add(blocking_wait_us(
                     config.tx_queue.wait_before_close_us,
                     config.lease_ms,
+                    None,
                 ))
             });
             let links = &core.0.engine.transport.links;

@@ -1064,7 +1064,7 @@ config WZ_CAP_LINK_TIMES
 	default n
 	select WZ_CAP_LINK_SETTINGS
 	help
-	  The times one link is opened with apart from the session's, members of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path: how long a message that may not be dropped waits for room on it, the waits between two tries of its endpoint, how long each of its handshake's two exchanges may take, how long z_open waits for its first link (0 for not at all, the session dialling on behind it), and how many keep-alives a group sends in a lease. A build without it refuses a statement that names one.
+	  The times one link is opened with apart from the session's, members of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path: how long a message that may not be dropped waits for room on it (never longer, where the session's other links' sends wait behind it, than reader-never-waits says), the waits between two tries of its endpoint, how long each of its handshake's two exchanges may take, how long z_open waits for its first link (0 for not at all, the session dialling on behind it), and how many keep-alives a group sends in a lease. A build without it refuses a statement that names one.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TASKS
@@ -1520,7 +1520,7 @@ config WZ_CAP_READER_NEVER_WAITS
 	bool "reader-never-waits"
 	default n
 	help
-	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
+	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed. In a build whose session may hold more links than one, every link's sends wait behind that one, the keep-alives of the others among them, so it waits no longer than the session's lease less two of its keep-alive intervals, whatever longer wait the session or the link states: 3.3 s under zenoh-pico's lease of 10 s kept alive three times in it. Where two intervals are the whole lease, as with two keep-alives or one in it, it waits for nothing: a link that has no room for the message when it is written is closed. A build of one link waits the whole wait stated, up to the lease. Besides, the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
 	  Exported by: pico.
 
 config WZ_CAP_PREPARED_GROUP_PUTS

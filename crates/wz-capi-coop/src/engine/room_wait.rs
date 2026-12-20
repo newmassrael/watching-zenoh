@@ -342,7 +342,7 @@ impl SendWait {
             return PushDeadline::new(true, conf);
         }
         let within_lease = TxQueueConf {
-            wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms),
+            wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms, None),
             ..*conf
         };
         PushDeadline::new(false, &within_lease)

@@ -315,6 +315,11 @@ pub(crate) type OneHolderPlace = Flag;
 #[cfg(not(wz_place_carries))]
 pub(crate) type OneHolderPlace = wz_runtime_coop::sync::UnnestedFlag;
 
+/// Whether more links than one wait behind a send that waits for its link's room
+/// (`SessionRuntime::LINKS_SHARE_A_SEND`): every send ends in its call, under the one send lock or on
+/// the one thread of a session that may hold more than its dial role's link.
+pub(crate) const LINKS_SHARE_A_SEND: bool = cfg!(all(wz_in_place, not(wz_one_link)));
+
 /// The owner of the values the session's runtime lends its links' sessions: the session's lock
 /// (`Session::lock`), under which alone they are reached, so they take no lock of their own
 /// ([`SessionLock`]).
@@ -338,6 +343,7 @@ unsafe impl ConfinedOwner for UnderCoreLock {
     // room in place, within the message's deadline, as zenoh-pico's send waits in its socket's
     // write (`Session::on_dial`).
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
+    const LINKS_SHARE_A_SEND: bool = LINKS_SHARE_A_SEND;
     const SENDS_END_IN_CALL: bool = cfg!(wz_in_place);
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
@@ -381,6 +387,7 @@ unsafe impl ConfinedOwner for UnderFaceLocks {
     // A send waits for its link's room in place where every send ends in its call: the read steps
     // the link by its read slot, which no send holds.
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
+    const LINKS_SHARE_A_SEND: bool = LINKS_SHARE_A_SEND;
     const SENDS_END_IN_CALL: bool = cfg!(wz_in_place);
 }
 

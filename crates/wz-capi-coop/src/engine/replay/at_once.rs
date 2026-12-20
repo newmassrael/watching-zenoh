@@ -198,6 +198,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             now_us.saturating_add(blocking_wait_us(
                 config.tx_queue.wait_before_close_us,
                 config.lease_ms,
+                None,
             ))
         });
         let left_us = due_us.saturating_sub(now_us);

@@ -10775,13 +10775,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn stated_send_wait_us(&self) -> Option<u64> {
         #[cfg(feature = "session-unicast-accept")]
         let lease_ms = self.own_lease_ms();
+        #[cfg(feature = "session-unicast-accept")]
+        let behind =
+            R::LINKS_SHARE_A_SEND.then_some((self.params.lease_ms, self.params.keep_alive));
         self.with_facts(|facts| {
             #[cfg(feature = "session-unicast-accept")]
             if let Some(wait_us) = facts
                 .handshake
                 .answered_node
                 .as_ref()
-                .and_then(|node| node.send_wait_us(lease_ms))
+                .and_then(|node| node.send_wait_us(lease_ms, behind))
             {
                 return Some(wait_us);
             }

@@ -2426,7 +2426,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             tx_queue: wz_session_core::session_init_params::TxQueueConf {
                 // A group's link is ended by no lease of its own, which bounds no wait.
                 wait_before_close_us: stated
-                    .send_wait_us(u64::MAX)
+                    .send_wait_us(u64::MAX, None)
                     .unwrap_or(params.tx_queue.wait_before_close_us),
                 ..params.tx_queue
             },
