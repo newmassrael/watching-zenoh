@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A message is written into the batch it leaves in, through one writer; the six buffers and sinks beside it are deleted, and the replacement closes here.
+'''
+changes = '''
+A body states its layout once and write_at puts it in its place. store_tx, the six encode buffers, batch_from, the identity body and both encode_tx are deleted, 2,565 lines fewer. A session with no router asks for no router row on a put.
+'''
+verification = '''
+With step 2a, against main: nostd -3,296, pdef -5,136 and api -5,360 bytes of flash, RAM unchanged. A put takes 2,035.2 instructions (2,071.8 in zenoh-pico), a get 11,818.0, its answer 9,820.9 and a received declaration 3,473.5. The forms of gate 1l compile.
+'''
+carry = '''
+The claim of a place and its hand-over are left for after the link step: 185 instructions a message.
+'''
