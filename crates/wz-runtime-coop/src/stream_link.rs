@@ -9459,7 +9459,7 @@ mod tests {
         /// bound, by a failed write that leaves the link standing, or by a reader told nothing.
         #[test]
         fn a_stream_that_takes_nothing_ends_its_link_at_the_bound() {
-            for (wait_us, waits) in [(WAIT_US, vec![WAIT_US]), (0, vec![])] {
+            for (wait_us, waits) in [(WAIT_US, &[WAIT_US][..]), (0, &[][..])] {
                 let link = shaped(wait_us);
                 assert_eq!(
                     send_lent(&link, b"first", Some(3)),
