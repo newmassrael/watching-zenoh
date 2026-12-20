@@ -88,9 +88,11 @@ impl Ledger {
         self.moves
     }
 
-    /// What the ledger answers changes now: counted where the session's due is read off the count.
+    /// What the ledger answers changes now, or a carrier takes what the session's gossip owes
+    /// (`Session::carry_gossip`), which owes the ledger as it comes to owe: counted where the
+    /// session's due is read off the count.
     #[inline]
-    fn moved(&mut self) {
+    pub(super) fn moved(&mut self) {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             self.moves = self.moves.wrapping_add(1);
