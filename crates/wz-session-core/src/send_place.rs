@@ -5546,6 +5546,40 @@ mod tests {
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
     }
 
+    /// A frame the link fails as a message that joins none sends it ahead of its own is told with
+    /// that message, whose own frame leaves behind it. The CONTROL is the same two with no failure.
+    /// Turned red by a push that answers for its own frame alone.
+    #[test]
+    fn a_frame_lost_ahead_of_a_message_is_told_with_it() {
+        for fails in [false, true] {
+            let socket = Socket::with_room(8);
+            if fails {
+                socket.fail_offers.borrow_mut().push(0);
+            }
+            let mut place = place(64, false);
+            let windowed = PlaceRide {
+                in_window: true,
+                ..ALONE
+            };
+            assert_eq!(
+                ride(&mut place, &socket, message(true, false), b"a", windowed),
+                Ok(PushOutcome::Pushed),
+                "the window holds the frame"
+            );
+            assert_eq!(
+                ride(&mut place, &socket, message(true, false), b"b", ALONE),
+                Ok(if fails {
+                    PushOutcome::Lost
+                } else {
+                    PushOutcome::Pushed
+                })
+            );
+            let ahead = (!fails).then(|| frame(true, 0, &[b"a"]));
+            let seen: Vec<_> = ahead.into_iter().chain([frame(true, 1, &[b"b"])]).collect();
+            assert_eq!(socket.seen(), seen);
+        }
+    }
+
     /// A message of a window joins the frame its lane holds open asking nothing of what a frame's
     /// opening asks: no room of the link, no number. A message of another lane joins nothing and
     /// opens a frame of its own, asking its room. Turned red by a join that asks the link for room
