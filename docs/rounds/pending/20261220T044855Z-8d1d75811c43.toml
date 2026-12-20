@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay main's red app_transport_doors::a_datagram_pair_carries_a_put_and_a_get (z_open -89): in a build with the program transport and no udp listener, region_kind counted a udp/ listen as a udp port no region places; and make a udp unicast listen with nothing to carry it refuse as the pinned pico refuses it (-92, link.c falls to _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN).
+'''
+changes = '''
+- The udp listen is judged in one place, judged_endpoints, by OpenConfig::listen_side: a udp unicast listen with nothing to carry it is refused with -92 as the pinned pico refuses it (link.c falls to _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN); place_session and device_requires keep main's reading.listening.
+- region_kind counts a udp port only with udp-listen and a udp listen; otherwise the listen is placed as a listener, as the config-made plan places it.
+- listened_endpoint stays TLS-only as on main and takes the Side, so the TLS rows judge alike. Supersedes the four earlier attempts by Change-Id.
+'''
+verification = '''
+- Lane: app_transport_doors::a_datagram_pair_carries_a_put_and_a_get -89 on main (10/11), green after; doors plus udp_listen_refused 13/13; lib default 35 (endpoint, open_persistence, read_open, region_kind); lib udp-listen form 20; clippy -D warnings of capi-pico in three forms on the tip merged with main; static gates rc 0.
+- Red proof: with checked's udp refusal turned off, a_udp_endpoint_to_listen_on_is_refused_as_pico_refuses_it fails (-102 against -92); the pass-over control stays green.
+- size-verdict against a92656cb3e: nostd 0, pdef 0, api 0, ship +12 (checked +26, place_session +8, .xdata -4), RAM 0.
+'''
+carry = '''
+- none
+'''
