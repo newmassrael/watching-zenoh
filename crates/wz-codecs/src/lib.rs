@@ -112,9 +112,9 @@ pub fn read_judged_by<'f, T>(
     read: impl FnOnce(&mut sce_forge_runtime::codec::SceCursor<'f>) -> T,
 ) -> T {
     let held = cursor.admission();
-    let mut judged = admitting(*cursor, set);
-    let value = read(&mut judged);
-    *cursor = admitting(judged, held);
+    *cursor = admitting(*cursor, set);
+    let value = read(cursor);
+    *cursor = admitting(*cursor, held);
     value
 }
 
@@ -173,6 +173,20 @@ mod judged_by {
         assert!(cursor.refused().is_some());
         assert_eq!(cursor.admission(), None);
         assert_eq!(head(&mut cursor), Ok(()));
+    }
+
+    /// Turned red by a `read_judged_by` that gives the cursor back where it was lent when the
+    /// read fails after its first bytes.
+    #[test]
+    fn a_read_that_fails_leaves_the_cursor_where_it_stopped() {
+        let mut cursor = SceCursor::new(&WIRE);
+        let failed: Result<(), CodecError> = read_judged_by(&mut cursor, None, |cursor| {
+            head(cursor)?;
+            head(cursor)
+        });
+        assert!(failed.is_err());
+        assert_eq!(cursor.remaining(), 0);
+        assert_eq!(cursor.admission(), Some(&AdmissionSet::DOCUMENT));
     }
 }
 

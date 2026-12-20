@@ -529,6 +529,10 @@ path = "docs/size/steps/row-view-by-job.md"
 about = "Lane RXD, its CONN part: the engine's row view of OL-2d read by the job of each body, against zenoh-pico's peers, filters and session holders"
 
 [[document]]
+path = "docs/size/steps/small-shared-bodies.md"
+about = "Small shared bodies: what each copied line of a helper leaves at its sites, and the few that were copies (SB-1)"
+
+[[document]]
 path = "docs/size/steps/core-inline.md"
 about = "the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell"
 
