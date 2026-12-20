@@ -623,7 +623,14 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             if open_outside_window(place) {
                 place.flush(wire);
             }
-            place.offer_held(wire)
+            #[cfg(feature = "multicast-send-hold")]
+            {
+                place.offer_held(wire)
+            }
+            #[cfg(not(feature = "multicast-send-hold"))]
+            {
+                false
+            }
         })
         .unwrap_or_else(|| self.counts.holds())
     }

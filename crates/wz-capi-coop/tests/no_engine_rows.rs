@@ -13,8 +13,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
-    OpenStorage, PlanFrom, PlanShape,
+    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage,
+    PlanFrom, PlanShape, ShapeRegion,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
@@ -113,7 +113,7 @@ fn config() -> CoopConfig {
 }
 
 /// The engine of [`config`] made by `region`, its arena from [`Counting`], held and not dialled.
-fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
+fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
     Engine::assemble(
         host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
@@ -144,7 +144,7 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
 fn engines_past_the_builds_rows_are_held_at_once_where_no_table_keeps_them() {
     let rows = ArenaRegion::of(PlanShape::of(&config()), SessionLimits::defaults())
         .expect("the build lays the config out");
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     let held: Vec<EngineHold<Engine>> =

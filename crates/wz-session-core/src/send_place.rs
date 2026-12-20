@@ -279,7 +279,8 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     /// The answer of a push whose batch the lender lent no bytes for: the room it waits for is
     /// not there.
     #[cfg(wz_data_send)]
-    fn unlent(&self) -> Result<PushOutcome, SendWireError> {
+    fn unlent(&self, wire: &W) -> Result<PushOutcome, SendWireError> {
+        let _ = wire;
         Ok(PushOutcome::Congested)
     }
 
@@ -287,8 +288,7 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     /// does, the claim let go: a lender that lends only whole batches never gives one.
     #[cfg(wz_data_send)]
     fn fell_short(&self, wire: &W) -> Result<PushOutcome, SendWireError> {
-        let _ = wire;
-        self.unlent()
+        self.unlent(wire)
     }
 
     /// Write a frame sent whole of `reliable`'s channel on `priority`'s conduit into bytes
@@ -915,14 +915,19 @@ trait PlaceIo {
 trait PushIo: PlaceIo {
     fn capacity(&self) -> usize;
     fn bytes(&mut self) -> &mut [u8];
+    // Told only to a lender that counts where it lent: a link's ring keeps no count.
+    #[cfg(any(not(wz_ring_place), test))]
     fn began(&mut self);
     #[cfg(all(
         feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        any(not(wz_ring_place), test)
     ))]
     fn reopened(&mut self, what: BatchFor);
     fn keeps_open(&self) -> bool;
-    fn claim(&mut self, want: usize, what: BatchFor) -> bool;
+    /// The lender's `BatchLend::reserve` within `room`, or its `BatchLend::claim` where no room
+    /// is asked with the bytes.
+    fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved;
     #[cfg(wz_whole_frames)]
     fn send_whole(
         &mut self,
@@ -932,10 +937,11 @@ trait PushIo: PlaceIo {
         deadline: &mut PushDeadline,
         frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
     ) -> WholeFrame;
+    // Asked only of a lender whose bytes can be taken back while they are claimed.
+    #[cfg(any(not(wz_ring_place), test))]
     fn holds_claim(&mut self) -> bool;
     fn unlent(&self) -> Result<PushOutcome, SendWireError>;
     fn fell_short(&self) -> Result<PushOutcome, SendWireError>;
-    fn reserve(&mut self, want: usize, what: BatchFor, deadline: &mut PushDeadline) -> Reserved;
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -1063,13 +1069,15 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
         self.lend.bytes()
     }
 
+    #[cfg(any(not(wz_ring_place), test))]
     fn began(&mut self) {
         self.lend.began();
     }
 
     #[cfg(all(
         feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        any(not(wz_ring_place), test)
     ))]
     fn reopened(&mut self, what: BatchFor) {
         self.lend.reopened(what);
@@ -1079,8 +1087,12 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
         self.lend.keeps_open()
     }
 
-    fn claim(&mut self, want: usize, what: BatchFor) -> bool {
-        self.lend.claim(self.wire, want, what)
+    fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved {
+        match room {
+            Some(deadline) => self.lend.reserve(self.wire, want, what, deadline),
+            None if self.lend.claim(self.wire, want, what) => Reserved::Claimed,
+            None => Reserved::Unlent,
+        }
     }
 
     #[cfg(wz_whole_frames)]
@@ -1096,20 +1108,17 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
             .send_whole(self.wire, priority, reliable, want, deadline, frame)
     }
 
+    #[cfg(any(not(wz_ring_place), test))]
     fn holds_claim(&mut self) -> bool {
         self.lend.holds_claim(self.wire)
     }
 
     fn unlent(&self) -> Result<PushOutcome, SendWireError> {
-        self.lend.unlent()
+        self.lend.unlent(self.wire)
     }
 
     fn fell_short(&self) -> Result<PushOutcome, SendWireError> {
         self.lend.fell_short(self.wire)
-    }
-
-    fn reserve(&mut self, want: usize, what: BatchFor, deadline: &mut PushDeadline) -> Reserved {
-        self.lend.reserve(self.wire, want, what, deadline)
     }
 
     #[cfg(all(
@@ -1588,7 +1597,9 @@ impl PlaceState {
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no
     /// room keeps it where the place holds, and is otherwise waited on until it takes it, where
     /// the sender may wait, or the session ends.
-    #[cfg_attr(wz_place_one_body, inline(never))]
+    // Out of line: a push, a chain and a flush each send the batch from places of their own, and
+    // the hand-over inlined at each of them cost more than the call.
+    #[inline(never)]
     fn send_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) {
         if self.len == 0 || self.held() {
             return;
@@ -1927,6 +1938,7 @@ impl PlaceState {
                 self.head = Some(FrameHead { lane, sn });
                 self.open = true;
                 self.opened();
+                #[cfg(any(not(wz_ring_place), test))]
                 io.began();
                 Ok(self.written(io, message.express, ride.in_window, may_wait))
             }
@@ -2032,12 +2044,14 @@ impl PlaceState {
     /// Whether the lender still holds the bytes of the open batch; where it does not, the batch
     /// is lost with them.
     fn claim_holds<I: Io + ?Sized>(&mut self, io: &mut I) -> bool {
-        if io.holds_claim() {
-            return true;
+        #[cfg(any(not(wz_ring_place), test))]
+        if !io.holds_claim() {
+            self.lose_batch();
+            self.lose(io);
+            return false;
         }
-        self.lose_batch();
-        self.lose(io);
-        false
+        let _ = io;
+        true
     }
 
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
@@ -2093,11 +2107,11 @@ impl PlaceState {
             #[cfg(feature = "room-promises")]
             promised: matches!(room, RoomAsk::Promised),
         };
-        let answer = match room {
-            RoomAsk::Within(deadline) => io.reserve(want, what, deadline),
-            _ if io.claim(want, what) => Reserved::Claimed,
-            _ => Reserved::Unlent,
+        let within = match room {
+            RoomAsk::Within(deadline) => Some(deadline),
+            _ => None,
         };
+        let answer = io.claim(want, what, within);
         self.claimed = answer == Reserved::Claimed;
         answer
     }
@@ -2158,6 +2172,7 @@ impl PlaceState {
                 self.lean = Some(lane);
                 self.open = false;
                 self.opened();
+                #[cfg(any(not(wz_ring_place), test))]
                 io.began();
                 self.send_batch(io, may_wait);
                 Ok(self.pushed(io))
@@ -2397,7 +2412,7 @@ impl PlaceState {
         body: &dyn WireWrite,
         mut plan: crate::frame_encode::FragmentPlan,
     ) -> Result<PushOutcome, SendWireError> {
-        use crate::frame_encode::{write_fragment, FragmentBody};
+        use crate::frame_encode::FragmentBody;
 
         // A build whose encoders write the heap's vector has the message as bytes, once.
         #[cfg(not(feature = "transport-tx-lend"))]
@@ -2412,7 +2427,6 @@ impl PlaceState {
         let message = FragmentBody::Bytes(&whole);
         #[cfg(feature = "transport-tx-lend")]
         let message = FragmentBody::Encoded(body);
-        let ext_qos = ext_qos(lane.priority);
         while let Some(span) = plan.next_span() {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
@@ -2421,6 +2435,7 @@ impl PlaceState {
             // span says which it is, so the first's steps are not compiled twice over.
             if span.first {
                 if self.claimed {
+                    #[cfg(any(not(wz_ring_place), test))]
                     io.reopened(BatchFor {
                         priority: lane.priority,
                         reliable: lane.reliable,
@@ -2498,10 +2513,7 @@ impl PlaceState {
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
             }
-            let written = self.write_at(io, 0, |mut buf| {
-                write_fragment(handle_of(&mut buf), &span, message, lane.reliable, ext_qos)
-            });
-            let (len, written) = match written {
+            let (len, written) = match self.write_span(io, &span, message, lane) {
                 Ok(written) => written,
                 Err(error) => {
                     self.release(io);
@@ -2523,6 +2535,7 @@ impl PlaceState {
                 }
                 plan.measure(len);
             }
+            #[cfg(any(not(wz_ring_place), test))]
             io.began();
             let _ = sns.mint(lane.priority, lane.reliable);
             self.len = written;
@@ -2535,6 +2548,33 @@ impl PlaceState {
             deadline.next_fragment();
         }
         Ok(self.pushed(io))
+    }
+
+    /// The fragment `span` names of `message`, written into the empty batch on `lane`: the
+    /// message's length as this write measured it, and how many bytes were written.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    // Out of line: inlined in the chain's loop, the first fragment and the ones after it were
+    // compiled a write each.
+    #[inline(never)]
+    fn write_span<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        span: &crate::frame_encode::FragmentSpan,
+        message: crate::frame_encode::FragmentBody<'_>,
+        lane: Lane,
+    ) -> Result<(usize, usize), CodecError> {
+        self.write_at(io, 0, |mut buf| {
+            crate::frame_encode::write_fragment(
+                handle_of(&mut buf),
+                span,
+                message,
+                lane.reliable,
+                ext_qos(lane.priority),
+            )
+        })
     }
 
     /// Cut the chain on `lane` whose fragment numbered `sn` found no room or no slot, or no
@@ -2628,6 +2668,7 @@ impl PlaceState {
 
         let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
         if self.claim_fragment(io, stop.lane, &span, RoomAsk::Asked) != Reserved::Claimed {
+            let _ = io.unlent();
             return false;
         }
         let ext_qos = ext_qos(stop.lane.priority);
@@ -2639,6 +2680,7 @@ impl PlaceState {
                 self.len = written;
                 self.head = Some(stop);
                 self.open = false;
+                #[cfg(any(not(wz_ring_place), test))]
                 io.began();
                 self.send_batch(io, false);
                 true
@@ -3178,7 +3220,7 @@ mod tests {
     /// datagram leaves first. Turned red by a refused datagram dropped, a JOIN that states the
     /// number past the kept frame, or a message that overtakes it.
     #[test]
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn a_refused_datagram_is_kept_and_leaves_first() {
         let socket = Socket::with_room(0);
         let mut place = place(64, true);
@@ -3219,7 +3261,7 @@ mod tests {
     /// wait of the host that frees room lets the kept datagram out and the message behind it.
     /// Turned red by a message that waits for nothing, or waits past its wait.
     #[test]
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn a_message_behind_a_kept_datagram_waits_within_its_wait() {
         let socket = Socket::with_room(0);
         let mut place = SendPlace::new(OwnBatch::new(vec![0; 64]), limits(64), true);
@@ -3280,7 +3322,7 @@ mod tests {
     /// lost; the next message leaves in a frame of its own. Turned red by a failed or closed
     /// datagram kept for the next write, or answered as one that left.
     #[test]
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn a_failed_or_closed_send_keeps_nothing() {
         let socket = Socket::with_room(8);
         socket.fail.set(true);
@@ -3369,7 +3411,7 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             let full = Socket::with_room(0);
             let mut keeps = place(64, true);
@@ -3499,7 +3541,7 @@ mod tests {
     /// up rather than wait on it. The CONTROL is the same message pushed within its wait, which
     /// waits. Turned red by a reply that waits inside the wait its senders wait with.
     #[test]
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn a_message_sent_at_once_waits_for_nothing() {
         let socket = Socket::with_room(0);
         socket.frees.set(1);
@@ -3549,7 +3591,7 @@ mod tests {
     /// A transport message leaves behind the kept datagram, which is offered first, and not at
     /// all while it is still refused. Turned red by a JOIN that overtakes the kept frame.
     #[test]
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn an_unframed_datagram_leaves_behind_the_kept_one() {
         let socket = Socket::with_room(0);
         let mut place = place(64, true);
@@ -3678,7 +3720,7 @@ mod tests {
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "tx-fragment-credit",
-        feature = "session-multicast"
+        wz_place_keeps
     ))]
     #[test]
     fn a_chain_cut_behind_a_kept_fragment_owes_its_stop_fragment() {
@@ -5322,7 +5364,7 @@ mod tests {
     /// them go where it is given up. Turned red by a claim the place leaves open, ends twice, or
     /// ends while it keeps the datagram written in it.
     #[test]
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn each_claim_on_the_lenders_bytes_ends_once() {
         let socket = Socket::with_room(1);
         let mut place = SendPlace::new(Lender::new(true), limits(64), true);

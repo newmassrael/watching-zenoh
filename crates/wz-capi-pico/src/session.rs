@@ -4165,7 +4165,7 @@ const PRESET_SHAPES: usize = BUILD_SHAPES.saturating_mul(PRESET_LAYOUTS);
 /// under the opening policy first, then the same shapes under each other layout the build holds
 /// (`PRESET_LAYOUTS`).
 #[cfg(any(wz_preset_regions, test))]
-const fn preset_layouts(
+pub(crate) const fn preset_layouts(
     limits: &SessionLimits,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES] {
     let policy = opening_policy();
@@ -4177,9 +4177,9 @@ const fn preset_layouts(
 
 /// The regions of every shape of session the build opens, laid out when it is compiled under the
 /// limits and the policies a config that states none opens under (`opening_limits`,
-/// `opening_policy`), held once for them all. An array of their number, which the open is made
-/// for (`wz_capi_coop::arena::RegionSet`): a client build's one shape is admitted by one
-/// comparison and no list is walked.
+/// `opening_policy`). An array of their number, which the open is made for
+/// (`wz_capi_coop::arena::RegionSet`): the open takes the region at the place it names and walks
+/// no list.
 #[cfg(any(wz_preset_regions, test))]
 type PresetRegions = wz_capi_coop::arena::OpenRegions<
     [Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES],
@@ -4281,8 +4281,13 @@ static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
 
 /// The regions an open of the build takes its rows from: those laid out when it is compiled
 /// where its config states no limit; none where it may, every open laying its rows out from its
-/// config, so its library holds no region and no admission of one.
-#[cfg(wz_preset_regions)]
+/// config, so its library holds no region. A build that opens on one stack names them by the type
+/// of its open, so an open reads the region's counts as the constants they are; one that opens on
+/// more hands each open its stack's.
+#[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
+type OpenBy = PresetOpen;
+/// See the regions of a build that opens on one stack.
+#[cfg(all(wz_preset_regions, feature = "app-transport"))]
 type OpenBy = PresetRegions;
 /// See the regions of a build whose config states no limit.
 #[cfg(not(wz_preset_regions))]
@@ -4339,10 +4344,24 @@ impl PresetOpen {
     }
 }
 
+/// The regions of a build that opens on the host's links alone.
+#[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
+impl wz_capi_coop::arena::RegionSet for PresetOpen {
+    #[inline]
+    fn region_at(
+        &self,
+        at: usize,
+    ) -> Result<&wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused> {
+        PRESET_REGIONS.region_at(at)
+    }
+}
+
 /// The build's open, read by every session's (`place_session`).
 static PRESET_OPEN: PresetOpen = PresetOpen {
     memory: SESSION_MEMORY,
-    #[cfg(wz_preset_regions)]
+    #[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
+    host: preset_plan(&PRESET_OPEN),
+    #[cfg(all(wz_preset_regions, feature = "app-transport"))]
     host: preset_plan(&PRESET_REGIONS),
     #[cfg(not(wz_preset_regions))]
     host: preset_plan(),
@@ -4527,7 +4546,7 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
 /// and its image carries no walk of the rows. The place of the region is each open's, named where
 /// it makes its config (`region_place`).
 #[cfg(wz_preset_regions)]
-const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
+const fn preset_plan(regions: &'static OpenBy) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
     wz_capi_coop::arena::PlanFrom::Regions { regions, at: 0 }
 }
 
@@ -4545,12 +4564,16 @@ const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
 mod preset_open_tests {
     use super::{OpenBy, PRESET_OPEN};
     use wz_capi_coop::arena::PlanFrom;
+    #[cfg(wz_preset_regions)]
+    use wz_capi_coop::arena::RegionSet;
 
-    /// Whether `plan` is the build's: by `laid`, the build's regions, where its config states no
+    /// Whether `plan` is the build's: by the regions `laid` holds, where its config states no
     /// limit.
     #[cfg(wz_preset_regions)]
     fn opens_by(plan: PlanFrom<OpenBy>, laid: &super::PresetRegions) -> bool {
-        matches!(plan, PlanFrom::Regions { regions, .. } if core::ptr::eq(regions, laid))
+        matches!(plan, PlanFrom::Regions { regions, .. } if regions
+            .region_at(0)
+            .is_ok_and(|read| laid.region_at(0).is_ok_and(|laid| core::ptr::eq(read, laid))))
     }
 
     /// Whether `plan` is the build's where its config may state a limit: the config's rows, after
@@ -4665,7 +4688,6 @@ mod preset_open_tests {
                     );
                     continue;
                 };
-                assert_eq!(both.shape(), host.shape());
                 let alone = host.reserved_bytes().max(app.reserved_bytes());
                 assert!(
                     both.reserved_bytes() >= alone,
@@ -4684,6 +4706,16 @@ mod preset_region_tests {
     use super::{
         opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
     };
+    use wz_capi_coop::arena::{ArenaRefused, ArenaRegion, PlanShape, ShapeRegion};
+
+    /// The region of `shape` laid out by itself over the host's links under the opening limits,
+    /// which the build's region of that shape is.
+    pub(super) fn region_of(shape: PlanShape) -> Result<ShapeRegion, ArenaRefused> {
+        super::Engine::open_region_over::<super::HostLinks>(
+            ArenaRegion::of(shape, opening_limits())?,
+            crate::session_places::engine_places(),
+        )
+    }
 
     /// Every shape the build lays a region out by holds the slots of a stream exactly where the
     /// links the build opens a session over open one: a build of datagram links alone (no
@@ -4713,20 +4745,18 @@ mod preset_region_tests {
     /// policy's first: a build whose config states no limit opens every session by them, and one
     /// that may lays every session out from its config and is held to them
     /// (`a_listener_of_the_preset_reserves_the_arena_of_its_region`). Turned red by a shape the
-    /// build's limits refuse, by regions laid out under other limits, which admit no session, or
-    /// by a layout missing or laid out twice.
+    /// build's limits refuse, by regions laid out under other limits than the opening's, or by a
+    /// layout missing or laid out twice.
     #[test]
     fn every_shape_of_the_build_has_its_region_under_the_opening_limits() {
         assert_eq!(PRESET.refused(), None);
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
-        assert_eq!(*regions.limits(), opening_limits());
         let shapes = preset_shapes(&opening_limits(), &opening_policy());
         assert_eq!(regions.regions().len(), shapes.len() * PRESET_LAYOUTS);
         let layouts = preset_layouts(&opening_limits());
         assert_eq!(&layouts[..shapes.len()], &shapes[..]);
-        for (region, shape) in regions.regions().iter().zip(layouts) {
-            let region = region.as_ref().expect("the shape's region lays out");
-            assert_eq!(Ok(*region.shape()), shape);
+        for (region, shape) in regions.regions().iter().zip(&layouts) {
+            assert_eq!(*region, shape.and_then(region_of), "{shape:?}");
         }
         for (at, shape) in layouts.iter().enumerate() {
             assert!(
@@ -4925,18 +4955,16 @@ mod preset_region_tests {
         };
         use wz_capi_coop::arena::RegionSet;
 
-        let limits = opening_limits();
-        let listener = listener_shape(&limits, false, &opening_policy())
-            .expect("the build's limits admit a listener");
+        let listener = listener_shape(&opening_limits(), false, &opening_policy());
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
         let at = super::KIND_PLACES[super::RegionKind::Listener as usize]
             .expect("a peer build holds a listener's region");
         let region = regions
-            .region_at(at, listener, &limits)
+            .region_at(at)
             .expect("the build lays its listener out");
         assert_eq!(
-            *region.shape(),
-            listener,
+            Ok(region),
+            listener.and_then(region_of).as_ref(),
             "CONTROL: the region is the listener's own"
         );
         let mut session = listening_on_loopback();
@@ -4990,17 +5018,22 @@ mod preset_region_tests {
             &wz_capi_coop::arena::OpenRegions,
             &wz_capi_coop::arena::OpenRegions,
         ) = (&at_build, &one_fewer);
-        for (built, fewer) in at_build.regions().iter().zip(one_fewer.regions()) {
+        for ((built, fewer), shape) in at_build
+            .regions()
+            .iter()
+            .zip(one_fewer.regions())
+            .zip(preset_shapes(&limits, &opening_policy()))
+        {
             let built = built.as_ref().expect("the shape's region lays out");
             let fewer = fewer.as_ref().expect("the shape's region lays out");
+            let shape = shape.expect("the build's limits admit each shape");
             let bytes = built.reserved_bytes().unwrap_or(usize::MAX);
             let one = bytes.saturating_sub(fewer.reserved_bytes().unwrap_or(usize::MAX));
             let more = AT
                 .saturating_sub(caps::MAX_PENDING_QUERIES)
                 .saturating_mul(one);
             std::println!(
-                "pending-get: {:?}: region {bytes} B at {} pending, {one} B each, +{more} B at {AT}",
-                built.shape(),
+                "pending-get: {shape:?}: region {bytes} B at {} pending, {one} B each, +{more} B at {AT}",
                 caps::MAX_PENDING_QUERIES,
             );
         }
@@ -5020,8 +5053,8 @@ mod preset_region_tests {
     #[cfg(feature = "link-tcp")]
     fn the_arena_a_listening_session_opens_by_row_measured() {
         use super::{
-            engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
-            z_session_loan, z_session_move,
+            engine_ref, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
         };
         use wz_capi_coop::arena::{ArenaPlan, RegionSet};
 
@@ -5060,10 +5093,8 @@ mod preset_region_tests {
         // SAFETY: the session is live and owned by this frame.
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
-        let listener = listener_shape(&limits, false, &opening_policy())
-            .expect("the build's limits admit a listener");
         let laid = super::KIND_PLACES[super::RegionKind::Listener as usize]
-            .and_then(|at| regions.region_at(at, listener, &limits).ok())
+            .and_then(|at| regions.region_at(at).ok())
             .and_then(|region| region.reserved_bytes())
             .unwrap_or(usize::MAX);
         std::println!("arena-region: a listener's open reserved {opened}, its region {laid}");
@@ -5074,6 +5105,7 @@ mod preset_region_tests {
 
 #[cfg(all(test, wz_preset_regions))]
 mod region_kind_tests {
+    use super::preset_region_tests::region_of;
     use super::{
         dial_role_shape, kind_shape, opening_limits, opening_policy, region_kind, region_place,
         RegionKind, PRESET, PRESET_LAYOUTS, REGION_KINDS,
@@ -5178,7 +5210,7 @@ mod region_kind_tests {
                         .get(at)
                         .and_then(|region| region.as_ref().ok())
                         .unwrap_or_else(|| panic!("{kind:?}: no region at {at}"));
-                    assert_eq!(Ok(*region.shape()), shape, "{kind:?}");
+                    assert_eq!(Ok(region), shape.and_then(region_of).as_ref(), "{kind:?}");
                 }
                 None => assert!(
                     at >= regions.regions().len(),
@@ -5210,8 +5242,7 @@ mod region_kind_tests {
             match regions.regions().get(at) {
                 Some(region) => {
                     named += 1;
-                    let region = region.as_ref().expect("the region lays out");
-                    assert_eq!(*region.shape(), moved, "{value:?}");
+                    assert_eq!(*region, region_of(moved), "{value:?}");
                 }
                 None => assert!(
                     PRESET_LAYOUTS == 1 && moved != laid,
@@ -5588,7 +5619,7 @@ unsafe fn place_session(
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
     // The region the build laid out for the session's kind, named here, where its config is made,
-    // and asked by the open whether it admits the config: no region is searched for.
+    // and taken by the open at that name: no region is searched for and no shape counted again.
     #[cfg(wz_preset_regions)]
     let storage = wz_capi_coop::arena::OpenStorage {
         memory: storage.memory,
