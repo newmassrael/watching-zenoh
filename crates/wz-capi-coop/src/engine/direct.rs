@@ -13268,12 +13268,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let in_word = cfg!(any(feature = "listen", feature = "group"))
             && !cfg!(feature = "link-expiry")
             && pump.is_established();
-        let due_ms = if in_word {
-            chains_ms
+        // A word the step left to be read anew is read here: the next read of the row may be a step
+        // with no wait before it (`Self::turn_sorted`), and a wait leaves the word of a row whose
+        // slot is held to the step that holds it (`DirectFace::read_word`).
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let anew = wz_session_core::due_word::wait_due_ms(&face.words.due_word.0)
+            == wz_session_core::due_word::DUE_READ_ANEW;
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let anew = true;
+        let own_ms = if in_word && !anew {
+            None
         } else {
             pump.due_ms(now_ms)
-                .map_or(chains_ms, |due_ms| due_ms.min(chains_ms))
         };
+        let due_ms = own_ms
+            .filter(|_| !in_word)
+            .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
         // Where a row's due word bounds the waits beside its pump, the instant the link's clock
         // reaches the due, on the epoch its milliseconds count from, as the word is read
         // (`DirectFace::word_due_us`): counted from the step's reading it would lie up to a
