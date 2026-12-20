@@ -1231,7 +1231,10 @@ mod tests {
     /// that stay that keeps one a change reached or loses one it did not.
     #[test]
     fn an_indexed_memo_leaves_out_exactly_the_routes_a_scan_leaves_out() {
-        for seed in 1..=6u64 {
+        // The interpreter reads the memo's unsafe code in one seed's first moves; every seed and
+        // move is the native run's.
+        let (seeds, steps) = if cfg!(miri) { (1, 8) } else { (6, 40) };
+        for seed in 1..=seeds {
             let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let mut scanned: Arc<RouteCache<u64, ()>> = at(AT);
             let mut indexed = indexed_at(AT);
@@ -1243,7 +1246,7 @@ mod tests {
             let mut unbounded =
                 brought(RouteCache::indexed(TEST_KEYS).retiring_wholesale_unbounded());
             let mut inputs = AT;
-            for step in 0..40 {
+            for step in 0..steps {
                 for _ in 0..12 {
                     let keyexpr = draw.keyexpr();
                     let route = draw.next();
