@@ -4941,13 +4941,14 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 }
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every
-/// layer's rows, and lists no row, so the open's frame holds no table of them; a listed plan taken
-/// on by an open's plan, as a region's is, is the same plan, in the lent form and on use. Turned
-/// red by a walk whose sums depend on the list it keeps, or a `take_on` that leaves a sum or a
-/// layer's rows behind.
+/// layer's rows, and lists no row where no session reports its memory, so the open's frame holds no
+/// table of them; a listed plan taken on by an open's plan, as a region's is, is the same plan, in
+/// the lent form and on use. Turned red by a walk whose sums depend on the list it keeps, a
+/// `take_on` that leaves a sum or a layer's rows behind, or an open's plan that lists rows for no
+/// report.
 #[cfg(feature = "runtime-plan")]
 #[test]
-fn an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row() {
+fn an_open_s_plan_lays_out_a_listed_plan_s_sums() {
     let config = client_config();
     let listed = ArenaPlan::of(&config, &config.limits).expect("lays an arena out");
     let mut open = crate::arena::OpenPlan::blank();
@@ -4964,6 +4965,7 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row() {
         listed.rows().count() > 0,
         "CONTROL: the listed plan lists its rows"
     );
+    #[cfg(not(wz_rows_held))]
     assert_eq!(open.rows().count(), 0);
     assert_eq!(open.reserved_bytes(), listed.reserved_bytes());
     assert_eq!(open.transport(), listed.transport());
@@ -4972,6 +4974,29 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row() {
     let mut taken = crate::arena::OpenPlan::blank();
     taken.take_on(&listed);
     assert_eq!(taken, open);
+}
+
+/// Where sessions report their memory, an open's plan keeps every row it lays out, and the rows it
+/// keeps are the bytes it reserves by: what the report reads adds up to what the open took. Turned
+/// red by an open's plan that keeps no row or fewer than it laid out (`OpenPlan` of fewer than
+/// `ARENA_ROWS`), or by a row listed of other bytes than its span adds to the sum.
+#[cfg(all(feature = "runtime-plan", wz_rows_held))]
+#[test]
+fn a_reporting_open_s_plan_keeps_the_rows_its_bytes_are_the_sum_of() {
+    let config = client_config();
+    let mut open = crate::arena::OpenPlan::blank();
+    open.count(&config, &config.limits)
+        .expect("lays an arena out");
+    assert!(open.rows().count() > 0, "the open's plan keeps its rows");
+    let kept = open
+        .rows()
+        .try_fold(0usize, |sum, row| sum.checked_add(row.span()?));
+    assert_eq!(kept, open.reserved_bytes());
+    let listed = ArenaPlan::of(&config, &config.limits).expect("lays an arena out");
+    assert!(
+        open.rows().eq(listed.rows()),
+        "each row as a listed plan lays it"
+    );
 }
 
 /// A plan that takes a laid plan on is that plan, whatever it held before: every sum, every layer's

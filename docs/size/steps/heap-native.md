@@ -1609,7 +1609,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 - `an_open_holding_the_handle_reserves_the_plan_with_its_place` (red on use at `d0cce9c186`):
   the lent forms' alone since `f90e925543` (7.31), which gates it `not(wz_on_use)`; nothing
   further.
-- `c849c5897b`: `tests::arena::an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row`
+- `c849c5897b`: `tests::arena::an_open_s_plan_lays_out_a_listed_plan_s_sums`
   (`runtime-plan`, so on use with `listen`) took as its CONTROL that the listed plan lists rows,
   which no plan does on use, each table taking its own memory (7.31). Its CONTROL is now the
   plan's count of chains, which both forms count, and the rows CONTROL the lent form's; the sums
