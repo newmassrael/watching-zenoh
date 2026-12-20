@@ -271,7 +271,7 @@ fn hear(engine: &Engine, key: &str) -> Heard {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -394,7 +394,7 @@ fn asked(engine: &Engine, key: &str) -> Arc<std::sync::atomic::AtomicUsize> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -589,7 +589,7 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
             "demo/grp/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,

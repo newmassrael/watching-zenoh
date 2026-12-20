@@ -79,7 +79,7 @@ fn hear(session: &Stepped, pattern: &'static str) -> Heard {
                 pattern,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
@@ -386,7 +386,7 @@ fn input_another_call_took_is_read_without_waiting_out_the_seat() {
             "hold/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = held.send(());

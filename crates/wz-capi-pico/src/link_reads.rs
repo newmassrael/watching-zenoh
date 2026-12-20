@@ -154,7 +154,7 @@ pub unsafe extern "C" fn zext_publisher_get_matching_links(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            crate::pubsub::with_publisher_filter(publisher, |filter| matching_links(filter, out))
+            crate::write_filter::with_filter(publisher.cast(), |filter| matching_links(filter, out))
         }
     })
 }
@@ -175,7 +175,7 @@ pub unsafe extern "C" fn zext_querier_get_matching_links(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            crate::querier::with_querier_filter(querier, |filter| matching_links(filter, out))
+            crate::write_filter::with_filter(querier.cast(), |filter| matching_links(filter, out))
         }
     })
 }
@@ -346,7 +346,7 @@ pub unsafe extern "C" fn zext_publisher_get_link_set(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            crate::pubsub::with_publisher_filter(publisher, |filter| {
+            crate::write_filter::with_filter(publisher.cast(), |filter| {
                 entity_links(filter.map(SetHolder::Filter), out)
             })
         }
@@ -405,7 +405,7 @@ pub unsafe extern "C" fn zext_querier_get_link_set(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            crate::querier::with_querier_filter(querier, |filter| {
+            crate::write_filter::with_filter(querier.cast(), |filter| {
                 entity_links(filter.map(SetHolder::Filter), out)
             })
         }
@@ -982,7 +982,7 @@ mod tests {
         /// subscriber on slot 0, a queryable on slots 0 and 1, a token on slot 1, a publisher on
         /// slot 1 and a querier on slot 0. Turned red by a door that reads another record than its
         /// entity's (`SetHolder`), a querier's set kept in its place and not in its write filter
-        /// (`declare_querier_into`), or `restricted` read off anything but the record.
+        /// (`declare_by`), or `restricted` read off anything but the record.
         #[test]
         fn each_entity_reads_back_the_set_it_was_declared_on() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts

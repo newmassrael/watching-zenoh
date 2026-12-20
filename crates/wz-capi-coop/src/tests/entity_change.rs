@@ -9,7 +9,7 @@
 //! the world's stand-in, and what it was told is read once the session rests (`Sim::rest`).
 
 use wz_capi_port::{
-    ChangeRefusal, EntityOrder, EntitySettings, SessionApi, SessionDrive, SettingsChange,
+    ChangeRefusal, EntitySettings, ListenerAsk, SessionApi, SessionDrive, SettingsChange,
     SubscriberSink, WireKey,
 };
 use wz_session_core::locality::Locality;
@@ -38,7 +38,7 @@ fn a_subscriber_changed_off_and_on_a_peers_traffic_is_retracted_and_declared_und
                 "demo/changed",
                 WireKey::literal(),
                 None,
-                EntityOrder::subscriber(
+                ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -128,7 +128,7 @@ fn a_queryables_changed_completeness_is_declared_again_under_its_id() {
                 "demo/completes",
                 WireKey::literal(),
                 None,
-                EntityOrder::queryable(
+                ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,

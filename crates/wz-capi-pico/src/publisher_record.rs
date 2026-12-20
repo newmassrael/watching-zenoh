@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a live publisher's settings have it send that its handle's word has no bits for
-//! (`crate::pubsub::PlainPublisher`): the retry of its writes for links with no room
+//! (`crate::write_filter::WriteFilter`): the retry of its writes for links with no room
 //! (`publish-retry`), and the metadata of the writes that state none, an encoding, an attachment
 //! and a source (`crate::publisher_metadata`, `publisher-metadata`). It lies in bytes the publisher's filter's row keeps
 //! (`wz_session_core::session_tables::SessionTables::keep_filter_room`), taken as the publisher is

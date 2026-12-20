@@ -54,7 +54,7 @@ fn declare(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 origin,
                 false,
                 false,
@@ -1227,7 +1227,7 @@ fn a_gets_deadline_hands_what_it_held_then_its_timeout_and_reads_no_other_row() 
                 "demo/lq/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     wz_capi_port::SubscriberSink::shared(
                         move |_sample: &wz_session_core::sink::SampleRef<'_>| {
@@ -1333,7 +1333,7 @@ fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
                     "demo/room/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         wz_capi_port::SubscriberSink::shared(
                             move |_sample: &wz_session_core::sink::SampleRef<'_>| {
@@ -1439,7 +1439,7 @@ mod searches {
                     "demo/inside/sub",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
                 )
                 .expect("declared")
                 .id;

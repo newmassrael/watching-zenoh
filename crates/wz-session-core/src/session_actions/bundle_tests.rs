@@ -12686,6 +12686,8 @@ mod group_tx_tests {
                     priority: Priority::DEFAULT,
                     held: false,
                     reserved: false,
+                    #[cfg(not(feature = "transport-qos"))]
+                    express: false,
                     #[cfg(feature = "link-loss-detail")]
                     control: false,
                     #[cfg(feature = "transport-lowlatency")]
@@ -15342,7 +15344,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
             Reserved::Claimed
         );
         assert_eq!(
@@ -15401,7 +15403,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
             Reserved::Claimed,
             "CONTROL: room, and the slot claimed"
         );
@@ -15410,7 +15412,7 @@ mod link_place {
 
         link.full.store(true, Ordering::SeqCst);
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
@@ -16912,7 +16914,7 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::Claimed
         );
         assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
@@ -16944,14 +16946,14 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert!(lend.bytes().is_empty(), "nothing claimed");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         *link.room.lock().expect("the room") = LinkRoom::Free;
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::Claimed
         );
         lend.release(&wire);
@@ -16978,7 +16980,7 @@ mod ring_lend {
             ..batch()
         };
         assert_eq!(
-            lend.reserve(&wire, 1024, frame, &mut deadline),
+            lend.reserve(&wire, 1024, frame, Some(&mut deadline)),
             Reserved::Claimed
         );
         assert_eq!(
@@ -16989,7 +16991,7 @@ mod ring_lend {
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
-            lend.reserve(&wire, 1024, batch(), &mut deadline),
+            lend.reserve(&wire, 1024, batch(), Some(&mut deadline)),
             Reserved::Unlent
         );
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
@@ -17030,6 +17032,8 @@ mod ring_lend {
                 priority: Priority::DEFAULT,
                 held: false,
                 reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -17105,7 +17109,7 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::Claimed
         );
         assert!(!lend.move_off(route.own, 4, route.tx));

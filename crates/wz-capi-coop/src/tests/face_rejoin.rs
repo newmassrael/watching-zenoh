@@ -76,7 +76,7 @@ fn subscribed(
             "demo/in",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let rejoined = rejoined.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let payload = sample.payload;
