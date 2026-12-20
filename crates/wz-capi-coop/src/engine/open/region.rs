@@ -96,7 +96,14 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
 ) -> Result<Lent<L, C, Abi>, OpenError> {
     let LendAsks {
+        #[cfg(any(
+            feature = "app-transport",
+            feature = "link-settings",
+            feature = "lookup-walk",
+            feature = "queryable"
+        ))]
         config,
+        limits,
         texts,
         #[cfg(feature = "reassembly-router")]
         policy,
@@ -113,7 +120,7 @@ pub(in crate::engine) fn lend_session<
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
         #[cfg(any(feature = "runtime-plan", test))]
-        config,
+        limits,
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,
     )?;
@@ -147,10 +154,7 @@ pub(in crate::engine) fn lend_session<
     // The rows of each of the application's tables the open commits, and whether that leaves any of
     // them to commit later: a guarantee of every row is a block taken whole, as without it.
     #[cfg(wz_rows_late)]
-    let rows_kept = resolve_limits(config)
-        .open_committed_rows()
-        .most()
-        .unwrap_or(usize::MAX);
+    let rows_kept = limits.open_committed_rows().most().unwrap_or(usize::MAX);
     #[cfg(wz_rows_late)]
     let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
     // The session's image, the one block the open takes, zeroed: its state (the region the build
@@ -217,7 +221,7 @@ pub(in crate::engine) fn lend_session<
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
         &laid,
         Session::<L, C, Abi>::ABI_PLACES_AT,
-        &crate::arena::of_limits!(crate::arena::abi_rows, resolve_limits(config))?,
+        &crate::arena::of_limits!(crate::arena::abi_rows, limits)?,
     );
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.places().lookup_from(&laid);
@@ -289,7 +293,7 @@ pub(in crate::engine) fn lend_session<
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
     // the image's, after its head, of the bytes its description lays out, which stand as long.
-    let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config), app_rows) };
+    let keys = unsafe { StateLayout::place(state.as_ptr(), limits, app_rows) };
     // Where the memory commits its pages in parts, the rows are committed here, before any table
     // adds one: every page before and after them was as the block was taken.
     #[cfg(wz_rows_late)]
@@ -318,8 +322,7 @@ pub(in crate::engine) fn lend_session<
     // neither moves nor goes back before them.
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     #[cfg(feature = "queryable")]
-    let held_queries =
-        crate::arena::of_limits!(crate::arena::held_queries, resolve_limits(config))?;
+    let held_queries = crate::arena::of_limits!(crate::arena::held_queries, limits)?;
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
     #[cfg(feature = "queryable")]
@@ -343,12 +346,13 @@ pub(in crate::engine) fn lend_session<
         decl_watches,
     } = unsafe {
         state_parts(
+            #[cfg(feature = "queryable")]
+            config,
             #[cfg(any(
-                feature = "queryable",
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            config,
+            limits,
             #[cfg(any(
                 feature = "queryable",
                 feature = "remote-declaration-watch",
@@ -378,7 +382,7 @@ pub(in crate::engine) fn lend_session<
             plan.session().face_rows_at().0,
             keys,
             plan.face_sets(),
-            *resolve_limits(config),
+            *limits,
             face_place,
         )
     };
@@ -399,15 +403,15 @@ pub(in crate::engine) fn lend_session<
     // A region of the dial role's face alone builds its one set in its row's place, which the
     // engine's place holds.
     #[cfg(not(wz_face_spans))]
-    let sets = registry::Sets::region(keys, *resolve_limits(config));
+    let sets = registry::Sets::region(keys, *limits);
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
     // its application's half yet; the block is held after the handle (`StateHolds`).
     let app = unsafe {
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
-            resolve_limits(config),
-            &crate::arena::of_limits!(crate::arena::table_rows, resolve_limits(config))?,
+            limits,
+            &crate::arena::of_limits!(crate::arena::table_rows, limits)?,
         )
     };
     let engine_at = claim.value().as_ptr();
@@ -534,7 +538,7 @@ pub(in crate::engine) fn lend_session<
     // alone; the block is held by the state's held parts after its other parts, which holds the
     // plane's owner, and neither moves nor goes back before it.
     #[cfg(feature = "connectivity")]
-    let watchers = unsafe { StatePlaces::faces(region_places, &config.limits) };
+    let watchers = unsafe { StatePlaces::faces(region_places, limits) };
     Ok(Lent {
         claim,
         places,

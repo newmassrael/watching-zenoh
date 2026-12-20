@@ -61,7 +61,7 @@ fn open_dialling(
     limits: SessionLimits,
     memory: &'static dyn ArenaMemory,
 ) -> Result<EngineHold<SimEngine>, OpenError> {
-    let config = sim.config().with(|config| CoopConfig { limits, ..config });
+    let config = sim.config().under(limits);
     sim.try_open_made_in(
         sim.entropy(),
         config,
@@ -2179,10 +2179,8 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
         let router = sim.stand_in(CatchAll::None);
         let one = routed(
             &sim,
-            sim.config().with(|config| CoopConfig {
-                limits: lowered(|l| l.select_reassembly_chains(Quota::at_most(1))),
-                ..config
-            }),
+            sim.config()
+                .under(lowered(|l| l.select_reassembly_chains(Quota::at_most(1)))),
         );
         assert_eq!(ingest(&one, true, 1, 1), IngestOutcome::Begun);
         assert_eq!(
@@ -3759,9 +3757,9 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         .with(|config| CoopConfig {
             max_faces: 0,
             accept_pending: 0,
-            limits: SessionLimits::BUILD,
             ..config
         })
+        .under(SessionLimits::BUILD)
         .dial(vec![
             String::from("udp/127.0.0.1:7447");
             caps::MAX_STATIC_CONNECT
@@ -3803,9 +3801,9 @@ pub(super) fn dialer_client(dials: usize) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             max_faces: 0,
-            limits: SessionLimits::BUILD,
             ..config
         })
+        .under(SessionLimits::BUILD)
         .dial(vec![String::from("udp/127.0.0.1:7447"); dials])
 }
 
@@ -3969,7 +3967,7 @@ fn the_tables_the_engines_types_size_lie_first_where_its_constants_say() {
     use wz_session_core::bounded::At;
     let lowered = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
     for (dials, limits) in [(1, SessionLimits::defaults()), (2, lowered)] {
-        let config = dialer_client(dials).with(|config| CoopConfig { limits, ..config });
+        let config = dialer_client(dials).under(limits);
         let plan = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
         let mut at = At::START;
         let laid: Vec<_> = plan
@@ -4006,9 +4004,9 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
                 max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
                 accept_pending: admitted_handshakes(&SessionLimits::BUILD)
                     .expect("the build admits handshakes"),
-                limits: SessionLimits::BUILD,
                 ..config
             })
+            .under(SessionLimits::BUILD)
             .dial(vec![String::from("tcp/127.0.0.1:7448"); dials])
             .listen(vec![String::from(listen)])
     };
@@ -4387,12 +4385,7 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         #[cfg(feature = "runtime-plan")]
         {
             // Moved off the set's own limits, so the config keeps the faces they admit.
-            let other = || {
-                sim.config().with(|base| CoopConfig {
-                    limits: other_than(sim.config().limits),
-                    ..base
-                })
-            };
+            let other = || sim.config().under(other_than(sim.config().limits));
             let by_rows = |config: crate::tests::Stated| {
                 sim.try_open_made_in(
                     sim.entropy(),

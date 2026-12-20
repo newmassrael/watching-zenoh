@@ -261,10 +261,11 @@ fn a_finals_qos_extension_follows_the_sessions_wire_dialect() {
     any(feature = "threads", feature = "listen", feature = "group")
 ))]
 fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::tests::Stated {
-    sim.config().with(|base| crate::CoopConfig {
+    let config = sim.config();
+    let limits = config.limits;
+    config.with(|base| crate::CoopConfig {
         tx_queue: wz_session_core::session_init_params::TxQueueConf::pico_of_snapshot(
-            policy,
-            &base.limits,
+            policy, &limits,
         ),
         ..base
     })
@@ -940,11 +941,7 @@ fn a_refused_querys_final_follows_the_sessions_wire_dialect() {
                 super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(
-                sim.config()
-                    .with(|config| crate::CoopConfig { limits, ..config })
-                    .spoken_in(dialect),
-            );
+            let engine = sim.open(sim.config().under(limits).spoken_in(dialect));
             let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
             let slot = kept.clone();
             declare(&engine, "demo/fr/**", move |engine, _query, row| {
@@ -1053,9 +1050,9 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
             sim.config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xf1),
-                    limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(2))),
                     ..config
                 })
+                .under(lowered(|l| l.select_max_pending_finals(Quota::at_most(2))))
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         let asked: Arc<Mutex<u8>> = Arc::default();
@@ -1658,7 +1655,6 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         let engine = sim.open_ip(
             base.with(|config| CoopConfig {
                 zid: config_zid(0xf9),
-                limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(ROWS as usize))),
                 // A lane of one batch, as a link of the arena holds whatever its queue says: the first
                 // link's Finals find no room behind it where a link has lanes of its own too.
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
@@ -1667,6 +1663,9 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
                 },
                 ..config
             })
+            .under(lowered(|l| {
+                l.select_max_pending_finals(Quota::at_most(ROWS as usize))
+            }))
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         engine

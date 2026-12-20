@@ -45,7 +45,7 @@ pub(super) fn lowered(
 
 /// A session of `sim` open to its stand-in under `limits`.
 pub(super) fn open_under(sim: &Sim, limits: SessionLimits) -> EngineHold<SimEngine> {
-    sim.open(sim.config().with(|config| CoopConfig { limits, ..config }))
+    sim.open(sim.config().under(limits))
 }
 
 /// Counts its own drop.
@@ -1397,11 +1397,11 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
     let sim = Sim::new(seed);
     let _router = sim.stand_in(CatchAll::None);
     let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
-    let engine = sim.open(sim.config().with(|config| CoopConfig {
-        whatami,
-        limits,
-        ..config
-    }));
+    let engine = sim.open(
+        sim.config()
+            .with(|config| CoopConfig { whatami, ..config })
+            .under(limits),
+    );
     sim.lose_writes_to(STAND_IN_AT);
     let dropped = Arc::new(AtomicUsize::new(0));
     assert!(

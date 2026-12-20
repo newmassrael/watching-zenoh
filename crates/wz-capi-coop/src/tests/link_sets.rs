@@ -338,13 +338,7 @@ fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() 
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let on = sim.open_ip_under(
-            sim.config().with(|config| crate::CoopConfig {
-                limits: limits(),
-                ..config
-            }),
-            sets_policy(),
-        );
+        let on = sim.open_ip_under(sim.config().under(limits()), sets_policy());
         subscribe_whole(&on, "demo/a", slots([DIALLED])).expect("the one subscriber on its set");
         assert_eq!(subscribe_whole(&on, long, slots([DIALLED])).err(), too_long);
         assert!(

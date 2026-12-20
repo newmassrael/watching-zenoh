@@ -733,7 +733,8 @@ struct Written {
 
 impl OpenSource for Written {
     fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
-        open(OpenInput::of(self.config, self.dial, &[]))
+        let limits = wz_session_core::limits::SessionLimits::defaults();
+        open(OpenInput::of(self.config, &limits, self.dial, &[]))
     }
 }
 

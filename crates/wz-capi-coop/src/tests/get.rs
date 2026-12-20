@@ -805,7 +805,7 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
         let (router, engine) = opened(
             &sim,
-            sim.config().with(|config| CoopConfig { limits, ..config }),
+            sim.config().under(limits),
             Command::Answer("demo/g/**", b"r"),
         );
         for (at, key) in ["demo/g/a", "demo/g/b", "demo/g/c"].into_iter().enumerate() {
@@ -2082,11 +2082,7 @@ fn a_get_past_its_table_is_refused_and_sends_nothing() {
         let sim = Sim::new(seed);
         let limits =
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
-        let (router, engine) = opened(
-            &sim,
-            sim.config().with(|config| CoopConfig { limits, ..config }),
-            Command::Silence,
-        );
+        let (router, engine) = opened(&sim, sim.config().under(limits), Command::Silence);
         let mut opts = remote_get();
         opts.timeout_ms = 300;
         let (issued, first) = ask(&engine, "demo/g/a", &opts, None);
@@ -2123,11 +2119,7 @@ fn a_get_on_a_key_past_the_sessions_bound_is_refused_and_sends_nothing() {
         let sim = Sim::new(seed);
         let limits =
             super::entity_tables::lowered(|l| l.select_max_keyexpr_bytes(Quota::at_most(8)));
-        let (router, engine) = opened(
-            &sim,
-            sim.config().with(|config| CoopConfig { limits, ..config }),
-            Command::Silence,
-        );
+        let (router, engine) = opened(&sim, sim.config().under(limits), Command::Silence);
         let (issued, _held) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: a key at the bound");
         sim.reads_until(&engine, "the first query to reach the router", || {
@@ -2209,11 +2201,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
         let sim = Sim::new(seed);
         let limits =
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(2)));
-        let (_router, engine) = opened(
-            &sim,
-            sim.config().with(|config| CoopConfig { limits, ..config }),
-            Command::Silence,
-        );
+        let (_router, engine) = opened(&sim, sim.config().under(limits), Command::Silence);
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(
             issued,

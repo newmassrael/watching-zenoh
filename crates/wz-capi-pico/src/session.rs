@@ -5544,7 +5544,7 @@ unsafe fn place_session(
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
-    // The limits are read where the snapshots hold them, and copied once, into the engine's config.
+    // The limits are read where the snapshots hold them, and written once, into the session.
     let limits = snapshots.limits();
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, limits);
     let link_rx = pico_link_rx(&policy, limits);
@@ -5894,11 +5894,10 @@ unsafe fn place_session(
                 sample_judge: None,
                 // zenoh-pico keeps no transport counters.
                 stats: None,
-                // The session limits the config states, which the engine's tables are held to.
-                // Last, so they are copied once, from where the reading stated them into the
-                // config: a field read before a call that follows it is first copied aside.
-                limits: *limits,
             },
+            // The session limits the config states, which the engine's tables are held to, where
+            // the reading stated them: the open writes them once, into the session.
+            limits,
             endpoints: unicast_endpoints(&dial_views, &listen_text, groups.as_slice()),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.

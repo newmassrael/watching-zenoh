@@ -1007,10 +1007,7 @@ mod group {
         let member = |id: u8| {
             let network = Arc::clone(&network);
             OwnThread::open(move || {
-                let config = member_config(id, GROUP).with(|config| CoopConfig {
-                    limits: crate::tests::rejoined_after(100),
-                    ..config
-                });
+                let config = member_config(id, GROUP).under(crate::tests::rejoined_after(100));
                 open_member(&network, id, config).expect("the member joins")
             })
         };
@@ -1161,10 +1158,7 @@ mod group {
         let member = |id: u8| {
             let network = Arc::clone(&network);
             OwnThread::open(move || {
-                let config = member_config(id, GROUP).with(|config| CoopConfig {
-                    limits: crate::tests::rejoined_after(100),
-                    ..config
-                });
+                let config = member_config(id, GROUP).under(crate::tests::rejoined_after(100));
                 open_member(&network, id, config).expect("the member joins")
             })
         };
