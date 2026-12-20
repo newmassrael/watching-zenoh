@@ -16788,7 +16788,11 @@ fn an_undeclaration_joins_a_row_whose_call_runs() {
         assert_eq!(gone.taken.is_none(), calling, "kept for its call");
         assert_eq!(gone.joined.is_some(), calling && joins);
         if let Some(call) = call {
-            assert!(ended(call));
+            assert_eq!(
+                ended(call),
+                !joins,
+                "a row joined is left for its undeclaration"
+            );
             assert!(tables.release_entity(row).is_some(), "let go of at its end");
         }
     }
