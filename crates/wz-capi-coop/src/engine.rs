@@ -10896,10 +10896,11 @@ pub(crate) struct OpenHolds {
     /// (`ArenaPlan::lay_program_queues`): links over a transport the program supplies.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(crate) program_queues: bool,
-    /// The layout of the one wake the session's links park on, whose place the arena then holds
-    /// (`ArenaPlan::lay_links_wake`): links over a transport the program supplies make one.
+    /// The bytes of the one wake the session's links park on, whose place the arena then holds
+    /// (`ArenaPlan::lay_links_wake`, of [`links_wake_bytes`]): links over a transport the program
+    /// supplies make one.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    pub(crate) links_wake: core::alloc::Layout,
+    pub(crate) links_wake: usize,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -10924,6 +10925,20 @@ impl OpenFrom<'_> {
             Self::Config(holds, _) => holds.runtime,
         }
     }
+}
+
+/// The bytes of the place of the one wake the links of `L` park on (`SessionLinks::WAKE_LAYOUT`),
+/// which the arena lays on its own alignment: a stack whose wake asks a stricter one does not
+/// build, as its layout is the stack's, known before any open.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+pub(crate) const fn links_wake_bytes<L: SessionLinks<LinkCount>>() -> usize {
+    const {
+        assert!(
+            L::WAKE_LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
+            "the links' wake lies on an arena's alignment"
+        )
+    };
+    L::WAKE_LAYOUT.size()
 }
 
 /// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
@@ -14708,7 +14723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
         let holds = OpenHolds {
             program_queues: <S as SessionLinks<LinkCount>>::PROGRAM_QUEUES,
-            links_wake: <S as SessionLinks<LinkCount>>::WAKE_LAYOUT,
+            links_wake: links_wake_bytes::<S>(),
             ..holds
         };
         #[cfg(not(feature = "lookup-walk"))]
@@ -14822,7 +14837,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             program_queues: false,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-            links_wake: <L as SessionLinks<LinkCount>>::WAKE_LAYOUT,
+            links_wake: links_wake_bytes::<L>(),
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
             // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]

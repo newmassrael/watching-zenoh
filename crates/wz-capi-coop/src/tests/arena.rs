@@ -237,7 +237,7 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
         .expect("the build's runtime");
     let holds = crate::engine::OpenHolds {
         program_queues: true,
-        links_wake: core::alloc::Layout::new::<[u64; 8]>(),
+        links_wake: 64,
         ..crate::Session::<SimLinks, SetClock>::open_holds(
             <SimLinks as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
             runtime,
@@ -3355,7 +3355,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     // Links over a program's transport, which keep their queues in a table of the arena.
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_links_wake(core::alloc::Layout::new::<[u64; 8]>());
+    plan.lay_links_wake(64);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
     plan.settled()

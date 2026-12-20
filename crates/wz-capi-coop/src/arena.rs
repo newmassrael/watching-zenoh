@@ -3719,18 +3719,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the place of the one wake the session's links park on, of the layout `wake`
-    /// (`SessionLinks::WAKE_LAYOUT`), which the links and every waker the program keeps of it hold
-    /// a count of: the image holds it, so the open takes nothing of the heap for it. Links that
-    /// make no wake (a layout of no bytes) have no row; a wake the arena's alignment does not hold
-    /// is refused as a plan past what it can lay out. Laid out once, at the open, the plan not
-    /// settled: a refusal is kept for `Self::settled`.
+    /// Lay out the place of `bytes` of the one wake the session's links park on, on an arena's
+    /// alignment, which holds the wake's (`links_wake_bytes` in the engine), and which the links
+    /// and every waker the program keeps of it hold a count of: the image holds it, so the open
+    /// takes nothing of the heap for it. Links that make no wake (`bytes` 0) have no row. Laid out
+    /// once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    pub(crate) const fn lay_links_wake(&mut self, wake: core::alloc::Layout) {
-        if wake.align() > ARENA_ALIGN {
-            self.refuse(ArenaRefused::TooLarge);
-        } else if wake.size() > 0 {
-            self.places.links_wake = (self.put(ArenaPart::LinksWake, 1, wake.size()), wake.size());
+    pub(crate) const fn lay_links_wake(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.places.links_wake = (self.put(ArenaPart::LinksWake, 1, bytes), bytes);
         }
     }
 
@@ -6742,14 +6739,12 @@ mod tests {
         );
     }
 
-    /// The links' wake is a row of the plan of its layout's bytes, one place, which the plan says
-    /// where it laid; links that make no wake lay none, and a wake the arena's alignment does not
-    /// hold is refused. Turned red by a wake of another size, a row for links that make none, or a
-    /// wake laid out past the arena's alignment.
+    /// The links' wake is a row of the plan of its bytes, one place, which the plan says where it
+    /// laid; links that make no wake lay none. Turned red by a wake of another size, or a row for
+    /// links that make none.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     #[test]
-    fn a_plans_links_wake_is_one_place_of_its_layout() {
-        use core::alloc::Layout;
+    fn a_plans_links_wake_is_one_place_of_its_bytes() {
         let policy = wz_session_core::policy::SessionPolicy::defaults();
         let plan_of = || {
             ArenaPlan::planned(
@@ -6759,7 +6754,7 @@ mod tests {
             .expect("the build's limits")
         };
         let mut plan = plan_of();
-        plan.lay_links_wake(Layout::new::<[u64; 9]>());
+        plan.lay_links_wake(72);
         assert_eq!(plan.settled(), Ok(()));
         let rows = plan
             .rows()
@@ -6779,13 +6774,10 @@ mod tests {
         );
         assert_eq!(plan.places().links_wake.1, 72);
         let mut none = plan_of();
-        none.lay_links_wake(Layout::new::<()>());
+        none.lay_links_wake(0);
         assert_eq!(none.settled(), Ok(()));
         assert!(none.rows().all(|row| row.name != ArenaPart::LinksWake));
         assert_eq!(none.places().links_wake.1, 0, "no place of no bytes");
-        let mut over = plan_of();
-        over.lay_links_wake(Layout::from_size_align(64, 2 * ARENA_ALIGN).expect("a layout"));
-        assert_eq!(over.settled(), Err(ArenaRefused::TooLarge));
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's
