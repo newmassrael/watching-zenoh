@@ -193,7 +193,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let told_us = peer.paced.told_us.get();
         #[cfg(feature = "multicast-send-hold")]
         if peer.paced.refused() {
-            return Some(told_us.saturating_add(SERVICE_WAIT_MS as u64 * 1_000));
+            const TICK_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
+            return Some(told_us.saturating_add(TICK_US));
         }
         let wait_us = peer.paced.pacer.get().map_or(0, |mut pacer| {
             pacer.wait_before(&self.kept_head(first), told_us)
