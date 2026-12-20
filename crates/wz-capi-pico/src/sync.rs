@@ -584,6 +584,10 @@ mod tests {
     /// pointer is refused. Turned red by a take that leaves its source as it was (the copy alone),
     /// or a drop that destroys what its block does not hold.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the take moves the host's mutex by its bytes, as zenoh-pico's does (`include/zenoh-pico/api/olv_macros.h` @ `*obj = src->_this;`), which POSIX leaves undefined and the interpreter refuses"
+    )]
     fn a_moved_mutex_is_destroyed_once() {
         // SAFETY: live locals of the type, each handed to the exports once per step.
         unsafe {
