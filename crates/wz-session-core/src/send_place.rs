@@ -224,21 +224,24 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
     /// [`Self::claim`] made with the ask of `wire`'s link for the room of the batch's frame,
-    /// waited for within `deadline`, which the wait spends: the bytes are claimed only where the
-    /// link has the room. A lender whose link lends its bytes with its room takes both in one ask;
-    /// every other asks the wire ([`PlaceWire::frame_room`]) and then claims.
+    /// waited for within `room`, which the wait spends, or not asked at all where it is `None`: the
+    /// bytes are claimed only where the link has the room. A lender whose link lends its bytes
+    /// with its room takes both in one ask; every other asks the wire ([`PlaceWire::frame_room`])
+    /// and then claims.
     #[cfg(wz_data_send)]
     fn reserve(
         &mut self,
         wire: &W,
         want: usize,
         what: BatchFor,
-        deadline: &mut PushDeadline,
+        room: Option<&mut PushDeadline>,
     ) -> Reserved {
-        let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
-        deadline.spend(answer.waited_us);
-        if answer.room != LinkRoom::Free {
-            return Reserved::NoRoom(answer.room);
+        if let Some(deadline) = room {
+            let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
+            deadline.spend(answer.waited_us);
+            if answer.room != LinkRoom::Free {
+                return Reserved::NoRoom(answer.room);
+            }
         }
         if self.claim(wire, want, what) {
             Reserved::Claimed
@@ -925,8 +928,7 @@ trait PushIo: PlaceIo {
     ))]
     fn reopened(&mut self, what: BatchFor);
     fn keeps_open(&self) -> bool;
-    /// The lender's `BatchLend::reserve` within `room`, or its `BatchLend::claim` where no room
-    /// is asked with the bytes.
+    /// The lender's `BatchLend::reserve`.
     fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved;
     #[cfg(wz_whole_frames)]
     fn send_whole(
@@ -1088,11 +1090,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
     }
 
     fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved {
-        match room {
-            Some(deadline) => self.lend.reserve(self.wire, want, what, deadline),
-            None if self.lend.claim(self.wire, want, what) => Reserved::Claimed,
-            None => Reserved::Unlent,
-        }
+        self.lend.reserve(self.wire, want, what, room)
     }
 
     #[cfg(wz_whole_frames)]
@@ -1828,7 +1826,9 @@ impl PlaceState {
     }
 
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
-    /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`].
+    /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`]: a wire
+    /// that keeps none has senders that hold no promise of room and never come back, so neither
+    /// is asked about.
     #[cfg_attr(wz_place_one_body, inline(never))]
     fn push_within<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
@@ -1858,6 +1858,7 @@ impl PlaceState {
         if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
+        let reserved = KEEPS && ride.reserved;
         let may_wait = deadline.ask().wait_us() > 0;
         // A message of a window joins the frame its lane holds open with nothing a frame's opening
         // asks: no room of the link and no number.
@@ -1898,7 +1899,7 @@ impl PlaceState {
         // A frame sent whole, outside a window and with no room its sender holds, leaves in this
         // call: written and handed over in one call of the lender where it has one.
         #[cfg(wz_whole_frames)]
-        let room_asked = if ride.in_window || ride.reserved {
+        let room_asked = if ride.in_window || reserved {
             false
         } else {
             match self.push_whole(io, sns, lane, body, &mut deadline) {
@@ -1916,8 +1917,8 @@ impl PlaceState {
         } else {
             BatchKind::Frame
         };
-        let ask = if ride.reserved || room_asked {
-            RoomAsk::not_with_bytes(ride.reserved)
+        let ask = if reserved || room_asked {
+            RoomAsk::not_with_bytes(reserved)
         } else {
             RoomAsk::Within(&mut deadline)
         };
@@ -2414,6 +2415,8 @@ impl PlaceState {
     ) -> Result<PushOutcome, SendWireError> {
         use crate::frame_encode::FragmentBody;
 
+        let covered = KEEPS && deadline.is_covered();
+        let probing = KEEPS && deadline.is_probe();
         // A build whose encoders write the heap's vector has the message as bytes, once.
         #[cfg(not(feature = "transport-tx-lend"))]
         let whole = {
@@ -2431,34 +2434,25 @@ impl PlaceState {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
-            // there; a link whose writer went takes no more of it. The first is the message's. The
-            // span says which it is, so the first's steps are not compiled twice over.
+            // there; a link whose writer went takes no more of it. The first is written in the
+            // bytes claimed for the frame the message did not fit. The span says which it is, so
+            // the first's steps are not compiled twice over.
             if span.first {
-                if self.claimed {
-                    #[cfg(any(not(wz_ring_place), test))]
-                    io.reopened(BatchFor {
-                        priority: lane.priority,
-                        reliable: lane.reliable,
-                        kind: BatchKind::Fragment,
-                        #[cfg(feature = "room-promises")]
-                        promised: deadline.is_covered(),
-                    });
-                } else if self.claim_fragment(
-                    io,
-                    lane,
-                    &span,
-                    RoomAsk::not_with_bytes(deadline.is_covered()),
-                ) != Reserved::Claimed
-                {
-                    return io.unlent();
-                }
+                #[cfg(any(not(wz_ring_place), test))]
+                io.reopened(BatchFor {
+                    priority: lane.priority,
+                    reliable: lane.reliable,
+                    kind: BatchKind::Fragment,
+                    #[cfg(feature = "room-promises")]
+                    promised: covered,
+                });
             } else {
                 // Asked with the fragment's bytes, unless the sender holds the room (a covered
                 // wait).
                 let room = if !self.room(io, &mut deadline) {
                     Reserved::NoRoom(LinkRoom::Congested)
                 } else {
-                    let ask = if deadline.is_covered() {
+                    let ask = if covered {
                         RoomAsk::not_with_bytes(true)
                     } else {
                         RoomAsk::Within(&mut deadline)
@@ -2468,7 +2462,7 @@ impl PlaceState {
                 match room {
                     Reserved::Claimed => {}
                     Reserved::Unlent => {
-                        self.cut_chain(io, sns, lane, span.sn, !deadline.is_probe());
+                        self.cut_chain(io, sns, lane, span.sn, !probing);
                         return io.unlent();
                     }
                     Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
@@ -2495,8 +2489,8 @@ impl PlaceState {
                     // A probe waited for nothing, so its cut is not the message's expiry: the
                     // message is its caller's, whose own wait for room bounds it.
                     Reserved::NoRoom(_) => {
-                        self.cut_chain(io, sns, lane, span.sn, !deadline.is_probe());
-                        return Ok(if deadline.droppable() || deadline.is_probe() {
+                        self.cut_chain(io, sns, lane, span.sn, !probing);
+                        return Ok(if deadline.droppable() || probing {
                             PushOutcome::Congested
                         } else {
                             PushOutcome::ChainExpired
@@ -2508,7 +2502,7 @@ impl PlaceState {
                 // its stop written in the bytes the fragment was claimed.
                 #[cfg(feature = "tx-fragment-credit")]
                 if deadline.credits_fragments() && !io.take_fragment() {
-                    self.cut_chain(io, sns, lane, span.sn, !deadline.is_probe());
+                    self.cut_chain(io, sns, lane, span.sn, !probing);
                     self.release(io);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
@@ -2528,10 +2522,13 @@ impl PlaceState {
                     self.release(io);
                     return Err(SendWireError::ExceedsReassemblyCap);
                 }
-                let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
-                if let Some(answer) = io.admit_chain(lane.priority, before_last, &deadline) {
-                    self.release(io);
-                    return answer;
+                // Only a sender that does not wait, or a budget of fragments, refuses a chain.
+                if KEEPS || cfg!(feature = "tx-fragment-credit") {
+                    let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
+                    if let Some(answer) = io.admit_chain(lane.priority, before_last, &deadline) {
+                        self.release(io);
+                        return answer;
+                    }
                 }
                 plan.measure(len);
             }
@@ -2545,7 +2542,12 @@ impl PlaceState {
             self.loss.fragment(span.first, span.more);
             let may_wait = deadline.ask().wait_us() > 0;
             self.send_batch(io, may_wait);
-            deadline.next_fragment();
+            // Where a send ends in its call each fragment has the message's whole wait, as each
+            // write of zenoh-pico's chain has its socket's whole timeout: no ask spent any of it
+            // (`RingLend::lend`) but the wait behind a kept datagram.
+            if KEEPS || cfg!(wz_place_keeps) {
+                deadline.next_fragment();
+            }
         }
         Ok(self.pushed(io))
     }
@@ -4027,10 +4029,10 @@ mod tests {
 
     /// The socket of [`Socket`] reached through a wire whose every send ends in the call that
     /// makes it.
-    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[cfg(feature = "transport-fragmentation")]
     struct EndsInCall<'s>(&'s Socket);
 
-    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[cfg(feature = "transport-fragmentation")]
     impl PlaceWire for EndsInCall<'_> {
         const KEEPS_CHAINS: bool = false;
 
@@ -4049,6 +4051,50 @@ mod tests {
         fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
             self.0.frame_room(priority, reliable, wait)
         }
+    }
+
+    /// Each fragment of a chain asks its link for room within the message's whole wait on a wire
+    /// whose sends end in their call, as each write of zenoh-pico's chain has its socket's whole
+    /// timeout. The CONTROL is the same chain on a wire whose senders come back, where a fragment
+    /// sent extends the wait of the next. Turned red by a chain that extends its deadline whatever
+    /// its wire's `PlaceWire::KEEPS_CHAINS`.
+    #[cfg(all(feature = "transport-fragmentation", not(wz_place_keeps)))]
+    #[test]
+    fn each_fragment_of_a_send_that_ends_in_its_call_has_the_whole_wait() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let conf = TxQueueConf {
+            max_wait_before_drop_fragments_us: 1_000_000,
+            ..waits(1_000)
+        };
+        let asked = |in_call: bool| {
+            let socket = Socket::with_room(64);
+            let mut place = place(24, false);
+            let (body, deadline) = (body(LONG), PushDeadline::new(true, &conf));
+            let body = &body as &dyn WireWrite;
+            let sent = if in_call {
+                place.push_riding(
+                    &EndsInCall(&socket),
+                    message(true, true),
+                    body,
+                    ALONE,
+                    deadline,
+                )
+            } else {
+                place.push_riding(&socket, message(true, true), body, ALONE, deadline)
+            };
+            assert_eq!(sent, Ok(PushOutcome::Pushed));
+            let asked = socket.asked.borrow().clone();
+            asked
+        };
+        let whole = RoomWait::Drop { wait_us: 1_000 };
+        let comes_back = asked(false);
+        assert!(comes_back.len() > 2, "CONTROL: the message is a chain");
+        assert_eq!(comes_back[0], whole, "CONTROL: the message's wait");
+        assert!(
+            comes_back[1..].iter().all(|wait| *wait != whole),
+            "CONTROL: each fragment sent extends the wait"
+        );
+        assert_eq!(asked(true), vec![whole; comes_back.len()]);
     }
 
     /// A chain cut for want of room is kept for no one on a wire whose sends end in their call,
@@ -4083,7 +4129,9 @@ mod tests {
             .extend([LinkRoom::Free, LinkRoom::Congested]);
         let wire = EndsInCall(&socket);
         let mut place = place(24, false);
-        let mut send = |bytes: &'static [u8], deadline| {
+        // A send that ends in its call is made by no sender that comes back.
+        let mut send = |bytes: &'static [u8]| {
+            let deadline = PushDeadline::new(false, &conf).of_sender(7);
             let body = body(bytes);
             place.push_riding(
                 &wire,
@@ -4094,15 +4142,11 @@ mod tests {
             )
         };
         assert_eq!(
-            send(LONG, PushDeadline::probe(false, &conf).of_sender(7)),
-            Ok(PushOutcome::Congested),
+            send(LONG),
+            Ok(PushOutcome::ChainExpired),
             "the chain found no room"
         );
-        assert_eq!(
-            send(b"next", other),
-            Ok(PushOutcome::Pushed),
-            "none is kept"
-        );
+        assert_eq!(send(b"next"), Ok(PushOutcome::Pushed), "none is kept");
     }
 
     /// A kept chain whose sender comes back past its wait and finds no room is cut there, the
@@ -5500,6 +5544,40 @@ mod tests {
             [frame(true, 0, &[b"a", b"b"]), frame(true, 1, &[b"c"])]
         );
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
+    }
+
+    /// A frame the link fails as a message that joins none sends it ahead of its own is told with
+    /// that message, whose own frame leaves behind it. The CONTROL is the same two with no failure.
+    /// Turned red by a push that answers for its own frame alone.
+    #[test]
+    fn a_frame_lost_ahead_of_a_message_is_told_with_it() {
+        for fails in [false, true] {
+            let socket = Socket::with_room(8);
+            if fails {
+                socket.fail_offers.borrow_mut().push(0);
+            }
+            let mut place = place(64, false);
+            let windowed = PlaceRide {
+                in_window: true,
+                ..ALONE
+            };
+            assert_eq!(
+                ride(&mut place, &socket, message(true, false), b"a", windowed),
+                Ok(PushOutcome::Pushed),
+                "the window holds the frame"
+            );
+            assert_eq!(
+                ride(&mut place, &socket, message(true, false), b"b", ALONE),
+                Ok(if fails {
+                    PushOutcome::Lost
+                } else {
+                    PushOutcome::Pushed
+                })
+            );
+            let ahead = (!fails).then(|| frame(true, 0, &[b"a"]));
+            let seen: Vec<_> = ahead.into_iter().chain([frame(true, 1, &[b"b"])]).collect();
+            assert_eq!(socket.seen(), seen);
+        }
     }
 
     /// A message of a window joins the frame its lane holds open asking nothing of what a frame's

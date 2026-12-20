@@ -652,6 +652,56 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
     });
 }
 
+/// An express put made into a batch window leaves at once in the frame the window holds open, with
+/// the puts before it, and the window stays open for the puts after it: the peer hears the three
+/// before any flush, and the one after them only once the window stops. CONTROL: the two puts
+/// before the express one were held. Turned red by a build of one conduit whose place keeps an
+/// express message for a drain its sender does not make (`TxRoute::write`,
+/// `SessionLinkActions::flush_express`).
+#[test]
+fn an_express_put_takes_its_windows_frame_with_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let publisher = publisher(&sim);
+        sim.rest(&publisher);
+        let windowed = |n: u8, express: bool| {
+            let payload = payload(9, n, WINDOWED / 2);
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &payload,
+                    &put(CongestionControl::Block).with_express(express),
+                )
+                .expect("a put into the window is taken");
+            payload
+        };
+        assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+        let mut expected = vec![windowed(0, false), windowed(1, false)];
+        sim.rest(&publisher);
+        assert_heard(&heard(&peer), &[], "CONTROL: the window holds its puts");
+        expected.push(windowed(2, true));
+        sim.rest(&publisher);
+        assert_heard(
+            &heard(&peer),
+            &expected,
+            "the express put took the window's frame with it",
+        );
+        let after = windowed(3, false);
+        sim.rest(&publisher);
+        assert_heard(&heard(&peer), &expected, "the window is still open");
+        publisher.batch_all(BatchStep::Stop);
+        sim.rest(&publisher);
+        expected.push(after);
+        assert_heard(
+            &heard(&peer),
+            &expected,
+            "the stop let the window's rest go",
+        );
+    });
+}
+
 /// A client's flush of its batch window returns once its link wrote the batch whole, wherever the
 /// stream cut the write, as zenoh-pico's client writes its batch to its blocking socket before the
 /// flush returns (`vendor/zenoh-pico/src/transport/common/tx.c`

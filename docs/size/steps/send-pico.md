@@ -1,7 +1,8 @@
 # The send as zenoh-pico's: one lock, one frame, one write
 
-Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. SND-1 is built and
-measured. The probes of the other steps are in section 8, which replaces the order of section 6.
+Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. SND-1 landed and
+SND-2a is built and measured. The probes of the other steps are in section 8, which replaces the
+order of section 6.
 
 It stands on the link replacement `LNK` (`links-pico.md`, approved): a link's `write` answers how
 much it took, owes nothing after a call, reads no clock and takes no lock, and the sender writes a
@@ -209,6 +210,26 @@ places its code in them. So the rest is one list, the bodies of the send that ha
 section 1, deleted in one probe and cut into steps only after that probe is read (register row
 `SND-2`).
 
+That probe, `7dc36f4765`, measured -4,004 / -6,501 with SND-1 in it, and its counted operations
+split the list. A get fell on both sides (12,188.8 to 12,012.9 asking, 10,606.0 to 10,187.6
+answering); a put rose from 2,081.1 to 2,922.0 with the plan a publisher's row keeps for its next
+put deleted. So the plan stays, and the list is cut in two:
+
+| step | deletes | keeps, and why |
+|---|---|---|
+| SND-2a | a get's own walk of the faces (the put's `write_lane` is the one), `TxRoute::write` apart from the push, the flush of a frame the place sends itself, the second claim of a chain's first fragment, the drain of an express message in a build of one conduit | the conduit's lock and the plan |
+| SND-2b | the conduit's lock and its sender flag, the lock the prepared plan is read under | after `reseed_tx_sn` and `settle_class` run under the send lock |
+
+What a send that does not end in its call still needs stays in the source and leaves the images of
+the others by `SENDS_END_IN_CALL`: the stages `Probe`, `Spent`, `ToEnd` and `Reserved`, the chain
+kept for its sender (`resume_chain`) and the try of the conduit's lock. Those senders are the form
+of `reader-never-waits` and the router's probes.
+
+In a send that ends in its call each fragment of a chain asks for room within the message's whole
+wait, as each write of zenoh-pico's chain has its socket's whole timeout. The probe gave the
+fragments after the first no wait, and two tests of a link that takes a chain slowly failed on it;
+they pass here.
+
 What SND-1 leaves in: the ring's lender behind `PushIo`, as a build whose link lends slots shares the
 place with it; and, in api, the place's calls through that trait.
 
@@ -217,8 +238,11 @@ place with it; and, in api, the place's calls through that trait.
 | who | holds |
 |---|---|
 | `put_by`, `send_get_parts`, `send_declare_entity_in`, `dispatch_written`, the batch's step and stop, `tell_link_end` | the send place |
-| `send_keep_alive` and the `flush_open_batch` before it, in the read | none on the tree SND-1 stands on |
-| `reseed_tx_sn` at the handshake's OpenSyn, in the read | none on the tree SND-1 stands on |
+| `send_keep_alive` and the `flush_open_batch` before it, in the read | the read's seat, a slot, the face's place |
+| `reseed_tx_sn` at the handshake's OpenSyn and OpenAck, in the read | the read's seat, a slot, the face's place |
+| `settle_class`, as the link is established | the read's seat, a slot, the face's place |
 
-The conduit's own lock stays until the last two are read under the send lock by a lockset run.
+Read by a lockset run over SND-1 that wrote each taker's locks. A put holds the send lock and the
+place. The last three hold the place and not the send lock, so the conduit's own lock is what they
+and a sender share, and it stays until SND-2b runs them under the send lock.
 
