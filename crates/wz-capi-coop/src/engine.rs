@@ -6238,9 +6238,7 @@ unsafe impl<T> Send for Confined<T> {}
 /// The network stacks an engine opens its links over: those that serve sessions whose handles are
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
 /// choice of lock reaches every stack the engine is built over, and that state the entropy source
-/// of the platform they run on ([`LinksEntropy`]), whose place the session's image holds. A
-/// group's transmit state owns its driver and sends through no link of the stack
-/// (`group::GroupCore`).
+/// of the platform they run on ([`LinksEntropy`]), whose place the session's image holds.
 pub trait CoopLinks: FormLinks + LinksEntropy {}
 
 impl<L: FormLinks + LinksEntropy + ?Sized> CoopLinks for L {}
@@ -8106,12 +8104,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`UpFacts::declared_to`]), saturating (`SessionLinkCounts::declared_links_lost`).
     #[cfg(feature = "link-loss-detail")]
     declared_links_lost: u32,
-    /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
-    /// once at the open and lying here for the session's life: each join holds a handle on it
-    /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
-    /// driver each placed, goes before it.
-    #[cfg(feature = "group")]
-    group_pace: group::GroupPace<C, L::Waits>,
     /// The periodic jobs the program started on the session ([`wz_capi_port::Tickers::start_ticker`]).
     #[cfg(feature = "ticker")]
     tickers: Tickers,
@@ -15201,11 +15193,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             config.idle_wait_ms,
             <EngineState<L, C, Abi> as Timing<L, C, Abi>>::left_due_us,
         );
-        #[cfg(feature = "group")]
-        let group_pace = group::ClockPace {
-            clock: clock.clone(),
-            waits: rooms.waits().clone(),
-        };
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state
         // that stays there and zero in every byte as the take left it, and so is each of its
         // fields, its transport's and its session's: each the lend did not write (`lend_session`)
@@ -15399,8 +15386,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).engine.retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
-            #[cfg(feature = "group")]
-            addr_of_mut!((*at).engine.group_pace).write(group_pace);
             addr_of_mut!((*at).engine.ledger).write(ledger);
             addr_of_mut!((*at).engine.ended_by).write(None);
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
@@ -15517,8 +15502,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             retired_group_totals: _,
                         #[cfg(feature = "link-loss-detail")]
                             declared_links_lost: _,
-                        #[cfg(feature = "group")]
-                            group_pace: _,
                         ledger: _,
                         ended_by: _,
                         #[cfg(all(
@@ -16488,25 +16471,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some((at, group.at(), faces.face(at).is_none(), up))
                 })
                 .collect()
-        })
-    }
-
-    /// Whether every group the session joined waits with the session's one pace, which the open
-    /// made, and none with one its join made. Compiled where its readers are, as
-    /// [`Self::group_face_rows`] is.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads"
-    ))]
-    pub(crate) fn groups_wait_with_the_sessions_pace(&self) -> bool {
-        self.live().is_some_and(|core| {
-            groups_of(&core.0.faces).joins().next().is_some()
-                && groups_of(&core.0.faces)
-                    .joins()
-                    .all(|group| group.waits_with(&core.0.engine.group_pace))
         })
     }
 

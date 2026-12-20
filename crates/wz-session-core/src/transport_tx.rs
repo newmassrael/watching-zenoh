@@ -1727,6 +1727,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         sent
     }
 
+    /// Write into `on` the number each conduit and channel takes next in the ring of `sn_mask`:
+    /// what a JOIN sent next advertises. Each conduit is read under its lock, after the frame a
+    /// batch window holds open there is handed to the link, and the link is then told that what it
+    /// holds leaves before the Control message handed to it next, which the JOIN is. So no frame
+    /// the JOIN can pass carries a number below what it advertises.
+    pub(crate) fn advertise(
+        &self,
+        sn_mask: crate::sn::Sn,
+        on: &mut crate::sn::MulticastTxConduits,
+    ) {
+        for wire in 0..Priority::NUM {
+            let priority = Priority::from_wire(wire as u8);
+            self.tx
+                .conduits
+                .with_conduit(priority, |batch: &mut BatchTx| {
+                    #[cfg(feature = "transport-batching")]
+                    let _ = self.flush_conduit(priority, batch);
+                    for reliable in [true, false] {
+                        let next = crate::sn::from_wire(batch.numbers().count(reliable));
+                        on.set_next(priority, reliable, next & sn_mask);
+                    }
+                });
+        }
+        if let Some(driver) = self.own.hold() {
+            crate::link::BoxedLinkDriver::tx_fence(&*driver);
+        }
+    }
+
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
     /// own link: a link's own message goes through the link's door, data through the conduits'
     /// send places. A KeepAlive and a Close speak for their link (zenoh keepalives each link on its
@@ -3101,21 +3129,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// carries a number below what it advertises, and a frame numbered after the read carries that
     /// number or one past it, wherever it leaves.
     pub fn advertise(&self, on: &mut crate::sn::MulticastTxConduits) {
-        for wire in 0..Priority::NUM {
-            let priority = Priority::from_wire(wire as u8);
-            self.tx
-                .conduits
-                .with_conduit(priority, |batch: &mut BatchTx| {
-                    #[cfg(feature = "transport-batching")]
-                    let _ = self.route().flush_conduit(priority, batch);
-                    for reliable in [true, false] {
-                        on.set_next(priority, reliable, self.sn_of(batch, reliable));
-                    }
-                });
-        }
-        if let Some(driver) = self.link.hold() {
-            crate::link::BoxedLinkDriver::tx_fence(&*driver);
-        }
+        self.route().advertise(self.limits.sn_mask, on);
     }
 
     /// The conduit a message of `priority` rides in this group ([`GroupTxLimits::conduit_of`]):

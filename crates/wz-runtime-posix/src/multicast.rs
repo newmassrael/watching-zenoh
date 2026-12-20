@@ -1938,6 +1938,14 @@ wz_runtime_coop::with_heap_link_seams! {
         type Receive = HostGroupReceive<S, L>;
     }
 
+    impl<S: MulticastSocket + 'static, L: RxBytes> wz_runtime_coop::group_transport::GroupSocket<S>
+        for HostGroupTransport<S, L>
+    {
+        fn into_socket(self) -> Option<(S, SocketAddr)> {
+            Some((self.write?, self.group))
+        }
+    }
+
     impl<S: MulticastSocket + 'static, L: RxBytes> HostGroupTransport<S, L> {
         /// The group `group` (its address and port) as a session's joiner hands it, its two halves
         /// apart: the transport sends from `write`, and the half reads `read`, the two sockets

@@ -34,7 +34,9 @@ use crate::erased_socket::StackSockets;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupJoiner, GroupLent, GroupOptions, GroupSource, NoGroups};
+use crate::group_transport::{
+    GroupJoiner, GroupLent, GroupOptions, GroupSocket, GroupSource, NoGroups, UDP_GROUP_DATAGRAM,
+};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
@@ -612,6 +614,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -933,6 +936,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1201,6 +1205,23 @@ where
         self.groups.join(group, options, rx)
     }
 
+    /// The group's send socket as a dial's is held, so a group's link is the `udp/` link every
+    /// other face's is. It claims no receive buffer: the group's datagrams arrive on the joined
+    /// socket.
+    fn group_link_in(
+        &self,
+        sender: G::Transport,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let (socket, group) = sender.into_socket().ok_or(LinkOpenError::Unsupported)?;
+        let (rx, tx) = self
+            .shape
+            .claim(RxAsk::Lent(usize::from(UDP_GROUP_DATAGRAM)))?;
+        self.shape
+            .place
+            .link::<P, X>(over_own::<U, N, P>(socket, Some(group)), rx, tx, place)
+    }
+
     fn tells_groups_apart(&self) -> bool {
         self.groups.tells_groups_apart()
     }
@@ -1263,6 +1284,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1304,6 +1326,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {

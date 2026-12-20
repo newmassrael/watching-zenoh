@@ -11976,6 +11976,90 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Err(SendWireError::FeatureDisabled)
     }
 
+    /// Announce the group this binding's link sends to with the JOIN that states `params` and the
+    /// number each conduit takes next, at once and behind what the batch windows hold: whether the
+    /// link took it. A link has no handshake with a group, so its first JOIN taken is what
+    /// establishes it ([`Self::enter_established`], its caller's to make).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    pub fn send_join(&self, params: &crate::multicast_params::MulticastParams) -> bool {
+        let route = self.route();
+        let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
+        route.advertise(self.negotiated_sn_mask(), &mut next);
+        let mut beacon = [0u8; crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
+        crate::multicast_join::encode_join_into_slice(params, &next, &mut beacon)
+            .ok()
+            .and_then(|len| beacon.get(..len))
+            .is_some_and(|join| {
+                route.send_unframed(
+                    join,
+                    crate::transport_tx::Unframed::KeepAlive(
+                        crate::reliability::Reliability::Reliable,
+                    ),
+                )
+            })
+    }
+
+    /// End the link this binding sends to a group by: `last`, the Close its holder wrote for the
+    /// group, goes behind what the batch windows hold, and nothing is sent on the link after it. A
+    /// link whose gate is closed already carried its end, or was lost, or never carried anything:
+    /// it is told nothing.
+    #[cfg(all(feature = "session-multicast", wz_data_send))]
+    pub fn end_behind(&self, last: Option<&[u8]>) {
+        let open = self.link.tx.transport_available.is_open();
+        #[cfg(feature = "transport-batching")]
+        if open {
+            self.flush_open_batch();
+        }
+        #[cfg(feature = "codec-close")]
+        if let Some(close) = last.filter(|_| open) {
+            let _ = self
+                .route()
+                .send_unframed(close, crate::transport_tx::Unframed::Close);
+        }
+        #[cfg(not(feature = "codec-close"))]
+        let _ = (last, open);
+        self.link.tx.transport_available.close();
+        self.link.leave_established();
+    }
+
+    /// Send `message`, written from its parts and lent for the call, to the group this binding's
+    /// link sends to, waiting for room as the message's class does, or not at all where `at_once`:
+    /// the outcome, for a holder that counts its own drops. A message that found no room is
+    /// [`PushOutcome::Congested`], the caller's to offer again where `at_once`.
+    #[cfg(all(wz_data_send, feature = "alloc"))]
+    pub fn send_message(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        at_once: bool,
+    ) -> crate::tx_deadline::PushOutcome {
+        use crate::tx_deadline::PushOutcome;
+        let pass = |stage| DispatchPass { stage, own: false };
+        let sent = if at_once {
+            match self.dispatch_network_message_in(pass(DispatchStage::Probe), message) {
+                // A probe sends no chain: the message goes as one whose wait was spent.
+                #[cfg(feature = "transport-fragmentation")]
+                Ok(Dispatched::Chain) => {
+                    self.dispatch_network_message_in(pass(DispatchStage::Spent), message)
+                }
+                sent => sent,
+            }
+        } else {
+            self.dispatch_network_message_in(pass(DispatchStage::Fresh), message)
+        };
+        match sent {
+            Ok(Dispatched::Sent) => PushOutcome::Pushed,
+            Err(SendWireError::Codec(refused)) => PushOutcome::Refused(refused),
+            Err(SendWireError::TransportUnavailable) => PushOutcome::Lost,
+            Ok(_) | Err(_) => PushOutcome::Congested,
+        }
+    }
+
     /// What a send answers where its link failed what it wrote (`lost`): the link that is not
     /// there ([`SendWireError::TransportUnavailable`]), in a session that answers a write its link
     /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one

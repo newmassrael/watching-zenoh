@@ -2711,17 +2711,6 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
     SessionDrive::close(&*member);
 }
 
-/// Every join of a group waits with the session's one pace, which the open made, and holds a count
-/// of it rather than a pace of its own. Turned red by a join that makes its own pace
-/// (`GroupFaces::join_group`).
-#[test]
-fn a_join_waits_with_the_sessions_one_pace() {
-    let network = Arc::new(Network::default());
-    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-    assert!(member.groups_wait_with_the_sessions_pace());
-    SessionDrive::close(&*member);
-}
-
 /// Wait until the two members each list the other, which is when a member reads what the other
 /// sends: a group admits a member's frames only once it heard that member's JOIN.
 fn until_members_know_each_other(first: &Engine, second: &Engine) {

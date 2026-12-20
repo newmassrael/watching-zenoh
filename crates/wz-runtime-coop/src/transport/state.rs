@@ -467,19 +467,25 @@ pub struct PumpPlace<'p, T: TransportFaces> {
 /// Where a link's making places its actions and the gate its sends resolve the link through, in
 /// its owner's row ([`PumpPlace`], [`TransportState::place_actions`]): the word the link keeps
 /// its due in (`None`, its own), the place its session is written in and the row's gate.
-struct RowLend<'g, T: TransportFaces> {
-    due: Option<DueLend<DueWordOf<T>>>,
+pub struct RowLend<'g, T: TransportFaces> {
+    /// [`PumpPlace::due`].
+    pub due: Option<DueLend<DueWordOf<T>>>,
+    /// [`PumpPlace::promises`].
     #[cfg(wz_room_promises)]
-    promises: Option<wz_session_core::promise_word::PromiseLend>,
-    session: NonNull<RowSessionOf<T>>,
-    gate: &'g RowGate<DueWordOf<T>>,
+    pub promises: Option<wz_session_core::promise_word::PromiseLend>,
+    /// [`PumpPlace::session`].
+    pub session: NonNull<RowSessionOf<T>>,
+    /// [`PumpPlace::gate`].
+    pub gate: &'g RowGate<DueWordOf<T>>,
 }
 
 /// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them and
 /// the link's owner with the gate's place on it.
-struct PlacedActions<T: TransportFaces> {
-    actions: LinkHandle<T>,
-    held: HeldOf<T>,
+pub struct PlacedActions<T: TransportFaces> {
+    /// The handle on the actions, which counts nothing.
+    pub actions: LinkHandle<T>,
+    /// The link's owner.
+    pub held: HeldOf<T>,
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
@@ -745,9 +751,11 @@ impl<T: TransportFaces> TransportState<T> {
     /// role's link (`dial_role`, of the pair `(role, dial_role)`) is refused, and only by an
     /// established link to its node; each other link that ends its handshake is a face of its own,
     /// as without the feature, where no link is asked about.
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    fn place_actions(
+    // Always inlined where a link's making is its one caller, which held these values in its own
+    // frame; one body where a group's join is the other.
+    #[cfg_attr(not(feature = "group"), inline(always))]
+    #[cfg_attr(feature = "group", inline(never))]
+    pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
         (params, made_in): (SessionInitParams, MadeIn),

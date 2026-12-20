@@ -296,6 +296,30 @@ pub trait SplitGroup: GroupTransport + 'static {
     type Receive: GroupReceive + 'static;
 }
 
+/// A group's transport as the socket of `U` its datagrams leave by: what the stack's one datagram
+/// link is opened over, so a group sends by the link a `udp/` peer is sent by, the group its peer.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub trait GroupSocket<U>: Sized {
+    /// The socket and the group it sends to; `None` for a transport whose datagrams leave by no
+    /// socket of `U`, or one that let its socket go.
+    fn into_socket(self) -> Option<(U, SocketAddr)>;
+}
+
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<U> GroupSocket<U> for NoGroup {
+    fn into_socket(self) -> Option<(U, SocketAddr)> {
+        match self {}
+    }
+}
+
 /// A group's transport as a stack joined it, its two halves apart from the join on: the transport
 /// sends, and receives nothing, and the half reads what its own reads would have read. A reader
 /// that holds the half apart from the transport's senders reads the group without reaching

@@ -3296,6 +3296,20 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
+    /// Write in `place` the link a group joined over `sender` sends by: the stack's datagram link
+    /// over the group's send socket, the group its peer, which reads nothing, as the group's
+    /// receive half does. [`LinkOpenError::Unsupported`], the default, where the group's datagrams
+    /// leave by no socket the stack's links are made over.
+    #[cfg(feature = "alloc")]
+    fn group_link_in(
+        &self,
+        sender: Self::Group,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let _ = (sender, place);
+        Err(LinkOpenError::Unsupported)
+    }
+
     /// [`Self::begin_initiator_for`] at `to`, the next address of `peer`'s host a dial that began as
     /// `earlier` dials (`crate::dial`): on the stack that began `earlier`, for a value that holds
     /// more than one. The provided form is [`Self::begin_initiator_for`].
