@@ -18121,8 +18121,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
-            // Tried: the send that holds the link may wait for a peer whose own read waits likewise.
-            let mut sent = Err(SendWireError::NoRoom);
+            // Not waited for to the end: the send that holds the link may wait for a peer whose own
+            // read waits likewise.
+            let mut sent = Err(SendWireError::HeldConduit);
             sink.sends(false, &mut || {
                 #[cfg(feature = "transport-batching")]
                 self.flush_open_batch();
@@ -18150,11 +18151,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`),
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
-    /// Whether it was sent now; one the link has still no room for stays owed.
+    /// What became of it: `None` where none was owed or the line spoke since; one the link has
+    /// still no room for, or that another send's hold kept out, stays owed.
     #[cfg(feature = "transport-keepalive")]
-    pub fn send_owed_keep_alive(&self, sink: &mut dyn crate::driver_loop::EventSink) -> bool {
+    pub fn send_owed_keep_alive(
+        &self,
+        sink: &mut dyn crate::driver_loop::EventSink,
+    ) -> Option<Result<(), SendWireError>> {
         if !self.owes_keep_alive() {
-            return false;
+            return None;
         }
         let line = &self.link.tx.transmitted;
         let sent = if line.spoke() {
@@ -18167,10 +18172,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         crate::runtime_cell::FlagCell::store(
             &self.link.tx.keep_alive_owed,
-            sent == Some(Err(SendWireError::NoRoom)),
+            matches!(
+                sent,
+                Some(Err(SendWireError::NoRoom | SendWireError::HeldConduit))
+            ),
             Ordering::Relaxed,
         );
-        sent == Some(Ok(()))
+        sent
     }
 
     /// [`Self::send_keep_alive`] for the carriage that frames of `class` leave by, on a link

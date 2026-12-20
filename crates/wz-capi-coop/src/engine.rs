@@ -17535,6 +17535,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The session's send lock within `wait_ns` of waiting for it, in its line beside the sends
+    /// that wait for it (`RawLock::try_lock_for`): `None` once that time ran out with another
+    /// send holding it. The read's KeepAlive takes it so, as a read that waited for it to the end
+    /// would wait for a send that waits for this session's own read.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    #[cfg_attr(all(debug_assertions, feature = "std"), track_caller)]
+    fn send_held_within(&self, wait_ns: u64) -> Option<SendHeld<'_>> {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        let here = SendHere::enter(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendPlace).naming(&self.send_lock);
+        Some(SendHeld {
+            _guard: self.send_lock.try_lock_for(wait_ns)?,
+            _rank: rank,
+            #[cfg(all(debug_assertions, feature = "std"))]
+            _here: here,
+            #[cfg(wz_owes_answers)]
+            _tell: self.send_tell(),
+        })
+    }
+
     /// What a hold of the send lock tells as it lets go (`SendTell`).
     #[cfg(all(wz_send_lock, wz_owes_answers))]
     fn send_tell(&self) -> SendTell<'_> {

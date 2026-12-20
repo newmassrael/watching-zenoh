@@ -2340,14 +2340,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link has one writer at a time: what the read sends on it (the KeepAlive, a Close, a step
     /// of the handshake) it sends under the session's send lock, as every other send of the session
-    /// is. The session's lock comes after it and is let go of first.
+    /// is. The session's lock comes after it and is let go of first. What the step does not wait
+    /// for to the end waits in the lock's line as long as zenoh-pico's read waits on its socket
+    /// before it turns to its other tasks: the send that holds the lock may wait for room only this
+    /// session's read makes.
     #[cfg(all(wz_send_lock, wz_in_place))]
     fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
         self.let_go();
         let send = if waits {
             Some(self.engine.send_held())
         } else {
-            self.engine.try_send_held()
+            self.engine
+                .send_held_within(wz_session_core::caps::PICO_SOCKET_TIMEOUT_MS as u64 * 1_000_000)
         };
         if send.is_some() {
             step();

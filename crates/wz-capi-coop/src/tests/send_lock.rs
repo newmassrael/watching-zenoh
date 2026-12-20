@@ -563,6 +563,34 @@ mod keep_alive {
         (listener, client)
     }
 
+    /// Sends that hold the send lock one after another with no gap between them, as a program that
+    /// puts faster than one slow peer reads, leave the session's idle peer its KeepAlives: the read
+    /// is in the lock's line and has it after the send it came behind. CONTROL: the sends held the
+    /// lock for longer than the lease in all. Turned red by a read that only tries the lock, which
+    /// finds it held each time.
+    #[test]
+    fn sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives() {
+        within("a keep-alive among sends with no gap", || {
+            let (listener, client) = pair();
+            let from = std::time::Instant::now();
+            for _ in 0..2 * LEASE_MS / STALL_MS {
+                listener.holding_the_send_lock(|| {
+                    std::thread::sleep(Duration::from_millis(STALL_MS));
+                });
+            }
+            assert!(
+                from.elapsed() > Duration::from_millis(LEASE_MS),
+                "CONTROL: the sends outlast the lease"
+            );
+            assert!(
+                !SessionDrive::is_closed(&*client),
+                "the peer heard the listener within its lease"
+            );
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+
     /// Sends that stall one after another, each for less than what the lease leaves past two of
     /// its KeepAlive intervals, hold the send lock for longer than the lease in all, and the peer
     /// keeps the link: the read's KeepAlive takes the lock between them. The CONTROL is a send

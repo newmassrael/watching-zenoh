@@ -8826,14 +8826,15 @@ mod link_stamps {
         assert_eq!(sink.1, [1], "a tick the line spoke in holds nothing");
     }
 
-    /// A KeepAlive due while another send holds the link is not waited for: the turn ends with
-    /// none sent and one owed, the link is due again a pace on and not at the next tick, and the
-    /// first turn after the link is let go of sends it. CONTROL: the turn that found the link held
-    /// asked for it. Turned red by a KeepAlive asked to wait, by one refused and not owed, or by an
-    /// owed one no due is held for.
+    /// A KeepAlive due while another send holds the link is not waited for to the end: the turn
+    /// ends with none sent and one owed, the link is due again at once and not at the next tick,
+    /// since the take that refused it waited its turn already, and the first turn after the link is
+    /// let go of sends it. CONTROL: the turn that found the link held asked for it. Turned red by
+    /// a KeepAlive asked to wait to the end, by one refused and not owed, or by an owed one left
+    /// to the next tick.
     #[cfg(feature = "transport-keepalive")]
     #[test]
-    fn a_keepalive_that_finds_its_link_held_is_owed_and_tried_again_at_a_pace() {
+    fn a_keepalive_that_finds_its_link_held_is_owed_and_asked_for_again_at_once() {
         use crate::driver_loop::{EventSink, IterationEvent};
         use crate::session_timeouts::SessionTimeouts;
         use crate::transport_timers::TransportTimers;
@@ -8863,12 +8864,7 @@ mod link_stamps {
             fn takes_units(&mut self, _begun: bool) {}
         }
 
-        let pace = crate::caps::PICO_SOCKET_TIMEOUT_MS as u64;
         let (actions, link, interval) = keeping_alive();
-        assert!(
-            pace < interval,
-            "CONTROL: a pace comes before the next tick"
-        );
         let mut engine = machine(&actions);
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut sink = Held {
@@ -8879,20 +8875,21 @@ mod link_stamps {
         timers.fire_due(&mut engine, &*actions, interval, &mut sink);
         assert!(sink.asked > 0, "CONTROL: the link was asked for");
         assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
-        // The turn that ended the tick has the deadlines read anew at once.
-        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        let asked = sink.asked;
         assert_eq!(
             timers.due_ms(&mut engine, &*actions, interval),
-            Some(interval + pace),
-            "tried again a pace on"
+            Some(interval),
+            "due again at once"
         );
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert!(sink.asked > asked, "the next turn asks for the link again");
         assert_eq!(
             link.written.load(Ordering::SeqCst),
             before,
             "nothing is written beside the send"
         );
         sink.held = false;
-        timers.fire_due(&mut engine, &*actions, interval + pace, &mut sink);
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
         assert_eq!(
             link.written.load(Ordering::SeqCst),
             before + 1,

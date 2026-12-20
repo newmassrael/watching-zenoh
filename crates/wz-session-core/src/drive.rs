@@ -3436,12 +3436,6 @@ impl KeepaliveDeadlines {
         }
         self.link
     }
-
-    /// Whether the link's own tick has ended by `now_ms`, which its judge moves on whatever became
-    /// of the KeepAlive. A companion's deadline stands until its line is written.
-    pub(crate) fn ends_tick(self, now_ms: u64) -> bool {
-        self.link.is_some_and(|at| now_ms >= at)
-    }
 }
 
 /// [`KeepaliveDeadlines`] of `actions`' link, `None` while its keepalive worker
@@ -3566,7 +3560,7 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "session-reconnect")]
     let _ = actions.send_owed_retractions();
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
-    if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) {
+    if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) == Some(Ok(())) {
         crate::lease::KeepAliveCheckOutcome::Emitted
     } else {
         outcome
@@ -3577,8 +3571,8 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 /// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
 /// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
 /// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]), which a tick the line spoke in does
-/// not ask for, and which it tries and does not wait for: one that finds it held is owed, as one its
-/// link had no room for.
+/// not ask for, and which it waits for a bounded while in the hold's line: one that finds it held
+/// past that is owed, as one its link had no room for.
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -3607,7 +3601,14 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
         // sent owes none.
         crate::runtime_cell::FlagCell::store(
             &actions.link.tx.keep_alive_owed,
-            silent && refused == Some(crate::send_wire_error::SendWireError::NoRoom),
+            silent
+                && matches!(
+                    refused,
+                    Some(
+                        crate::send_wire_error::SendWireError::NoRoom
+                            | crate::send_wire_error::SendWireError::HeldConduit
+                    )
+                ),
             core::sync::atomic::Ordering::Relaxed,
         );
         emitted = silent && refused.is_none();

@@ -350,7 +350,8 @@ fn a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_th
         let sim = Sim::new(seed);
         sim.record_writes_from(SESSION_HOST);
         let _full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let _beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::Held);
+        // It subscribes to nothing, so the put is not for it and the KeepAlive is all it hears.
+        let _beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
         let session = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
@@ -375,7 +376,8 @@ fn a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_th
         sim.advance_ms(lease_us / 3_000);
         sim.withhold_room(STAND_IN_AT);
         let went_on = Rc::new(Cell::new(false));
-        let (returned, read) = (Rc::clone(&went_on), session.clone());
+        let in_wait = Rc::new(Cell::new(None));
+        let (returned, read, seen) = (Rc::clone(&went_on), session.clone(), Rc::clone(&in_wait));
         sim.beside_withheld_room(move || {
             let thread = std::thread::spawn(move || {
                 SessionDrive::step_once(&*read, 0).expect("the session stands");
@@ -385,6 +387,7 @@ fn a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_th
                 std::thread::yield_now();
             }
             returned.set(thread.is_finished());
+            seen.set(Some(super::sim::recorded_beside()[1].len()));
         });
         let from = sim.clock().now_us();
         let _ = session.publish_on_wire_all(
@@ -400,9 +403,9 @@ fn a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_th
             "the read returns while the put waits (seed {seed:#x})"
         );
         assert_eq!(
-            written_beside(),
-            written,
-            "nothing is written beside the put (seed {seed:#x})"
+            in_wait.get(),
+            Some(written),
+            "nothing is written beside the put while it waits (seed {seed:#x})"
         );
         assert_eq!(
             sim.clock().now_us() - from,
@@ -437,7 +440,7 @@ fn a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_th
 ))]
 #[test]
 fn two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive() {
-    use super::sim::{beside_the_next_withheld_room, Sim};
+    use super::sim::{beside_the_next_withheld_room, unbound_streams, Sim};
     use std::cell::Cell;
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::{Duration, Instant};
@@ -578,9 +581,13 @@ fn two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due
                 while Instant::now() < deadline && reads.iter().any(|read| !read.is_finished()) {
                     std::thread::yield_now();
                 }
-                begun.set(Some(
-                    reads.iter().filter(|read| !read.is_finished()).count(),
-                ));
+                let stood = reads.iter().filter(|read| !read.is_finished()).count();
+                // The stand-ins are sent the puts too and read nothing while a put waits: their
+                // streams take the rest once the two reads are judged.
+                if stood == 0 {
+                    unbound_streams();
+                }
+                begun.set(Some(stood));
             });
             sent.set(put(&putting).ok());
         });
@@ -588,12 +595,15 @@ fn two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due
         let made = put(&a);
         let waited_us = sim.clock().now_us() - from;
         assert_eq!(
-            (stalled.get(), others.get(), made.ok()),
-            (Some(0), Some(1), Some(1)),
-            "the reads that stood behind their session's put, and the faces each put reached (seed \
-             {seed:#x})"
+            (stalled.get(), waited_us),
+            (Some(0), 0),
+            "the reads that stood behind their session's put, and what the puts waited of their \
+             bound (seed {seed:#x})"
         );
-        assert_eq!(waited_us, 0, "no put waited its bound (seed {seed:#x})");
+        assert!(
+            others.get().is_some() && made.is_ok(),
+            "each put is sent (seed {seed:#x})"
+        );
         for _ in 0..STEPS {
             SessionDrive::step_once(&*a, 0).expect("a stands");
             SessionDrive::step_once(&*b, 0).expect("b stands");

@@ -36,11 +36,6 @@ use crate::link::SessionRuntime;
 use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
 
-/// How long after a try that found its link with no room, or held, an owed KeepAlive is tried again:
-/// as often as zenoh-pico's read returns to its other tasks.
-#[cfg(feature = "transport-keepalive")]
-const OWED_KEEP_ALIVE_MS: u64 = crate::caps::PICO_SOCKET_TIMEOUT_MS as u64;
-
 /// The timers of one unicast session, beside its machine ([`SessionEngine`]) and its actions
 /// ([`SessionLinkActions`]), whose link holds the lease's and the keep-alive's due and stamps.
 pub struct TransportTimers {
@@ -214,14 +209,8 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
                 if let Some(sink) = &mut judge {
                     let outcome = judge_keepalive(actions, now_ms, deadlines, &mut **sink);
                     sink.event(IterationEvent::KeepAlive(outcome));
-                    reached = deadlines.ends_tick(now_ms)
-                        || outcome != crate::lease::KeepAliveCheckOutcome::WithinInterval;
-                    if !reached {
-                        due_ms = due_ms.min(now_ms.saturating_add(OWED_KEEP_ALIVE_MS));
-                    }
-                } else {
-                    reached = true;
                 }
+                reached = true;
             }
             Some(deadline_ms) => due_ms = due_ms.min(deadline_ms),
             None => {}
@@ -245,20 +234,20 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             None => {}
         }
     }
-    // A KeepAlive owed since its link had no room, or was held, is tried at each turn and woken for
-    // at a pace: a wake at once would spin on a link whose room has not come back, and a wake at the
-    // next tick leaves the peer of an idle link, held by a send to another, an interval more.
+    // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
+    // once would spin on a link whose room has not come back. One that another send's hold kept
+    // out is read anew at once: the take that refused it waited its turn in the lock's line first,
+    // so the next one waits likewise, and a turn that only tried would miss every gap between two
+    // sends.
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
-        if actions.send_owed_keep_alive(sink) {
-            sink.event(IterationEvent::KeepAlive(
+        match actions.send_owed_keep_alive(sink) {
+            Some(Ok(())) => sink.event(IterationEvent::KeepAlive(
                 crate::lease::KeepAliveCheckOutcome::Emitted,
-            ));
+            )),
+            Some(Err(crate::send_wire_error::SendWireError::HeldConduit)) => reached = true,
+            _ => {}
         }
-    }
-    #[cfg(feature = "transport-keepalive")]
-    if actions.owes_keep_alive() {
-        due_ms = due_ms.min(now_ms.saturating_add(OWED_KEEP_ALIVE_MS));
     }
     // A retraction owed since its link had no room is not sent here. This step is the read's,
     // which in a runtime of face locks holds the reader's seat and the face's read slot and not
