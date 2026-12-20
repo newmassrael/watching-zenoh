@@ -8009,12 +8009,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|row| groups_of(&state.faces).plan(row))
             .map_or_else(Default::default, |plan| plan.stated().life_times());
         #[cfg(not(feature = "group-join-retry"))]
-        let stated = wz_session_core::link_settings::LifeTimes {
-            handshake_ms: None,
+        let stated = {
+            let mut stated = stated;
+            stated.handshake_ms = None;
             #[cfg(feature = "link-times")]
-            attempt_ms: None,
-            #[cfg(feature = "link-times")]
-            retry: stated.retry,
+            {
+                stated.attempt_ms = None;
+            }
+            stated
         };
         stated
     }
@@ -8507,12 +8509,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.route_groups();
         // No wait was made: no group waits in its receive.
         let mut walk = RowWalk::new(None);
-        for (_, row) in self.direct.group_rows() {
-            let mut held = row.hold_slot();
-            // The row holds no session to step before its look, which reads the clock.
-            if self.group_turn(row, &mut held.0, &mut walk, 0).is_none() {
-                let why = self.lock_called().0.engine.ended_by.take();
-                return Err(why.unwrap_or(OpenError::NoEndpoint));
+        // A program may answer a join while the open asks it for another group's: each such answer
+        // is judged before the open returns, by one more turn of its row.
+        for again in [false, true] {
+            if again && !cfg!(feature = "app-transport") {
+                break;
+            }
+            for (_, row) in self.direct.group_rows() {
+                let mut held = row.hold_slot();
+                if again && !held.0.rx().group().is_some_and(|pump| pump.brings()) {
+                    continue;
+                }
+                // The row holds no session to step before its look, which reads the clock.
+                if self.group_turn(row, &mut held.0, &mut walk, 0).is_none() {
+                    let why = self.lock_called().0.engine.ended_by.take();
+                    return Err(why.unwrap_or(OpenError::NoEndpoint));
+                }
             }
         }
         Ok(())

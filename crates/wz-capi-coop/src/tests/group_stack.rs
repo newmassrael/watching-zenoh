@@ -82,6 +82,7 @@ impl Network {
 
     /// [`Self::cut`], and `member`'s stack joins no group from then on, as one whose interface
     /// stays down: its session's joins again are refused.
+    #[cfg(feature = "threads")]
     pub(super) fn cut_off(&self, member: u8) {
         self.cut_off.lock().unwrap().push(member);
         self.cut(member);
