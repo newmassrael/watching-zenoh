@@ -5981,6 +5981,32 @@ mod room_wait_tests {
         assert_eq!(blocking_wait_us(0, 2_000), 0);
         assert_eq!(blocking_wait_us(u64::MAX, u64::MAX), u64::MAX);
     }
+
+    /// At the session's default times, a line that spoke a microsecond after its keep-alive's
+    /// tick began, whose KeepAlive is then kept behind a blocking message's whole wait, is silent
+    /// for less than the lease. CONTROL: the default wait is longer than what the lease leaves past
+    /// two intervals. Turned red by a wait bounded by the lease alone, which leaves the line silent
+    /// for two intervals and five seconds, past a lease of ten.
+    #[test]
+    #[cfg(wz_blocking_waits)]
+    fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease() {
+        use super::blocking_wait_us;
+        use wz_session_core::session_init_params::{KeepAliveConf, WAIT_BEFORE_CLOSE_US};
+        let lease_ms = wz_session_core::caps::PICO_LEASE_MS as u64;
+        let keep_alive = KeepAliveConf::default();
+        let interval_us = keep_alive.interval_ms(lease_ms, lease_ms) * 1_000;
+        assert!(
+            WAIT_BEFORE_CLOSE_US > lease_ms * 1_000 - 2 * interval_us,
+            "CONTROL"
+        );
+        let spoke_us = 1;
+        let due_us = 2 * interval_us;
+        let silent_us = due_us - spoke_us + blocking_wait_us(WAIT_BEFORE_CLOSE_US, lease_ms);
+        assert!(
+            silent_us < lease_ms * 1_000,
+            "silent {silent_us} us in a lease of {lease_ms} ms"
+        );
+    }
 }
 
 /// What a face's link made of one send of a put's leg ([`LinkLeg::send_to`]), apart from what the
