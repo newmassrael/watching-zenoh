@@ -438,6 +438,10 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // The channel is let go of as the connection under it is.
     const CLOSE_WITH_UNREAD_RESETS: bool = S::CLOSE_WITH_UNREAD_RESETS;
 
+    // A record the stream below took in part is the channel's to finish, and no byte of it is
+    // answered until it is.
+    const TAKES_UNCOUNTED: bool = true;
+
     // The channel's ends are the connection's, under its own protocol.
     fn ends(&self) -> StreamEnds<'_> {
         self.socket.ends().speaking(LinkProto::Tls)

@@ -7,11 +7,17 @@
 //! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`). Nothing of a frame is
 //! left for another step, so no read and no service of the link writes.
 //!
-//! A stream that takes nothing for the session's `wait_before_close` ends its link
-//! ([`LostCause::Timeout`]), as zenoh-pico's send fails at its socket's `SO_SNDTIMEO`: each byte it
-//! takes gives it the whole wait again, so a peer that reads slowly is not cut off. The wait is made
-//! under what the send holds, a transmit lock its session's other sends on the link wait behind,
-//! and never what the link's reader steps under.
+//! A frame whose stream takes no byte of it for the session's `wait_before_close` is let go and its
+//! link stands, as zenoh-pico keeps the transport a send of it failed on
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): what it costs is the
+//! session's expiry policy to settle. One the stream took in part ends the link
+//! ([`LostCause::Timeout`]), its peer reading the rest as no frame. Each byte it takes gives it the
+//! whole wait again, so a peer that reads slowly is not cut off; one that takes none again is
+//! asked once for each frame behind and waited for by none, as each such wait would keep the
+//! session's other peers from its KeepAlives. The wait is made under what the
+//! send holds, a transmit lock its session's other sends on the link wait behind, and never what
+//! the link's reader steps under.
 
 use super::*;
 
@@ -26,20 +32,41 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         MANY && tx.region().owes() && !tx.region().parked()
     }
 
-    /// Hand the stream `bytes`, of a frame published under `mark`, until it took them all, waiting
-    /// for its room where it has none: the failure the link ends with, where the stream failed or
-    /// took nothing for the link's whole wait.
-    fn write_whole(&self, bytes: &[u8], mark: u8) -> Result<(), SocketFault> {
+    /// Wait for the stream's room, `left_us` at most and no longer than a write of the link's waits
+    /// whole, and not at all once such a wait was spent (`TxHalf::note_spent`): whether it has some
+    /// and how long the wait took, which `left_us` is less by.
+    // The one wait for room, a write's and a question's: out of line, so each asks by a call.
+    #[inline(never)]
+    fn wait_room(&self, left_us: &mut u64) -> (bool, u64) {
+        let whole_us = self.stream().map_or(0, StreamState::write_wait_us);
+        let wait_us = match self.tx.wait_spent() {
+            true => 0,
+            false => whole_us.min(*left_us),
+        };
+        let (room, took_us) = self.stream_socket().wait_writable(wait_us);
+        if !room && wait_us == whole_us {
+            self.tx.note_spent();
+        }
+        // Counted at least a tick, so a stream whose answer of room its writes do not bear out
+        // still spends the wait.
+        *left_us = wait_us.saturating_sub(took_us.max(SERVICE_WAIT_US));
+        (room, took_us)
+    }
+
+    /// Hand the stream `bytes`, of a frame published under `mark` and begun already where `begun`,
+    /// until it took them all, waiting for its room where it has none: how many it took, them all or,
+    /// of a frame it took no byte of for the link's whole wait, none. The failure the link ends with
+    /// is the stream's, or the wait spent with the frame begun.
+    fn write_whole(&self, bytes: &[u8], mut begun: bool, mark: u8) -> Result<usize, SocketFault> {
         #[cfg(not(feature = "quic"))]
         let _ = mark;
         let socket = self.stream_socket();
-        let wait_us = self.stream().map_or(0, StreamState::write_wait_us);
-        let mut left_us = wait_us;
+        begun |= socket.takes_uncounted();
         let mut rest = bytes;
+        let mut left_us = u64::MAX;
+        let mut full = false;
         // A stream whose write waits is asked first, its write saying nothing of the room left.
         let mut ready = socket.writes_now();
-        let mut asked = ready;
-        let mut full = false;
         loop {
             if ready {
                 #[cfg(feature = "quic")]
@@ -49,33 +76,36 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 rest = rest.get(taken..).unwrap_or_default();
                 if rest.is_empty() {
                     self.tx.note_full(full);
-                    return Ok(());
+                    return Ok(bytes.len());
                 }
                 full = true;
                 if taken > 0 {
-                    left_us = wait_us;
+                    // Each byte taken gives the link its whole wait again.
+                    self.tx.note_full(true);
+                    begun = true;
+                    left_us = u64::MAX;
                 }
             }
-            if left_us == 0 && asked {
-                return Err(SocketFault::TAKES_NOTHING);
+            if left_us == 0 || !self.wait_room(&mut left_us).0 {
+                self.tx.note_spent();
+                return match begun {
+                    true => Err(SocketFault::TAKES_NOTHING),
+                    false => Ok(0),
+                };
             }
-            let (room, took_us) = socket.wait_writable(left_us);
-            // Counted at least a tick, so a stream whose answer of room its writes do not bear out
-            // still spends the wait.
-            left_us = left_us.saturating_sub(took_us.max(SERVICE_WAIT_US));
-            ready = room || socket.writes_now();
-            asked = true;
+            ready = true;
         }
     }
 
-    /// Write `frame`, published under `mark` and leading the ring, whole: its length.
+    /// Write `frame`, published under `mark` and leading the ring, whole: its length, or none where
+    /// the stream took no byte of it ([`Self::hand_over`] then lets it go).
     pub(super) fn write_frame(
         &self,
         _tx: &TxHold<'_, C>,
         frame: &[u8],
         mark: u8,
     ) -> Result<usize, SocketFault> {
-        self.write_whole(frame, mark).map(|()| frame.len())
+        self.write_whole(frame, false, mark)
     }
 
     /// Write what was published behind the frame `through` says was written.
@@ -86,7 +116,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Write every record the ring has published up to the first the session still writes, each
-    /// whole; what was published is dropped on a link that has ended.
+    /// whole; what was published is dropped on a link that has ended, and behind a frame the stream
+    /// took nothing of.
     #[inline(never)]
     pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
         let region = tx.region();
@@ -109,7 +140,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.fail(tx, e);
                 break;
             }
-            took = true;
+            took = written != Ok(0);
+            if !took {
+                self.discard(tx);
+                break;
+            }
         }
         Wrote { done: true, took }
     }
@@ -125,8 +160,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         mark: u8,
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
-        region.write_first(|record| match self.write_whole(record, mark) {
-            Ok(()) => record.len(),
+        region.write_first(|record| match self.write_whole(record, false, mark) {
+            Ok(taken) => taken,
             Err(e) => {
                 *failed = Some(e);
                 0
@@ -160,9 +195,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let mut written = 0usize;
             for record in records {
                 if let Some(rest) = record.get(passed..).filter(|rest| !rest.is_empty()) {
-                    if let Err(e) = self.write_whole(rest, mark) {
-                        *failed = Some(e);
-                        return 0;
+                    match self.write_whole(rest, rest.len() < record.len(), mark) {
+                        // The walk lets go of it with every record left.
+                        Ok(0) => return 0,
+                        Ok(_) => {}
+                        Err(e) => {
+                            *failed = Some(e);
+                            return 0;
+                        }
                     }
                 }
                 passed = passed.saturating_sub(record.len());
@@ -210,8 +250,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// found it full (`TxHalf::met_full`), and for its writes' word where they say nothing of the
     /// room left (`StreamSocket::WRITES_NOW`): a message that may be dropped is then dropped before
     /// a byte of it is written. One that may not be and is lent its room asks nothing: it waits in
-    /// its write, as zenoh-pico's waits. The link's send half is not held across the wait. A link
-    /// that has ended answers room, so the send that follows reports the end.
+    /// its write, as zenoh-pico's waits. The link's send half is not held across the wait, which is a
+    /// write's ([`Self::wait_room`]). A link that has ended answers room, so the send that follows
+    /// reports the end.
     pub(super) fn room_for(
         &self,
         lend: bool,
@@ -224,7 +265,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             && (self.tx.met_full() || !self.stream_socket().writes_now())
             && !self.unwritable()
         {
-            let (room, waited_us) = self.stream_socket().wait_writable(wait.wait_us());
+            let (room, waited_us) = self.wait_room(&mut wait.wait_us());
             answer.waited_us = waited_us;
             if !room {
                 answer.room = LinkRoom::Congested;
