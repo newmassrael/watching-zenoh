@@ -2633,17 +2633,6 @@ struct DispatchPass {
     own: bool,
 }
 
-// Every declaration this session writes from its parts is one value of the one writer a group
-// writes its declarations with too.
-#[cfg(any(
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "liveliness-token"
-))]
-use crate::lent_control::LentDeclaration;
-
 /// Why [`SessionLinkActions::try_send_network_message_qos`] did not send the message it was lent,
 /// which stays its caller's.
 #[cfg(feature = "alloc")]
@@ -3671,7 +3660,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::TokenReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
             interest_id,
@@ -3683,7 +3672,9 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Final, None) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id })
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::FinalReply {
+            interest_id,
+        })
     }
     // With no allocator the reply is written from the caller's own text through the
     // borrowed writer of `lent_control`; a keyexpr longer than the session's
@@ -3699,7 +3690,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if !self.params.limits.max_keyexpr_bytes().admits(keyexpr.len()) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
             keyexpr,
@@ -3728,7 +3719,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
             keyexpr,
@@ -3767,7 +3758,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&LentDeclaration::QueryableReply {
+        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::QueryableReply {
             interest_id,
             queryable_id,
             keyexpr,
@@ -13659,10 +13650,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the session originates leaves by, in every form, where an owned `DeclareOwned` would be a
     /// heap object made only to be encoded. The routing is the one `dispatch_declare` gives a
     /// declaration a namespace decorated (`Priority::Control`, the QoS the declaration's envelope states,
-    /// [`LentDeclaration::qos`], the `Declare` stats label); only the body's source differs.
+    /// [`crate::lent_control::LentDeclaration::qos`], the `Declare` stats label); only the body's source differs.
     /// Always reliable, as `dispatch_declare`'s callers pass it.
     ///
-    /// The declaration arrives as the arguments of its writer ([`LentDeclaration`]), so
+    /// The declaration arrives as the arguments of its writer ([`crate::lent_control::LentDeclaration`]), so
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
     /// of each caller's own type would give the dispatch one copy per caller. The
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
@@ -13685,7 +13676,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
         )
     ))]
-    fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
+    fn dispatch_declare_lent(
+        &self,
+        what: &crate::lent_control::LentDeclaration<'_>,
+    ) -> Result<(), SendWireError> {
         self.dispatch_written(what.written_as(self.declare_form()))
     }
 
@@ -14863,7 +14857,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keeps the BARE suffix for loopback resolution (transparent namespace, the zenoh model).
         let sent = self
             .dispatch_written(
-                LentDeclaration::Keyexpr {
+                crate::lent_control::LentDeclaration::Keyexpr {
                     mapping_id: declared,
                     suffix,
                 }
@@ -15654,7 +15648,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !told {
                         return Ok(());
                     }
-                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id })
+                    self.dispatch_declare_lent(
+                        &crate::lent_control::LentDeclaration::UndeclareKeyexpr { mapping_id },
+                    )
                 })
                 .unwrap_or(Ok(()));
             // A later resolution of this id answers `None`, so the caller knows the alias is
@@ -18322,9 +18318,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
                 {
                     let _ = names_key;
-                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr {
-                        mapping_id: *mapping_id,
-                    })
+                    self.dispatch_declare_lent(
+                        &crate::lent_control::LentDeclaration::UndeclareKeyexpr {
+                            mapping_id: *mapping_id,
+                        },
+                    )
                 }
                 #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
                 {
@@ -19253,7 +19251,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let declared = core::num::NonZero::new(mapping_id).ok_or(
                         ReplayDeclarationsError::Declare(SendDeclareError::ReservedMappingIdZero),
                     )?;
-                    let what = LentDeclaration::Keyexpr {
+                    let what = crate::lent_control::LentDeclaration::Keyexpr {
                         mapping_id: declared,
                         suffix: &suffix,
                     };
@@ -19272,7 +19270,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    let what = LentDeclaration::Subscriber {
+                    let what = crate::lent_control::LentDeclaration::Subscriber {
                         id: subscriber_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
@@ -19293,7 +19291,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 {
                     // The completeness is written with it, so a complete queryable replays
                     // complete, not silently incomplete (R311up).
-                    let what = LentDeclaration::Queryable {
+                    let what = crate::lent_control::LentDeclaration::Queryable {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
@@ -19312,7 +19310,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    let what = LentDeclaration::Token {
+                    let what = crate::lent_control::LentDeclaration::Token {
                         id: token_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
@@ -20412,7 +20410,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 // The declarations a session writes from their parts, held to the writer of the kind each names.
 #[cfg(all(test, feature = "liveliness-token"))]
 mod lent_declaration_tests {
-    use super::LentDeclaration;
+    use crate::lent_control::LentDeclaration;
     use crate::tx_buf::{over_slice, WireWrite};
 
     /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
