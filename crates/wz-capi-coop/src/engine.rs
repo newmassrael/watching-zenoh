@@ -2758,7 +2758,13 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
 /// groups' tables, and the admission's rows, the entropy's cell and the engine's own allocation
 /// where the tables take their memory on use). A build that takes none of them of the heap at its
 /// open refuses none this way.
-#[cfg(any(wz_on_use, test, feature = "udp-listen", feature = "group"))]
+#[cfg(any(
+    wz_on_use,
+    test,
+    feature = "udp-listen",
+    feature = "group",
+    feature = "app-transport"
+))]
 #[inline(always)]
 pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
     ArenaRefused::NoMemory { bytes }
@@ -10832,6 +10838,11 @@ pub(crate) struct OpenHolds {
     /// (`ArenaPlan::lay_program_queues`): links over a transport the program supplies.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(crate) program_queues: bool,
+    /// The bytes of the one wake the session's links park on, whose place the arena then holds
+    /// (`ArenaPlan::lay_links_wake`, of [`links_wake_bytes`]): links over a transport the program
+    /// supplies make one.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(crate) links_wake: usize,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -10856,6 +10867,20 @@ impl OpenFrom<'_> {
             Self::Config(holds, _) => holds.runtime,
         }
     }
+}
+
+/// The bytes of the place of the one wake the links of `L` park on (`SessionLinks::WAKE_LAYOUT`),
+/// which the arena lays on its own alignment: a stack whose wake asks a stricter one does not
+/// build, as its layout is the stack's, known before any open.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+pub(crate) const fn links_wake_bytes<L: SessionLinks<LinkCount>>() -> usize {
+    const {
+        assert!(
+            L::WAKE_LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
+            "the links' wake lies on an arena's alignment"
+        )
+    };
+    L::WAKE_LAYOUT.size()
 }
 
 /// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
@@ -10958,6 +10983,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_port_rows(holds.port_rows);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(holds.face_row);
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_links_wake(holds.links_wake);
+    // The program's queues are the last row: a memory that gives each link its own queues takes
+    // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(holds.program_queues);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
@@ -14467,6 +14496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
         let holds = OpenHolds {
             program_queues: <S as SessionLinks<LinkCount>>::PROGRAM_QUEUES,
+            links_wake: links_wake_bytes::<S>(),
             ..holds
         };
         #[cfg(not(feature = "lookup-walk"))]
@@ -14579,6 +14609,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // region is laid out for (`Self::open_region_over`).
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             program_queues: false,
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            links_wake: links_wake_bytes::<L>(),
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
             // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
@@ -14982,13 +15014,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
+        // Links over a program's transport whose tables take their memory on use are lent their
+        // wake of the heap before the session's waits are taken, below; those placed in the image
+        // are lent it there, and the lend takes the waits after it (`open::session_waits`).
+        #[cfg(all(wz_on_use, feature = "app-transport"))]
+        links
+            .lend_heap_wake()
+            .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
         // (a port of the session's own) wakes the waits the reader waits on.
+        #[cfg(not(all(feature = "app-transport", not(wz_on_use))))]
         let waits = links.waits();
         // What the stack's waits keep for each handle the session's links may hold at once, kept
         // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
         // wait.
+        #[cfg(not(all(feature = "app-transport", not(wz_on_use))))]
         waits
             .hold_links(planned.handles)
             .map_err(|refused| match refused {
@@ -15030,6 +15071,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait_rows,
             #[cfg(feature = "connectivity")]
             watchers,
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            waits,
         } = lend_session::<L, C, Abi>(
             &mut links,
             &from,
@@ -15043,6 +15086,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups: (planned.group_rows, member_keys),
                 tables,
                 clock: &clock,
+                #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+                handles: planned.handles,
             },
             #[cfg(feature = "link-admission")]
             admit,
