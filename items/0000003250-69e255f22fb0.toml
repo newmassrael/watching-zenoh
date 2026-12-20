@@ -7,3 +7,10 @@ base = "8b63f2661396cc1d8b2f2ec4124c072adf17b923"
 machine = "mf977c53d872e"
 at = 1797781015
 after = [3248]
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@41c1b4726ee4 before any candidate held it: its judge failed it (its account says how)"
+report = "m4ebcafa55b94:0000003250-69e255f22fb0/alone-41c1b4726ee4.log"
+at = 1797781882
+spared = 3
