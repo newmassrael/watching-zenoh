@@ -1,0 +1,11 @@
+title = "one declaration body: the row filled by its door, named, written and told in one take"
+design = "docs/design/one-decl-body.md"
+section = "5"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# Section 6's targets: 13,823 to 7,300 on nostd, the undeclaration 3,649 to 2,500.
+estimate = [2800, 7600]
+deletes = ["SessionTables::declare", "SessionTables::name_key", "SessionTables::declare_own", "SessionTables::admit_listener", "SessionTables::give_back", "session_tables::admit_key", "session_tables::number_and_hold", "session_tables::keyexpr_row_by_id", "Session::declare_entity", "Session::declare_filtered", "Session::undeclare_entity_as", "PlainPublisher::declare", "SessionTables::let_go_of_keyexpr"]
+after = ["ONE-decl-layer-3"]
