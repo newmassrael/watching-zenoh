@@ -262,7 +262,12 @@ pub(super) fn each_seed(test: impl Fn(u64)) {
 /// (`wz_host_sync::model::Sampled`). A call of a session passes some hundred points of the model,
 /// so the schedules of two preemptions are a hundredfold those of one; a wait that returns early or
 /// is never woken, what these tests are of, is a fault of one. The world is the first seed's: what
-/// the seeds draw is the links' delivery, which the threads do not wait on.
+/// the seeds draw is the links' delivery, which the threads do not wait on. The sessions of each run
+/// give their faces to a pool of owners made for it ([`owned_in_the_search`]). They still take the
+/// process's own locks, which have no second one to give a run (the rows of the engines,
+/// `engine::reach`; the pool's reading of its variable at each open): a thread of a run that finds
+/// one held by a test beside the search sleeps where no thread of the run wakes it, and the model
+/// says the run deadlocked.
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     use wz_host_sync::model::{check_with, Sampled, Search};
@@ -276,7 +281,28 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
         }),
         ..Search::default()
     };
-    check_with(search, move || test(&Sim::new(SEEDS[0])));
+    check_with(search, move || {
+        let sim = Sim::new(SEEDS[0]);
+        #[cfg(wz_owners)]
+        WORLD.with(|world| {
+            let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+            world.searched_pool.set(Some(pool));
+        });
+        test(&sim);
+    });
+}
+
+/// Have `engine`, opened on a run's thread of [`every_schedule`], give its faces to the run's own
+/// pool of owners; a session opened on any other thread keeps the process's. A session's close walks
+/// the pool's places, and the sessions of the tests that run beside the search fill and empty those
+/// of the process's, so a run that read them would not reproduce the one it replays.
+#[cfg(all(wz_owners, feature = "threads", feature = "model"))]
+pub(super) fn owned_in_the_search<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+) {
+    if let Some(pool) = WORLD.with(|world| world.searched_pool.get()) {
+        engine.use_pool(pool);
+    }
 }
 
 /// The engine a simulated test opens.
@@ -2707,6 +2733,9 @@ struct World {
         not(feature = "close-scope-link")
     ))]
     owners_made: RefCell<Vec<Box<dyn DrivenOwner>>>,
+    /// The pool the sessions of a search's run give their faces to ([`owned_in_the_search`]).
+    #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
+    searched_pool: Cell<Option<&'static crate::engine::owners::OwnerPool>>,
 }
 
 /// Hand an owner a pool made to this thread's world, which turns it from the next turn of the
@@ -2834,6 +2863,8 @@ struct Handed {
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
 pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
+    #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
+    owned_in_the_search(engine);
     let zid = engine.session_zid();
     uncounted(|| {
         WORLD.with(|world| {
@@ -5083,6 +5114,21 @@ impl StandIn {
         self.seen(|seen| seen.read_a_close)
     }
 
+    /// Have the stand-in answer what reached it, and nothing the world turns it for (it is frozen
+    /// but here): whether its session is established by it, its answer to the last message of the
+    /// handshake sent and not read yet.
+    #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+    pub(super) fn establishes_unread(&self) -> bool {
+        self.inner.frozen.set(false);
+        self.inner.turn();
+        self.freeze();
+        WORLD.with(World::moved);
+        match &*self.inner.link.borrow() {
+            StandInLink::Running(running) => running.session.actions.is_established(),
+            StandInLink::Listening(_) | StandInLink::Closed => false,
+        }
+    }
+
     /// Whether the stand-in's session has ended: over a datagram link, by the session's Close alone,
     /// as the stand-in's own lease is counted on the clock the test moves.
     pub(super) fn ended(&self) -> bool {
@@ -5097,6 +5143,16 @@ impl StandIn {
             ))]
             StandInLink::Listening(_) => false,
             StandInLink::Closed => true,
+        }
+    }
+
+    /// Whether the stand-in's session is open: the handshake it runs with the session under test is
+    /// done at its end, so what it is told to send is sent.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn established(&self) -> bool {
+        match &*self.inner.link.borrow() {
+            StandInLink::Running(running) => running.session.actions.is_established(),
+            StandInLink::Listening(_) | StandInLink::Closed => false,
         }
     }
 
@@ -5997,7 +6053,7 @@ fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) ->
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -7059,7 +7115,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
             "demo/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,

@@ -44,7 +44,7 @@ fn two_steps_at_once_hand_each_sample_out_once() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().extend_from_slice(sample.payload);

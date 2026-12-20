@@ -145,9 +145,8 @@ pub(in crate::engine) struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
     pub(in crate::engine) links: RowLinks,
-    /// The one node its publisher is addressed to, as the filter's row keeps it
-    /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
-    /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
+    /// The one node its publisher is addressed to, as the filter's row keeps it, which a put that
+    /// names no node of its own goes to alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     pub(in crate::engine) node: Option<SessionZid>,
     /// What its publisher's gates read as the put was decided (`link-history-gate`), kept in
     /// their own table beside the filter's row: `None` for a publisher no gate holds, and for a
@@ -1645,8 +1644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The key `put` is named by and its wire form, read under the take `core` is, `row` its
     /// filter's row as the take looked it up: the caller's, or, for a write of a filter's entity,
     /// the key the row keeps and the declaration it holds that names the whole key, the literal
-    /// where it holds none, as the entity was declared with them
-    /// (`wz_capi_port::SessionApi::declare_filtered`). `None` for a filter the tables hold no more.
+    /// where it holds none, as the entity was declared with them. `None` for a filter the tables hold no more.
     #[inline(always)]
     pub(in crate::engine) fn key_of<'p>(
         core: &EngineState<L, C, Abi>,
@@ -1683,7 +1681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The key the write filter's `row` keeps for its entity and its wire form: the declaration
     /// the row holds that names the whole key, the literal where it holds none, as the entity was
-    /// declared with them (`wz_capi_port::SessionApi::declare_filtered`).
+    /// declared with them.
     ///
     /// # Safety
     /// The filter stands for `'p`: the key's text lies in the session's key arena, unmoved while
@@ -2914,7 +2912,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        let to_group = !core.0.engine.config.groups.is_empty();
+        let to_group = core.0.engine.config.groups > 0;
         // The groups' members after the faces, read under the take, where the groups are sent it.
         #[cfg(all(feature = "group", wz_write_reports))]
         if let Some(report) = leg.report {
@@ -4124,7 +4122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the session's lock where the faces share it, and where they share its send lock,
             // under that lock alone once the session's is let go of (`Self::put_on_faces`).
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-            if !core.0.engine.config.groups.is_empty() {
+            if core.0.engine.config.groups > 0 {
                 #[cfg(not(wz_send_lock))]
                 return self
                     .put_on_group_rows_held(
@@ -4497,7 +4495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group has no link to send the put on: the put is the
         // group's one write, on the group whose face lies at its fixed place.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if !core.engine.config.groups.is_empty() {
+        if core.engine.config.groups > 0 {
             let group_put = Self::group_put(
                 put,
                 leg.put.send,

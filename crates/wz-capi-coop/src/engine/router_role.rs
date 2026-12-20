@@ -899,7 +899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the group whose row lies at place `at` is one of shared memory
-    /// (`EngineHalf::group_shm`): sent a buffer as its descriptor by the router, as the session's
+    /// (`GroupFaces::group_shm`): sent a buffer as its descriptor by the router, as the session's
     /// own put sends it one.
     #[cfg(feature = "group")]
     fn group_reads_shm(&self, at: usize) -> bool {
@@ -909,7 +909,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return false;
             };
             self.live()
-                .is_some_and(|held| held.0.engine.group_shm(row).is_some())
+                .is_some_and(|held| held.0.group_shm(row).is_some())
         }
         #[cfg(not(feature = "transport-shm"))]
         {

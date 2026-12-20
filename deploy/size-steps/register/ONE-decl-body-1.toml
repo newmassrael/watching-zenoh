@@ -1,0 +1,17 @@
+title = "every door fills its row's ask and hands it to the engine's one declaration, behind one handle"
+design = "docs/design/one-decl-body.md"
+section = "5.1"
+status = "branch"
+branch = "decl-doors-1220"
+change = "I196bf60cb2c6163858eb7e3a25b3a072e6a6d181"
+families = ["declare"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# Step 1 of ONE-decl-body. A publisher and a querier were declared by bodies of their own into
+# handles of their own, and every entity's order was wrapped and copied on its way to the row. The
+# door now fills the ask the row is written from, the engine's one declaration takes it, and one
+# handle keeps the row and its loan. The wrapper of the ask goes in the commit that follows,
+# If72dc25c18936b70de26317f85b7302c5a73baaa.
+# Measured at e5f68c8d78 over 16efe94ab8. RAM +0 in all four.
+deletes = ["PlainPublisher::declare", "PlainPublisher", "PublisherHandle", "QuerierHandle", "declare_publisher_into", "declare_querier_into", "door_entity", "release_publisher", "Session::declare_entity", "Session::declare_filtered", "DeclareRequest", "FilteredRequest", "DeclaredFiltered", "RowOrder", "EntityOrder", "OrderKind"]
+measured = ["nostd=-1392", "pdef=-2792", "api=-2160", "ship=-2256"]

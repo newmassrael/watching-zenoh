@@ -14,7 +14,7 @@
 use alloc::sync::Arc;
 
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, FilterId, PortCallbacks, QueryRow, QueryableSink,
+    EngineHolder, EntityRow, FilterId, ListenerAsk, PortCallbacks, QueryRow, QueryableSink,
     SessionApi, Tick, Ticker, WireKey,
 };
 use wz_session_core::locality::Locality;
@@ -100,7 +100,7 @@ where
                         &adv_keyexpr,
                         WireKey::literal(),
                         None,
-                        EntityOrder::token(),
+                        ListenerAsk::token(()),
                     )
                     .map(|declared| declared.id)
                     .map_err(|_| refused("liveliness token"))?,
@@ -165,7 +165,7 @@ where
             keyexpr,
             WireKey::literal(),
             None,
-            EntityOrder::queryable(Locality::Any, false, true, sink),
+            ListenerAsk::queryable(Locality::Any, false, true, sink),
         )
         .map(|declared| declared.id)
 }

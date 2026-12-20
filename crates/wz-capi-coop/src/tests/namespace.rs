@@ -41,7 +41,7 @@ fn subscribe(engine: &EngineHold<SimEngine>, keyexpr: &str) -> Arc<Mutex<Vec<Str
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -217,7 +217,7 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -265,7 +265,7 @@ fn a_namespaced_token_is_announced_under_its_namespace() {
                 "demo/alive/a",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .expect("the engine has liveliness");
         sim.rest(&engine);
@@ -290,8 +290,12 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     let joining = |namespace: Option<OwnedNonWildKeyExpr>| {
-        super::client_config().with(|config| CoopConfig {
-            groups: vec![GroupJoin {
+        super::client_config()
+            .with(|config| CoopConfig {
+                namespace,
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: GroupProfile {
                     lease_ms: 10_000,
@@ -307,10 +311,7 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            namespace,
-            ..config
-        })
+            }])
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);

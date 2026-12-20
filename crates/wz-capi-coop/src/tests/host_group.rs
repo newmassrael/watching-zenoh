@@ -102,19 +102,20 @@ fn open_member_with(
     policy: SessionPolicy,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> EngineHold<Engine> {
-    let mut config = client_config().with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(member),
-        groups: vec![GroupJoin {
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(member),
+            ..config
+        })
+        .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
-        }],
-        ..config
-    });
+        }]);
     tune(&mut config);
     let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
         .waited_by_owner()
@@ -138,19 +139,20 @@ fn open_member_with(
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
     let open = |profile: GroupProfile, declarations, policy: SessionPolicy| {
-        let config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            groups: vec![GroupJoin {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(1),
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
                 profile,
                 is_shm: false,
                 declarations,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            ..config
-        });
+            }]);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
@@ -425,9 +427,10 @@ mod counted_when_lost {
         type Receive = Receiver;
     }
 
-    /// Joins every group, and keeps the carrier of each join in the order they were made.
+    /// Joins every group, and keeps the carrier of each join in the order they were made; one asked
+    /// for while the second field is set is refused.
     #[derive(Clone, Default)]
-    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>, Arc<AtomicBool>);
 
     impl<L: RxBytes> GroupJoiner<L> for InMemory {
         type Transport = Sender;
@@ -438,6 +441,9 @@ mod counted_when_lost {
             _options: GroupOptions,
             _rx: GroupBuffer<L>,
         ) -> Result<GroupHalves<Sender>, LinkOpenError> {
+            if self.1.load(Ordering::SeqCst) {
+                return Err(LinkOpenError::Refused);
+            }
             let carrier = Arc::new(AtomicBool::new(true));
             self.0.lock().unwrap().push(Arc::clone(&carrier));
             Ok(GroupHalves {
@@ -477,6 +483,7 @@ mod counted_when_lost {
 
     /// A lost group is no open transport of the registry from the read of its end until the group
     /// is joined again, however often the registry is read meanwhile, and is one again after. The
+    /// join made at once on the loss is refused here, so the group is joined at its own wait. The
     /// CONTROLs are the group counted while it is up, and the lost join kept marked disconnected,
     /// which says its end was read. Turned red by a read of the registry that takes the counts of
     /// an ended join its row still holds (`Session::stats_registry`), which registers it again.
@@ -485,24 +492,25 @@ mod counted_when_lost {
         let sim = Sim::new(0x5eed_9057);
         let joins = InMemory::default();
         let policy = SessionPolicy::defaults();
-        let config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
-            stats: Some(crate::SessionStats {
-                filters: Default::default(),
-                registry: true,
-            }),
-            groups: vec![GroupJoin {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(1),
+                limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
+                stats: Some(crate::SessionStats {
+                    filters: Default::default(),
+                    registry: true,
+                }),
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: profile(),
                 is_shm: false,
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            ..config
-        });
+            }]);
         let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(joins.clone())
@@ -521,6 +529,7 @@ mod counted_when_lost {
         step(50);
         assert_eq!(read(), (String::from("1"), false), "CONTROL: the group up");
 
+        joins.1.store(true, Ordering::SeqCst);
         joins.0.lock().unwrap()[0].store(false, Ordering::SeqCst);
         step(50);
         for nth in ["first", "second"] {
@@ -532,6 +541,7 @@ mod counted_when_lost {
         }
         assert_eq!(joins.0.lock().unwrap().len(), 1, "not joined again yet");
 
+        joins.1.store(false, Ordering::SeqCst);
         step(u64::from(REJOIN_MS) / 2);
         assert_eq!(joins.0.lock().unwrap().len(), 2, "joined again");
         assert_eq!(read().0, "1", "the group joined again is counted");
@@ -611,7 +621,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
             "demo/host-group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let into = Arc::clone(&into);
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -698,7 +708,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -800,7 +810,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
             "demo/host-group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -856,7 +866,7 @@ fn subscribe_same_port(engine: &Engine) -> Heard {
             "demo/same-port/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -1050,7 +1060,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
                 "demo/host-group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.payload.to_vec());
@@ -1136,7 +1146,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
                 "demo/host-group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -1238,7 +1248,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
             "demo/run/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 })
@@ -1496,24 +1506,26 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         &*pool
     };
     let config = |member: u8| {
-        client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(member),
-            lease_ms: 60_000,
-            groups: endpoints
-                .iter()
-                .enumerate()
-                .map(|(row, endpoint)| GroupJoin {
-                    endpoint: (*endpoint).to_owned(),
-                    profile: profile(),
-                    is_shm: false,
-                    declarations: GroupDeclarations::Entities,
-                    slot: wz_session_core::link_restriction::LinkSlot::group(row),
-                    loopback: None,
-                })
-                .collect(),
-            ..config
-        })
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(member),
+                lease_ms: 60_000,
+                ..config
+            })
+            .joining(
+                endpoints
+                    .iter()
+                    .enumerate()
+                    .map(|(row, endpoint)| GroupJoin {
+                        endpoint: (*endpoint).to_owned(),
+                        profile: profile(),
+                        is_shm: false,
+                        declarations: GroupDeclarations::Entities,
+                        slot: wz_session_core::link_restriction::LinkSlot::group(row),
+                        loopback: None,
+                    }),
+            )
     };
     let links = || {
         host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)

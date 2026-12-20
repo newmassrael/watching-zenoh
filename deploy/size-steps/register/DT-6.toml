@@ -1,7 +1,8 @@
 title = "a declared key held once by its row, the row numbered once"
 design = "docs/size/steps/one-declaration-table.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["ONE-decl-body"]
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 # A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
@@ -12,3 +13,5 @@ deletes = ["number_and_hold", "take_holds", "KeyForm::handed", "SessionTables::d
 after = ["DT-5"]
 # Read by line on 40e52bfc6e (section 5, D1 and D5): admit_key's finds (155 B) and holds (95),
 # number (167) and number_and_hold (306); the finds are one body shared with the caller's key.
+# Folded 2026-12-20, not started, into step 2 of ONE-decl-body (docs/design/one-decl-body.md 5),
+# which deletes number_and_hold and SessionTables::declare_own with the rest of the key step.

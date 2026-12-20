@@ -155,7 +155,9 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         ("dials", &["tcp/127.0.0.1:7447"][..], &[][..]),
     ] {
         let opened = planned(connect, listen);
-        let config = &opened.config;
+        let config = &super::Stated::of(opened.config)
+            .dial(connect.iter().map(|at| (*at).to_owned()))
+            .listen(listen.iter().map(|at| (*at).to_owned()));
         let plan = plan_over::<HostLinks, host::Clock>(config).expect("the plan lays an arena out");
         std::println!(
             "peer that {name}: {} faces, {} pending, {} dials, {} listens, batch {}: {} B",

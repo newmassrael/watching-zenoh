@@ -64,7 +64,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
+    EngineHolder, EntityRow, ListenerAsk, MadeLiveliness, MadeReply, MadeSample, Refusal,
     Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::bounded::{left_empty, ZeroEmpty};
@@ -1110,7 +1110,9 @@ type ReplyOf<E> =
     <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Reply;
 
 /// An order of an entity on the engine `E` holds, its callbacks of that engine's set.
-pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionApi>::Callbacks>;
+pub type OrderOf<E> = ListenerAsk<
+    wz_capi_port::OrderCallback<<<E as core::ops::Deref>::Target as SessionApi>::Callbacks>,
+>;
 
 /// How a host declares the four entities an advanced subscriber is made of on its engine, by one
 /// entry with the entity's role and order as data, as the engine declares every kind by one entry
@@ -1374,7 +1376,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             engine,
             base,
             EntityRole::Subscriber,
-            EntityOrder::subscriber(options.allowed_origin, own_sink(shared, on_live::<E>)),
+            ListenerAsk::subscriber(options.allowed_origin, own_sink(shared, on_live::<E>)),
         )?;
         rows.subscriber = Some(subscriber);
         // The machine is the column of the subscription's row: every entry of it is walked under
@@ -1448,7 +1450,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 engine,
                 keyexpr,
                 EntityRole::LatePublishers,
-                EntityOrder::liveliness_subscriber(true, LivelinessOf::<E>::column(subscriber)),
+                ListenerAsk::liveliness_subscriber(true, LivelinessOf::<E>::column(subscriber)),
             )?;
             rows.late_publishers = Some(row);
         }
@@ -1460,7 +1462,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 engine,
                 keyexpr,
                 EntityRole::Heartbeat,
-                EntityOrder::subscriber(
+                ListenerAsk::subscriber(
                     options.allowed_origin,
                     SampleOf::<E>::column(subscriber, Side::Heartbeat),
                 ),
@@ -1712,7 +1714,7 @@ fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
         .finish()
         .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
     declarer
-        .entity(engine, ke, EntityRole::Token, EntityOrder::token())
+        .entity(engine, ke, EntityRole::Token, ListenerAsk::token(()))
         .map(Some)
 }
 

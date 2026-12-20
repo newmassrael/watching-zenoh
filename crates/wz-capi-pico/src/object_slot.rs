@@ -6,7 +6,7 @@
 //! serializer, and a hello the program keeps. A subscriber, a queryable, a liveliness token, a liveliness subscriber, a matching
 //! listener and a declaration watch have none: their handles are their engine and their row
 //! (`crate::entity_handle`); nor have a publisher and a querier, whose handles are their engine
-//! and their write filter's row (`crate::pubsub::PublisherHandle`, `crate::querier::QuerierHandle`),
+//! and their write filter's row (`crate::write_filter::FilterHandle`),
 //! nor a transport or a link events listener, whose handle is its engine and its id on its
 //! session's face plane (`crate::connectivity::ListenerHandle`).
 //!
@@ -37,7 +37,7 @@ use crate::prelude::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     // 1 was a publisher's, whose handle is its engine and its write filter, whose row keeps the
-    // rest of it (`crate::pubsub::PublisherHandle`).
+    // rest of it (`crate::write_filter::FilterHandle`).
     // 2 to 5 were a subscriber's, a queryable's, a liveliness token's and a liveliness
     // subscriber's, whose handles are their rows (`crate::entity_handle::EntityHandle`).
     Sample = 6,
@@ -50,8 +50,8 @@ pub(crate) enum Kind {
     // Without the pools a kept hello is the heap's copy (`crate::scout`).
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     Hello = 11,
-    // 12 was a querier's, whose handle is its engine, its write filter and what its gets inherit
-    // (`crate::querier::QuerierHandle`).
+    // 12 was a querier's, whose handle is its engine and its write filter, whose row keeps the
+    // rest of it (`crate::write_filter::FilterHandle`).
     // 13 was a declared key expression's, which is the six words of the program's own
     // `z_owned_keyexpr_t` (`crate::keyexpr::DeclaredKeyexpr`).
     /// An encoding the program holds (`z_owned_encoding_t`), its schema in the slot.

@@ -761,7 +761,11 @@ fn joined_row_at<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     let row = direct.get(index)?;
     // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
     // caller holds as it reads the faces.
-    unsafe { row.joined_links_of(|actions| FaceLinkRow::at_of_actions(actions, at, names)) }?
+    unsafe {
+        direct::DirectRow::joined_links_of(row, |actions| {
+            FaceLinkRow::at_of_actions(actions, at, names)
+        })
+    }?
 }
 
 /// The links of the face at `index` of the face table, each named by its ends, where its links
@@ -783,8 +787,9 @@ fn with_joined_links<
     };
     // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
     // caller holds as it reads the faces.
-    let Some(ends) = (unsafe { row.joined_links_of(|actions| actions.link_endpoints_all()) })
-    else {
+    let Some(ends) = (unsafe {
+        direct::DirectRow::joined_links_of(row, |actions| actions.link_endpoints_all())
+    }) else {
         return face;
     };
     let Some(first) = face.links.first().cloned() else {

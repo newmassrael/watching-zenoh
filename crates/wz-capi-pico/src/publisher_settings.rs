@@ -821,6 +821,7 @@ mod tests {
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -930,10 +931,10 @@ mod sessions {
     /// an encoding reads it as its parts, the schema where the publisher keeps it, and one
     /// declared with none answers `ZEXT_ERR_NOT_FOUND`, nothing written. The bare put goes the plain
     /// way the filter's row keeps, worked out from priority 3: turned red by a change that leaves
-    /// that plain form standing (`PlainPublisher::change_settings`'s `withdraw_plain`), or one that
+    /// that plain form standing (`WriteFilter::change_settings`'s `withdraw_plain`), or one that
     /// stores nothing. Once its session is closed a change is refused with `Z_ERR_GENERIC`, as a
     /// filter's row on a closed session is, and changes nothing: turned red by a change stored
-    /// with no hold of the session (`PlainPublisher::change_settings` answering `Ok` where
+    /// with no hold of the session (`WriteFilter::change_settings` answering `Ok` where
     /// `WriteFilter::change` answered `None`).
     #[test]
     fn a_publisher_is_heard_with_the_settings_it_was_changed_to() {

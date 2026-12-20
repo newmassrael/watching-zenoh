@@ -93,7 +93,7 @@ fn a_liveliness_subscriber_asks_no_client_nor_tells_it_the_end() {
                 "lab/alive/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
                 ),

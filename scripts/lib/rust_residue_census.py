@@ -97,7 +97,7 @@ D8_DROP_TYPES = re.compile(
     r"|QueryableRow|TokenRow)"
     r"|wz_capi_coop::engine::LatchedRow"
     r"|wz_session_core::row_callback::Listener"
-    r"|wz_capi_port::declare_request::EntityOrder"
+    r"|wz_session_core::session_tables::ListenerAsk"
     r"|wz_capi_pico::query::QueryMarshal"
     r"|wz_capi_pico::scout::KeptHello"
     r"|wz_ext_pubsub::advanced_subscriber::host::Rows"

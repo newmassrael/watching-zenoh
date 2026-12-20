@@ -10,7 +10,7 @@
 //! and its put is the plain put with the cache handed in
 //! (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 //! `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`).
-//! The block is that: data beside a [`PlainPublisher`], declared by the plain declarations of this
+//! The block is that: data beside a publisher ([`WriteFilter`]), declared by the plain declarations of this
 //! crate, sent through the plain publisher's own `publish`, and retracted in zenoh-pico's order. The
 //! session's engine is not kept here: every call is handed the one the row's place reaches.
 
@@ -42,7 +42,8 @@ use crate::advanced::AdvPubState;
 #[cfg(feature = "advanced-lent-storage")]
 use crate::history_storage::HistoryStorage;
 use crate::pubsub::{
-    z_publisher_options_default, z_publisher_options_t, PicoLevels, PlainPublisher, QosLevels,
+    declare_publisher_part, z_publisher_options_default, z_publisher_options_t, PicoLevels,
+    QosLevels,
 };
 use crate::query::PlainQueryable;
 #[cfg(feature = "advanced-lent-storage")]
@@ -54,7 +55,7 @@ use crate::result::{
 use crate::session::EngineHold;
 use crate::session_ext::NodeClockHold;
 use crate::session_value::TimeHold;
-use crate::write_filter::PicoSession;
+use crate::write_filter::{PicoSession, WriteFilter};
 
 /// The `@adv` key of the publisher of id `eid` on `keyexpr` of the session `engine`, its samples
 /// sequenced by number and with no metadata, as its declaration writes it (`write_own_key`). For
@@ -70,6 +71,7 @@ use crate::write_filter::PicoSession;
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -108,6 +110,7 @@ pub(crate) fn sequenced_adv_key(
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -231,7 +234,7 @@ impl KeptCounter {
 struct Beacon {
     /// The session's engine, reached as everything in the place reaches it: uncounted.
     engine: crate::session::EngineUnder,
-    publisher: PlainPublisher,
+    publisher: WriteFilter,
     sporadic: bool,
     /// The counter's value when the last beacon was sent; 0 before any.
     sent: AtomicU32,
@@ -337,7 +340,7 @@ fn beacon_qos(sporadic: bool) -> QosLevels {
         options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
     }
     // SAFETY: the options were written above and hold no moved encoding.
-    unsafe { QosLevels::declared_by(&options) }.0
+    unsafe { QosLevels::declared_by(&options) }
 }
 
 /// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
@@ -713,7 +716,7 @@ impl Block {
         cache: &mut PendingCache,
         adv_keyexpr: &mut AdvKey,
         #[cfg(feature = "advanced-lent-storage")] lent_at: &mut Option<CacheMemory>,
-    ) -> Result<PlainPublisher, ZResult> {
+    ) -> Result<WriteFilter, ZResult> {
         // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`, written in place: the entity id is the
         // publisher's, which does not exist before it is declared, and is digits that cannot change
         // whether the key parses, so the check reads it with the most digits an id has, and a key
@@ -753,8 +756,7 @@ impl Block {
             None if cache.storage.is_some() => return Err(Z_EINVAL),
             None => {}
         }
-        let publisher =
-            PlainPublisher::declare(session, keyexpr, None, declared, options.links, None)?;
+        let publisher = declare_publisher_part(session, keyexpr, declared, options.links)?;
         let eid = publisher.entity_id(session.engine);
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
         Ok(publisher)
@@ -785,7 +787,7 @@ impl Block {
     pub(crate) unsafe fn declare_rest(
         &mut self,
         session: PicoSession<'_>,
-        publisher: &PlainPublisher,
+        publisher: &WriteFilter,
         adv_keyexpr: &str,
         cache: &mut PendingCache,
         options: &BlockOptions<'_>,
@@ -815,7 +817,7 @@ impl Block {
             #[cfg(feature = "link-history-gate")]
             let gated = options
                 .link_history
-                .map(|wait| (publisher.filter_id(), queryable.row(), wait));
+                .map(|wait| (publisher.id(), queryable.row(), wait));
             self.cache = Some(Cache {
                 queryable,
                 store,
@@ -864,13 +866,11 @@ impl Block {
         let Some((period_ms, sporadic)) = options.heartbeat else {
             return Ok(());
         };
-        let beacon = PlainPublisher::declare(
+        let beacon = declare_publisher_part(
             session,
             adv_keyexpr,
-            None,
             (beacon_qos(sporadic), None),
             options.links,
-            None,
         )?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
@@ -912,7 +912,7 @@ impl Block {
     /// undeclare and for a declaration refused part way.
     // Out of line: the undeclare and a refused declaration call this one body.
     #[inline(never)]
-    pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &crate::session::Engine) {
+    pub(crate) fn retract(&mut self, publisher: &WriteFilter, engine: &crate::session::Engine) {
         publisher.retract(engine);
         // A key no sample took goes with the publisher.
         if let Some(cache) = &mut self.cache {
@@ -1446,13 +1446,11 @@ mod tests {
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
         for (sporadic, beats) in [(false, true), (true, false)] {
-            let publisher = PlainPublisher::declare(
+            let publisher = declare_publisher_part(
                 pico,
                 "demo/beacon/@adv/pub/1/2/_",
-                None,
                 (beacon_qos(sporadic), None),
                 EntityLinks::ANY,
-                None,
             )
             .expect("the beacon's publisher");
             let kept = AdvPubKept {

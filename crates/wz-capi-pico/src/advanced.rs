@@ -48,7 +48,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
-use wz_capi_port::{EntityOrder, EntityRow};
+use wz_capi_port::{EntityRow, ListenerAsk};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::miss_listeners::{ListenerName, MissCallFn, MissCallback};
@@ -399,7 +399,7 @@ impl ze_owned_advanced_publisher_t {
 /// retracts the block's parts in pico's order ([`free_advanced_publisher`]), so an implicit
 /// `z_drop` and an explicit `ze_undeclare_advanced_publisher` take the identical path.
 pub(crate) struct AdvPubState {
-    pub(crate) publisher: crate::pubsub::PlainPublisher,
+    pub(crate) publisher: crate::write_filter::WriteFilter,
     pub(crate) block: Block,
 }
 
@@ -687,12 +687,18 @@ pub(crate) unsafe fn declare_advanced_publisher(
         // options, read by the one function that reads them for a plain
         // publisher, and consumed at the point pico's `z_declare_publisher`
         // consumes them.
-        let declared = <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(
-            if options.is_null() {
-                core::ptr::null()
-            } else {
-                &(*options).publisher_options
-            },
+        let (inner, encoding) = if options.is_null() {
+            (core::ptr::null(), None)
+        } else {
+            let inner = &(*options).publisher_options;
+            (
+                core::ptr::from_ref(inner),
+                crate::encoding::take_moved_encoding(inner.encoding),
+            )
+        };
+        let declared = (
+            <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(inner),
+            encoding,
         );
         // The publisher's own and, where it keeps one, its cache's.
         #[cfg(feature = "congestion-control-check")]
@@ -1322,7 +1328,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         engine: &crate::session::EngineUnder,
         keyexpr: &str,
         role: EntityRole,
-        order: EntityOrder<crate::session::Callbacks>,
+        order: ListenerAsk<wz_capi_port::OrderCallback<crate::session::Callbacks>>,
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
         crate::door::declare_by(
@@ -1333,10 +1339,10 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             keyexpr,
             self.existing(),
             facts.announced_on_callers(self.keys),
-            order,
+            crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
         )
-        .map(|declared| declared.id)
+        .map(|(row, _)| row)
         .map_err(|code| {
             self.refused.set(code);
             HostError::Refused("the session refused a declaration the subscriber is made of")
@@ -2423,11 +2429,11 @@ unsafe fn detect_publishers_on(
             history,
             session,
         ) {
-            Ok(declared) => {
+            Ok(row) => {
                 if let Some(handle) = out {
-                    handle.cast::<crate::entity_handle::EntityHandle>().write(
-                        crate::entity_handle::EntityHandle::declared(&engine, declared.id),
-                    );
+                    handle
+                        .cast::<crate::entity_handle::EntityHandle>()
+                        .write(crate::entity_handle::EntityHandle::declared(&engine, row));
                 }
                 Z_OK
             }
@@ -2580,7 +2586,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_background_matching_liste
 /// `body` is run on the filter, its session's engine held for the call, or on the code a matching
 /// door answers where there is none: `Z_ERR_NULL` for a null pointer or a vacant block and
 /// `Z_ERR_SESSION_CLOSED` for a publisher whose session went, as a plain publisher's are
-/// (`crate::pubsub::with_publisher_filter`).
+/// (`crate::write_filter::with_filter`).
 ///
 /// # Safety
 /// `pub_` must be null or a live loaned advanced publisher.
@@ -2637,7 +2643,7 @@ pub(crate) unsafe fn advanced_publisher_identity(
 }
 
 /// The loan of the key of the publisher a loaned advanced publisher wraps, in the words of its
-/// filter's row ([`crate::pubsub::PlainPublisher::lend`]): the wrapped publisher's own key,
+/// filter's row ([`crate::write_filter::WriteFilter::lend`]): the wrapped publisher's own key,
 /// declaration and all, as pico's `z_publisher_keyexpr(&pub->_publisher)` is, so a put made on
 /// the loan aliases.
 ///
@@ -3122,6 +3128,7 @@ mod tests {
         feature = "app-transport",
         feature = "session-step",
         feature = "config-drive",
+        feature = "multi-thread",
         feature = "connectivity",
         feature = "time-base"
     ))]

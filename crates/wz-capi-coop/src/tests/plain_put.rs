@@ -51,7 +51,7 @@ fn filter_on(engine: &IpEngine, key: &str) -> FilterId {
 
 /// A write filter on `key` as [`filter_on`]'s, whose entity's writes name the declaration `wire`
 /// names: the filter is declared on that wire, so its row holds the declaration and names the key
-/// by it, as a publisher's is declared on its own declaration (`declare_filtered`).
+/// by it, as a publisher's is declared on its own declaration (`Session::declare_row`).
 fn filter_named(engine: &impl SessionApi, key: &str, wire: &WireKey) -> FilterId {
     engine
         .declare_write_filter(
@@ -1034,7 +1034,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
                         "other/s",
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                         ),
@@ -2276,9 +2276,12 @@ mod searches {
                 .plain_put_params()
                 .expect("a plain put");
             let (_hold, filter) = way_sent_by(sim, &engine, &router, "demo/x", params);
+            // Riding as its publisher was declared, as a door's bare put rides by its row's facts.
+            let levels = wz_session_core::publish_options::QosLevels::of_plain(&params);
             let bare_put = || {
+                let facts = crate::tests::facts_of(levels);
                 assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::super::bare()),
+                    engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Bare(facts)),
                     FilteredPut::Sent(Ok(0))
                 );
             };
@@ -2297,7 +2300,7 @@ mod searches {
                             "other/s",
                             WireKey::literal(),
                             None,
-                            wz_capi_port::EntityOrder::subscriber(
+                            wz_capi_port::ListenerAsk::subscriber(
                                 Locality::Any,
                                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                             ),
@@ -2368,7 +2371,7 @@ mod searches {
                                 "other/s",
                                 WireKey::literal(),
                                 None,
-                                wz_capi_port::EntityOrder::subscriber(
+                                wz_capi_port::ListenerAsk::subscriber(
                                     Locality::Any,
                                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                                 ),

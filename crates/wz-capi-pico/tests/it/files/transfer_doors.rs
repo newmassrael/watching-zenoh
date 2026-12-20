@@ -252,7 +252,8 @@ fn the_frames_one_door_hands_out_are_joined_by_the_other() {
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 #[cfg(feature = "link-tcp")]
 mod between_sessions {

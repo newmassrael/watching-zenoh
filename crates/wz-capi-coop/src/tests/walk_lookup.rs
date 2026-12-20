@@ -133,7 +133,7 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
         !listed.looks_up() && looked.looks_up(),
         "CONTROL: one session of each"
     );
-    let looked_shape = PlanShape::of(&looked);
+    let looked_shape = looked.shape();
     let listed_shape = PlanShape {
         looks_up: false,
         ..looked_shape
@@ -396,8 +396,15 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
         let sim = Sim::new(SEED);
         let _router = sim.stand_in(CatchAll::None);
         let _node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
-        let config = looking(&sim, false).with(|config| CoopConfig {
-            groups: vec![GroupJoin {
+        let config = looking(&sim, false)
+            .with(|config| CoopConfig {
+                persistence: OpenPersistence {
+                    listen_required,
+                    ..OpenPersistence::default()
+                },
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 // A unicast address: no group.
                 endpoint: "udp/192.0.2.9:7447".to_owned(),
                 profile: GroupProfile {
@@ -414,13 +421,7 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            persistence: OpenPersistence {
-                listen_required,
-                ..OpenPersistence::default()
-            },
-            ..config
-        });
+            }]);
         opened(&sim, config).map(|engine| engine.faces_up())
     };
     assert!(
