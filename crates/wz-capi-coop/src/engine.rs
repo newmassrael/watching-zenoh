@@ -9424,7 +9424,10 @@ fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     all(
         test,
         feature = "std",
-        any(feature = "push", feature = "liveliness-get")
+        any(
+            all(feature = "push", not(feature = "tx-lend-only")),
+            feature = "liveliness-get"
+        )
     )
 ))]
 fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
@@ -16868,8 +16871,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Where the frames of the session's first link that is up were written, the batch frames and
     /// the frames sent whole: in a slot its link lent, or on the heap. Compiled where its readers
-    /// are (`tests::arena_links`).
-    #[cfg(all(feature = "push", all(test, feature = "std")))]
+    /// are (`tests::arena_links`). The lend-only form has no heap to build a frame on and counts
+    /// nothing.
+    #[cfg(all(
+        feature = "push",
+        not(feature = "tx-lend-only"),
+        all(test, feature = "std")
+    ))]
     pub(crate) fn lend_counts(
         &self,
     ) -> Option<(

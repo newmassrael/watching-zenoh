@@ -1485,8 +1485,7 @@ const APP_LINK_QUEUE_BYTES_LEAST: usize = crate::limit_binding::widest_plus(
 );
 
 /// `APP_LINK_QUEUE_BYTES`: The most bytes one link of a transport the program supplies
-/// queues in either direction: what the program handed in and the session has not read, and
-/// what a session that cannot wait handed over and the program has not taken.
+/// queues of what the program handed in and the session has not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppLinkQueueBytes;
 

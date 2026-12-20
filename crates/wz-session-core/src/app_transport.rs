@@ -26,10 +26,11 @@
 //! A program whose stack must be called from one thread it owns opens its sessions driven by the
 //! application, and the transport is then bound to that thread ([`AppTransport::bind_drive`]):
 //! every call into the program is made on it. A call that would reach the program from another
-//! thread is not made there. A send answers that the program took nothing, so the link holds the
-//! bytes (the cooperative link's remainder); a close and a drained stay due in the table, which
-//! [`AppTransport::settle`] performs on the drive thread at the next step; an open is refused. The
-//! binding needs the ABI's reader of the calling thread ([`AppTransport::with_thread_reader`]), so
+//! thread is not made there. A send answers that the program took nothing, so the frame stays
+//! in the link's send ring for the drive thread's next step to write; a close and a drained stay
+//! due in the table, which [`AppTransport::settle`] performs on the drive thread at the next
+//! step; an open is refused. The binding needs the ABI's reader of the calling thread
+//! ([`AppTransport::with_thread_reader`]), so
 //! a transport made without one is never bound and calls the program from any thread, as before.
 
 use alloc::boxed::Box;
@@ -71,23 +72,6 @@ pub trait AppPort: Send + Sync {
     }
 }
 
-/// A run of a link's remainder lent by [`AppTransport::offer_remainder`], given back when it is
-/// dropped, so a writer that unwinds out of its offer still gives it back.
-struct LentRemainder<'t> {
-    transport: &'t AppTransport,
-    link: LinkHandle,
-    taken: usize,
-}
-
-impl Drop for LentRemainder<'_> {
-    fn drop(&mut self) {
-        let effects = self
-            .transport
-            .with(|table| table.give_back_remainder(self.link, self.taken));
-        self.transport.perform(effects);
-    }
-}
-
 /// The mark of a call into the program under way ([`AppTransport::call`]), put back as it was when
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
@@ -119,17 +103,6 @@ pub enum Sent {
     Failed,
 }
 
-/// What an offer of a link's held bytes came to ([`AppTransport::offer_remainder`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Offered {
-    /// The front run was offered: how many of its bytes the program took, and its length.
-    Run { taken: usize, len: usize },
-    /// Another writer is offering the link's bytes now, so they are still held.
-    Lent,
-    /// The link holds nothing for the program.
-    Empty,
-}
-
 /// A transport the program supplies: its port and the table of its links.
 pub struct AppTransport {
     table: Lock<AppLinkTable>,
@@ -138,10 +111,12 @@ pub struct AppTransport {
     /// transport that is never bound.
     thread: Option<fn() -> usize>,
     /// Whether the table owes the program a close or a drained ([`AppLinkTable::owes_calls`]),
-    /// written in [`Self::with`] alone, under the lock, as the hold that changed it ends: what
-    /// [`Self::settle`] reads without the lock, so a step that owes nothing takes none. A settle
-    /// that reads it just before a hold sets it leaves the call to the next settle, as one made
-    /// just before that hold would.
+    /// what [`Self::settle`] reads without the lock, so a step that owes nothing takes none.
+    /// Written at its two changes alone, each in the hold of the table that ends a
+    /// [`Self::perform`]: set by a thread that may not call the program and leaves a call due,
+    /// which every table method that queues one hands to `perform` as its effects, and cleared
+    /// by one that may once it made every call it could. A settle that reads it just before such
+    /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
     calls_owed: AtomicBool,
 }
 
@@ -248,12 +223,19 @@ impl AppTransport {
     /// Perform, on a thread that may call the program, the closes and drained that a thread that
     /// may not left due ([`Self::perform`]). The drive thread settles at each step; on any other
     /// thread, and on a transport that is never bound, this does nothing.
+    #[inline]
     pub fn settle(&self) {
-        if self.thread.is_none() || !self.calls_owed.load(Ordering::Relaxed) {
-            return;
+        if self.calls_owed.load(Ordering::Acquire) {
+            self.settle_owed();
         }
+    }
+
+    /// [`Self::settle`] once the calls are owed: out of line, as a step that owes nothing does
+    /// not take it.
+    #[inline(never)]
+    fn settle_owed(&self) {
         let word = self.caller();
-        if self.with(|table| table.may_call(word) && table.owes_calls()) {
+        if self.with(|table| table.may_call(word)) {
             self.perform_due(word);
         }
     }
@@ -261,12 +243,7 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        self.table.with(|table| {
-            let answer = f(table);
-            // Relaxed: a settle that reads it set takes the lock, which orders the table for it.
-            self.calls_owed.store(table.owes_calls(), Ordering::Relaxed);
-            answer
-        })
+        self.table.with(f)
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -292,7 +269,13 @@ impl AppTransport {
     fn perform_due(&self, word: usize) {
         while let Some(due) = self.with(|table| {
             let calls = table.may_call(word);
-            table.next_due_where(calls)
+            let due = table.next_due_where(calls);
+            if due.is_none() {
+                // The hold that ends the perform: a thread that may not call leaves what it
+                // queued for a settle, and one that may leaves none but a call behind one out.
+                self.calls_owed.store(table.owes_calls(), Ordering::Release);
+            }
+            due
         }) {
             match due {
                 Due::Close(link) => {
@@ -314,40 +297,6 @@ impl AppTransport {
     /// that brings it, outside the lock ([`Self::perform`]). A stale `link` answers `true` at once.
     pub fn wait_link(&self, link: LinkHandle, interest: LinkInterest, waker: &Waker) -> bool {
         self.with(|table| table.wait_link(link, interest, Some(waker)))
-    }
-
-    /// Offer `offer` the bytes `link` holds for the program, in place, with no lock held: the
-    /// front run of its remainder, lent until `offer` answers how many of them the program took
-    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. What was taken
-    /// and the length of the run offered, which a writer that was given all of it asks again for
-    /// the rest; or, asked under the same hold, whether the bytes are lent to another writer now or
-    /// none are held, so a writer learns whether new bytes go behind held ones with no other look.
-    pub fn offer_remainder(&self, link: LinkHandle, offer: impl FnOnce(&[u8]) -> usize) -> Offered {
-        let lend = self.with(|table| {
-            table
-                .lend_remainder(link)
-                .ok_or_else(|| table.holds_remainder(link))
-        });
-        let (base, len) = match lend {
-            Ok(run) => run,
-            Err(true) => return Offered::Lent,
-            Err(false) => return Offered::Empty,
-        };
-        let mut lent = LentRemainder {
-            transport: self,
-            link,
-            taken: 0,
-        };
-        // SAFETY: `[base, base + len)` is the front run of the link's remainder, lent by the table
-        // until `give_back_remainder`, which the guard calls: until then the table writes no byte of
-        // it, frees neither its storage nor the row that holds it, and lends it to no one else
-        // (`AppLinkTable::lend_remainder`). The table outlives this call, which borrows `self`.
-        let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), len) };
-        lent.taken = offer(bytes).min(len);
-        Offered::Run {
-            taken: lent.taken,
-            len,
-        }
     }
 
     /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
@@ -611,6 +560,8 @@ mod tests {
         locators: Mutex<Vec<String>>,
         closes: Mutex<Vec<LinkHandle>>,
         drained: Mutex<Vec<LinkHandle>>,
+        /// What the program does inside its next close, once.
+        on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     struct Port(Arc<Calls>);
@@ -626,6 +577,10 @@ mod tests {
         }
         fn close(&self, link: LinkHandle) {
             self.0.closes.lock().unwrap().push(link);
+            let inside = self.0.on_close.lock().unwrap().take();
+            if let Some(inside) = inside {
+                inside();
+            }
         }
         fn drained(&self, link: LinkHandle) {
             self.0.drained.lock().unwrap().push(link);
@@ -646,6 +601,17 @@ mod tests {
     /// shares, and never 0.
     fn this_thread() -> usize {
         MARK.with(|mark| core::ptr::from_ref(mark) as usize)
+    }
+
+    std::thread_local! {
+        /// The word the calling thread poses as (`posed`).
+        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
+    }
+
+    /// The word the calling thread poses as, so one thread of a test is the drive thread and
+    /// another in turn, every hold of the table in the order the test makes it.
+    fn posed() -> usize {
+        POSED.get()
     }
 
     /// A transport over `Port` that can be bound to a drive thread.
@@ -1000,10 +966,10 @@ mod tests {
         transport.release_drive(word);
     }
 
-    /// What a settle reads without the lock follows the table at the end of every hold: set by the
-    /// hold that leaves a close due, so a settle that read it clear before that hold leaves the
-    /// close to the next settle, which makes it, and clear once it is made. Turned red by a hold
-    /// that leaves it unwritten, and by one that writes it as anything but the table's due.
+    /// What a settle reads without the lock is set by the perform of a thread that left a close
+    /// due, so a settle that read it clear before leaves the close to the next settle, which makes
+    /// it, and clear once it is made. Turned red by a perform that leaves it unwritten, and by one
+    /// that writes it as anything but the table's due.
     #[test]
     fn the_unlocked_due_follows_the_table_at_each_hold() {
         let (calls, transport) = bindable();
@@ -1030,6 +996,59 @@ mod tests {
             !transport.calls_owed.load(Ordering::Relaxed),
             "clear once made"
         );
+        transport.release_drive(word);
+    }
+
+    /// A close another thread queues is never left behind a clear bit, wherever it falls beside
+    /// the drive thread's settle: after a settle that found nothing due, the next settle of the
+    /// drive thread makes it, another thread's making none; while the drive thread's settle is
+    /// inside a call of the program, between its holds, that settle makes it before it ends; and
+    /// the bit is clear after each. Turned red by a perform that clears the bit on a thread that
+    /// may not call, or leaves it clear behind a close it could not make, and by a settle that
+    /// leaves it set once every close is made.
+    #[test]
+    fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
+        const DRIVE: usize = 1;
+        const OTHER: usize = 2;
+        let (calls, transport) = transport();
+        let transport = Arc::new(transport.with_thread_reader(posed));
+        POSED.set(DRIVE);
+        let (first, second) = (open(&transport), open(&transport));
+        let word = transport.bind_drive().expect("the drive thread binds");
+        let owed = || transport.calls_owed.load(Ordering::Acquire);
+        transport.settle();
+        assert!(!owed(), "CONTROL: nothing due");
+
+        POSED.set(OTHER);
+        transport.release(first);
+        transport.settle();
+        assert!(
+            calls.closes.lock().unwrap().is_empty(),
+            "CONTROL: another thread makes no close"
+        );
+        assert!(owed(), "the close another thread queued is owed");
+        POSED.set(DRIVE);
+        transport.settle();
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [first]);
+        assert!(!owed(), "clear once made");
+
+        let beside = Arc::clone(&transport);
+        *calls.on_close.lock().unwrap() = Some(Box::new(move || {
+            POSED.set(OTHER);
+            beside.release(second);
+            POSED.set(DRIVE);
+        }));
+        let third = open(&transport);
+        POSED.set(OTHER);
+        transport.release(third);
+        POSED.set(DRIVE);
+        transport.settle();
+        assert_eq!(
+            calls.closes.lock().unwrap().as_slice(),
+            [first, third, second],
+            "the close queued inside the settle's call is made by that settle"
+        );
+        assert!(!owed(), "clear once every close is made");
         transport.release_drive(word);
     }
 
@@ -1166,76 +1185,6 @@ mod tests {
         transport.count_send_not_made();
         assert_eq!(transport.take_sends_not_made(), 2);
         assert_eq!(transport.take_sends_not_made(), 0);
-    }
-
-    /// An open stream link of `transport` holding `held` for the program.
-    fn holding(transport: &AppTransport, held: &[u8]) -> LinkHandle {
-        let link = transport.begin_open(
-            AppLinkKind::StreamDial,
-            "tcp/192.0.2.1:7447",
-            Quota::at_most(64),
-        );
-        transport
-            .with(|table| table.hold_remainder(link, held))
-            .expect("an open link holds a remainder");
-        link
-    }
-
-    /// The bytes offered by an offer that takes nothing.
-    fn offered(transport: &AppTransport, link: LinkHandle) -> Option<Vec<u8>> {
-        let mut seen = None;
-        let _ = transport.offer_remainder(link, |bytes| {
-            seen = Some(bytes.to_vec());
-            0
-        });
-        seen
-    }
-
-    /// An offer lends the front run in place and takes what the program took from it; an offer
-    /// made while another is out is lent nothing, and the run comes back to the next. Turned red
-    /// by a run lent twice at once, or one not given back.
-    #[test]
-    fn an_offer_lends_the_front_run_to_one_writer_and_takes_what_was_taken() {
-        let (_, transport) = transport();
-        let link = holding(&transport, b"abcdef");
-        let nested = transport.offer_remainder(link, |bytes| {
-            assert_eq!(bytes, b"abcdef");
-            assert_eq!(
-                transport.offer_remainder(link, |_| 0),
-                Offered::Lent,
-                "a second writer is lent nothing while the run is out, and told it is held"
-            );
-            // Appended around the lent run, which stays as it was.
-            transport
-                .with(|table| table.hold_remainder(link, b"gh"))
-                .expect("room in the ring");
-            assert_eq!(bytes, b"abcdef");
-            4
-        });
-        assert_eq!(nested, Offered::Run { taken: 4, len: 6 });
-        assert_eq!(offered(&transport, link).as_deref(), Some(&b"efgh"[..]));
-        assert_eq!(
-            transport.offer_remainder(link, <[u8]>::len),
-            Offered::Run { taken: 4, len: 4 }
-        );
-        assert_eq!(
-            transport.offer_remainder(link, |_| panic!("nothing is held to offer")),
-            Offered::Empty,
-            "a link that holds nothing offers nothing and says so"
-        );
-    }
-
-    /// A writer that unwinds out of its offer still gives the run back, with nothing taken: the
-    /// next offer is lent it again. Turned red by a run that stays lent after an unwind.
-    #[test]
-    fn an_offer_that_unwinds_gives_the_run_back() {
-        let (_, transport) = transport();
-        let link = holding(&transport, b"abc");
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            transport.offer_remainder(link, |_| panic!("the writer fails mid-offer"))
-        }));
-        assert!(unwound.is_err());
-        assert_eq!(offered(&transport, link).as_deref(), Some(&b"abc"[..]));
     }
 
     #[test]
