@@ -1210,6 +1210,14 @@ unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr) {
     // assertions beside `DeclaredKeyexpr`), and holds nothing to let go of.
     unsafe {
         at.write(key);
+        // The key's bytes past its row are padding, which the write leaves uninitialized: they
+        // lie in the first word of `_pad`, which the program copies and reads as the word it
+        // declares, so they are written zero as the word past the key is.
+        let end = core::mem::offset_of!(DeclaredKeyexpr, row)
+            + core::mem::size_of::<Option<wz_session_core::session_tables::KeyexprHandle>>();
+        dst.cast::<u8>()
+            .add(end)
+            .write_bytes(0, core::mem::size_of::<DeclaredKeyexpr>() - end);
         core::ptr::addr_of_mut!((*dst)._pad[1]).write(0);
     }
 }
