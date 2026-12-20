@@ -373,7 +373,7 @@ fn minted_cookie_opt(sent: &[Vec<u8>]) -> Option<Vec<u8>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r86_send_init_ack_with_cookie_binds_to_inbound_peer_zid() {
+async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
     use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
 
     // Setup with a RecordingOutboundDriver so the InitAck wire bytes
@@ -901,6 +901,8 @@ async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
 
     let region = RegionName::new("eu-west").expect("a valid region name");
     let mut params = fixture_session_init_params();
+    // Unlike the acceptor's, which refuses an Init of its own zid.
+    params.zid = [0x5A; 4].into();
     params.region = Some(region.clone());
     let (_initiator, mut initiator_engine, initiator_wire) = fresh_setup_recording_with(params);
     initiator_engine.process_event(E::OutboundStart);
@@ -1036,19 +1038,11 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
         "and the sizing caps the InitSyn announced"
     );
 
-    assert_eq!(
-        actions.peer_zid(),
-        None,
-        "after the InitAck: no routing zid"
-    );
-    assert!(
-        actions.fact_inbound_peer_zid(|slot| slot.is_none()),
-        "no accept-side zid"
-    );
+    assert_eq!(actions.peer_zid(), None, "after the InitAck: no zid");
     assert_eq!(actions.peer_whatami_wire(), None, "no role");
     assert!(
         actions.fact_inbound_peer_init_caps(|slot| slot.is_none()),
-        "no caps -- all four are in the cookie"
+        "no caps -- all three are in the cookie"
     );
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
@@ -1058,16 +1052,7 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
     assert_eq!(engine.get_current_state(), S::Established);
 
     let zid = announced.zid.as_slice().to_vec();
-    assert_eq!(
-        actions.peer_zid(),
-        Some(zid.clone()),
-        "the routing zid is back"
-    );
-    assert_eq!(
-        actions.fact_inbound_peer_zid(|slot| slot.map(|z| z.to_vec())),
-        Some(zid),
-        "the accept-side zid is back"
-    );
+    assert_eq!(actions.peer_zid(), Some(zid), "the zid is back");
     assert_eq!(
         actions.peer_whatami_wire(),
         Some(announced.whatami()),

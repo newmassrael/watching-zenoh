@@ -1962,15 +1962,28 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
 #[test]
 fn a_probe_reads_the_lane_the_established_queue_took() {
     let (actions, _link) = bundle();
-    let priority = crate::qos::Priority::DEFAULT;
-    assert_eq!(
-        actions.tx.lane_bytes(priority),
-        usize::MAX,
-        "no lane is bounded before the transport is established"
-    );
+    let priorities = || (0..crate::qos::Priority::NUM as u8).map(crate::qos::Priority::from_wire);
+    for priority in priorities() {
+        assert_eq!(
+            actions.tx.lane_bytes(priority),
+            usize::MAX,
+            "no lane is bounded before the transport is established"
+        );
+    }
     actions.enter_established();
     let shape = actions.tx_queue_shape();
-    assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+    for priority in priorities() {
+        assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+    }
+    // Every priority keeps its own lane where the sizes differ.
+    let mut sized = crate::link::TxQueueShape { qos: true, ..shape };
+    for (size, n) in sized.sizes.iter_mut().zip(1..) {
+        *size = n;
+    }
+    actions.tx.shape_lanes(sized);
+    for priority in priorities() {
+        assert_eq!(actions.tx.lane_bytes(priority), sized.lane_bytes(priority));
+    }
 }
 
 /// The close of an established link waits for its stack as long as the session's keep-alive
@@ -3976,11 +3989,13 @@ mod handshake_records {
         );
         actions.admit_init(&frame.control_facts());
         let routed = actions.fact_remote_peer_zid(|slot| *slot);
-        let bound = actions.fact_inbound_peer_zid(|slot| *slot);
         let caps = actions.fact_inbound_peer_init_caps(|slot| slot.is_some());
         let expected = ACCEPTS.then_some(&ZID[..]);
-        assert_eq!(routed.as_deref(), expected, "the zid the routing reads");
-        assert_eq!(bound.as_deref(), expected, "the zid the cookie binds");
+        assert_eq!(
+            routed.as_deref(),
+            expected,
+            "the zid the routing reads and the cookie binds"
+        );
         assert_eq!(
             actions.peer_whatami_wire(),
             ACCEPTS.then_some(1),
@@ -7371,11 +7386,11 @@ mod facts_lock {
     #[test]
     fn a_reopen_empties_the_handshake_row_and_keeps_the_cookie_nonce() {
         let (actions, _link) = bundle();
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         actions.fact_cookie_nonce(|slot| *slot = Some(7));
         actions.reset_for_reopen(actions.kernel_peer());
         let (zid, nonce) =
-            actions.with_facts(|facts| (facts.handshake.inbound_peer_zid, facts.cookie_nonce));
+            actions.with_facts(|facts| (facts.handshake.remote_peer_zid, facts.cookie_nonce));
         assert_eq!(zid, None, "a handshake fact is the transport's, and goes");
         assert_eq!(
             nonce,
@@ -11280,7 +11295,7 @@ mod unicast_transport {
         use super::holds_in;
         use crate::driver_loop::EventSink;
 
-        /// A host whose link keeps its datagram and that takes one message a lend.
+        /// A host that takes one message a lend.
         #[derive(Default)]
         struct OneALend {
             events: usize,
@@ -11293,10 +11308,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 false
-            }
-
-            fn holds_datagram(&self) -> bool {
-                true
             }
 
             // A test hand: each unit is a take of its own.
@@ -11321,7 +11332,7 @@ mod unicast_transport {
 
         let mut first = transport.input_at(0);
         first.datagram(
-            &datagram,
+            crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
             &mut engine,
             &*actions,
             actions.kernel_peer(),
@@ -11335,7 +11346,7 @@ mod unicast_transport {
 
         let mut second = transport.input_at(0);
         second.datagram(
-            &datagram,
+            crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
             &mut engine,
             &*actions,
             actions.kernel_peer(),
@@ -11350,7 +11361,7 @@ mod unicast_transport {
         let mut third = transport.input_at(0);
         let holds = holds_in(|| {
             third.datagram(
-                &[],
+                crate::drive::LentDatagram::bytes(&[]).kept_by_link(true),
                 &mut engine,
                 &*actions,
                 actions.kernel_peer(),
@@ -11371,9 +11382,8 @@ mod unicast_transport {
     /// The read of a datagram asks the session's sink alone whether it takes another record, and
     /// the receive alone whether the datagram stays where it lies: a session closed by the first of
     /// two KeepAlives in a datagram its link keeps takes that one and notes where it stopped. Turned
-    /// red by a `ReadSink::takes_another` that answers anything but the session's sink (both read),
-    /// or a `ReadSink::holds_datagram` that answers the sink's and not the receive's (the datagram
-    /// the receive does not keep stopped part-way).
+    /// red by a dispatch that asks its sink nothing (both read), or one that stops in a datagram its
+    /// receive does not keep (`LentDatagram::kept`).
     #[cfg(all(
         feature = "rx-in-place",
         feature = "alloc",
@@ -11381,9 +11391,9 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_read_stops_where_the_sessions_sink_takes_no_further_record() {
-        use crate::driver_loop::{EventSink, ReadSink};
+        use crate::driver_loop::EventSink;
 
-        /// A session that closes on the first event when `closes`, and would keep any datagram.
+        /// A session that closes on the first event when `closes`.
         struct Closing {
             closes: bool,
             closed: bool,
@@ -11400,10 +11410,6 @@ mod unicast_transport {
                 !self.closed
             }
 
-            fn holds_datagram(&self) -> bool {
-                true
-            }
-
             // A test hand: each unit is a take of its own.
             fn runs_on(&mut self) -> bool {
                 false
@@ -11413,7 +11419,7 @@ mod unicast_transport {
         }
 
         // Each read over a transport of its own: where a read stopped is the transport's.
-        let read = |holds: bool, closes: bool| -> (usize, bool) {
+        let read = |kept: bool, closes: bool| -> (usize, bool) {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -11430,11 +11436,11 @@ mod unicast_transport {
             };
             let mut turn = transport.input_at(0);
             turn.datagram(
-                &[keep_alive, keep_alive],
+                crate::drive::LentDatagram::bytes(&[keep_alive, keep_alive]).kept_by_link(kept),
                 &mut engine,
                 &*actions,
                 actions.kernel_peer(),
-                &mut ReadSink::new(holds, &mut session),
+                &mut session,
             );
             (session.events, turn.resumes_datagram())
         };
@@ -11473,7 +11479,7 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_request_its_sink_leaves_is_read_again_from_its_datagram() {
-        use crate::driver_loop::{EventSink, InPlaceRecord, ReadSink, RecordKind};
+        use crate::driver_loop::{EventSink, InPlaceRecord, RecordKind};
         use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
 
         /// A host that leaves Requests unread while `leaves`, and notes what it was handed.
@@ -11520,7 +11526,7 @@ mod unicast_transport {
         let datagram = [&head[..], &push, &request].concat();
         // What each lend of the datagram over one transport hands a host that leaves Requests as
         // `leaves` says, whether the link is to keep it, and the empty frames told.
-        let lends = |holds: bool, leaves: &[bool]| {
+        let lends = |kept: bool, leaves: &[bool]| {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -11538,11 +11544,11 @@ mod unicast_transport {
                     };
                     let mut turn = transport.input_at(0);
                     turn.datagram(
-                        &datagram,
+                        crate::drive::LentDatagram::bytes(&datagram).kept_by_link(kept),
                         &mut engine,
                         &*actions,
                         actions.kernel_peer(),
-                        &mut ReadSink::new(holds, &mut host),
+                        &mut host,
                     );
                     (host.handed, turn.resumes_datagram(), host.empty_frames)
                 })
@@ -11580,9 +11586,9 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped() {
-        use crate::driver_loop::{EventSink, ReadSink};
+        use crate::driver_loop::EventSink;
 
-        /// A session that closes on its first event while `closes`, and keeps any datagram.
+        /// A session that closes on its first event while `closes`.
         struct Closing {
             closes: bool,
             closed: bool,
@@ -11597,10 +11603,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 !self.closed
-            }
-
-            fn holds_datagram(&self) -> bool {
-                true
             }
 
             // A test hand: each unit is a take of its own.
@@ -11640,11 +11642,11 @@ mod unicast_transport {
                     };
                     let mut turn = transport.input_at(0);
                     turn.datagram(
-                        &datagram,
+                        crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
                         &mut engine,
                         &*actions,
                         actions.kernel_peer(),
-                        &mut ReadSink::new(true, &mut session),
+                        &mut session,
                     );
                     (session.events, turn.resumes_datagram())
                 })

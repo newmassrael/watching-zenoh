@@ -841,7 +841,7 @@ fn r86_handle_inbound_initsyn_captures_peer_zid() {
     let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
         .expect("the heap has room");
     assert!(
-        actions.fact_inbound_peer_zid(|slot| slot.is_none()),
+        actions.fact_remote_peer_zid(|slot| slot.is_none()),
         "slot starts empty"
     );
 
@@ -870,69 +870,17 @@ fn r86_handle_inbound_initsyn_captures_peer_zid() {
         "wire decodes to InitSyn (is_ack=false)"
     );
 
-    let captured = actions.fact_inbound_peer_zid(|slot| *slot);
+    let captured = actions.fact_remote_peer_zid(|slot| *slot);
     assert_eq!(
         captured.as_deref(),
         Some(&[0xB0, 0xB1, 0xB2, 0xB3][..]),
-        "InitSyn arrival must capture peer_zid into inbound_peer_zid slot \
+        "InitSyn arrival must capture peer_zid into the peer zid's slot \
          (R86 wiring for RFC §5.M cookie binding)"
     );
 }
 
-#[test]
-fn r86_handle_inbound_init_ack_does_not_overwrite_peer_zid() {
-    use wz_runtime_tokio::session_glue::InboundFrame;
-
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-
-    // Seed the slot to verify InitAck doesn't overwrite it (InitAck
-    // is the Initiator side observing the listener; the listener's
-    // zid is in body.zid but the SLOT is for inbound peer's zid in
-    // the Accepting-side capture path, so semantic-wise InitAck
-    // should NOT touch this slot to avoid cross-role confusion).
-    let seeded = wz_runtime_tokio::session_glue::SessionZid::from([0xAA, 0xBB, 0xCC, 0xDD]);
-    actions.fact_inbound_peer_zid(|slot| *slot = Some(seeded));
-
-    // Hand-crafted InitAck wire — has different zid bytes
-    // [0xC0..0xC3] AND a 4-byte cookie at the end, with both
-    // FLAG_T_INIT_S (0x40) and FLAG_T_INIT_A (0x20) parent flags.
-    let wire = vec![
-        0x40 | 0x20 | 0x01, // FLAG_T_INIT_S | FLAG_T_INIT_A | T_MID_INIT
-        0x09,
-        0x31,
-        0xC0,
-        0xC1,
-        0xC2,
-        0xC3, // different zid (would be the responder's)
-        0x00,
-        0x00,
-        0x00,
-        0x04, // cookie_len VLE = 4
-        0xDE,
-        0xAD,
-        0xBE,
-        0xEF, // cookie
-    ];
-
-    let frame = actions.handle_inbound(&wire).expect("InitAck parses");
-    actions.admit_init(&frame.control_facts());
-    assert!(matches!(frame, InboundFrame::Init { is_ack: true, .. }));
-
-    let after = actions.fact_inbound_peer_zid(|slot| *slot);
-    assert_eq!(
-        after,
-        Some(seeded),
-        "InitAck arrival must NOT overwrite inbound_peer_zid \
-         (R86 capture is Accepting-side InitSyn only)"
-    );
-}
-
-/// R311qh — the routing identity slot (`remote_peer_zid`, read via
-/// `peer_zid()`) captures the remote peer's zid from BOTH handshake directions,
-/// where the R86 `inbound_peer_zid` cookie slot captures only the Accepting-side
-/// InitSyn. The two slots are deliberately distinct (see the R86 tests above).
+/// R311qh — the peer zid's slot (`remote_peer_zid`, read via `peer_zid()`) captures
+/// the remote peer's zid from BOTH handshake directions.
 #[test]
 fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
     use wz_runtime_tokio::session_glue::InboundFrame;
@@ -963,8 +911,7 @@ fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
         "Accepting side captures the InitSyn zid into the routing identity slot"
     );
 
-    // ── Initiating side: InitAck (zid 0xC0..0xC3) — the side R86 keeps OUT of
-    //    inbound_peer_zid, but which MUST still learn its peer's identity ──
+    // ── Initiating side: InitAck (zid 0xC0..0xC3), which must learn its peer's identity too ──
     let ini_driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver::default());
     let ini = new_session_actions(ini_driver, fixture_session_init_params(), TokioTime::new())
         .expect("the heap has room");
@@ -993,10 +940,6 @@ fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
         ini.peer_zid(),
         Some(vec![0xC0, 0xC1, 0xC2, 0xC3]),
         "Initiating side captures the InitAck zid into the routing identity slot"
-    );
-    assert!(
-        ini.fact_inbound_peer_zid(|slot| slot.is_none()),
-        "the R86 cookie slot stays untouched on the Initiating side"
     );
 }
 

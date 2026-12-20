@@ -186,7 +186,7 @@ fn session() -> (Actions, Engine) {
     let link = Arc::new(Recorder(Mutex::new(Vec::new())));
     let actions = new_session_actions(link, fixture_session_init_params(), TokioTime::new())
         .expect("the heap has room");
-    actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+    actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     drive_to_established(&mut engine);
