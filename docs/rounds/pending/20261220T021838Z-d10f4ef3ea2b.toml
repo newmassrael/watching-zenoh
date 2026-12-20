@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get's stage table counts hand_over, room_for and the lent wait for room as the send, which alone calls them.
+'''
+changes = '''
+scripts/host-bench/op_stages.tsv
+'''
+verification = '''
+op_stages.py --selftest 83/83. 184 instructions of a get move from read to request.
+'''
+carry = '''
+None.
+'''

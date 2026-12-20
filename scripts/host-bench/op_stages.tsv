@@ -157,7 +157,10 @@ get	W	request	*TxSink*
 get	W	request	*TxLender*
 get	W	request	*>::tx_slot_*
 get	W	request	*>::write_owed
-get	W	request	*>::wait_for_room
+get	W	request	*>::wait_for_room*
+# the link's own send bodies, which the read's row for every other body of the link would take
+get	W	request	<wz_runtime_coop::stream_link::StreamFlow<*>::hand_over
+get	W	request	<wz_runtime_coop::stream_link::StreamFlow<*>::room_for
 get	W	request	wz_session_core::frame_encode::*
 get	W	request	*StreamSocket>::write
 get	W	request	*SessionLinkActions*>::dispatch_network_message_in*
