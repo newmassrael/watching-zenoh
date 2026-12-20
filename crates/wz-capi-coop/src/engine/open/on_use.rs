@@ -216,7 +216,7 @@ pub(in crate::engine) fn lend_session<
         registry::App::<Abi>::decl_watcher_rows(resolve_limits(config))
             .map_err(ArenaRefused::Lend)?,
         core::mem::size_of::<direct::DirectFace<L, C, Abi>>(),
-    );
+    )?;
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
