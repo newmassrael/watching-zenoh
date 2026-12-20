@@ -88,17 +88,23 @@ pub(crate) trait LockForm: ThreadForm {
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
     /// The value, held until the guard drops; a take while it is held waits until it is not.
+    #[cfg(any(wz_leaders, test, debug_assertions))]
     // Its callers are the faces' slots (`engine::direct`) and the form's own tests: the session's
     // lock is taken through its own type (`engine::SessionMutex`), the monitor's where threads
     // take it.
     fn lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Self::Guard<'a, T>;
 
     /// The value, held until the guard drops; `None`, without waiting, while it is held.
+    #[cfg(any(wz_leaders, test, debug_assertions))]
     // Its callers are those of `Self::lock`.
     fn try_lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Option<Self::Guard<'a, T>>;
 
     /// The value, through the only reference there is.
     fn get_mut<T>(lock: &mut Self::Lock<T>) -> &mut T;
+
+    /// Where the value lies, the lock not taken ([`lend_guarded`]).
+    #[cfg(not(any(test, debug_assertions)))]
+    fn data_ptr<T>(lock: &Self::Lock<T>) -> *mut T;
 
     /// How the session's runtime holds what it lends each link's session ([`SessionLock`]).
     type SessionLock: LockKind;
@@ -136,11 +142,13 @@ impl LockForm for Threads {
         unsafe { wz_platform::os::mutex_place_in(place) }
     }
 
+    #[cfg(any(wz_leaders, test, debug_assertions))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
         lock.lock()
     }
 
+    #[cfg(any(wz_leaders, test, debug_assertions))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
         lock.try_lock()
@@ -149,6 +157,12 @@ impl LockForm for Threads {
     #[inline]
     fn get_mut<T>(lock: &mut Mutex<T>) -> &mut T {
         lock.get_mut()
+    }
+
+    #[cfg(not(any(test, debug_assertions)))]
+    #[inline]
+    fn data_ptr<T>(lock: &Mutex<T>) -> *mut T {
+        lock.data_ptr()
     }
 }
 
@@ -164,11 +178,13 @@ impl LockForm for OneThread {
         unsafe { in_place::Mutex::init_lock_at(place) }
     }
 
+    #[cfg(any(wz_leaders, test, debug_assertions))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a in_place::Mutex<T, Flag>) -> in_place::MutexGuard<'a, T, Flag> {
         lock.lock()
     }
 
+    #[cfg(any(wz_leaders, test, debug_assertions))]
     #[inline]
     fn try_lock<'a, T: 'a>(
         lock: &'a in_place::Mutex<T, Flag>,
@@ -179,6 +195,12 @@ impl LockForm for OneThread {
     #[inline]
     fn get_mut<T>(lock: &mut in_place::Mutex<T, Flag>) -> &mut T {
         lock.get_mut()
+    }
+
+    #[cfg(not(any(test, debug_assertions)))]
+    #[inline]
+    fn data_ptr<T>(lock: &in_place::Mutex<T, Flag>) -> *mut T {
+        lock.data_ptr()
     }
 }
 
@@ -216,24 +238,24 @@ pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
 /// lock of an earlier rank fails a debug build at once.
 // Its callers are the faces of the read that steps each face itself (`engine::direct`) and the
 // form's own tests.
-pub(crate) struct RankedGuard<'a, T: 'a> {
-    guard: StateGuard<'a, T>,
+pub(crate) struct RankedGuard<G> {
+    guard: G,
     /// Dropped after the guard, once the lock is let go of.
     _rank: RankHeld,
 }
 
-impl<'a, T: 'a> Deref for RankedGuard<'a, T> {
-    type Target = T;
+impl<G: Deref> Deref for RankedGuard<G> {
+    type Target = G::Target;
 
     #[inline]
-    fn deref(&self) -> &T {
+    fn deref(&self) -> &G::Target {
         &self.guard
     }
 }
 
-impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
+impl<G: DerefMut> DerefMut for RankedGuard<G> {
     #[inline]
-    fn deref_mut(&mut self) -> &mut T {
+    fn deref_mut(&mut self) -> &mut G::Target {
         &mut self.guard
     }
 }
@@ -241,8 +263,12 @@ impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
 /// The value of `lock`, a lock of `rank`, held until the guard drops, waiting while another
 /// holds it: a debug build fails before the wait where the calling thread holds a lock of a later
 /// rank ([`rank_waited`]).
+#[cfg(any(wz_leaders, test, debug_assertions))]
 #[inline]
-pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> RankedGuard<'a, T> {
+pub(crate) fn lock_ranked<'a, T: 'a>(
+    lock: &'a StateLock<T>,
+    rank: HoldRank,
+) -> RankedGuard<StateGuard<'a, T>> {
     let rank = rank_waited(rank).naming(lock);
     RankedGuard {
         guard: <CoopForm as LockForm>::lock(lock),
@@ -252,16 +278,55 @@ pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> 
 
 /// The value of `lock`, a lock of `rank`, held until the guard drops; `None`, without waiting,
 /// while another holds it.
+#[cfg(any(wz_leaders, test, debug_assertions))]
 #[inline]
 pub(crate) fn try_lock_ranked<'a, T: 'a>(
     lock: &'a StateLock<T>,
     rank: HoldRank,
-) -> Option<RankedGuard<'a, T>> {
+) -> Option<RankedGuard<StateGuard<'a, T>>> {
     let guard = <CoopForm as LockForm>::try_lock(lock)?;
     Some(RankedGuard {
         guard,
         _rank: rank_tried(rank).naming(lock),
     })
+}
+
+/// The value of a [`StateLock`] as [`lend_guarded`] lends it: nothing but the value, and in a debug
+/// build the hold of the lock that checks no other holder reaches it meanwhile.
+#[cfg(any(test, debug_assertions))]
+pub(crate) type LentGuarded<'a, T> = RankedGuard<StateGuard<'a, T>>;
+/// The value of a [`StateLock`] as [`lend_guarded`] lends it.
+#[cfg(not(any(test, debug_assertions)))]
+pub(crate) type LentGuarded<'a, T> = RankedGuard<&'a mut T>;
+
+/// The value of `lock`, lent with no take of the lock to a caller whose own guard keeps every
+/// other holder out. A debug build tries the lock and fails where another holds it; the mark of
+/// that hold names no lock, so the lockset check asks the caller's own guard of every take.
+///
+/// # Safety
+/// No other hold or lend of the value lives while this one does, and each before and after it is
+/// ordered with it by the caller's guard.
+#[inline(always)]
+pub(crate) unsafe fn lend_guarded<'a, T: 'a>(
+    lock: &'a StateLock<T>,
+    rank: HoldRank,
+) -> LentGuarded<'a, T> {
+    #[cfg(any(test, debug_assertions))]
+    {
+        let Some(guard) = <CoopForm as LockForm>::try_lock(lock) else {
+            panic!("a value lent under its caller's guard has another holder: {rank:?}");
+        };
+        RankedGuard {
+            guard,
+            _rank: rank_tried(rank),
+        }
+    }
+    #[cfg(not(any(test, debug_assertions)))]
+    RankedGuard {
+        // SAFETY: the caller's contract: the value has no other holder while this lend lives.
+        guard: unsafe { &mut *<CoopForm as LockForm>::data_ptr(lock) },
+        _rank: rank_tried(rank),
+    }
 }
 
 /// A lock of the form in force made in a place of its own on the heap, where it stays until it is

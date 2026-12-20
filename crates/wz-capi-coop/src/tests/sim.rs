@@ -6035,7 +6035,13 @@ fn steps_bounded_at_nothing_read_a_dial_answered_between_them() {
         sim.steps_with_time(&engine, 0, "the lost link to be dialled again", || {
             dials.count() >= 1
         });
+        let _ = sim.take_waits();
         sim.rest(&engine);
+        let waits = sim.take_waits();
+        assert!(
+            waits.iter().all(|&us| us == 0),
+            "a step bounded at nothing waits for no dial's answer: {waits:?}"
+        );
         assert_eq!(engine.faces_up(), 0, "CONTROL: the dial is not answered");
         let dialled = sim.clock().now_us();
         answer_told_dials();
