@@ -16,6 +16,15 @@
 //! given. Every deadline is a comparison with a reading, and a clock that went back would put a
 //! deadline armed later before one armed earlier.
 //!
+//! A reading takes no lock: a session reads the time many times for each message it sends, and a
+//! lock taken by each reading was most of its work. The time base keeps one word, the epoch its
+//! program is installed under and how many readings are in progress, and a reading enters by one
+//! compare-and-swap of it, which finds its lease the epoch and counts the reading in at once, so no
+//! retirement comes between the two. A retirement moves the epoch on, after which no reading
+//! enters, waits until the readings counted in have left (a grace period, as read-copy update
+//! waits one out), and only then lets the program's read go and starts the next lease's mark from
+//! zero.
+//!
 //! ## Waiting
 //!
 //! A wait for a time ([`ProgramSleep`]) cannot be handed to the system, whose timers run on the
@@ -54,19 +63,20 @@
 //! list threaded through the time bases, so the last hold's going takes no memory, whichever hold
 //! that is.
 
+use core::cell::UnsafeCell;
 use core::fmt;
 use core::future::Future;
 use core::mem::MaybeUninit;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use wz_host_sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "threads")]
 use wz_host_sync::Condvar;
-use wz_host_sync::{Mutex, MutexGuard, RwLock};
+use wz_host_sync::{Mutex, MutexGuard};
 
 // A time base over the calls a C program hands a door of either C ABI.
 mod program_calls;
@@ -80,11 +90,20 @@ pub trait ProgramTime: Send + Sync {
     fn now_ns(&self) -> u64;
 }
 
-/// The program's read while a hold has it, and the lease it was installed under: a reference
-/// reads the time base only under the lease it was taken under.
-struct Installed {
-    lease: u64,
-    program: Option<Box<dyn ProgramTime>>,
+/// The bits of a time base's state word that count its readings in progress; the bits above them
+/// are its epoch, odd while a program is installed. A lease is the odd epoch its program was
+/// installed under, so the epoch wraps back to a lease of one time base after 2^47 of them.
+const READING_BITS: u32 = 16;
+/// One reading in progress, in the state word.
+const ONE_READING: u64 = 1;
+/// Every bit that counts the readings in progress, in the state word.
+const READINGS: u64 = (1 << READING_BITS) - 1;
+/// One step of the epoch, in the state word: an install, or a retirement.
+const ONE_EPOCH: u64 = 1 << READING_BITS;
+
+/// The epoch of a state word.
+const fn epoch(state: u64) -> u64 {
+    state >> READING_BITS
 }
 
 /// How many wakers a word takes from the tables at a time, to wake once it has let go of their
@@ -491,7 +510,12 @@ impl Sleepers {
 
 /// One time base, never freed (see "Holding").
 struct TimeBase {
-    installed: RwLock<Installed>,
+    /// The epoch and the readings in progress (`READING_BITS`), in the one word a reading enters
+    /// by.
+    state: AtomicU64,
+    /// The program's read while the epoch is odd. `install` writes it and `retire` takes it, each
+    /// while no reading is in progress and none can enter; a reading in progress reads it.
+    program: UnsafeCell<MaybeUninit<Box<dyn ProgramTime>>>,
     /// The highest reading given under the current lease, which a lower one is raised to.
     last_ns: AtomicU64,
     holders: AtomicUsize,
@@ -499,9 +523,94 @@ struct TimeBase {
     /// Where its batches are woken (see [`WakeSection`]). Entered before a batch is taken, so a
     /// batch is never held outside it.
     waking: WakeSection,
+    /// Where a retirement waits out the readings in progress (see [`Drain`]).
+    drain: Drain,
     /// The next time base of the pool's list while this one is in it, null at the list's end;
     /// read and written under the pool's lock alone ([`Pool`]).
     next_free: AtomicPtr<TimeBase>,
+}
+
+// SAFETY: every field but `program` is `Sync`, and the program's read is `Send + Sync`
+// (`ProgramTime`). `program` is written only by `install` and taken only by `retire`, each with
+// the epoch even, which no reading enters (`TimeBase::enter`), and no reading in progress: a
+// retirement waits for the last to leave, and an install follows a retirement or a new time base.
+// Between the two, readings on any thread share it by `&`.
+unsafe impl Sync for TimeBase {}
+
+/// A reading of a time base in progress, counted in its state word until this is dropped, also when
+/// the program's read unwinds: a retirement waits for it to leave.
+struct Reading<'a> {
+    base: &'a TimeBase,
+    lease: u64,
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        // Release: what the reading did with the program, and its raise of the mark, come before
+        // the retirement that waits for it lets the program go and resets the mark.
+        let before = self.base.state.fetch_sub(ONE_READING, Ordering::Release);
+        if epoch(before) != self.lease && before & READINGS == ONE_READING {
+            // The last reading out of a lease a retirement ended: that retirement waits for it.
+            self.base.drain.last_out();
+        }
+    }
+}
+
+/// Where a retirement waits until the readings in progress of the lease it ended have left. The
+/// last of them to leave tells it, and the readings take its lock only then, so a reading of a
+/// lease that goes on takes none.
+#[cfg(feature = "threads")]
+struct Drain {
+    lock: Mutex<()>,
+    out: Condvar,
+}
+
+#[cfg(feature = "threads")]
+impl Drain {
+    const fn new() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            out: Condvar::new(),
+        }
+    }
+
+    /// Wait while `readings_in` says a reading is in progress. It is asked under the lock the last
+    /// reading out takes before it tells, so a reading that leaves after the question finds the
+    /// retirement waiting, and its word is not lost.
+    fn wait_out(&self, readings_in: impl Fn() -> bool) {
+        let mut held = locked(&self.lock);
+        while readings_in() {
+            held = self.out.wait(held);
+        }
+    }
+
+    /// The last reading of an ended lease has left.
+    fn last_out(&self) {
+        drop(locked(&self.lock));
+        self.out.notify_one();
+    }
+}
+
+/// Where a retirement waits of a build without `threads` ([`Drain`]): one thread calls the time
+/// base at a time, so no reading is in progress as it retires but one whose program let go of the
+/// time base it read for, which `ProgramTime::now_ns` forbids, and that one is waited for forever
+/// rather than read after its program went.
+#[cfg(not(feature = "threads"))]
+struct Drain;
+
+#[cfg(not(feature = "threads"))]
+impl Drain {
+    const fn new() -> Self {
+        Self
+    }
+
+    fn wait_out(&self, readings_in: impl Fn() -> bool) {
+        while readings_in() {
+            wz_host_sync::spin_loop();
+        }
+    }
+
+    fn last_out(&self) {}
 }
 
 /// The time bases no hold has, which the next one made is taken from: a list threaded through
@@ -538,14 +647,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl TimeBase {
     const fn new() -> Self {
         Self {
-            installed: RwLock::new(Installed {
-                lease: 0,
-                program: None,
-            }),
+            state: AtomicU64::new(0),
+            program: UnsafeCell::new(MaybeUninit::uninit()),
             last_ns: AtomicU64::new(0),
             holders: AtomicUsize::new(0),
             sleepers: Mutex::new(Sleepers::new()),
             waking: WakeSection::new(),
+            drain: Drain::new(),
             next_free: AtomicPtr::new(core::ptr::null_mut()),
         }
     }
@@ -567,34 +675,63 @@ impl TimeBase {
         self.next_free.store(next, Ordering::Relaxed);
     }
 
-    /// Install `program` under a new lease, for its first hold; the lease.
+    /// Install `program` under a new lease, for its first hold; the lease. The time base is new or
+    /// retired: its epoch is even, so no reading is in progress and none enters, and its mark is
+    /// zero.
     fn install(&self, program: Box<dyn ProgramTime>) -> u64 {
         locked(&self.sleepers).refused = 0;
-        let mut installed = self.installed.write();
-        installed.lease = installed.lease.wrapping_add(1);
-        installed.program = Some(program);
-        self.last_ns.store(0, Ordering::Release);
+        // SAFETY: no reading is in progress or enters (above), so nothing else reaches `program`,
+        // and its slot holds no read: a retirement took the last one.
+        unsafe { (*self.program.get()).write(program) };
+        // Release: a reading that enters under the new lease reads the program written above.
+        let before = self.state.fetch_add(ONE_EPOCH, Ordering::Release);
+        debug_assert!(epoch(before) & 1 == 0, "a program installed over another");
         self.holders.store(1, Ordering::Release);
-        installed.lease
+        epoch(before.wrapping_add(ONE_EPOCH))
+    }
+
+    /// Enter a reading under `lease`, or `None` once the lease is over.
+    fn enter(&self, lease: u64) -> Option<Reading<'_>> {
+        let mut seen = self.state.load(Ordering::Relaxed);
+        loop {
+            if epoch(seen) != lease {
+                return None;
+            }
+            if seen & READINGS == READINGS {
+                // As many readings in progress as the word counts: one leaves first.
+                wz_host_sync::spin_loop();
+                seen = self.state.load(Ordering::Relaxed);
+                continue;
+            }
+            // Acquire: the program the install published with the lease.
+            match self.state.compare_exchange_weak(
+                seen,
+                seen + ONE_READING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Reading { base: self, lease }),
+                Err(now) => seen = now,
+            }
+        }
     }
 
     /// The time under `lease`: the program's reading held monotonic, or `u64::MAX` once the lease
     /// is over. One body for every reader (a session's clock, the word, a wait's poll): inlined,
-    /// its lock and its raise of the mark are linked into each.
+    /// its entry and its raise of the mark are linked into each.
     #[inline(never)]
     fn now_ns(&self, lease: u64) -> u64 {
-        let installed = self.installed.read();
-        let Some(program) = installed
-            .program
-            .as_ref()
-            .filter(|_| installed.lease == lease)
-        else {
+        let Some(_reading) = self.enter(lease) else {
             return u64::MAX;
         };
-        let now = program.now_ns();
-        // Under the read lock, so that a retirement, which resets the mark under the write lock,
-        // cannot come between this reading and the mark it raises.
-        let last = self.last_ns.fetch_max(now, Ordering::AcqRel);
+        // SAFETY: a reading in progress under its lease: the install wrote the program before it
+        // published the lease, which the entry acquired, and a retirement takes it only once this
+        // reading has left.
+        let now = unsafe { (*self.program.get()).assume_init_ref() }.now_ns();
+        // Relaxed: a read-modify-write reads the latest mark, so the readings of a lease are
+        // monotonic, and the retirement resets the mark only after this reading has left, which
+        // releases this raise to it.
+        let last = self.last_ns.fetch_max(now, Ordering::Relaxed);
         last.max(now)
     }
 
@@ -681,12 +818,15 @@ impl TimeBase {
     /// deadline. A watch is woken once more and let go: the base it watched is gone, and the next
     /// program's words are not its.
     fn retire(&self) {
-        let program = {
-            let mut installed = self.installed.write();
-            installed.lease = installed.lease.wrapping_add(1);
-            self.last_ns.store(0, Ordering::Release);
-            installed.program.take()
-        };
+        // No reading enters after this; every one in progress is counted in the word it moved.
+        self.state.fetch_add(ONE_EPOCH, Ordering::Relaxed);
+        // Acquire: what each reading did comes before what follows its leave.
+        self.drain
+            .wait_out(|| self.state.load(Ordering::Acquire) & READINGS != 0);
+        self.last_ns.store(0, Ordering::Relaxed);
+        // SAFETY: the epoch is even and no reading is in progress, so nothing else reaches
+        // `program`, which holds the read the install wrote: one retirement follows each install.
+        let program = unsafe { (*self.program.get()).assume_init_read() };
         drop(program);
         self.wake(u64::MAX);
         let watching = locked(&self.sleepers).let_go_of_watches();
@@ -1483,6 +1623,157 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(base.now_ns(second), 40);
         assert_eq!(base.now_ns(first), u64::MAX);
+    }
+
+    /// A reading under a lease its retirement ended reads past every deadline and does not call
+    /// the program. The program is of no size and counts its reads in a static, so a reading that
+    /// reached it after it went touches no memory it had. Turned red by an entry that does not hold
+    /// the lease to the epoch (`TimeBase::enter`).
+    #[test]
+    fn a_reading_after_the_retirement_calls_no_program_and_is_past_every_deadline() {
+        static CALLS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+        struct Counted;
+        impl ProgramTime for Counted {
+            fn now_ns(&self) -> u64 {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                5
+            }
+        }
+        // A base of the test's own, as above.
+        let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
+        let lease = base.install(Box::new(Counted));
+        assert_eq!(base.now_ns(lease), 5, "CONTROL: the program is read");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        base.retire();
+        assert_eq!(base.now_ns(lease), u64::MAX);
+        assert_eq!(
+            CALLS.load(Ordering::SeqCst),
+            1,
+            "a reading after the retirement called the program"
+        );
+    }
+
+    /// The next lease's mark starts from zero: a program installed after a retirement reads its own
+    /// time though the one before had read later. Turned red by a retirement that leaves the mark.
+    #[test]
+    fn a_retirement_starts_the_next_leases_mark_from_zero() {
+        // A base of the test's own, as above.
+        let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
+        let first = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(9_000)))));
+        assert_eq!(base.now_ns(first), 9_000);
+        base.retire();
+        let second = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(100)))));
+        assert_eq!(
+            base.now_ns(second),
+            100,
+            "the next lease read the mark of the one before"
+        );
+    }
+
+    /// The readings of a lease and its retirement under every schedule of their threads the model
+    /// checker searches (`wz_host_sync::model`). The programs are of no size, so a reading that
+    /// reached one after it went touches no memory it had, and finds it gone by its static.
+    #[cfg(all(feature = "model", feature = "threads"))]
+    mod interleavings {
+        use super::*;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::check;
+        use wz_host_sync::spawn_fn;
+
+        /// Whether the first program went: a modelled atomic, so the reading that loads it is a
+        /// point another thread may run at, inside the program's read.
+        static FIRST_GONE: AtomicBool = AtomicBool::new(false);
+
+        /// A program that stands at 9,000 and fails a run that reads it after it went.
+        struct First;
+
+        impl ProgramTime for First {
+            fn now_ns(&self) -> u64 {
+                assert!(
+                    !FIRST_GONE.load(Ordering::SeqCst),
+                    "the first program was read after it was let go"
+                );
+                9_000
+            }
+        }
+
+        impl Drop for First {
+            fn drop(&mut self) {
+                FIRST_GONE.store(true, Ordering::SeqCst);
+            }
+        }
+
+        /// The program of the next lease, which stands at 100.
+        struct Second;
+
+        impl ProgramTime for Second {
+            fn now_ns(&self) -> u64 {
+                100
+            }
+        }
+
+        /// A base of the run's own with the first program installed, and its lease.
+        fn first_installed() -> (Arc<TimeBase>, u64) {
+            FIRST_GONE.store(false, Ordering::SeqCst);
+            let base = Arc::new(TimeBase::new());
+            let lease = base.install(Box::new(First));
+            (base, lease)
+        }
+
+        /// A thread that reads `base` once under `lease`, and fails its run on any reading but the
+        /// first program's or the end of the lease.
+        fn reader(base: &Arc<TimeBase>, lease: u64) -> wz_host_sync::Thread {
+            let base = Arc::clone(base);
+            spawn_fn(move || {
+                let now = base.now_ns(lease);
+                assert!(
+                    now == 9_000 || now == u64::MAX,
+                    "a reading under the first lease read {now}"
+                );
+            })
+            .expect("a thread of the model")
+        }
+
+        /// A retirement lets the program go only once every reading in progress has left, and a
+        /// reading that has not entered by its epoch's move does not enter. Turned red by a
+        /// retirement that does not wait for the readings (`Drain::wait_out`), or an entry that
+        /// checks the epoch and counts itself in by two steps, which a retirement comes between.
+        #[test]
+        fn a_retirement_lets_the_program_go_only_after_the_readings_in_progress_left() {
+            check(|| {
+                let (base, lease) = first_installed();
+                let readers = [reader(&base, lease), reader(&base, lease)];
+                base.retire();
+                assert!(
+                    FIRST_GONE.load(Ordering::SeqCst),
+                    "CONTROL: the program went"
+                );
+                readers.into_iter().for_each(wz_host_sync::Thread::join);
+            });
+        }
+
+        /// A reading of the first lease that a retirement catches in progress raises no mark of the
+        /// next lease, and once the next program is installed, a reading of the first lease reads
+        /// the end of it and not the next program. Turned red by a retirement that resets the mark
+        /// before the readings have left, or an entry that holds the lease only to the epoch's
+        /// parity.
+        #[test]
+        fn a_reading_caught_by_a_retirement_raises_no_mark_of_the_next_lease() {
+            check(|| {
+                let (base, first) = first_installed();
+                let reading = reader(&base, first);
+                base.retire();
+                let second = base.install(Box::new(Second));
+                assert_eq!(
+                    base.now_ns(second),
+                    100,
+                    "the next lease's mark was raised by a reading of the one before"
+                );
+                reading.join();
+                assert_eq!(base.now_ns(first), u64::MAX);
+                base.retire();
+            });
+        }
     }
 
     /// A waker that tells the test it is being woken, waits there until the test lets it go, and
