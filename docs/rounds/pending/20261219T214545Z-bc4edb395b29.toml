@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The build weights name a moved leg by the name it has now.
+'''
+changes = '''
+scripts/lib/c1bnl_build_weights.tsv: the two rows of the lwip stream legs take the wz-link-lwip names the leg weights already carry.
+'''
+verification = '''
+nondefault_legs.py --check exits 1 before and 0 after. The leg was the one C0 leg red at ad04e682e3 and green at 0d886102a7.
+'''
+carry = '''
+The other 29 red legs of that C0 job were red before the landing and are with another session.
+'''
