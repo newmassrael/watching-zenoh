@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The feature that rules which keys a close undeclares is classed as no lock form's concern.
+'''
+changes = '''
+scripts/lib/lock_form_rows.toml: close-undeclarations is none, as unheld-token-retraction and declaration-repeats-once are: it decides which key's undeclaration a close sends and moves no link, frame, batch, row or lock.
+'''
+verification = '''
+lock_form_gate.py --check, red on main for the missing row, exits 0 at this commit.
+'''
+carry = '''
+Nothing is left of this change.
+'''
