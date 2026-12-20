@@ -15139,17 +15139,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
-        // The session's waits, taken once for its life before its image where its links lend no
-        // wake in the image (`open::session_waits`), so a refusal gives nothing back: links over a
-        // program's transport whose tables take their memory on use are lent one of the heap first.
-        // Links over a program's transport placed in the image are lent their wake there, and the
-        // lend takes the waits after it.
+        // Links over a program's transport whose tables take their memory on use are lent their
+        // wake of the heap before the session's waits are taken, below; those placed in the image
+        // are lent it there, and the lend takes the waits after it (`open::session_waits`).
         #[cfg(all(wz_on_use, feature = "app-transport"))]
         links
             .lend_heap_wake()
             .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
+        // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
+        // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
+        // (a port of the session's own) wakes the waits the reader waits on.
         #[cfg(not(all(feature = "app-transport", not(wz_on_use))))]
-        let waits = open::session_waits(&links, planned.handles)?;
+        let waits = links.waits();
+        // What the stack's waits keep for each handle the session's links may hold at once, kept
+        // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
+        // wait.
+        #[cfg(not(all(feature = "app-transport", not(wz_on_use))))]
+        waits
+            .hold_links(planned.handles)
+            .map_err(|refused| match refused {
+                wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+                    OpenError::from(ArenaRefused::NoMemory { bytes })
+                }
+                #[cfg(windows)]
+                wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
+                    OpenError::NoWait { code }
+                }
+            })?;
         // The link admission, over a row for each link the plan holds buffers for, which the lend
         // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
         // link taken off a port supersedes the ones its node held that the session's

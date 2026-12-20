@@ -182,6 +182,7 @@ pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
 /// What the stack's waits keep for each of the `handles` the session's links may hold at once is
 /// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its
 /// wait.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
 #[inline(always)]
 pub(in crate::engine) fn session_waits<L: CoopLinks>(
     links: &L,
