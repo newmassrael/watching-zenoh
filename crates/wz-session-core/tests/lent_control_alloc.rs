@@ -310,6 +310,15 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
             },
             fx::answering(fx::declare(fx::decl_subscriber(1, 0, Some(key))), 9),
         ),
+        (
+            "token reply",
+            LentDeclaration::TokenReply {
+                token_id: 0,
+                keyexpr: key,
+                interest_id: 9,
+            },
+            fx::answering(fx::declare(fx::decl_token(0, 0, Some(key))), 9),
+        ),
     ];
     for (name, declaration, peer) in cases {
         compare(
@@ -319,20 +328,6 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
             owned_window!(fx::stamped(peer)),
         );
     }
-    // The token reply's envelope carries no `ext_qos`, as the token responder's does not.
-    compare(
-        &mut wrong,
-        "token reply",
-        written_window!(LentDeclaration::TokenReply {
-            token_id: 0,
-            keyexpr: key,
-            interest_id: 9,
-        }),
-        owned_window!(fx::answering(
-            fx::declare(fx::decl_token(0, 0, Some(key))),
-            9
-        )),
-    );
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 

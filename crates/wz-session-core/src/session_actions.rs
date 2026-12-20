@@ -3692,8 +3692,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         ResponseSink::end_burst(self, opened)
     }
     // The reply is written into the lent slot by the one writer of the declarations a link and a
-    // group send (`LentDeclaration::TokenReply`), on the control band with the default QoS a
-    // reply with no `ext_qos` reads as.
+    // group send (`LentDeclaration::TokenReply`), at the declare QoS.
     #[cfg(feature = "liveliness-token")]
     fn send_declare_token_reply(
         &self,
@@ -20509,11 +20508,10 @@ mod lent_declaration_tests {
     use super::LentDeclaration;
     use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
 
-    /// A token reply is written as the declaration of its own kind, whose envelope carries no
-    /// `ext_qos`, and leaves at the QoS a message without one reads as; a final reply leaves at
-    /// the declare QoS its envelope states. Turned red by a `TokenReply` arm that writes another
-    /// declaration or swaps its two ids, a count that is not the written length, or a `qos` that
-    /// answers the declare QoS for every kind.
+    /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
+    /// its envelope states, as the final reply after it does. Turned red by a `TokenReply` arm
+    /// that writes another declaration, swaps its two ids or leaves the `ext_qos` out, or a count
+    /// that is not the written length.
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
@@ -20521,10 +20519,13 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
+        let want = fx::stamped(fx::answering(
+            fx::declare(fx::decl_token(3, 0, Some("lv/a"))),
+            7,
+        ))
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;
@@ -20536,7 +20537,7 @@ mod lent_declaration_tests {
         assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
             reply.written_as(form).qos(),
-            crate::sample::QosLevel::DEFAULT
+            crate::declare_ext_qos::QOS_DECLARE
         );
         assert_eq!(
             LentDeclaration::FinalReply { interest_id: 7 }
