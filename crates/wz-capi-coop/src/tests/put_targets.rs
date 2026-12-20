@@ -373,7 +373,10 @@ impl TwoClients {
                 // its link once the lease is out, and upstream's expiry closes the session, either
                 // of which the put would find as a lost face rather than one short of room. Each
                 // message is written as it is sent, so a link whose room is withheld owes its
-                // stream, and a put waits on that stream's room.
+                // stream, and a put waits on that stream's room. A lane holds one batch, as a link
+                // of the arena does whatever its queue says, so the puts find no room where a link
+                // has lanes of its own (`link-pipeline`) too.
+                config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
                 config.tx_queue.wait_before_close_us = WAIT_US;
                 config.tx_queue.expiry_keeps_session = true;
                 config.tx_queue.no_progress_us = None;
