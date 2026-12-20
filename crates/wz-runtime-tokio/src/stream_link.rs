@@ -1763,6 +1763,10 @@ mod tests {
     /// lent frame, its buffer is the next one lent. Through the real writer task
     /// over a real byte stream, so the return is the writer's and not a test's.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     async fn the_writer_task_gives_a_written_buffer_back_to_be_lent_again() {
         use tokio::io::AsyncReadExt;
         use wz_session_core::tx_lease::TxLease;

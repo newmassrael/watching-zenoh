@@ -5272,6 +5272,10 @@ mod tests {
     /// end on its wall clock; here it ends because the queue was sealed, and the
     /// surviving sender is held to the end of the test to prove it.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     async fn a_seal_ends_the_writer_while_a_sender_clone_survives() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
@@ -5325,6 +5329,10 @@ mod tests {
     /// is orders of magnitude over a drain of two queued frames, so it can only
     /// expire on the property this test is about.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     async fn dropping_the_handle_ends_the_writer_while_a_sender_clone_survives() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
@@ -5377,6 +5385,10 @@ mod tests {
     /// and a writer on the TX subsystem would spend the bound in two real
     /// seconds of wall clock while `start_paused` reported instants.
     #[tokio::test(start_paused = true)]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     async fn a_write_in_flight_when_the_seal_lands_is_bounded() {
         let (tx, rx) = outbound_channel();
         let bailed = Arc::new(AtomicUsize::new(0));
@@ -5424,6 +5436,10 @@ mod tests {
     /// its `expect`. That race was latent from R2366 and armed by this round's
     /// seal-on-drop; ordering the two removes it rather than widening a window.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the writer runs on the process's tx pool, whose threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     async fn a_released_handle_hands_over_what_was_already_queued() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
