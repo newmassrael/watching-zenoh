@@ -1759,6 +1759,35 @@ def _unterminated_parse() -> str:
             "while on Linux it passed (Nightly run 48298372495)")
 
 
+# The lines zenoh-pico's open test comes to two refused connects by, at the pin, and their text: the case
+# states the endpoint nobody listens on after the one that answers, the config hands the last inserted
+# first, the open connects to each in turn and waits for the connect, and what it left is connected to
+# once more before it returns; the case waits for that open for a time of its own. The selftest holds
+# each line to the vendored tree.
+REFUSED_OPEN_SITES = {
+    "stated": ("tests/z_open_test.c", 400, "zp_config_insert(z_loan_mut(c2), Z_CONFIG_CONNECT_KEY, bad_locator);"),
+    "waited": ("tests/z_open_test.c", 414, "open_test_wait_for_async_open(&ctx, listener_sessions, "
+                                           "_ZP_ARRAY_SIZE(listener_sessions), 3000);"),
+    "last_first": ("src/protocol/config.c", 37, "res = _z_str_intmap_insert_push(ps, key, _z_str_clone(value));"),
+    "in_turn": ("src/net/session.c", 218, "ret = _z_open_inner(zn, locator, zid, _Z_PEER_OP_OPEN, config);"),
+    "again": ("src/transport/manager.c", 317, "z_result_t peer_ret = _z_new_peer(zt, session_id, locator, config);"),
+    "connect": ("src/link/transport/tcp/tcp_windows.c", 107,
+                "if ((ret == _Z_RES_OK) && (connect(sock->_sock._fd, it->ai_addr, (int)it->ai_addrlen) < 0)) {"),
+}
+
+
+def _refused_open() -> str:
+    stated, waited, last_first, in_turn, again, connect = (
+        f"`vendor/zenoh-pico/{path}:{line}`" for path, line, _ in REFUSED_OPEN_SITES.values())
+    return (f"zenoh-pico's test states an endpoint nobody listens on after the one that answers ({stated}), the "
+            f"config hands the last inserted first ({last_first}), the open connects to each in turn ({in_turn}) and "
+            f"once more to the one it left ({again}), each connect waited for to its end ({connect}), and the test "
+            f"waits 3 s for that open ({waited}). Windows answers a connect to a loopback port nobody listens on "
+            "after 2.04 s (five of them took 2036 to 2074 ms), where Linux refuses it at once, so the two take "
+            "longer than the test waits: on one Windows host, with the x64 release package of 2026-12-20, "
+            "zenoh-pico failed 60 of 60 plays and the library 60 of 60, while on Linux both pass")
+
+
 # The lines the perf pair's end is decided by, at the pin, and their text: the sender puts each length
 # as fast as its loop turns and its one end packet as the last length's loop ends, then closes its
 # session; the receiver ends on that packet alone, its main thread spinning until it comes; the group
@@ -1823,6 +1852,7 @@ HOST_CANNOT_CARRY = {
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
+    ("windows", "tests/z_open_test"): _refused_open(),
     ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_channel"): _msvc_c_init("examples/unix/c11/z_queryable_channel.c"),
@@ -7469,6 +7499,14 @@ def selftest() -> int:
     expect("the multi-queryable test is declared not carried on Windows alone, for the parse its own text makes",
            HOST_CANNOT_CARRY.get(("windows", "tests/z_multi_queryable_test")) == _unterminated_parse()
            and ("linux", "tests/z_multi_queryable_test") not in HOST_CANNOT_CARRY)
+    if (PICO / "CMakeLists.txt").is_file():
+        strayed = {name: (path, line, text) for name, (path, line, text) in REFUSED_OPEN_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the open test's two refused connects are cited by reads its text in the vendored tree",
+               not strayed, strayed)
+    expect("the open test is declared not carried on Windows alone, for the two refused connects its open waits out",
+           HOST_CANNOT_CARRY.get(("windows", "tests/z_open_test")) == _refused_open()
+           and ("linux", "tests/z_open_test") not in HOST_CANNOT_CARRY)
     import lane_decl  # the lanes' declaration, read for what the lane that runs these programs declares
     entries, _ = lane_decl.parse((ROOT / lane_decl.DECL_PATH).read_text(encoding="utf-8"))
     lane = [e for e in entries if e.fn == "layer_zpu_pico_upstream_linux"]
