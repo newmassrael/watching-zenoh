@@ -1505,3 +1505,23 @@ change = "I4873b279e4781f205cfddb872789ffac87a4fbec"
 [[landed]]
 step = "ADV-K3"
 change = "I9a069ae0f74c2b205492b06ec0ac7d6ec40fea28"
+
+[[landed]]
+step = "OP-S2"
+change = "Ie16a0680bcb09b5b55795324500c055fa0f6576a"
+
+[[landed]]
+step = "SND-2c"
+change = "Id9d6da78d9eeb0cea6ed33f4f891034576014301"
+
+[[landed]]
+step = "one-read-1"
+change = "I3ffa5ef6614f6beec1ef14fe40663b70469064d0"
+
+[[landed]]
+step = "one-read-2a"
+change = "Ibfe7dabe6060675676f0822eaf5101cec2bbb29d"
+
+[[landed]]
+step = "one-read-2b-1"
+change = "I8787def9575e1fa7b74e6944826fa56ccbcfe6b2"

@@ -31,6 +31,7 @@ use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
 use crate::request_routing_context::TIMEOUT_EXT_ID;
 use crate::sample::QosLevel;
+use crate::tx_buf::WireWrite;
 
 /// `_Z_MID_N_REQUEST` with `M`: the key's id is in the sender's mapping, as the owned builder's
 /// `Local` arm states it. The writer sets `N` from the key and `Z` from the chain.
@@ -84,31 +85,15 @@ impl<'a> RequestWriter<'a> {
         value.saturating_add(attachment)
     }
 
-    /// Encode the `Request` into `sink` in turn, by the one layout of a get (a transmit sink is
-    /// written through [`Self::encode_tx`], which stores a get in the window its buffer lends).
+    /// Encode the `Request` into `sink` in turn, by the one layout of a get.
     /// `LengthOutOfRange`, before a byte is written, for what the owned builder refuses: a key
     /// suffix past the protocol's `u16` length, parameters, a value or an attachment past its
     /// `u32` length, a schema past the codec's 255 bytes, and a source info whose id is not 1 to 16 bytes.
     pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
-        let mut out = Layout::in_turn(sink);
-        self.write_layout(&mut out)?;
+        let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
+        let mut out = Layout::in_turn(&mut turn);
+        self.write_wire(&mut out)?;
         out.finish()
-    }
-
-    /// [`Self::encode`] into a transmit sink: the get's bytes stored where they go, into the whole
-    /// room of a buffer with an end (a slot) with no count of them first, or into a window of the
-    /// counted length of one without; a buffer that hands out no window is written in turn by the
-    /// same layout. Refused as [`Self::encode`] refuses it, and with `BufferOverflow`, nothing of
-    /// it kept, where it does not fit.
-    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError>>(
-        &self,
-        sink: &mut crate::tx_buf::TxSink<'_, B>,
-    ) -> Result<(), CodecError> {
-        crate::lent_layout::store_tx(
-            sink,
-            true,
-            &|out: &mut Layout<'_>| -> Result<(), CodecError> { self.write_layout(out) },
-        )
     }
 
     /// The bytes [`Self::encode`] writes for the get, laid out by its one layout with nothing
@@ -116,10 +101,12 @@ impl<'a> RequestWriter<'a> {
     /// refuses it.
     pub fn encoded_len(&self) -> Result<usize, CodecError> {
         let mut out = Layout::count();
-        self.write_layout(&mut out)?;
+        self.write_wire(&mut out)?;
         Ok(out.counted())
     }
+}
 
+impl WireWrite for RequestWriter<'_> {
     /// The get's bytes into `out`, each extension written from the field that states it: the
     /// envelope (its key, then the QoS, the target, the timeout and the timestamp stack, in the
     /// owned builder's order) and the Query (its consolidation, its parameters, then the value,
@@ -130,7 +117,7 @@ impl<'a> RequestWriter<'a> {
     /// so no caller holds a copy of it. Written by hand until the codec writes typed extensions
     /// (module doc); the codec's writer replaces it then.
     #[inline(never)]
-    fn write_layout(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let GetParts { rid, key, query } = self.parts;
         // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused get.
         let suffix = key.suffix();
@@ -138,12 +125,6 @@ impl<'a> RequestWriter<'a> {
             return Err(CodecError::LengthOutOfRange);
         }
         let carried = query.carried()?;
-        let identity = carried
-            .source_info
-            .map(|info| {
-                crate::lent_layout::IdentityBody::new(info.zid_prefix(), info.eid, Some(info.sn))
-            })
-            .transpose()?;
         #[cfg(feature = "pubsub-ts-stack")]
         let stack_bytes = query.ts_stack.map(crate::ts_stack::TsStack::encode);
         #[cfg(feature = "pubsub-ts-stack")]
@@ -184,7 +165,7 @@ impl<'a> RequestWriter<'a> {
         }
 
         let mut left = usize::from(carried.value.is_some())
-            .saturating_add(usize::from(identity.is_some()))
+            .saturating_add(usize::from(carried.source_info.is_some()))
             .saturating_add(usize::from(carried.attachment.is_some()));
         let consolidation = query
             .consolidation
@@ -225,10 +206,10 @@ impl<'a> RequestWriter<'a> {
             }
             out.bytes(payload);
         }
-        if let Some(identity) = &identity {
+        if let Some(info) = carried.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(body_eid::SOURCE_INFO, left));
-            out.zbuf(identity.value());
+            out.identity(info.zid_prefix(), info.eid, Some(info.sn));
         }
         if let Some(attachment) = carried.attachment {
             out.byte(body_eid::QUERY_ATTACHMENT);
@@ -696,33 +677,13 @@ mod tests {
         assert_eq!(compared, 2 * keys().len());
     }
 
-    /// A get stored by the transmit path is the bytes of the sink in turn, in each place a buffer
-    /// gives: the whole room of a slice, a slice held to a budget, a vector's window of the count,
-    /// and a buffer that hands out no window, written in turn. One that does not fit is refused
-    /// whole, nothing of it kept. Turned red by a window path that lays out another get than
-    /// `encode`, by a count (`encoded_len`) that is not the bytes laid out, or by a window kept after a
-    /// refusal.
+    /// A get stored by the transmit path is the bytes of the sink in turn, in a room that holds it
+    /// exactly and appended to a vector. One byte less of room refuses it. Turned red by a layout
+    /// that stores another get than `encode`, by a count (`encoded_len`) that is not the bytes laid
+    /// out, or by a layout that keeps a message past its room (`tx_buf::over_slice`).
     #[test]
     fn a_get_is_stored_by_the_transmit_path_as_it_is_written_in_turn() {
-        /// A buffer that hands out no window.
-        struct NoWindow(Vec<u8>);
-        impl crate::tx_buf::TxBuf for NoWindow {
-            type Error = CodecError;
-            fn len(&self) -> usize {
-                self.0.len()
-            }
-            fn as_slice(&self) -> &[u8] {
-                &self.0
-            }
-            fn truncate(&mut self, len: usize) {
-                self.0.truncate(len);
-            }
-            fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-                self.0.extend_from_slice(bytes);
-                Ok(())
-            }
-        }
-        use crate::tx_buf::TxBuf as _;
+        use crate::tx_buf::{over_slice, over_vec, WireWrite as _};
         let short = SourceInfo::new(&[1], 0, 0);
         let queries = [
             QueryParts::PLAIN,
@@ -755,36 +716,24 @@ mod tests {
                 let expected = lent_bytes(parts).expect("written");
                 let writer = RequestWriter::new(parts, FORM);
                 let mut storage = [0u8; 512];
-                let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-                writer
-                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut slice))
-                    .expect("fits");
-                assert_eq!(slice.as_slice(), expected.as_slice(), "{parts:?}: window");
-                let mut storage = [0u8; 512];
-                let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-                slice.hold_to(expected.len());
-                writer
-                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut slice))
-                    .expect("exactly fits");
-                assert_eq!(slice.as_slice(), expected.as_slice(), "{parts:?}: held");
-                let mut vector: Vec<u8> = Vec::new();
-                writer
-                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut vector))
-                    .expect("grows");
-                assert_eq!(vector, expected, "{parts:?}: vector");
-                let mut in_turn = NoWindow(Vec::new());
-                writer
-                    .encode_tx(&mut crate::tx_buf::TxSink::over(&mut in_turn))
-                    .expect("written in turn");
-                assert_eq!(in_turn.0, expected, "{parts:?}: in turn");
-                let mut storage = [0u8; 512];
-                let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
-                slice.hold_to(expected.len() - 1);
+                let exact = &mut storage[..expected.len()];
                 assert_eq!(
-                    writer.encode_tx(&mut crate::tx_buf::TxSink::over(&mut slice)),
-                    Err(CodecError::BufferOverflow)
+                    over_slice(exact, |out| writer.write_wire(out)),
+                    Ok(expected.len()),
+                    "{parts:?}: exactly fits"
                 );
-                assert_eq!(slice.len(), 0, "{parts:?}: nothing of it is kept");
+                assert_eq!(&*exact, expected.as_slice(), "{parts:?}: window");
+                assert_eq!(writer.encoded_len(), Ok(expected.len()), "{parts:?}");
+                let mut vector: Vec<u8> = Vec::new();
+                over_vec(&mut vector, |out| writer.write_wire(out)).expect("grows");
+                assert_eq!(vector, expected, "{parts:?}: vector");
+                let mut storage = [0u8; 512];
+                assert_eq!(
+                    over_slice(&mut storage[..expected.len() - 1], |out| writer
+                        .write_wire(out)),
+                    Err(CodecError::BufferOverflow),
+                    "{parts:?}: one byte short"
+                );
                 compared += 1;
             }
         }

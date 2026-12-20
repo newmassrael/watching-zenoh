@@ -7694,6 +7694,127 @@
       "carry_forward_bullets": [
         "The process pool of the C ABI gets its own check for a block given back twice."
       ]
+    },
+    "Round 6690": {
+      "decision_summary": "A message is written into the batch it leaves in, through one writer; the six buffers and sinks beside it are deleted, and the replacement closes here.",
+      "changes_bullets": [
+        "A body states its layout once and write_at puts it in its place. store_tx, the six encode buffers, batch_from, the identity body and both encode_tx are deleted, 2,565 lines fewer. A session with no router asks for no router row on a put."
+      ],
+      "verification_bullets": [
+        "With step 2a, against main: nostd -3,296, pdef -5,136 and api -5,360 bytes of flash, RAM unchanged. A put takes 2,035.2 instructions (2,071.8 in zenoh-pico), a get 11,818.0, its answer 9,820.9 and a received declaration 3,473.5. The forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The claim of a place and its hand-over are left for after the link step: 185 instructions a message."
+      ]
+    },
+    "Round 6691": {
+      "decision_summary": "Structural replacement of the row layer's step, step 3 (first part): a program's call finds its row once and settles what it owes under the one hold it already takes. next_accepted walks once and read_stream reads without a find before it; the first due is taken in the call's hold and, when the last wake is the call's own, settled there, so a receive with one wake takes the table's lock once instead of three times. Sends not made become one atomic counter of the transport.",
+      "changes_bullets": [
+        "Deleted: Rows::mark_of, Mark::NONE, next_accepted's second find, try_read's end_cause lookup, AppTransport::perform_due, AppLinkTable::count_send_not_made, take_sends_not_made and the sends_not_made field.",
+        "New in their place: held_then_performed, take_due, perform_from, has_due_where."
+      ],
+      "verification_bullets": [
+        "69 and 46 tests pass, two new; three mutants red; clippy rc 0 in three forms; static gates and wz-verify four rc 0; forms --judge rc 0 (10 forms).",
+        "size-verdict: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Ports::settle walking only what changed is withdrawn here (pdef and api +432, ship +392); it follows the link mark of the drive lane's step.",
+        "The step's wait and the multi-thread park follow the drive lane's step that calls the door."
+      ]
+    },
+    "Round 6692": {
+      "decision_summary": "Structural replacement of the open's frame, step 2: the links stage could fail, so its value went through a Result and was copied into the local handed to assemble. The parts that can refuse an open (host TLS, DTLS sessions, QUIC TLS, the program's clock) are made first, in the same order and with the same codes, so the links stage cannot fail and returns its value straight into that local. The limits are the last field of the config literal, so no call stands between their copy and the aggregate.",
+      "changes_bullets": [
+        "session.rs: session_links(stage) -> PicoLinks; the unsafe place, NonNull, Result and assume_init are deleted.",
+        "coop_host.rs: with_dtls becomes dtls(tls, clock); session_links wraps with wz_capi_coop's with_dtls.",
+        "CoopConfig literal: limits moved to its last field."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0 in the default, F97, ship and F97+dtls+quic+ws+host-std forms; forms --judge rc 0.",
+        "Named tests pass: open snapshot and open step tests, refused clock, empty TLS path, both stacks, dtls_coop_roundtrip three, quic_listen_cert.",
+        "allocation_faults output identical to step 1: 32 allocations, 0 left after close.",
+        "size-verdict against cb812a0aac: four images flash, RAM and symbols +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The open's frame in the release form is measured after landing.",
+        "allocation_faults calling.27 and .28 answer -80 where -78 is expected, on base too; owned by the session lane."
+      ]
+    },
+    "Round 6693": {
+      "decision_summary": "The read turn of a session finds its links and waits for them in one place; the second finder and its seat bodies are deleted.",
+      "changes_bullets": [
+        "Steps 1, 2a and 2b-1 of the one-read replacement. The seat collects the links a turn waits for once, and the host-driven step and the read task take them from it."
+      ],
+      "verification_bullets": [
+        "Against main: nostd -272, pdef -32, api -64 and ship -100 bytes of flash, RAM unchanged. Beside main counted the same way a put is unchanged (2,238), a get takes 14 instructions more of 12,336 and its answer 20 more of 10,800, in the collecting of the links the next step deletes for one thread. The forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 2c takes the due time and the ready word without the session lock, and 2b-2 deletes the remaining delivery bodies."
+      ]
+    },
+    "Round 6694": {
+      "decision_summary": "The delivery tasks and paths of an open are made in their own places; the engine no longer builds them on the stack and moves them.",
+      "changes_bullets": [
+        "AskedTask, DispatchLanes and into_lanes, the engine's dispatch_lanes part, three vectors and CopiedLane::try_with_bounds, over and over_area are deleted. A refused open gives back every task it placed, in order."
+      ],
+      "verification_bullets": [
+        "The four gate images do not turn link-tasks on and are unchanged, RAM too. In a library of nearly the packaged features .text is 3,191 bytes less, the frame of engine_of goes from 9,400 to 328 bytes, and an open with three paths allocates 420,973 bytes in 55 calls, 437,797 in 66 before. 29 of the 30 forms of gate 1l passed before main was merged; the last, red on main then, passes on this commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Assemble takes the links and the limits in their places next, and the supervisor is made in its own."
+      ]
+    },
+    "Round 6695": {
+      "decision_summary": "The session's waits take the ready word too: the engine's step reads which lent rows are ready from the waits it holds outside the session's lock, so an idle step holds nothing. The engine lends the program's queues before it copies the waits (the drive lane's order commit), and the lend writes where the run's ready word lies into the waits; a second lend gives the first back and writes its own, and a session with no lent rows answers every row.",
+      "changes_bullets": [
+        "Drive lane: lend_program_queues before session_waits (no change in behaviour).",
+        "session-core ReadyAt (where a run's word lies); AppWaits::take_ready and ready_again.",
+        "Deleted: AppLinks::take_ready and ready_again, RowsLease::take_ready and ready_again, and the stream and datagram sockets' ready_in, which nothing called."
+      ],
+      "verification_bullets": [
+        "the_session_waits_take_the_rows_of_its_lend_and_every_face_without_one passes; two mutants red (a second lend left unwritten, ready_again ignored); session-core five pass.",
+        "wz-capi-coop --features app-transport,listen: an_open_refused_at_its_waits_gives_its_rows_back_before_its_block and its sibling ran 2, passed 2.",
+        "clippy rc 0 in three forms; static gates and wz-verify four rc 0; forms --judge rc 0; size-verdict four images +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The engine's step calls AppWaits::take_ready in the drive lane's next step."
+      ]
+    },
+    "Round 6696": {
+      "decision_summary": "Diet of the time base's reading: a reading called the program's clock through a boxed trait object behind a second frame. The time base now holds the program's context and read function and calls it straight from the clock's one frame; the mark is raised by one compare-exchange from the value it loaded, and by fetch_max only when another thread's raise won.",
+      "changes_bullets": [
+        "Deleted: ProgramCalls and the Box<dyn ProgramTime> it filled, with the open's 24 B allocation for it on the C door.",
+        "TimeBase::now_ns and TimeBaseRef::now_ns are inline into the clock's now_us; TimeBaseHold::new takes a concrete boxed program."
+      ],
+      "verification_bullets": [
+        "wz-node-time time_base tests 28 of 28 and the new model test pass; two new tests each turn red on their mutant (C ABI instead of C-unwind aborts; a lost raise answered with now goes back).",
+        "clippy -D warnings rc 0; static gates and wz-verify four rc 0; forms --judge rc 0.",
+        "size-verdict: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The reading's Ir before and after is measured after landing; the program's own clock function bounds how low one reading can go."
+      ]
     }
   },
   "inventory_entries": {
