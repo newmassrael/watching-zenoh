@@ -5690,30 +5690,14 @@ unsafe fn place_session(
         Some(transport) => Some((transport, app_clock(program_time)?)),
         None => None,
     };
-    let links = session_links(LinkSources {
-        limits,
-        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        tls: host_tls,
-        #[cfg(feature = "link-dtls")]
-        dtls,
-        #[cfg(feature = "transport-link-quic")]
-        quic,
-        policy: &policy,
-        #[cfg(feature = "transport-link-ws")]
-        accept_pending,
-        #[cfg(feature = "app-transport")]
-        app_transport,
-        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-        both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-    });
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
-    let storage = match &links {
-        PicoLinks::Left(_) => PRESET_OPEN.over_host(),
-        PicoLinks::Right(_) => PRESET_OPEN.over_app(),
+    let storage = match &app_transport {
+        None => PRESET_OPEN.over_host(),
         #[cfg(feature = "link-settings")]
-        PicoLinks::Both(_) => PRESET_OPEN.over_both(),
+        Some(_) if stacks == crate::link_settings::SessionStacks::Both => PRESET_OPEN.over_both(),
+        Some(_) => PRESET_OPEN.over_app(),
     };
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
@@ -5780,7 +5764,24 @@ unsafe fn place_session(
     let entropy = crate::coop_host::entropy();
     let reconnect = pico_reconnect(&policy, limits, dial_whatami);
     let assembled = Engine::assemble(
-        links,
+        // Made as the argument itself, never a value of this frame that is read and then handed
+        // on: a value read once is copied where it is handed on by value.
+        session_links(LinkSources {
+            limits,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            tls: host_tls,
+            #[cfg(feature = "link-dtls")]
+            dtls,
+            #[cfg(feature = "transport-link-quic")]
+            quic,
+            policy: &policy,
+            #[cfg(feature = "transport-link-ws")]
+            accept_pending,
+            #[cfg(feature = "app-transport")]
+            app_transport,
+            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+            both_stacks: stacks == crate::link_settings::SessionStacks::Both,
+        }),
         clock,
         entropy,
         wz_capi_coop::open_source::OpenInput {
