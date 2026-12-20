@@ -32,7 +32,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
 #[cfg(feature = "push")]
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -4044,7 +4044,7 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (node, _) = world_listening(&sim, |config| {
-            config.zid = Some(WireZid::from_array([0x5a, 0, 0x5b]));
+            config.zid = Some(SessionZid::from_array([0x5a, 0, 0x5b]));
         });
         assert_eq!(
             wz_capi_port::SessionApi::session_zid(&*node),
@@ -5418,9 +5418,7 @@ fn noted_for(
     Vec<wz_session_core::link_report::LinkReason>,
 )> {
     let entries = report.entries();
-    let at = entries
-        .iter()
-        .position(|entry| entry.1 == config_zid(id).map(|zid| zid.zid()))?;
+    let at = entries.iter().position(|entry| entry.1 == config_zid(id))?;
     let reasons = report
         .reasons()
         .into_iter()

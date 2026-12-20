@@ -7256,7 +7256,6 @@ mod tests {
         use crate::session::{
             engine_held, listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
-        use wz_session_core::session_tables::KeyexprCount;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -7331,7 +7330,7 @@ mod tests {
             assert_eq!(
                 (*lent)._handle,
                 record.row_address(),
-                "slot 2 names the declaration's count, with no mark of a view's"
+                "slot 2 names the declaration's row, with no mark of a view's"
             );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
@@ -7339,7 +7338,7 @@ mod tests {
                 "named on the wire by the declaration"
             );
 
-            let count = &*(record.row_address() as *const KeyexprCount);
+            let count = record.facts().expect("its row").count();
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
@@ -7403,7 +7402,6 @@ mod tests {
         use crate::session::{
             engine_held, listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
-        use wz_session_core::session_tables::KeyexprCount;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -7443,7 +7441,7 @@ mod tests {
                 "the loan lies in the filter's row"
             );
             let at = (*lent)._handle;
-            assert_ne!(at, 0, "the loan names the declaration's count");
+            let facts = at.expect("the loan names the declaration's row").as_ref();
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
@@ -7452,9 +7450,9 @@ mod tests {
                 "the declaration covers the whole key"
             );
 
-            let count = &*(at as *const KeyexprCount);
+            let count = facts.count();
             assert_eq!(
-                count.facts().id(),
+                facts.id(),
                 wire.mapping_id,
                 "the declaration the wire names"
             );

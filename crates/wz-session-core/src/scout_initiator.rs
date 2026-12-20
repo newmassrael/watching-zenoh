@@ -67,6 +67,8 @@
 //! (`hello_advances_window`).
 
 #[cfg(feature = "scout-rx-verdicts")]
+use crate::credential_identity::canonical_zid;
+#[cfg(feature = "scout-rx-verdicts")]
 use crate::session_zid::SessionZid;
 #[cfg(feature = "scout-rx-verdicts")]
 use sce_forge_runtime::codec::SceCursor;
@@ -199,7 +201,7 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
                 .map(|seen| seen.inner().as_slice())
             {
                 Some(seen) if SessionZid::new(seen).is_err() => ScoutRxIgnored::Undecodable,
-                Some(seen) if seen == zid => ScoutRxIgnored::SelfEcho,
+                Some(seen) if canonical_zid(seen) == canonical_zid(zid) => ScoutRxIgnored::SelfEcho,
                 _ => ScoutRxIgnored::ForeignScout,
             }
         }
@@ -285,6 +287,13 @@ mod tests {
     fn our_own_looped_back_scout_is_a_self_echo() {
         assert_eq!(
             classify_ignored_scout_rx(OUR_ZID, &scout_datagram(OUR_ZID)),
+            ScoutRxIgnored::SelfEcho,
+        );
+        // Trailing zeros are no part of a zid, so ours with one is ours still.
+        let mut padded = OUR_ZID.to_vec();
+        padded.push(0);
+        assert_eq!(
+            classify_ignored_scout_rx(OUR_ZID, &scout_datagram(&padded)),
             ScoutRxIgnored::SelfEcho,
         );
     }

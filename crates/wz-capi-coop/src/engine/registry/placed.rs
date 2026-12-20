@@ -219,7 +219,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
 mod tests {
     use super::super::FaceRow;
     use super::*;
-    use crate::arena::{AllocatorMemory, ArenaPlan, PlanShape, SessionArena};
+    use crate::arena::{table_rows, AllocatorMemory, SessionArena};
     use crate::region::StateRegion;
     use core::mem::size_of;
     use core::ptr::addr_of;
@@ -330,10 +330,7 @@ mod tests {
     /// offset, or by rows of a count the plan does not lend.
     #[test]
     fn a_placed_registry_holds_the_rows_the_builds_plan_counts() {
-        let shape =
-            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-        let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
-        let rows = plan.tables();
+        let rows = table_rows(&SessionLimits::BUILD).expect("the build's own");
         let mut block = Block::zeroed();
         // SAFETY: the block is a zeroed `Region` this test alone reaches, freed after.
         unsafe { block.place(&SessionLimits::BUILD) };
@@ -363,10 +360,8 @@ mod tests {
     /// that is not its kind's bound.
     #[test]
     fn the_builds_plan_counts_each_table_the_rows_its_zero_bytes_hold_it_to() {
-        let shape =
-            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-        let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
-        let (rows, zero) = (plan.tables(), TableRows::BUILD);
+        let counted = table_rows(&SessionLimits::BUILD).expect("the build's own");
+        let (rows, zero) = (counted, TableRows::BUILD);
         assert_eq!(rows.keyexprs, zero.keyexprs);
         assert_eq!(rows.subscribers, zero.subscribers);
         for (kind, counted, held) in [
@@ -398,16 +393,16 @@ mod tests {
     #[test]
     fn a_bound_halfs_tables_keep_their_keys_in_the_regions_key_arena() {
         let limits = SessionLimits::BUILD;
-        let shape =
-            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-        let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
         let mut block = Block::zeroed();
         // SAFETY: the block is a zeroed `Region` this test alone reaches; the half bound is
         // dropped before it (declared after it).
         let (keys, mut app) = unsafe {
             let keys = block.place(&limits);
-            let app =
-                RegistryRegion::bind(Region::registry_at(block.region), &limits, &plan.tables());
+            let app = RegistryRegion::bind(
+                Region::registry_at(block.region),
+                &limits,
+                &table_rows(&limits).expect("under the build's"),
+            );
             (keys, app)
         };
         let before = keys.counts().used;
@@ -492,9 +487,6 @@ mod tests {
             control.rows.arena_mut().lend_span(Some(1)).is_err(),
             "CONTROL: the port's half takes its own rows whole"
         );
-        let shape =
-            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-        let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
         let mut block = RegionOf::<BigCallbacks>::zeroed();
         // SAFETY: the block is a zeroed region this test alone reaches; the half bound is dropped
         // before it (declared after it).
@@ -503,7 +495,7 @@ mod tests {
             RegistryRegion::bind(
                 StateRegion::registry_at(block.region),
                 &limits,
-                &plan.tables(),
+                &table_rows(&limits).expect("under the build's"),
             )
         };
         // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
@@ -580,9 +572,6 @@ mod tests {
     #[cfg(not(wz_face_spans))]
     impl Placed {
         fn new(limits: SessionLimits) -> Self {
-            let shape =
-                PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
-            let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
             let mut block = Block::zeroed();
             // SAFETY: the block is a zeroed `Region` this test alone reaches; the half bound and
             // the sets made are dropped before it (`Placed`'s fields' order).
@@ -590,7 +579,11 @@ mod tests {
                 let keys = block.place(&limits);
                 let registry = Region::registry_at(block.region);
                 Self {
-                    app: RegistryRegion::bind(registry, &limits, &plan.tables()),
+                    app: RegistryRegion::bind(
+                        registry,
+                        &limits,
+                        &table_rows(&limits).expect("under the build's"),
+                    ),
                     sets: super::super::Sets::region(keys, limits),
                     keys,
                     dial: std::boxed::Box::new_uninit(),

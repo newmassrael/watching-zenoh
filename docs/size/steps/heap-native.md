@@ -1313,7 +1313,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 - `1d7bac1532`: the `tests::arena` tests that read a link's rows read the count every form keeps
   (`ArenaPlan::links`) through `link_places`, which asserts the row of places in D12 alone, and
   `link_receive_buffers` (the pool's row in D12, one for each link on use);
-  `a_listener_lays_out_the_gets_of_each_face_it_admits` reads the tables' rows under `wz_lent` and
+  `a_listener_lays_out_the_tables_of_each_face_it_admits` reads the tables' rows under `wz_lent` and
   their counts in every form;
   `the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials` compares the arenas'
   bytes only where the arena lays a face's tables out; the CONTROL of
@@ -1609,7 +1609,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 - `an_open_holding_the_handle_reserves_the_plan_with_its_place` (red on use at `d0cce9c186`):
   the lent forms' alone since `f90e925543` (7.31), which gates it `not(wz_on_use)`; nothing
   further.
-- `c849c5897b`: `tests::arena::an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row`
+- `c849c5897b`: `tests::arena::an_open_s_plan_lays_out_a_listed_plan_s_sums`
   (`runtime-plan`, so on use with `listen`) took as its CONTROL that the listed plan lists rows,
   which no plan does on use, each table taking its own memory (7.31). Its CONTROL is now the
   plan's count of chains, which both forms count, and the rows CONTROL the lent form's; the sums

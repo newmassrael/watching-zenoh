@@ -187,6 +187,47 @@ fn a_close_leaves_no_link_in_the_table_and_its_group_left() {
     assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
 }
 
+/// A member let go of with no close asked leaves its group once: its last holder closes the
+/// session, and the engine's drop after it ends nothing a second time. CONTROL: the group stood
+/// until then. Turned red by a last holder that drops the engine unclosed
+/// (`RetiresFirst::retire_children`), or by a drop that leaves the group again.
+#[test]
+fn a_member_let_go_of_unclosed_leaves_its_group_once() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    assert_eq!(
+        network.leaves.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the group stands while the session is held"
+    );
+    drop(member);
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+    assert!(network.joined.lock().unwrap().is_empty());
+}
+
+/// A close that finds the reader's seat taken leaves the group to that reader; where the reader
+/// stands up with no step of the group made, the group goes once, at the latest with the engine.
+/// The reader's sitting is one turn of the test's own thread. CONTROL: the close left the group.
+/// Turned red by a group let go of twice, or by the engine's drop letting go of the rows before the
+/// group (`Session::let_groups_go`), whose session writes its due in one of them.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_group_its_close_could_not_leave_goes_with_the_engine() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let left_by_the_close = member.sit_as_reader(|| {
+        SessionDrive::close(&*member);
+        network.leaves.load(Ordering::SeqCst)
+    });
+    assert_eq!(
+        left_by_the_close, 0,
+        "CONTROL: the close found the seat taken and left the group to the reader"
+    );
+    drop(member);
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+    assert!(network.joined.lock().unwrap().is_empty());
+}
+
 /// A put longer than the group's batch crosses the group as a chain of fragments, which the other
 /// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
 /// chain is heard. Turned red by a chain the other member drops, or hands out in part.

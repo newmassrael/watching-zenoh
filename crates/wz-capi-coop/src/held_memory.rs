@@ -234,10 +234,11 @@ mod placed {
 #[cfg(wz_on_use)]
 mod taken_on_use {
     use super::*;
-    use crate::arena::{ArenaPart, RegionPlan, TransportRows};
+    use crate::arena::{ArenaPart, ArenaRefused, RegionPlan, TransportRows};
     use crate::engine::{watcher_row_bytes, CoopTables};
     use wz_capi_port::{AbiPlaces, KindRows};
     use wz_session_core::bounded::RowCounts;
+    use wz_session_core::limits::SessionLimits;
 
     /// The bytes of the session's block, and the counts its plan resolved.
     pub(crate) struct HeldMemory {
@@ -250,23 +251,29 @@ mod taken_on_use {
     }
 
     impl HeldMemory {
-        /// What the open of a block of `block` bytes counted by `plan`: its lists of watchers
+        /// What the open of a block of `block` bytes counted by `plan` and, under its `limits`,
+        /// the ABI's places by `kinds`: its lists of watchers
         /// held to `watchers` rows each, and each face it holds kept in `face_bytes`.
         pub(crate) fn of<Abi: EngineCallbacks>(
             block: usize,
             plan: &RegionPlan,
+            kinds: KindRows,
+            limits: &SessionLimits,
             watchers: usize,
             face_bytes: usize,
-        ) -> Self {
-            Self {
+        ) -> Result<Self, ArenaRefused> {
+            Ok(Self {
                 block,
-                tables: CoopTables::<Abi>::row_counts(&plan.tables())
-                    .with(RowCount::DeclWatchers, watchers),
-                kinds: plan.session().kind_rows(),
-                key_bytes: plan.session().key_bytes(),
+                tables: CoopTables::<Abi>::row_counts(&crate::arena::of_limits!(
+                    crate::arena::table_rows,
+                    limits
+                )?)
+                .with(RowCount::DeclWatchers, watchers),
+                kinds,
+                key_bytes: crate::arena::of_limits!(crate::arena::key_bytes, limits)?,
                 transport: *plan.transport(),
                 faces: (plan.face_sets(), face_bytes),
-            }
+            })
         }
 
         /// No byte of the session's one block waits for a commit: it holds no table.
