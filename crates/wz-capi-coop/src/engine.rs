@@ -72,10 +72,9 @@ use wz_session_core::filter_verdicts::FilterWays;
 /// puts' own lock where each face's send is apart (`Session::prepared_lock`).
 #[cfg(wz_prepared_puts)]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
-/// One of them, as a put reads it.
+/// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
-type PreparedPut<'k> =
-    wz_session_core::filter_verdicts::PreparedPut<'k, { crate::arena::FACE_SLOT_WORDS }>;
+type KeptPut = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
 use wz_session_core::filter_verdicts::FilterVerdicts;
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
@@ -17126,9 +17125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _puts = self.prepared_lock.lock();
         // SAFETY: the test holds the filter's entity across the reads, as a put of it does, and the
         // puts' lock is held: the send lock where the faces share one.
-        row_of(filter).is_some_and(|row| unsafe {
-            self.prepared.read(row).is_some() || self.prepared.read_group(row).is_some()
-        })
+        row_of(filter).is_some_and(|row| unsafe { self.prepared.read(row).is_some() })
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter

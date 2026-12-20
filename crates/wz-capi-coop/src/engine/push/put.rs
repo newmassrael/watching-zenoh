@@ -2195,7 +2195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// would have sent it.
     #[cfg(all(wz_prepared_puts, wz_face_places))]
     #[inline(always)]
-    fn prepared_of<'p>(&self, put: &PutOn<'p>) -> Option<PreparedPut<'p>> {
+    fn prepared_of(&self, put: &PutOn<'_>) -> Option<KeptPut> {
         let PutBy::Bare(_) = put.by else {
             return None;
         };
@@ -2209,17 +2209,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         let _puts = self.prepared_lock.lock();
-        // SAFETY: the puts' lock is held, and the filter stands across its entity's put, as a
-        // take's read of its key relies on (`Self::row_key`): its owner, the one that lets it go,
-        // cannot while the put runs.
-        unsafe { self.prepared.read(filter) }
+        // SAFETY: the puts' lock is held until the copy is made.
+        unsafe { self.prepared.read(filter) }.copied()
     }
 
     /// What every leg of `put` sends as `prepared` has it: its head and its facts, on the payload
     /// the put brings.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    fn prepared_body<'b>(put: &PutOn<'b>, prepared: &PreparedPut<'b>) -> PutBody<'b> {
+    fn prepared_body<'b>(put: &PutOn<'b>, prepared: &KeptPut) -> PutBody<'b> {
         let params = prepared.params();
         PutBody {
             payload: put.payload,
@@ -2233,7 +2231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 express: params.express,
                 priority: params.priority,
             },
-            head: Some(prepared.head()),
+            head: prepared.head(),
             shm: put.shm,
             // A planned put names no set and no node: it reaches every face, as its plan was made
             // for (`Self::put_leg`).
@@ -2266,10 +2264,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|(_, sent)| sent);
         }
         let prepared = self.prepared_of(put)?;
+        // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
+        // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
+        let named = unsafe { prepared.named() }?;
         let body = Self::prepared_body(put, &prepared);
         let leg = LinkLeg {
             put: &body,
-            named: prepared.key(),
+            named,
             planned: true,
             #[cfg(wz_write_reports)]
             report: None,
@@ -2341,14 +2342,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(true),
             "a prepared put is read on a thread that holds its session"
         );
-        // SAFETY: the send lock is held, and the filter stands across its entity's put
-        // (`Self::row_key`). One forgotten since the mark was read lets the lock go, and a take
-        // sends the put.
+        // SAFETY: the send lock is held, past the last read of the put where every send ends in its
+        // call (`Self::write_lane`). One forgotten since the mark was read lets the lock go, and a
+        // take sends the put.
         let prepared = unsafe { self.prepared.read(filter) }?;
-        let body = Self::prepared_body(put, &prepared);
+        // Sends by passes let go of the lock between them, under which a take may keep another.
+        #[cfg(not(wz_in_place))]
+        let prepared = &{ *prepared };
+        // SAFETY: the filter stands across its entity's put (`Self::row_key`).
+        let named = unsafe { prepared.named() }?;
+        let body = Self::prepared_body(put, prepared);
         let leg = LinkLeg {
             put: &body,
-            named: prepared.key(),
+            named,
             planned: true,
             #[cfg(wz_write_reports)]
             report: None,
@@ -2474,10 +2480,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let prepared = {
             #[cfg(wz_face_places)]
             let _puts = self.prepared_lock.lock();
-            // SAFETY: as in `Self::prepared_of`: the filter stands across its entity's put, and
-            // the puts' lock is held, the caller's send lock where the faces share one.
-            unsafe { self.prepared.read_group(filter) }
+            // SAFETY: the puts' lock is held until the copy is made, the caller's send lock where
+            // the faces share one.
+            unsafe { self.prepared.read(filter) }.copied()
         }?;
+        let mapping_id = prepared.group_mapping()?;
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         let params = prepared.params();
@@ -2487,11 +2494,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Named as the take's row named it (`Self::row_key`): by the filter's own declaration,
         // or in full where it holds none.
-        let wire = match prepared.mapping_id() {
+        let wire = match mapping_id {
             0 => WireKey::literal(),
             id => WireKey::aliased_tail(id, 0),
         };
-        let keyexpr = prepared.key();
+        // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
+        let keyexpr = unsafe { prepared.text() };
         let group_put = GroupPut {
             keyexpr,
             wire: &wire,
