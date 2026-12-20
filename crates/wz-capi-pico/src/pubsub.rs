@@ -5383,6 +5383,8 @@ unsafe fn publisher_asks<'k>(
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. A put of one declared with an encoding never goes the plain way, as a plain Put
 /// carries none.
+// Out of line where an advanced publisher asks it beside the publisher's door.
+#[cfg_attr(feature = "advanced", inline(never))]
 fn publisher_ask<'k>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,

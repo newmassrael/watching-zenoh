@@ -4646,7 +4646,7 @@ mod mapped {
     /// Final by the id the row held, with no list of what asked the group kept beside the session's
     /// tables. No read task runs, so each datagram is written on this thread before the call
     /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
-    /// nothing on the groups (the filter's spent id left out of `Declarations::tell_gone`'s change, or
+    /// nothing on the groups (the filter's spent id left out of `Declarations::undo`'s change, or
     /// the `InterestEnds` arm of `GroupFace::tell`).
     #[test]
     fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {

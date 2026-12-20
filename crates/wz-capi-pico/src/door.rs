@@ -562,6 +562,8 @@ unsafe fn declare_entity(
 /// door, a callback left in its order's place, and so does a declaration that knows no role of a
 /// kind whose retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
 /// (`refusal::refusal_code`).
+// Out of line where an advanced publisher's parts declare by it beside the doors.
+#[cfg_attr(feature = "advanced", inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_by(
     facts: &EntityFacts,

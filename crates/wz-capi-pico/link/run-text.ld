@@ -353,7 +353,6 @@ SECTIONS
     *(.text._RNvM*NtCs*_15wz_session_core10face_tableINtB*_8PeerRows*E4free* .text.unlikely._RNvM*NtCs*_15wz_session_core10face_tableINtB*_8PeerRows*E4free*)
     *(.text._RNvM*NtCs*_15wz_session_core12lent_controlNtB*_15LentDeclaration3lay .text.unlikely._RNvM*NtCs*_15wz_session_core12lent_controlNtB*_15LentDeclaration3lay)
     *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E10entity_row* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E10entity_row*)
-    *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E11join_entity* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E11join_entity*)
     *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E13undeclare_row* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E13undeclare_row*)
     *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_15SubscriberPlace*E14write_listener* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_15SubscriberPlace*E14write_listener*)
     *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_8TakenRow*E11of_listener* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_8TakenRow*E11of_listener*)
