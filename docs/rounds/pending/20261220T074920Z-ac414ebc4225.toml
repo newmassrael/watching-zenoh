@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A program link's wait now tells the step which links it found ready: AppWaits::wait_ready answers with the ready cells it settled, so the step turns only those links instead of reading every bound link again after a wake (step on OP-4).
+'''
+changes = '''
+- wz-runtime-coop app_link.rs: AppWaits::wait_ready, settled_bound, and Found as a slice of Cell<LinkWait>.
+- A test that a wait answers only the links it found ready.
+'''
+verification = '''
+- size-verdict against the merge base e8c2b408fe: nostd, pdef, api and ship flash and RAM +0, no symbol moved.
+- runtime-coop clippy (app-link, all targets, -D warnings) rc 0; app_link::tests 51 passed; the new test's mutant is red.
+- Static gates 14 rc 0; wz-verify --check four rc 0; fact_owner_gate --entities rc 1 here and on main d4baa63234 alike (same headline, census not ratchet).
+'''
+carry = '''
+- The coordinator's drive lane takes wait_ready as its base for a step that turns only ready links.
+'''
