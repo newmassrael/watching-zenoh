@@ -10860,18 +10860,6 @@ enum OpenFrom<'h> {
     Config(OpenHolds, crate::arena::PlanShape),
 }
 
-impl OpenFrom<'_> {
-    /// The bytes of the runtime's span the plan lays out.
-    #[cfg(not(wz_on_use))]
-    fn runtime_bytes(&self) -> usize {
-        match self {
-            Self::Region(region) => region.runtime_bytes(),
-            #[cfg(any(feature = "runtime-plan", test))]
-            Self::Config(holds, _) => holds.runtime,
-        }
-    }
-}
-
 /// The admission the links of a session over the clock `C` ask while their handshakes run: owned
 /// by the session's state where its arena lent it, and reached by each link's lease through a
 /// handle that counts nothing. A build without `link-admission` holds none: each link that ends
@@ -10910,10 +10898,12 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
     wz_session_core::link_admission::takeover(policy.link_takeover())
 }
 
-/// Lay out on `plan`, the rows an open's limits size ([`ArenaPlan::count`]), the cells
-/// `holds.cells` sizes for each link, the faces' rooms, the ABI's places and then the span the
-/// session's runtime is placed in and the places of its planes,
-/// after every other row: the one plan an open reserves by. Laid
+/// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits` whose
+/// engine holds `holds`: the faces' rooms, the span of its runtime and the ABI's places first,
+/// each sized by the engine's types alone, so where they lie is a constant of the engine
+/// (`Session::RUNTIME_AT`) and no word of the plan; then the rows the limits size
+/// ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
+/// session's planes: the one plan an open reserves by. Laid
 /// out where the plan lies, which `lend_session` reads in its own frame: a plan handed back by
 /// value would be moved again, twice, by the open that reads it. A `const fn`, so a region laid
 /// out when the build is compiled holds these rows too (`OpenRegion`), and an open by it lays out
@@ -10921,24 +10911,38 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan: &mut ArenaPlan<ROWS>,
     holds: &OpenHolds,
+    shape: crate::arena::PlanShape,
+    limits: &wz_session_core::limits::SessionLimits,
 ) -> Result<(), ArenaRefused> {
-    #[cfg(not(wz_on_use))]
-    plan.lay_cells(holds.cells, holds.links_in_place);
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
     // own (`state_places::RoomsPlace`) and take no place of the arena.
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
-    if let Err(refused) = plan.lay_places(holds.places) {
+    #[cfg(not(wz_on_use))]
+    plan.lay_runtime(holds.runtime);
+    #[cfg(not(wz_on_use))]
+    let kinds = match crate::arena::abi_rows(limits) {
+        Ok(kinds) => kinds,
+        Err(refused) => return Err(refused),
+    };
+    if let Err(refused) = plan.lay_places(
+        holds.places,
+        #[cfg(not(wz_on_use))]
+        &kinds,
+    ) {
         return Err(refused);
     }
+    if let Err(refused) = plan.lay_out(shape, limits) {
+        return Err(refused);
+    }
+    #[cfg(not(wz_on_use))]
+    plan.lay_cells(holds.cells, holds.links_in_place);
     #[cfg(feature = "lookup-walk")]
     if let Some(sockets) = holds.lookup {
         if let Err(refused) = plan.lay_lookup(sockets) {
             return Err(refused);
         }
     }
-    #[cfg(not(wz_on_use))]
-    plan.lay_runtime(holds.runtime);
     // The admission of a session whose tables take their memory on use lies in an allocation of
     // its own and takes no place of the arena.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -14699,9 +14703,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         <Abi::Places as AbiPlaces>::ROWS
     };
 
-    /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
-    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds it and its planes': the
-    /// engine's own place lies in the session's image (`crate::image`).
+    /// The bytes of the span a session's runtime is placed in, which the plan of an open whose
+    /// runtime has no layout is refused for before any reads it.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const RUNTIME_BYTES: usize = match RuntimeTables.placed_bytes::<C>() {
+        Some(bytes) => bytes,
+        None => 0,
+    };
+
+    /// Where every plan of this engine lays its runtime's span out (`lay_out_open`): past the
+    /// faces' rooms, which lie at the arena's start.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
+        wz_session_core::bounded::At::START.past(link_rooms_bytes::<L>());
+
+    /// Where every plan of this engine lays the ABI's places out: past the runtime's span.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::At =
+        Self::RUNTIME_AT.past(Self::RUNTIME_BYTES);
+
+    /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
+    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the
+    /// runtime's span of `runtime` bytes where the arena holds it and its planes': the engine's
+    /// own place lies in the session's image (`crate::image`).
     pub(crate) const fn open_holds(
         #[cfg(not(wz_on_use))] driver: usize,
         #[cfg(not(wz_on_use))] runtime: usize,

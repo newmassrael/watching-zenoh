@@ -247,7 +247,8 @@ fn the_plan_lends_each_declaration_table_its_limit() {
         l.select_max_declared_keyexprs(Quota::at_most(6))
     });
     let plan = ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
-    let rows = plan.entities();
+    let rows = crate::arena::entity_rows(&limits).expect("under the build's");
+    let tables = crate::arena::table_rows(&limits).expect("under the build's");
     assert_eq!(rows.of_kind(EntityKind::Subscriber), 2);
     assert_eq!(rows.of_kind(EntityKind::Publisher), 3);
     assert_eq!(rows.of_kind(EntityKind::Querier), 4);
@@ -274,7 +275,7 @@ fn the_plan_lends_each_declaration_table_its_limit() {
             .find(|row| row.part() == part)
             .map(|row| row.count)
     };
-    assert_eq!(plan.tables().subscribers, 2);
+    assert_eq!(tables.subscribers, 2);
     assert_eq!(
         count("subscribers"),
         None,
@@ -291,7 +292,7 @@ fn the_plan_lends_each_declaration_table_its_limit() {
         "a key expression is one row, the session's table set's"
     );
     assert_eq!(
-        plan.tables().queryables,
+        tables.queryables,
         if cfg!(feature = "queryable") { 7 } else { 0 },
         "a queryable is a row of the session's one table set, in a build that has them"
     );
@@ -306,7 +307,7 @@ fn the_plan_lends_each_declaration_table_its_limit() {
         "a queryable is one row, the session core's"
     );
     assert_eq!(
-        plan.tables().liveliness_subscribers,
+        tables.liveliness_subscribers,
         if cfg!(feature = "liveliness") { 3 } else { 0 },
         "a liveliness subscriber is a row of the session's one table set, in a build that has them"
     );
@@ -322,15 +323,15 @@ fn the_plan_lends_each_declaration_table_its_limit() {
     );
     // A build of the region's form holds the session's one table set in its region.
     assert_eq!(count("session tables"), None);
-    assert_eq!(plan.tables().keyexprs, 6);
-    assert_eq!(plan.tables().key_listeners, key_listeners);
+    assert_eq!(tables.keyexprs, 6);
+    assert_eq!(tables.key_listeners, key_listeners);
     assert_eq!(
-        plan.tables().write_filters(),
+        tables.write_filters(),
         7 + key_listeners,
         "a write filter is a row of the session's one table set, a publisher's, a querier's or a \
          key listener's"
     );
-    assert_eq!(plan.tables().matching_listeners, 5);
+    assert_eq!(tables.matching_listeners, 5);
     assert_eq!(
         count("write filters"),
         None,
@@ -1264,8 +1265,8 @@ fn a_key_past_the_key_arena_is_refused_and_a_key_given_back_is_taken_again() {
         // table, which keeps its key in one block.
         let room = 2 * block_bytes("demo/k/1".len()).expect("a short key");
         let limits = lowered(|l| l.select_key_arena_bytes(room));
-        let plan = ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
-        assert_eq!(plan.key_bytes(), room);
+        ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
+        assert_eq!(crate::arena::key_bytes(&limits), Ok(room));
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);
         let dropped = Arc::new(AtomicUsize::new(0));
