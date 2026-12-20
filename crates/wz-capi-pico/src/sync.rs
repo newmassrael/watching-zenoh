@@ -842,6 +842,10 @@ mod tests {
     /// copies nothing and leaves the source live. Turned red by a take that leaves its source as it
     /// was, pico's own copy.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the take moves the host's mutex and condvar by their bytes, as zenoh-pico's does (`include/zenoh-pico/api/olv_macros.h` @ `*obj = src->_this;`), which POSIX leaves undefined and the interpreter refuses"
+    )]
     fn take_moves_the_host_object_and_a_null_copies_nothing() {
         unsafe {
             let mut src: z_owned_mutex_t = std::mem::zeroed();
