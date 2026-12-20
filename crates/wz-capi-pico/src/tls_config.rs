@@ -86,15 +86,10 @@ pub(crate) fn reads_tls_keys(scheme: Scheme) -> bool {
 /// twice standing, and a config pico refuses told apart.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 pub(crate) struct LocatorTls<'a> {
-    /// The text the engine is handed of the endpoint, what a link of it is named by: as far as its
-    /// one reading reads (`wz_capi_coop::locator_text::endpoint_extent`), or whole where that
-    /// reading refuses it.
-    pub(crate) handed: &'a str,
+    /// The endpoint as it was written.
+    endpoint: &'a str,
     /// The words the reading took.
     words: LinkWords<'a>,
-    /// The locator's address, its text after the scheme.
-    #[cfg(feature = "link-dtls")]
-    address: &'a str,
     /// The locator is written `dtls/`, a link whose material is its pre-shared key or nothing.
     #[cfg(feature = "link-dtls")]
     dtls: bool,
@@ -111,10 +106,8 @@ impl<'a> LocatorTls<'a> {
             .and(TLS_PSK_KEYS);
         let read = read_link_config(view.config, keys, PairRule::OF_THE_BUILD);
         Self {
-            handed: wz_capi_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint),
+            endpoint,
             words: read.words,
-            #[cfg(feature = "link-dtls")]
-            address: view.address,
             #[cfg(feature = "link-dtls")]
             dtls: view.scheme == Scheme::Dtls,
         }
@@ -152,44 +145,29 @@ impl<'a> LocatorTls<'a> {
         self.words.get(LinkKey::Transport)
     }
 
-    /// The locator of the link the endpoint names, as the engine keeps it and the link's material
-    /// is found by: the text it is handed (`handed`), or for a `tls/` locator whose
-    /// `transport` is `dtls` the `dtls/` locator of its address, which the open writes in
-    /// its place (`wz_runtime_coop::locator_text::dtls_address_of_tls`). A transport other than
+    /// The locator of the link the endpoint names, as the engine keeps it in the endpoint's row and
+    /// the link's material is found by (`wz_capi_coop::open_source::row_text`), one past a row's
+    /// room refused as pico's config refuses one it has no memory for
+    /// ([`crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY`]). A transport other than
     /// `tls` and `dtls`, or `tls` on a `dtls/` locator, is a value pico's config refuses
     /// ([`crate::result::Z_ERR_CONFIG_INVALID_VALUE`]); `dtls` in a build without the `dtls/`
     /// link names a link the build has none of
     /// ([`crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`]), as a `dtls/` locator does.
     pub(crate) fn link_locator(
         &self,
-    ) -> Result<wz_session_core::endpoint::EndpointText<'a>, crate::result::ZResult> {
-        use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
-
-        let written = EndpointText {
-            scheme: "",
-            address: AddressText::Text(self.handed),
-            metadata: "",
-            config: ConfigText::Span(""),
-        };
+    ) -> Result<wz_capi_coop::open_source::RowText<'a>, crate::result::ZResult> {
         #[cfg(feature = "link-tls-psk")]
         match self.transport() {
             None => {}
             Some("tls") if !self.is_written_dtls() => {}
             Some("dtls") => {
-                #[cfg(feature = "link-dtls")]
-                if !self.is_written_dtls() {
-                    return Ok(EndpointText {
-                        scheme: "dtls",
-                        address: AddressText::Text(self.address),
-                        ..written
-                    });
-                }
                 #[cfg(not(feature = "link-dtls"))]
                 return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
             }
             Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
         }
-        Ok(written)
+        wz_capi_coop::open_source::row_text(self.endpoint)
+            .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
     }
 
     /// Whether the locator is written `dtls/`.
@@ -593,10 +571,8 @@ pub(crate) fn resolve_session_tls(
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     let endpoints = own_endpoints(open, port_zero)
         .map(|(role, row, own)| {
-            let mut endpoint = String::new();
-            own.link_locator()?.write(&mut endpoint);
             Ok(EndpointTls {
-                endpoint,
+                endpoint: String::from(own.link_locator()?.as_str()),
                 row,
                 role,
                 tls: endpoint_material(cfg, &own)?,
@@ -780,10 +756,10 @@ mod tests {
         row: usize,
         endpoint: &str,
     ) -> Option<&'a EndpointTls> {
-        let handed = wz_capi_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint);
+        let handed = wz_capi_coop::open_source::row_text(endpoint).expect("a row's text");
         tls.endpoints
             .iter()
-            .find(|own| own.role == role && own.row == row && own.endpoint == handed)
+            .find(|own| own.role == role && own.row == row && own.endpoint == handed.as_str())
     }
 
     /// pico's yes and no: a value is no when it opens with `0`, `n`, `N`, `f` or `F`, and every
@@ -1057,6 +1033,13 @@ mod tests {
         assert_eq!(roots(1, session), Some(b"SESSION".as_slice()));
         assert_eq!(roots(2, own), None, "no third row");
         assert_eq!(tls.endpoints.len(), 2);
+        assert!(
+            tls.endpoints
+                .iter()
+                .all(|own| own.endpoint == "tls/127.0.0.1:7447"),
+            "one text, told apart by its rows alone: {:?}",
+            tls.endpoints
+        );
     }
 
     /// An endpoint whose locator names material that cannot be read refuses the open, as the
@@ -1333,13 +1316,12 @@ mod tests {
                 .map(|own| (own.endpoint.as_str(), own.role))
                 .collect();
             found.sort_by_key(|(endpoint, _)| *endpoint);
-            let handed = wz_capi_coop::locator_text::endpoint_extent(&stream).unwrap_or(&stream);
             assert_eq!(
                 found,
                 [
                     ("dtls/0.0.0.0:7449", TlsRole::Listen),
                     ("dtls/127.0.0.1:7448", TlsRole::Dial),
-                    (handed, TlsRole::Dial),
+                    ("tls/127.0.0.1:7447", TlsRole::Dial),
                 ]
             );
             let mut dial_rows: Vec<usize> = tls
