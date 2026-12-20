@@ -240,6 +240,42 @@ pub(super) fn plan_into<
     crate::engine::lay_out_open(plan, &holds, PlanShape::of(config), &config.limits)
 }
 
+/// The open lays the links' wake out before the program's queues, which stay its last row: a
+/// memory that gives each link its own queues takes the arena's end off
+/// (`ArenaPlan::reserved_over`), and the wake stands inside what the open reserves. Turned red by
+/// a row laid out after the queues.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[test]
+fn the_program_queues_stay_the_last_row_past_the_links_wake() {
+    let runtime = crate::engine::RuntimeTables
+        .placed_bytes::<SetClock>()
+        .expect("the build's runtime");
+    let holds = crate::engine::OpenHolds {
+        program_queues: true,
+        links_wake: 64,
+        ..crate::Session::<SimLinks, SetClock>::open_holds(
+            <SimLinks as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            runtime,
+        )
+    };
+    let mut plan = ArenaPlan::planned(
+        PlanShape::dial_only(1, 2048, &SessionPolicy::defaults()),
+        &SessionLimits::defaults(),
+    )
+    .expect("the build's limits");
+    crate::engine::lay_out_open(&mut plan, &holds).expect("the holds lay out");
+    assert!(
+        plan.rows()
+            .any(|row| row.name == crate::arena::ArenaPart::LinksWake),
+        "the wake is a row"
+    );
+    assert_eq!(
+        plan.rows().last().map(|row| row.name),
+        Some(crate::arena::ArenaPart::ProgramLinkQueues),
+        "the queues are the last row"
+    );
+}
+
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
 fn sim_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
     plan_over::<SimLinks, SetClock>(config)
@@ -3321,6 +3357,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
     // Links over a program's transport, which keep their queues in a table of the arena.
+    // Their one wake, a place of the arena too.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_links_wake(64);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
     plan.settled()
