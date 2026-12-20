@@ -1333,30 +1333,29 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
     });
 }
 
-/// A key expression declaration no link could carry is not made, in a client's session and in a
-/// peer's alike: the outbound key gate judges the key alone, so the declaration is refused before
-/// any link is told, nothing is sent for it, the session keeps no row or block of it, and the
-/// replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a
-/// key the link takes, declared after, and the client's session, which a refusal of its one link
-/// would fail as well. That is a session whose `outbound-key-canon` policy is on; one whose policy
-/// is off, and every session of a build without the gate, refuses nothing for the key: it is
-/// declared and told as it is held, as zenoh-pico sends it. Turned red by a gate read from the
-/// build and not from the session's policy, or by a peer's session that stores the key and tells
-/// no link (the judgement left to each link's send).
+/// A key is declared and told as the session is handed it, in a client's session and in a peer's
+/// alike: one in canon form that a zenoh-pico peer's own canonizer aborts on (a one-byte chunk
+/// between `**` and `*`) and one not in canon form, which only an unchecked view holds, each reach
+/// the link under their own text. A key's form is judged where the key is made and nowhere after.
+/// Turned red by a session, or a link of it, that judges the key it is told of.
 #[test]
-fn a_key_expression_no_link_could_carry_is_not_declared() {
-    use wz_session_core::policy::OutboundKeyCanon;
+fn a_key_is_declared_and_told_as_the_session_is_handed_it() {
     each_seed(|seed| {
         for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-            let mut opened = 0;
-            for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
-                opened += usize::from(refuses_a_key_no_link_could_carry(seed, whatami, value));
+            let sim = Sim::new(seed);
+            let config = sim.config().with(|config| CoopConfig { whatami, ..config });
+            let policy = crate::engine::resolve_policy(&config);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_under(config, policy);
+            for text in ["**/a/*", "demo//a"] {
+                let seen = router.seen(|s| s.declares);
+                let _held = engine
+                    .acquire_keyexpr(text)
+                    .unwrap_or_else(|why| panic!("{whatami:?}: {text}: {why:?}"));
+                sim.reads_until(&engine, "the router to see the declaration", || {
+                    router.seen(|s| s.declares) > seen
+                });
             }
-            assert_eq!(
-                opened,
-                1 + usize::from(cfg!(feature = "outbound-key-canon")),
-                "off opens in every build, on where the build has the gate"
-            );
         }
     });
 }
@@ -1601,56 +1600,6 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
             "{whatami:?}: the key keeps its block"
         );
     }
-}
-
-/// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`,
-/// under the `outbound-key-canon` value `canon`; `false` when the build's domain does not hold
-/// the value, and nothing was opened.
-fn refuses_a_key_no_link_could_carry(
-    seed: u64,
-    whatami: WhatAmI,
-    canon: wz_session_core::policy::OutboundKeyCanon,
-) -> bool {
-    let sim = Sim::new(seed);
-    let config = sim.config().with(|config| CoopConfig { whatami, ..config });
-    let mut policy = crate::engine::resolve_policy(&config);
-    if policy.select_outbound_key_canon(canon).is_err() {
-        return false;
-    }
-    let judged = wz_session_core::session_init_params::OutboundKeyGate::of_policy(&policy).judges();
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_under(config, policy);
-    let used = engine.key_counts().used;
-    let seen = router.seen(|s| s.declares);
-    // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): no link
-    // could send its declaration where the build has the gate.
-    let aborting = engine.acquire_keyexpr("**/a/*");
-    if !judged {
-        let _held = aborting.expect("a session without the gate declares the key as it is held");
-        sim.reads_until(&engine, "the router to see the declaration", || {
-            router.seen(|s| s.declares) > seen
-        });
-        return true;
-    }
-    assert_eq!(aborting, Err(Refusal::ExceedsCapacity), "{whatami:?}");
-    assert_eq!(
-        engine.key_counts().used,
-        used,
-        "{whatami:?}: the refused key keeps no block"
-    );
-    sim.rest(&engine);
-    assert_eq!(
-        router.seen(|s| s.declares),
-        seen,
-        "{whatami:?}: nothing was sent"
-    );
-    let _held = engine
-        .acquire_keyexpr("demo/kx/ok")
-        .expect("CONTROL: a key the link takes");
-    sim.reads_until(&engine, "the router to see the declaration", || {
-        router.seen(|s| s.declares) > seen
-    });
-    true
 }
 
 /// A write filter's id names its row and no row that takes the slot after it: once undeclared,

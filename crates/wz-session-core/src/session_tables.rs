@@ -1043,11 +1043,6 @@ pub struct EntityKey<Key> {
     /// names after every other holder may have let it go.
     named: Option<KeyexprHandle>,
     retraction: Retraction,
-    /// Whether the key passed the wire's pre-emit gate when the row was made: judged once there,
-    /// so the key is not walked again at each link it is announced or replayed on
-    /// (`NamedKey::check_outbound`). A build without the gate keeps no judgement.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    proven: bool,
 }
 
 impl<Key: KeyBacking> EntityKey<Key> {
@@ -4540,24 +4535,16 @@ pub enum LegSettle<'m> {
         at: usize,
         leg: crate::get_legs::LegOwes,
     },
-    /// The leg of the face at `at`, owing what `leg` said, went out to nobody and is taken back
-    /// whole; ends nothing.
-    Unsent {
-        at: usize,
-        leg: crate::get_legs::LegOwes,
-    },
     /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
     OweLinks { links: &'m [u64] },
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
-    /// group's whole count among them, and the get's end is read: the hold that asked or took back
-    /// the get's legs is done with them.
-    TakeBack { links: &'m [u64] },
+    /// group's among them with the Finals of its members past the first (`members`), and the
+    /// get's end is read: the hold that asked or took back the get's legs is done with them.
+    TakeBack { links: &'m [u64], members: u16 },
     /// A Final came from the face at `at`, from `member` of a group where the engine names one.
     Final { at: usize, member: Option<&'m [u8]> },
     /// The face at `at` lost its link: what it owed is taken, standing or ended.
     Lost { at: usize },
-    /// The hold that asked or took back the get's legs is done with them: its end is read.
-    Whole,
 }
 
 /// What ending one leg of a get left of it.
@@ -5186,18 +5173,12 @@ fn admit_key<'a, P: Storage>(
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
     };
-    // A key the gate refuses is kept unproven, and each send of it judges it and refuses it as
-    // before.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    let proven = crate::keyexpr_canon::is_outbound_pico_safe(text);
     Ok(KeyAdmitted {
         key: EntityKey {
             key,
             prefix: prefix.map(|prefix| prefix.handle),
             named: named.map(|named| named.handle),
             retraction: form.retraction,
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven,
         },
         id,
         hold,
@@ -6200,12 +6181,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .and_then(|prefix| self.keyexpr(prefix))
             .filter(|row| row.told())
             .and_then(|row| Some(Prefix::of(MappedId::new(row.id())?, text(&row.key))));
-        let named = NamedKey::under_or_whole(whole, declared)?;
-        #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-        if key.proven {
-            return Some(named.proven());
-        }
-        Some(named)
+        NamedKey::under_or_whole(whole, declared)
     }
 
     /// `key`, which the program names by the declaration the wire calls `id` (`0` for none), as
@@ -7775,7 +7751,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `accept`, consolidated by its `mode` over every leg, ending unanswered at its `deadline`,
     /// which its caller is told of as its `told` says: its row and the request id every leg's
     /// query carries. It owes nothing yet: its caller owes each leg it asks ([`Self::owe_leg`])
-    /// and reads the get's end once it has asked them ([`Self::settle_get`]).
+    /// and reads the get's end once it has asked them
+    /// ([`Self::settle_get_issue`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
     /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
@@ -8073,7 +8050,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// nothing: a handle that names no live get, a get that no longer stands (a loss alone takes
     /// its bit all the same), a leg not owed or owed already, a stray Final. A leg owed or taken
     /// back reads no end ([`LegEnded::Owed`]): the hold that asked or took back its legs reads it
-    /// once ([`LegSettle::Whole`]), so no leg taken back while others are still to be asked ends
+    /// once ([`LegSettle::TakeBack`]), so no leg taken back while others are still to be asked ends
     /// the get, as zenoh-pico counts a query's Finals before it sends it
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `pq->_remaining_finals = (uint32_t)remaining_finals;`).
     /// A Final, a loss and the hold's read end the get answered once its column owes nothing.
@@ -8098,19 +8075,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.owed.owe(at, leg)?;
                 return Some(LegEnded::Owed);
             }
-            LegSettle::Unsent { at, leg } => {
-                return row.owed.take_back(at, leg).then_some(LegEnded::Owed);
-            }
             LegSettle::OweLinks { links } => {
                 row.owed.owe_links(links);
                 return Some(LegEnded::Owed);
             }
-            LegSettle::TakeBack { links } => {
-                row.owed.take_links(links);
+            LegSettle::TakeBack { links, members } => {
+                row.owed.take_links(links, members);
                 true
             }
             LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
-            LegSettle::Whole => true,
         };
         if !reads_end {
             return None;
@@ -8122,12 +8095,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         Some(LegEnded::Over)
-    }
-
-    /// What is left of the standing get `handle` names once a change of its legs is whole (its legs
-    /// asked or taken back by a hold of its issue): [`Self::settle_leg`]'s [`LegSettle::Whole`].
-    pub fn settle_get(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
-        self.settle_leg(handle, LegSettle::Whole)
     }
 
     /// A leg of the standing get `handle` names is asked of the face at place `at` of the
@@ -8156,29 +8123,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
     /// bit `links` sets owe is taken back, their legs having gone out to nobody, and the get's end
-    /// is read once. What is left of the get, `None` for one that no longer stands.
+    /// is read once. A group's leg among them owed a Final of each member it was asked of, and
+    /// `members` is how many past the one its bit states. What is left of the get, `None` for one
+    /// that no longer stands.
     /// [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
     pub fn settle_get_issue(
         &mut self,
         handle: PendingGetHandle,
         links: &[u64],
+        members: u16,
     ) -> Option<LegEnded> {
-        self.settle_leg(handle, LegSettle::TakeBack { links })
-    }
-
-    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names,
-    /// owing what `leg` said, went out to nobody: what it owed is taken back, a group's whole
-    /// count, and nothing is ended here: the hold that took it back reads the get's end once
-    /// ([`Self::settle_get`]). Whether a leg was taken: none of a get that no longer stands or
-    /// owes no such leg. [`Self::settle_leg`]'s [`LegSettle::Unsent`].
-    pub fn unsent_leg(
-        &mut self,
-        handle: PendingGetHandle,
-        at: usize,
-        leg: crate::get_legs::LegOwes,
-    ) -> bool {
-        self.settle_leg(handle, LegSettle::Unsent { at, leg })
-            .is_some()
+        self.settle_leg(handle, LegSettle::TakeBack { links, members })
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by

@@ -373,9 +373,7 @@ impl BoxedLinkDriver for RecordingLinkDriver {
 /// sizes a session of two wz nodes agrees on.
 pub(crate) fn fixture_session_init_params() -> SessionInitParams {
     use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
-    use wz_session_core::session_init_params::{
-        KeepAliveConf, LinkRxConf, OutboundKeyGate, TxQueueConf,
-    };
+    use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
     let policy = SessionPolicy::of_original(Original::Zenoh);
     SessionInitParams {
         whatami: wz_session_core::WhatAmI::Peer,
@@ -395,7 +393,6 @@ pub(crate) fn fixture_session_init_params() -> SessionInitParams {
             .expect("a key of 32 bytes")
             .into(),
         region: None,
-        key_gate: OutboundKeyGate::Canon,
     }
 }
 

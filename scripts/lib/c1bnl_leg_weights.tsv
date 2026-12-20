@@ -172,7 +172,6 @@ wz-capi-coop:tests::entity_change:::637b7127 0  # wz-capi-coop --features <2> te
 wz-capi-coop:tests::entity_tables:::7ccedec6 0  # wz-capi-coop --features <5> tests::entity_tables::
 wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 0  # wz-capi-coop --features <3> tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built
 wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 0  # wz-capi-coop --features <2> tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words
-wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 0  # wz-capi-coop --features <3> tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared
 wz-capi-coop:tests::face_order:::6788cc2e 0  # wz-capi-coop --features <1> tests::face_order::
 wz-capi-coop:tests::face_routers:::083bb48b 0  # wz-capi-coop --features <3> tests::face_routers::
 wz-capi-coop:tests::face_routers:::233058fa 0  # wz-capi-coop --features <16> tests::face_routers::
@@ -445,7 +444,6 @@ wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe
 wz-capi-pico:files::matching_listener_refused:::6775da02 0  # wz-capi-pico --features <2> files::matching_listener_refused::
 wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 0  # wz-capi-pico --features <6> files::noncanon_keys_refused::
 wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b 1  # wz-capi-pico --features <2> files::open_scouts_for_a_locator::
-wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 0  # wz-capi-pico --features <17> files::outbound_key_policy_faces::
 wz-capi-pico:files::placed_channel_doors:::97b9ce0d 0  # wz-capi-pico --features <2> files::placed_channel_doors::
 wz-capi-pico:files::replay_cache_doors:::875ca7de 1  # wz-capi-pico --features <18> files::replay_cache_doors::
 wz-capi-pico:files::serial_link_roundtrip:::44b748a3 0  # wz-capi-pico --features <2> files::serial_link_roundtrip::
@@ -740,7 +738,6 @@ wz-session-core:link_restriction:::4cdb5695 0  # wz-session-core --features <1> 
 wz-session-core:link_restriction:::731e8679 0  # wz-session-core --features <1> link_restriction::
 wz-session-core:listener_set::tests:::4e02029c 0  # wz-session-core --features <1> listener_set::tests::
 wz-session-core:multicast_member_scope:::1983b24d 0  # wz-session-core --features <6> multicast_member_scope::
-wz-session-core:named_key::tests:::08f80a50 0  # wz-session-core --features <25> named_key::tests::
 wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de 0  # wz-session-core --features <3> network_message::record_walk_tests::a_push_is_skipped
 wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba 0  # wz-session-core --features <6> network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged
 wz-session-core:observer::tests::cross_talk:::31b95dd4 0  # wz-session-core --features <14> observer::tests::cross_talk::
@@ -772,8 +769,7 @@ wz-session-core:serde_codec:::1940528c 0  # wz-session-core --features <2> serde
 wz-session-core:serde_format:::1940528c 0  # wz-session-core --features <2> serde_format::
 wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a 0  # wz-session-core --features <5> session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit
 wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 0  # wz-session-core --features <4> session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it
-wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b 0  # wz-session-core --features <33> session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate
-wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a 0  # wz-session-core --features <6> session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate
+wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 0  # wz-session-core --features <6> session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it
 wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 0  # wz-session-core --features <24> session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule
 wz-session-core:session_actions::bundle_tests::action_trace:::1b29a388 0  # wz-session-core --features <2> session_actions::bundle_tests::action_trace::
 wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept

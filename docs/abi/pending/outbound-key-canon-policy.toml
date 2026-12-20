@@ -1,0 +1,14 @@
+summary = '''
+The session policy `outbound-key-canon` is retired with the capability it switched: no session holds
+its keys to a second judgement, so there is nothing for the policy to turn on. A program that states
+it by name, through `zext_config_set_policy` or in a config document, is answered as for any policy
+the library does not know, `_Z_ERR_CONFIG_INVALID_VALUE`, for `on` and for `off`, and the config is
+left as it was. Its name is never given to another policy.
+'''
+change = "break"
+reason = '''
+A policy that chooses nothing would be a false surface, and one that answered `Z_OK` for `on` would
+promise a refusal no door makes. A program that wants its keys in canon form has it of the checked
+constructors, which refuse any other text in every build.
+'''
+approved_by = "the owner, 2026-12-20"

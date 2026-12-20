@@ -45,9 +45,9 @@ use std::sync::{Arc, Mutex};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_drop_callback_t, z_closure_sample,
     z_closure_sample_callback_t, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_config_move, z_declare_subscriber, z_keyexpr_as_view_string, z_loaned_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put, z_sample_keyexpr,
-    z_session_loan, z_string_data, z_string_len, z_subscriber_move, z_undeclare_subscriber,
+    z_declare_subscriber, z_keyexpr_as_view_string, z_loaned_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_loan,
+    z_string_data, z_string_len, z_subscriber_move, z_undeclare_subscriber,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
     z_view_string_t, zp_config_insert, Z_EINVAL, Z_OK,
 };
@@ -480,84 +480,63 @@ fn listener_survives_a_peer_disconnect_and_keeps_accepting() {
     }
 }
 
-/// A session of `world` that listens under `outbound-key-canon = canon`; `None` when the
-/// build's domain of the policy does not hold the value. A build without the doors that state a
-/// policy opens its sessions under the build's default alone.
-unsafe fn open_listen_under(world: &World, streams: &Arc<Streams>, canon: bool) -> Option<Node> {
-    let mut cfg = config();
-    // A build that does not carry the gate has no such policy to state, and `off` alone.
-    #[cfg(all(feature = "config-policy", feature = "outbound-key-canon"))]
-    let stated = wz_capi_pico::config_policy::zext_config_set_policy(
-        z_config_loan_mut(&mut cfg),
-        c"outbound-key-canon".as_ptr(),
-        if canon { c"on" } else { c"off" }.as_ptr(),
-    ) == Z_OK;
-    #[cfg(not(all(feature = "config-policy", feature = "outbound-key-canon")))]
-    let stated = canon == wz_session_core::policy::SessionPolicy::defaults().outbound_key_canon();
-    if !stated {
-        wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
-        return None;
-    }
-    Some(streams.open_listening(world, &mut cfg))
-}
-
 #[test]
-fn declare_subscriber_rejects_a_pico_unsafe_keyexpr() {
+#[cfg(feature = "link-tcp")]
+fn declare_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
     let _program = crate::programs::admit();
-    // A non-canonical / pico-unsafe keyexpr (the `**/c/*` three-family bug) must be rejected
-    // with Z_EINVAL up front by a session whose `outbound-key-canon` policy is on — NOT
-    // silently recorded as a dead subscription that never matches yet reports Z_OK. The moved
-    // closure must still be consumed on the error path (its C drop runs), per pico's z_move
-    // consume-on-all-paths contract. A session whose policy is off, and every session of a build
-    // without the outbound key gate, declares the key as it is held, as zenoh-pico does, and its
-    // session sends it: the subscriber holds the closure until it is undeclared.
-    let mut opened = 0;
-    for canon in [false, true] {
-        let world = World::new();
-        let streams = Streams::new();
-        let dropped = Arc::new(AtomicUsize::new(0));
+    // `**/c/*` is in canon form, and a zenoh-pico peer's canonizer does not end on it. It is made
+    // and declared as any other key, as zenoh-pico makes and declares it: the subscriber hears a
+    // put it matches and holds its closure until it is undeclared. The CONTROL is a declaration of
+    // no key, refused with Z_EINVAL, whose moved closure is consumed all the same, per pico's
+    // z_move consume-on-all-paths contract.
+    let world = World::new();
+    let streams = Streams::new();
+    let seen = Arc::new(Mutex::new(BTreeSet::new()));
+    let dropped = Arc::new(AtomicUsize::new(0));
 
-        unsafe {
-            let Some(listener) = open_listen_under(&world, &streams, canon) else {
-                continue;
-            };
-            opened += 1;
+    unsafe {
+        let listener = open_listen(&world, &streams);
+        let ctx = Box::into_raw(Box::new(SetCtx { seen: seen.clone() })) as *mut c_void;
+        let mut sub = declare_sub(
+            &listener,
+            c"**/c/*",
+            Some(on_sample_record_keyexpr),
+            Some(on_drop_set),
+            ctx,
+        );
+        let dialer = open_connect(&world, &streams);
+        world.for_ms(DECLARED_MS);
+        put(&dialer, c"x/c/z", c"1");
+        world.until("the put the key matches", || saw(&seen, &["x/c/z"]));
+        assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
 
-            let ctx = Box::into_raw(Box::new(DropCountCtx {
-                drops: dropped.clone(),
-            })) as *mut c_void;
-            let mut closure = std::mem::zeroed();
-            assert_eq!(
-                z_closure_sample(&mut closure, Some(on_sample_noop), Some(on_drop_count), ctx),
-                Z_OK
-            );
-            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"**/c/*".as_ptr()), Z_OK);
-            let mut sub: z_owned_subscriber_t = std::mem::zeroed();
-            let rc = z_declare_subscriber(
+        let ctx = Box::into_raw(Box::new(DropCountCtx {
+            drops: dropped.clone(),
+        })) as *mut c_void;
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(on_sample_noop), Some(on_drop_count), ctx),
+            Z_OK
+        );
+        let mut none: z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
                 z_session_loan(&*listener),
-                &mut sub,
-                z_view_keyexpr_loan(&ke),
+                &mut none,
+                std::ptr::null(),
                 z_closure_sample_move(&mut closure),
                 std::ptr::null(),
-            );
-            let gated = canon && cfg!(feature = "outbound-key-canon");
-            assert_eq!(
-                rc,
-                if gated { Z_EINVAL } else { Z_OK },
-                "outbound-key-canon {canon}: a pico-unsafe keyexpr must be rejected under the gate"
-            );
-            if !gated {
-                assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
-            }
-            assert_eq!(
-                dropped.load(Ordering::SeqCst),
-                1,
-                "the moved closure must be consumed (C drop runs) on the reject path"
-            );
+            ),
+            Z_EINVAL,
+            "CONTROL: no key"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the moved closure is consumed (C drop runs) on the refused path"
+        );
 
-            world.close(listener);
-        }
+        world.close(dialer);
+        world.close(listener);
     }
-    assert!(opened >= 1, "the build's default opens");
 }

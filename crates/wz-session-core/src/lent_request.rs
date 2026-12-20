@@ -154,7 +154,7 @@ impl<'a> RequestWriter<'a> {
             return Err(CodecError::LengthOutOfRange);
         }
 
-        let zints = envelope_extensions(&query, self.form);
+        let zints = envelope_extensions(query, self.form);
         let mut left = zints
             .iter()
             .flatten()
@@ -360,7 +360,7 @@ mod tests {
                                     let parts = GetParts {
                                         rid,
                                         key,
-                                        query: QueryParts {
+                                        query: &QueryParts {
                                             parameters: params,
                                             consolidation,
                                             target,
@@ -412,7 +412,7 @@ mod tests {
             let parts = GetParts {
                 rid: 7,
                 key: WireKey::literal("demo/**").expect("a literal"),
-                query: QueryParts {
+                query: &QueryParts {
                     consolidation: Some(mode),
                     ..QueryParts::PLAIN
                 },
@@ -439,14 +439,13 @@ mod tests {
     /// key. Turned red by an omitting form that writes its target, or a carrying one that drops it.
     #[test]
     fn a_gets_target_is_written_where_the_form_carries_it_alone() {
-        let get = |target| GetParts {
-            rid: 7,
-            key: WireKey::literal("demo/**").expect("a literal"),
-            query: QueryParts {
-                target,
-                ..QueryParts::PLAIN
-            },
-        };
+        fn get<'a>(query: &'a QueryParts<'a>) -> GetParts<'a> {
+            GetParts {
+                rid: 7,
+                key: WireKey::literal("demo/**").expect("a literal"),
+                query,
+            }
+        }
         let omits = QueryForm {
             target: RequestTarget::Omit,
             ..FORM
@@ -456,15 +455,20 @@ mod tests {
             QueryForm::DEFAULT.target,
             "zenoh-pico's target is the default"
         );
-        let plain = lent_bytes_in(get(None), FORM).expect("written");
+        let untargeted = get(&QueryParts::PLAIN);
+        let plain = lent_bytes_in(untargeted, FORM).expect("written");
         assert_eq!(
-            lent_bytes_in(get(None), omits).expect("written"),
+            lent_bytes_in(untargeted, omits).expect("written"),
             plain,
             "CONTROL: no target is written alike"
         );
         for (target, byte) in [(QueryTarget::All, 1u8), (QueryTarget::AllComplete, 2)] {
             for form in [FORM, omits] {
-                let parts = get(Some(target));
+                let query = QueryParts {
+                    target: Some(target),
+                    ..QueryParts::PLAIN
+                };
+                let parts = get(&query);
                 let lent = lent_bytes_in(parts, form).expect("written");
                 assert_eq!(
                     lent,
@@ -536,7 +540,7 @@ mod tests {
                         let parts = GetParts {
                             rid: 7,
                             key,
-                            query: QueryParts {
+                            query: &QueryParts {
                                 consolidation: Some(ConsolidationMode::Latest),
                                 timeout_ms: 2_000,
                                 value,
@@ -567,7 +571,7 @@ mod tests {
                 let appended = GetParts {
                     rid: 7,
                     key,
-                    query: QueryParts {
+                    query: &QueryParts {
                         parameters: stated,
                         anyke: true,
                         ..QueryParts::PLAIN
@@ -576,7 +580,7 @@ mod tests {
                 let written = GetParts {
                     rid: 7,
                     key,
-                    query: QueryParts {
+                    query: &QueryParts {
                         parameters: spelled,
                         ..QueryParts::PLAIN
                     },
@@ -597,7 +601,7 @@ mod tests {
         let parts = GetParts {
             rid: 1,
             key: WireKey::literal(&past_bound).expect("a literal"),
-            query: QueryParts::PLAIN,
+            query: &QueryParts::PLAIN,
         };
         let writer = RequestWriter::new(parts, FORM);
         let mut buffer = [0u8; 16];
@@ -636,7 +640,7 @@ mod tests {
             let parts = GetParts {
                 rid: 1,
                 key: WireKey::literal("demo/a").expect("a literal"),
-                query,
+                query: &query,
             };
             let writer = RequestWriter::new(parts, FORM);
             let mut buffer = [0u8; 512];
@@ -674,7 +678,7 @@ mod tests {
                 let parts = GetParts {
                     rid: 7,
                     key,
-                    query: QueryParts {
+                    query: &QueryParts {
                         qos,
                         timeout_ms,
                         ts_stack: Some(&stack),
@@ -746,7 +750,7 @@ mod tests {
                 let parts = GetParts {
                     rid: 300,
                     key,
-                    query,
+                    query: &query,
                 };
                 let expected = lent_bytes(parts).expect("written");
                 let writer = RequestWriter::new(parts, FORM);

@@ -139,7 +139,6 @@ fn params() -> SessionInitParams {
             .expect("a key of 32 bytes")
             .into(),
         region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 

@@ -912,6 +912,95 @@ fn under_accept_a_declaration_after_the_link_is_lost_is_kept() {
     );
 }
 
+/// Keeps the key each sample the listening session hears came under, in the list `context` names.
+unsafe extern "C" fn hear_key(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    // SAFETY: `context` is the list the test hands the closure, which outlives both sessions, and
+    // `sample` is live for this call.
+    let heard = &*context.cast::<std::sync::Mutex<Vec<String>>>();
+    let key = crate::keyexpr::keyexpr_str(crate::pubsub::z_sample_keyexpr(sample));
+    heard
+        .lock()
+        .expect("no test holds it and panics")
+        .push(key.unwrap_or_default().to_owned());
+}
+
+/// A view of a text longer than a session stores (`MAX_KEYEXPR_BYTES`) is made, as zenoh-pico's
+/// is, and is cut nowhere past it: each declaration, which keeps its key in a row, is refused for
+/// want of room, and a put names the whole key to its peer, or is refused where no message of the
+/// session carries it. Turned red by a row or a message that takes a part of the key, by a place of
+/// a fixed size written past, or by a view held to the bound of a stored key.
+#[test]
+fn a_view_past_the_bound_is_kept_by_no_row_and_cut_by_no_message() {
+    let bound = wz_session_core::caps::MAX_KEYEXPR_BYTES;
+    // A message counts the bytes of its key in sixteen bits.
+    let past_a_message = usize::from(u16::MAX) + 1;
+    let heard = std::sync::Mutex::new(Vec::<String>::new());
+    let world = World::new();
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go of before the world ends, and `heard` and each key
+    // outlive both sessions.
+    unsafe {
+        let listening = world.listening();
+        let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&heard).cast_mut().cast();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(hear_key), None, context),
+            Z_OK
+        );
+        let every = z_loaned_keyexpr_t::borrowed("**".as_ptr(), 2);
+        let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                z_session_loan(listening.place()),
+                &mut subscriber,
+                &every,
+                z_closure_sample_move(&mut closure),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let client = world.dialling();
+        let zs = z_session_loan(client.place());
+        world.turns_to_rest();
+
+        for (len, sent) in [(bound + 1, Z_OK), (past_a_message, Z_ERR_GENERIC)] {
+            let text = "k".repeat(len);
+            let mut view: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                crate::keyexpr::z_view_keyexpr_from_substr(&mut view, text.as_ptr().cast(), len),
+                Z_OK
+            );
+            let on = crate::keyexpr::z_view_keyexpr_loan(&view);
+            for declaration in declarations() {
+                if !declaration.on_declared() {
+                    assert_eq!(
+                        declare(declaration, zs, on),
+                        crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                        "{declaration:?} on a key of {len} bytes"
+                    );
+                }
+            }
+            let mut bytes = payload();
+            let put = z_put(zs, on, z_bytes_move(&mut bytes), core::ptr::null());
+            world.turns_to_rest();
+            assert_eq!(put, sent, "a put on a key of {len} bytes");
+            let keys = core::mem::take(&mut *heard.lock().expect("no callback panicked"));
+            assert_eq!(
+                keys.len(),
+                usize::from(sent == Z_OK),
+                "a key of {len} bytes"
+            );
+            assert!(
+                keys.iter().all(|key| *key == text),
+                "a key of {len} bytes, cut"
+            );
+        }
+
+        z_subscriber_drop(z_subscriber_move(&mut subscriber));
+        world.end([client, listening]);
+    }
+}
+
 /// Keeps the length of the key of each query the listening session hears, in the list `context`
 /// names.
 unsafe extern "C" fn hear_query(

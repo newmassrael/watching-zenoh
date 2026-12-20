@@ -258,7 +258,6 @@ os-host = [
     "wz-capi-coop/handshake-regions",
     "wz-capi-coop/ext-body-rules",
     "wz-capi-coop/scouting-ext-read-past",
-    "wz-capi-coop/outbound-key-canon",
     "wz-capi-coop/declaration-refusal-excludes",
     "wz-capi-coop/unheld-token-retraction",
     "wz-capi-coop/declaration-repeats-once",

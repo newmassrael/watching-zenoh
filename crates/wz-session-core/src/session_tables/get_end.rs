@@ -99,6 +99,11 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
         }
         self.told.reply(request_of(self.handle))
     }
+
+    /// Whether a reply is handed with its timestamp, as its row answered it.
+    pub fn exposes(&self) -> bool {
+        self.expose || !crate::timestamp_visibility::HIDES
+    }
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
