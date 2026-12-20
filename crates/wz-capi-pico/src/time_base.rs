@@ -578,6 +578,11 @@ mod tests {
     /// exactly as far as the program's time does.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
         let program = Program::default();
@@ -616,6 +621,11 @@ mod tests {
     /// Turned red by a time base that holds its waits and watches in a table of a fixed length.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_time_base_times_one_more_session_than_the_build_holds() {
         let program = Program::default();
@@ -651,6 +661,11 @@ mod tests {
     /// moves.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_session_given_no_time_base_runs_on_the_systems_clock() {
         unsafe {

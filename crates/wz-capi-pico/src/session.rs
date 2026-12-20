@@ -9445,6 +9445,11 @@ mod session_holder_tests {
     /// drop that ends the engine under the callback, or a hold let go of before it.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_session_dropped_inside_its_closures_callback_stands_until_the_closures_hold_goes() {
         struct Seen {
             session: z_owned_session_t,
@@ -9496,6 +9501,11 @@ mod session_holder_tests {
     /// does not hold, or a let-go that leaves the engine standing.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_second_drop_lets_go_of_nothing_and_the_last_hold_ends_the_engine() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drops below; its copy is
