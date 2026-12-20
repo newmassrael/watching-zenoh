@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get takes back its own leg only where the issue owed one.
+'''
+changes = '''
+wz-capi-coop: engine.rs, where a get no group is asked of took a leg off the count.
+'''
+verification = '''
+The listen_host test reads a reply of the second face after the first face refused its leg; it was lost before. The api image shrinks 64 B.
+'''
+carry = '''
+None.
+'''
