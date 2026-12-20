@@ -7664,10 +7664,6 @@ struct DueInputs {
     ledger: u32,
     links: u32,
     written: u64,
-    /// The handshakes under way, which decide whether the ports are held
-    /// (`FacesAdded::hold_ports_while_handshaking`).
-    #[cfg(feature = "listen")]
-    handshakes: usize,
     #[cfg(feature = "ticker")]
     tickers: u32,
     #[cfg(feature = "liveliness")]
@@ -7731,8 +7727,6 @@ impl LetGoInputs {
         |at| at.due.links ^= 1,
         #[cfg(any(feature = "listen", feature = "group"))]
         |at| at.due.written ^= 1,
-        #[cfg(feature = "listen")]
-        |at| at.due.handshakes ^= 1,
         #[cfg(all(any(feature = "listen", feature = "group"), feature = "ticker"))]
         |at| at.due.tickers ^= 1,
         #[cfg(all(any(feature = "listen", feature = "group"), feature = "liveliness"))]
@@ -13085,8 +13079,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ledger: self.engine.ledger.moves(),
             links: self.engine.transport.links.moves(),
             written: self.matching.written(),
-            #[cfg(feature = "listen")]
-            handshakes: self.engine.lives.handshakes(),
             #[cfg(feature = "ticker")]
             tickers: self.engine.tickers.moves(),
             #[cfg(feature = "liveliness")]
@@ -13104,8 +13096,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ledger,
             links,
             written,
-            #[cfg(feature = "listen")]
-            handshakes,
             #[cfg(feature = "ticker")]
             tickers,
             #[cfg(feature = "liveliness")]
@@ -13121,8 +13111,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let unmoved = unmoved && retractions == self.departed.retractions_moved();
         #[cfg(feature = "router")]
         let unmoved = unmoved && router_tick_us == self.engine.router_tick_us;
-        #[cfg(feature = "listen")]
-        let unmoved = unmoved && handshakes == self.engine.lives.handshakes();
         unmoved && written == self.matching.written()
     }
 
