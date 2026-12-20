@@ -2545,9 +2545,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         {
             self.in_take = begun;
-            #[cfg(not(wz_one_lock))]
             if !begun {
+                #[cfg(not(wz_one_lock))]
                 self.let_go();
+                // What the step does under the hold from here is no run of declarations, and the
+                // step's end lets go of it without telling (`Self::take_held`).
+                #[cfg(wz_one_lock)]
+                if self.held.is_some() {
+                    self.tells_run(false);
+                }
             }
         }
         #[cfg(not(feature = "threads"))]
@@ -17553,7 +17559,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "queryable", wz_one_lock))]
     pub(crate) fn keeps_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         let face = self.direct.get(to.place()).expect("the Final's row");
-        self.answers_owed.keep_refused(&face.owes, to, false);
+        self.answers_owed.keep_refused(&face.words.owes, to, false);
     }
 
     /// How many faces' send places another holder has now, as a try of each finds them: none once

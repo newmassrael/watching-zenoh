@@ -3507,6 +3507,13 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
                 each.sort_unstable();
                 each
             };
+            // The last record each face was read was a declaration: a put told that run goes on
+            // waits for the session, which is held here until that put returns.
+            #[cfg(feature = "tx-held-wait")]
+            assert!(
+                !listener.told_of_run(),
+                "{value:?}: no read is under way, and none is told of"
+            );
             let mut dropped = None;
             let session: &IpEngine = &listener;
             std::thread::scope(|scope| {

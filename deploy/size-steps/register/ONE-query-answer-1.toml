@@ -1,0 +1,13 @@
+title = "an answer is read where the program's call describes it, once"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-body-1220"
+change = "I7c497f2fcd98e7a42fe7ea6fe05d615bc0863b9c"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# The program's answer reaches the reply's parts with no record in between. Measured with
+# ONE-query-marshal-1 at 4c4f155294: api -448 against the step before them, static RAM 0.
+estimate = [100, 300]
+deletes = ["query::Asked"]

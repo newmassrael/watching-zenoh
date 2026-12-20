@@ -174,7 +174,7 @@ pub(crate) fn hands_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>) -> bool {
 /// keeps it ([`hand`]).
 fn hand_taken<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, reply: &ReplyRef<'_>) {
     match (&taken.callback, &taken.call) {
-        (Some(callback), _) => hand_by::<Abi>(callback, taken.end, taken.expose, reply),
+        (Some(callback), _) => hand_by::<Abi>(callback, taken.end, taken.exposes(), reply),
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a get's row after it is begun but its fate, which is atomic.
         (None, Some(call)) => hand::<Abi>(unsafe { call.row() }, reply),

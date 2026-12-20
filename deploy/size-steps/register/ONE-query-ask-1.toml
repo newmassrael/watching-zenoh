@@ -1,0 +1,13 @@
+title = "a get's legs are taken back by the one write that owes them, its parts lent through"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-settle-1219"
+change = "I4fd36c9a847b72ef104b2a40efdd5a32226e039e"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# One write owes a get's legs and takes back the ones no face was sent, a group's among them; the
+# query's parts are lent through every layer of the send. Measured with ONE-query-fold-1.
+estimate = [500, 1000]
+deletes = ["SessionTables::unsent_leg", "LegColumn::take_back", "SessionTables::settle_get", "LegSettle::Unsent", "LegSettle::Whole"]

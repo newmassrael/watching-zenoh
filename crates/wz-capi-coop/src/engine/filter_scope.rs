@@ -47,6 +47,13 @@ use super::registry::FaceRow;
 #[cfg(feature = "group")]
 pub(super) type GroupPlaces = wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>;
 
+/// Whether the build's domain of `write-filter-scope` holds `link`: where it does not, no get is
+/// asked by what its querier's filter counts, and none of it is in the image.
+#[cfg(feature = "query")]
+pub(super) const LINK_SCOPE_ALLOWED: bool =
+    <wz_session_core::policy::WriteFilterScope as wz_session_core::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(wz_session_core::policy::WriteFilterScope::Link as usize);
+
 /// What a write filter counts on its key, which a write of its entity, or a get of the querier
 /// holding it, is sent by under `write-filter-scope = link`.
 #[derive(Clone, Copy, Debug)]
