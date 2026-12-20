@@ -169,8 +169,8 @@ mod lent_rows {
     /// are lent. CONTROL: an open the same but for its source's randomness stands with its rows
     /// lent, where the session's form lays its tables out, and gives them back before its block
     /// when it is let go. Turned red by a zid drawn after the block is taken (the refused open
-    /// asks for one), and by a lend whose storage may go back before its rows are withdrawn
-    /// (`RowsLease` holding nothing of the block they lie in): the session let go of gives its
+    /// asks for one), and by a lend whose storage may go back before its rows leave the table
+    /// (a table that keeps nothing of the block they lie in): the session let go of gives its
     /// block back with its rows still in the table.
     #[test]
     fn an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row() {

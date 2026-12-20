@@ -772,7 +772,7 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
 }
 
 /// An open asks its links' waits to keep what each handle its links may hold at once takes
-/// (`crate::arena::handles_of`: its links, its ports and the two sockets of each of its groups),
+/// (`crate::arena::PlanShape::handles`: its links, its ports and the two sockets of each of its groups),
 /// once and before it dials, whether its tables are lent at the open or take their memory on use,
 /// so a link placed after the open takes nothing of the heap for its wait (on a Windows host, the
 /// slot its overlapped operation stands in). The CONTROL is the open refused at its dial, after the
@@ -780,7 +780,8 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
 /// asks.
 #[test]
 fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
-    let handles = crate::arena::handles_of(&client_config().dial([ONE[0]]))
+    let handles = crate::arena::PlanShape::of(&client_config().dial([ONE[0]]))
+        .handles()
         .expect("a session the build admits");
     let links = refusing();
     let (dials, keeps) = (links.dials.clone(), links.keeps.clone());
@@ -808,7 +809,8 @@ fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
 /// refusal, or reports it as another one.
 #[test]
 fn an_open_whose_links_waits_cannot_keep_for_its_handles_is_refused_before_it_dials() {
-    let handles = crate::arena::handles_of(&client_config().dial([ONE[0]]))
+    let handles = crate::arena::PlanShape::of(&client_config().dial([ONE[0]]))
+        .handles()
         .expect("a session the build admits");
     let links = refusing();
     links.keeps.refuse.store(true, Ordering::SeqCst);

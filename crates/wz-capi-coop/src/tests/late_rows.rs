@@ -23,8 +23,8 @@ use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
 use crate::arena::{
-    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom,
-    PlanShape,
+    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, PlanShape,
+    ShapeRegion,
 };
 use crate::{CoopConfig, EngineHold, OpenError};
 
@@ -136,7 +136,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
     let config = || sim.config().with(|config| CoopConfig { limits, ..config });
     let region = ArenaRegion::of(PlanShape::of(&config()), limits)
         .expect("the client's limits lay a region out");
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         IpEngine::open_region(region, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     let engine = IpEngine::open_made_in(

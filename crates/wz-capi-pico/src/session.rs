@@ -869,7 +869,7 @@ pub(crate) struct PicoSessionHandle {
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
     /// Whether the start of a prepared session starts the library's read task, as its open would
     /// have (`zext_session_start`): written by the open before the session is handed out.
@@ -895,7 +895,9 @@ impl PicoSessionHandle {
         at: core::ptr::NonNull<Self>,
         drive: HeldDrive,
         ext: crate::session_ext::ExtParts<'_>,
-        #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))] drive_thread: Option<
+            crate::drive_mode::DriveThread,
+        >,
         passed_over: Option<ZResult>,
     ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
         // Every field named, so a field added to the handle and not written here does not compile.
@@ -903,7 +905,7 @@ impl PicoSessionHandle {
             let Self {
                 drive: _,
                 ext: _,
-                #[cfg(feature = "multi-thread")]
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                     drive_thread: _,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
                     start_task_at_start: _,
@@ -923,7 +925,7 @@ impl PicoSessionHandle {
                 return Err((refused, drive));
             }
             core::ptr::addr_of_mut!((*at).drive).write(drive);
-            #[cfg(feature = "multi-thread")]
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
             core::ptr::addr_of_mut!((*at).start_task_at_start)
@@ -4164,7 +4166,7 @@ const PRESET_SHAPES: usize = BUILD_SHAPES.saturating_mul(PRESET_LAYOUTS);
 /// under the opening policy first, then the same shapes under each other layout the build holds
 /// (`PRESET_LAYOUTS`).
 #[cfg(any(wz_preset_regions, test))]
-const fn preset_layouts(
+pub(crate) const fn preset_layouts(
     limits: &SessionLimits,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES] {
     let policy = opening_policy();
@@ -4176,9 +4178,9 @@ const fn preset_layouts(
 
 /// The regions of every shape of session the build opens, laid out when it is compiled under the
 /// limits and the policies a config that states none opens under (`opening_limits`,
-/// `opening_policy`), held once for them all. An array of their number, which the open is made
-/// for (`wz_capi_coop::arena::RegionSet`): a client build's one shape is admitted by one
-/// comparison and no list is walked.
+/// `opening_policy`). An array of their number, which the open is made for
+/// (`wz_capi_coop::arena::RegionSet`): the open takes the region at the place it names and walks
+/// no list.
 #[cfg(any(wz_preset_regions, test))]
 type PresetRegions = wz_capi_coop::arena::OpenRegions<
     [Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES],
@@ -4280,8 +4282,13 @@ static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
 
 /// The regions an open of the build takes its rows from: those laid out when it is compiled
 /// where its config states no limit; none where it may, every open laying its rows out from its
-/// config, so its library holds no region and no admission of one.
-#[cfg(wz_preset_regions)]
+/// config, so its library holds no region. A build that opens on one stack names them by the type
+/// of its open, so an open reads the region's counts as the constants they are; one that opens on
+/// more hands each open its stack's.
+#[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
+type OpenBy = PresetOpen;
+/// See the regions of a build that opens on one stack.
+#[cfg(all(wz_preset_regions, feature = "app-transport"))]
 type OpenBy = PresetRegions;
 /// See the regions of a build whose config states no limit.
 #[cfg(not(wz_preset_regions))]
@@ -4338,10 +4345,24 @@ impl PresetOpen {
     }
 }
 
+/// The regions of a build that opens on the host's links alone.
+#[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
+impl wz_capi_coop::arena::RegionSet for PresetOpen {
+    #[inline]
+    fn region_at(
+        &self,
+        at: usize,
+    ) -> Result<&wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused> {
+        PRESET_REGIONS.region_at(at)
+    }
+}
+
 /// The build's open, read by every session's (`place_session`).
 static PRESET_OPEN: PresetOpen = PresetOpen {
     memory: SESSION_MEMORY,
-    #[cfg(wz_preset_regions)]
+    #[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
+    host: preset_plan(&PRESET_OPEN),
+    #[cfg(all(wz_preset_regions, feature = "app-transport"))]
     host: preset_plan(&PRESET_REGIONS),
     #[cfg(not(wz_preset_regions))]
     host: preset_plan(),
@@ -4526,7 +4547,7 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
 /// and its image carries no walk of the rows. The place of the region is each open's, named where
 /// it makes its config (`region_place`).
 #[cfg(wz_preset_regions)]
-const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
+const fn preset_plan(regions: &'static OpenBy) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
     wz_capi_coop::arena::PlanFrom::Regions { regions, at: 0 }
 }
 
@@ -4544,12 +4565,16 @@ const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
 mod preset_open_tests {
     use super::{OpenBy, PRESET_OPEN};
     use wz_capi_coop::arena::PlanFrom;
+    #[cfg(wz_preset_regions)]
+    use wz_capi_coop::arena::RegionSet;
 
-    /// Whether `plan` is the build's: by `laid`, the build's regions, where its config states no
+    /// Whether `plan` is the build's: by the regions `laid` holds, where its config states no
     /// limit.
     #[cfg(wz_preset_regions)]
     fn opens_by(plan: PlanFrom<OpenBy>, laid: &super::PresetRegions) -> bool {
-        matches!(plan, PlanFrom::Regions { regions, .. } if core::ptr::eq(regions, laid))
+        matches!(plan, PlanFrom::Regions { regions, .. } if regions
+            .region_at(0)
+            .is_ok_and(|read| laid.region_at(0).is_ok_and(|laid| core::ptr::eq(read, laid))))
     }
 
     /// Whether `plan` is the build's where its config may state a limit: the config's rows, after
@@ -4664,7 +4689,6 @@ mod preset_open_tests {
                     );
                     continue;
                 };
-                assert_eq!(both.shape(), host.shape());
                 let alone = host.reserved_bytes().max(app.reserved_bytes());
                 assert!(
                     both.reserved_bytes() >= alone,
@@ -4683,6 +4707,16 @@ mod preset_region_tests {
     use super::{
         opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
     };
+    use wz_capi_coop::arena::{ArenaRefused, ArenaRegion, PlanShape, ShapeRegion};
+
+    /// The region of `shape` laid out by itself over the host's links under the opening limits,
+    /// which the build's region of that shape is.
+    pub(super) fn region_of(shape: PlanShape) -> Result<ShapeRegion, ArenaRefused> {
+        super::Engine::open_region_over::<super::HostLinks>(
+            ArenaRegion::of(shape, opening_limits())?,
+            crate::session_places::engine_places(),
+        )
+    }
 
     /// Every shape the build lays a region out by holds the slots of a stream exactly where the
     /// links the build opens a session over open one: a build of datagram links alone (no
@@ -4712,20 +4746,18 @@ mod preset_region_tests {
     /// policy's first: a build whose config states no limit opens every session by them, and one
     /// that may lays every session out from its config and is held to them
     /// (`a_listener_of_the_preset_reserves_the_arena_of_its_region`). Turned red by a shape the
-    /// build's limits refuse, by regions laid out under other limits, which admit no session, or
-    /// by a layout missing or laid out twice.
+    /// build's limits refuse, by regions laid out under other limits than the opening's, or by a
+    /// layout missing or laid out twice.
     #[test]
     fn every_shape_of_the_build_has_its_region_under_the_opening_limits() {
         assert_eq!(PRESET.refused(), None);
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
-        assert_eq!(*regions.limits(), opening_limits());
         let shapes = preset_shapes(&opening_limits(), &opening_policy());
         assert_eq!(regions.regions().len(), shapes.len() * PRESET_LAYOUTS);
         let layouts = preset_layouts(&opening_limits());
         assert_eq!(&layouts[..shapes.len()], &shapes[..]);
-        for (region, shape) in regions.regions().iter().zip(layouts) {
-            let region = region.as_ref().expect("the shape's region lays out");
-            assert_eq!(Ok(*region.shape()), shape);
+        for (region, shape) in regions.regions().iter().zip(&layouts) {
+            assert_eq!(*region, shape.and_then(region_of), "{shape:?}");
         }
         for (at, shape) in layouts.iter().enumerate() {
             assert!(
@@ -4924,18 +4956,16 @@ mod preset_region_tests {
         };
         use wz_capi_coop::arena::RegionSet;
 
-        let limits = opening_limits();
-        let listener = listener_shape(&limits, false, &opening_policy())
-            .expect("the build's limits admit a listener");
+        let listener = listener_shape(&opening_limits(), false, &opening_policy());
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
         let at = super::KIND_PLACES[super::RegionKind::Listener as usize]
             .expect("a peer build holds a listener's region");
         let region = regions
-            .region_at(at, listener, &limits)
+            .region_at(at)
             .expect("the build lays its listener out");
         assert_eq!(
-            *region.shape(),
-            listener,
+            Ok(region),
+            listener.and_then(region_of).as_ref(),
             "CONTROL: the region is the listener's own"
         );
         let mut session = listening_on_loopback();
@@ -4989,17 +5019,22 @@ mod preset_region_tests {
             &wz_capi_coop::arena::OpenRegions,
             &wz_capi_coop::arena::OpenRegions,
         ) = (&at_build, &one_fewer);
-        for (built, fewer) in at_build.regions().iter().zip(one_fewer.regions()) {
+        for ((built, fewer), shape) in at_build
+            .regions()
+            .iter()
+            .zip(one_fewer.regions())
+            .zip(preset_shapes(&limits, &opening_policy()))
+        {
             let built = built.as_ref().expect("the shape's region lays out");
             let fewer = fewer.as_ref().expect("the shape's region lays out");
+            let shape = shape.expect("the build's limits admit each shape");
             let bytes = built.reserved_bytes().unwrap_or(usize::MAX);
             let one = bytes.saturating_sub(fewer.reserved_bytes().unwrap_or(usize::MAX));
             let more = AT
                 .saturating_sub(caps::MAX_PENDING_QUERIES)
                 .saturating_mul(one);
             std::println!(
-                "pending-get: {:?}: region {bytes} B at {} pending, {one} B each, +{more} B at {AT}",
-                built.shape(),
+                "pending-get: {shape:?}: region {bytes} B at {} pending, {one} B each, +{more} B at {AT}",
                 caps::MAX_PENDING_QUERIES,
             );
         }
@@ -5019,8 +5054,8 @@ mod preset_region_tests {
     #[cfg(feature = "link-tcp")]
     fn the_arena_a_listening_session_opens_by_row_measured() {
         use super::{
-            engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
-            z_session_loan, z_session_move,
+            engine_ref, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
         };
         use wz_capi_coop::arena::{ArenaPlan, RegionSet};
 
@@ -5059,10 +5094,8 @@ mod preset_region_tests {
         // SAFETY: the session is live and owned by this frame.
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
-        let listener = listener_shape(&limits, false, &opening_policy())
-            .expect("the build's limits admit a listener");
         let laid = super::KIND_PLACES[super::RegionKind::Listener as usize]
-            .and_then(|at| regions.region_at(at, listener, &limits).ok())
+            .and_then(|at| regions.region_at(at).ok())
             .and_then(|region| region.reserved_bytes())
             .unwrap_or(usize::MAX);
         std::println!("arena-region: a listener's open reserved {opened}, its region {laid}");
@@ -5073,6 +5106,7 @@ mod preset_region_tests {
 
 #[cfg(all(test, wz_preset_regions))]
 mod region_kind_tests {
+    use super::preset_region_tests::region_of;
     use super::{
         dial_role_shape, kind_shape, opening_limits, opening_policy, region_kind, region_place,
         RegionKind, PRESET, PRESET_LAYOUTS, REGION_KINDS,
@@ -5177,7 +5211,7 @@ mod region_kind_tests {
                         .get(at)
                         .and_then(|region| region.as_ref().ok())
                         .unwrap_or_else(|| panic!("{kind:?}: no region at {at}"));
-                    assert_eq!(Ok(*region.shape()), shape, "{kind:?}");
+                    assert_eq!(Ok(region), shape.and_then(region_of).as_ref(), "{kind:?}");
                 }
                 None => assert!(
                     at >= regions.regions().len(),
@@ -5209,8 +5243,7 @@ mod region_kind_tests {
             match regions.regions().get(at) {
                 Some(region) => {
                     named += 1;
-                    let region = region.as_ref().expect("the region lays out");
-                    assert_eq!(*region.shape(), moved, "{value:?}");
+                    assert_eq!(*region, region_of(moved), "{value:?}");
                 }
                 None => assert!(
                     PRESET_LAYOUTS == 1 && moved != laid,
@@ -5314,7 +5347,7 @@ unsafe fn place_session(
     let start_read_task = options.is_null() || (*options).auto_start_read_task;
     // A session the application drives starts no read task, whatever the options say: the
     // default options, which start it, are the ones a NULL hands the open.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let drive = cfg.drive;
     #[cfg(feature = "multi-thread")]
     let start_read_task = start_read_task && drive == crate::drive_mode::Drive::Library;
@@ -5351,11 +5384,16 @@ unsafe fn place_session(
         #[cfg(feature = "gossip")]
         gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
-    #[cfg(not(any(feature = "multi-thread", feature = "scout", feature = "scout-mcu")))]
+    #[cfg(not(any(
+        feature = "multi-thread",
+        feature = "config-drive",
+        feature = "scout",
+        feature = "scout-mcu"
+    )))]
     let _ = scouts;
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     if drive == crate::drive_mode::Drive::Application && scouts {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
@@ -5526,10 +5564,13 @@ unsafe fn place_session(
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
     // application-driven session holds bound, whose read task would call it from its own thread.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
     // A plan calls the transport from no thread, so it binds none and is refused for none.
-    #[cfg(all(feature = "multi-thread", feature = "app-transport"))]
+    #[cfg(all(
+        any(feature = "multi-thread", feature = "config-drive"),
+        feature = "app-transport"
+    ))]
     let drive_thread = if !purpose.opens() {
         None
     } else if app_driven {
@@ -5545,7 +5586,10 @@ unsafe fn place_session(
         }
         None
     };
-    #[cfg(all(feature = "multi-thread", not(feature = "app-transport")))]
+    #[cfg(all(
+        any(feature = "multi-thread", feature = "config-drive"),
+        not(feature = "app-transport")
+    ))]
     let drive_thread = if app_driven && purpose.opens() {
         Some(crate::drive_mode::DriveThread::bind()?)
     } else {
@@ -5587,7 +5631,7 @@ unsafe fn place_session(
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
     // The region the build laid out for the session's kind, named here, where its config is made,
-    // and asked by the open whether it admits the config: no region is searched for.
+    // and taken by the open at that name: no region is searched for and no shape counted again.
     #[cfg(wz_preset_regions)]
     let storage = wz_capi_coop::arena::OpenStorage {
         memory: storage.memory,
@@ -5634,13 +5678,13 @@ unsafe fn place_session(
     let listen_text = listen.filter(|_| !joins_a_group);
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
     // application drives waits for nothing, the application waiting on its own host instead.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let idle_wait_ms = if app_driven {
         0
     } else {
         pico_socket_timeout(limits)
     };
-    #[cfg(not(feature = "multi-thread"))]
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let idle_wait_ms = pico_socket_timeout(limits);
     // Every random byte of the session is drawn from the one source it is handed here: the one the
     // config names, or the system's generator.
@@ -5791,13 +5835,13 @@ unsafe fn place_session(
         Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
     });
     // A session the application drives only begins its dial: its steps complete the handshake.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let until = if app_driven {
         wz_capi_coop::OpenUntil::DialBegun
     } else {
         wz_capi_coop::OpenUntil::LinkUp
     };
-    #[cfg(not(feature = "multi-thread"))]
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
     let opening = Opening {
         purpose,
@@ -5854,7 +5898,7 @@ unsafe fn place_session(
                     #[cfg(feature = "admin-space")]
                     transport,
                 },
-                #[cfg(feature = "multi-thread")]
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                 drive_thread,
                 passed_over,
             )
@@ -6800,7 +6844,7 @@ unsafe fn closing_handle<'a>(
         return Err(Z_ERR_NULL);
     }
     let handle = session_handle::<'a>(zs).ok_or(Z_ERR_SESSION_CLOSED)?;
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     if let Some(code) = handle
         .drive_thread
         .as_ref()
@@ -7105,8 +7149,12 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
     // Upstream: `if (!z_session_is_closed(zs)) { return _z_runtime_spin_once(..); } return
     // false;`, so a closed session answers `false` like a null one. The engine answers the
     // rest: one that drives itself answers "alive", one the program steps runs the turn.
-    let spun =
-        crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()));
+    // A session the application drives spins on its drive thread alone; a refusal has no code
+    // to answer with here, so it answers `false`, as a spin with nothing to do would.
+    let spun = crate::ffi::guard_val(|| {
+        session_handle(zs)
+            .is_some_and(|handle| driven(handle, || handle.drive.spin_once()).unwrap_or(false))
+    });
     // The turn is over: what it told the library's log is handed on, on the program's thread.
     wz_session_core::diag::flush();
     spun
@@ -7126,6 +7174,24 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
 // `zp_spin_once` documents: the work a call would trigger (a read, a keep-alive, a
 // join) is done by the session on its own schedule whether or not the call is made,
 // and the call answers what upstream answers for a live session.
+
+/// Run `call`, one of this arm's calls that drive `handle`'s session (`zp_read`, `zp_spin_once`,
+/// `zp_send_keep_alive`, `zp_send_join`): for a session the application drives, on its drive
+/// thread alone and never inside its step (`crate::drive_mode::drive_call`), the code of the
+/// refusal otherwise; for any other session, as it is.
+#[cfg(not(feature = "multi-thread"))]
+#[inline(always)]
+fn driven<R>(handle: &PicoSessionHandle, call: impl FnOnce() -> R) -> Result<R, ZResult> {
+    #[cfg(feature = "config-drive")]
+    {
+        crate::drive_mode::drive_call(handle.drive_thread.as_ref(), call)
+    }
+    #[cfg(not(feature = "config-drive"))]
+    {
+        let _ = handle;
+        Ok(call())
+    }
+}
 
 /// pico `zp_read_options_t` (`api/types.h`, `Z_FEATURE_MULTI_THREAD == 0`): one `bool`.
 #[cfg(not(feature = "multi-thread"))]
@@ -7200,7 +7266,10 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let read = engine_ref(handle).read_took();
+        let read = match driven(handle, || engine_ref(handle).read_took()) {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
         // The read is over: what it told the library's log is handed on, on the program's thread.
         wz_session_core::diag::flush();
         match read {
@@ -7253,16 +7322,19 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        match engine_ref(handle).transport_held() {
-            TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-            TransportHeld::Links => {}
-        }
-        match handle.drive.send_keep_alive() {
-            Ok(()) => Z_OK,
-            // Closed while it sent: its links went with the close.
-            Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
-        }
+        driven(handle, || {
+            match engine_ref(handle).transport_held() {
+                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+                TransportHeld::Links => {}
+            }
+            match handle.drive.send_keep_alive() {
+                Ok(()) => Z_OK,
+                // Closed while it sent: its links went with the close.
+                Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            }
+        })
+        .unwrap_or_else(|code| code)
     })
 }
 
@@ -7291,18 +7363,23 @@ pub unsafe extern "C" fn zp_send_join(
     zs: *const z_loaned_session_t,
     _options: *const zp_send_join_options_t,
 ) -> ZResult {
-    guarded(|| match session_handle(zs) {
-        None => Z_ERR_SESSION_CLOSED,
-        // Either engine's groups, through the port; a session closed meanwhile is refused there.
-        #[cfg(feature = "multicast-transport")]
-        Some(handle)
+    guarded(|| {
+        let Some(handle) = session_handle(zs) else {
+            return Z_ERR_SESSION_CLOSED;
+        };
+        driven(handle, || {
+            // Either engine's groups, through the port; a session closed meanwhile is refused
+            // there.
+            #[cfg(feature = "multicast-transport")]
             if engine_ref(handle)
                 .send_join_on_groups()
-                .is_ok_and(|asked| asked != 0) =>
-        {
-            Z_OK
-        }
-        Some(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                .is_ok_and(|asked| asked != 0)
+            {
+                return Z_OK;
+            }
+            Z_ERR_TRANSPORT_NOT_AVAILABLE
+        })
+        .unwrap_or_else(|code| code)
     })
 }
 
@@ -8732,6 +8809,7 @@ pub(crate) fn listening_on_loopback_with(
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -9231,6 +9309,7 @@ mod socket_place_tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]

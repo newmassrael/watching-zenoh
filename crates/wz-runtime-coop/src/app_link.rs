@@ -1847,7 +1847,20 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     sockets: PhantomData<fn() -> (P, E)>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
     /// given back as the links are dropped, and a count of the memory the rows lie in after them.
-    rows: Option<RowsLease<KeptHold>>,
+    rows: Option<RowsLease>,
+}
+
+/// A count of the memory a session's rows lie in, kept by the program's table with the rows until
+/// the last of their links is done: given back on whatever thread retires them, as a count may be.
+impl wz_session_core::app_link_table::KeepsStorage for KeptHold {
+    fn into_word(self) -> Option<NonNull<()>> {
+        Some(self.into_raw().cast())
+    }
+
+    unsafe fn let_go(word: NonNull<()>) {
+        // SAFETY: the word is a count `into_word` handed over, given back once, by the caller.
+        drop(unsafe { KeptHold::of(word.cast()) });
+    }
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
