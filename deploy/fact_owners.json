@@ -903,8 +903,7 @@
       "to": "docs/c-abi-engine-and-memory.md P5",
       "sites": [
         "KeyIdPlan.connect",
-        "KeyIdPlan.listen",
-        "NamedRows.rows"
+        "KeyIdPlan.listen"
       ]
     },
     {
@@ -1132,6 +1131,7 @@
     "wz-capi-coop::engine::router_role::RoutedTokens.subscribers",
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
+    "wz-capi-core::faces::NamedRows.rows",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",
     "wz-runtime-coop::link_region::RxBytes::Pool.pool",
