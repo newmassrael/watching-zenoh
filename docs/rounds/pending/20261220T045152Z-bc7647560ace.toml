@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A group's reply waits in the pieces it was written in, held once, and its send leaves by the session's one path.
+'''
+changes = '''
+wz-capi-coop, wz-session-core, wz-runtime-coop, wz-capi-pico: a group's reply, its congested sends and its join; seven steps of the size register are filed.
+'''
+verification = '''
+The api image shrinks 9257 B on the lane's base. Tests: capi-coop group 198, session-core multicast_ 135, capi-pico object_pool 15, all passed. Clippy of four crates rc 0.
+'''
+carry = '''
+Instructions of a group's put and get are read on the merged queue next; a rise is repaid by the lane of the group.
+'''
