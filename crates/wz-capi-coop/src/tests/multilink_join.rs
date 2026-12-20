@@ -936,7 +936,7 @@ fn a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first()
                 "lab/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,

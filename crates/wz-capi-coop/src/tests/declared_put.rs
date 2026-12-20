@@ -67,7 +67,7 @@ fn a_client_dials_the_listener(sim: &Sim) -> (HandedSession, StandIn, Heard) {
             "home/kitchen/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
@@ -165,7 +165,7 @@ fn the_listener_declares_a_queryable(listener: &HandedSession) {
             "home/kitchen/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,

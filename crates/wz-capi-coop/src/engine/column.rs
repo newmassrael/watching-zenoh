@@ -36,6 +36,7 @@ use super::{Deliveries, RowRecord};
 /// column's place where the row is the column's, let go of as the row is dropped, after its last
 /// call.
 pub(crate) struct SubscriberShown {
+    #[cfg(wz_hands_samples)]
     expose: bool,
     column: UnsafeCell<Option<Column>>,
     /// Written once, under the session's lock, as the column is attached.
@@ -70,7 +71,10 @@ pub(super) fn finisher(deliveries: &Deliveries) -> Finisher {
 impl SubscriberShown {
     /// A subscriber's, shown each sample's timestamp when `expose`, with no column yet.
     pub(crate) fn new(expose: bool) -> Self {
+        #[cfg(not(wz_hands_samples))]
+        let _ = expose;
         Self {
+            #[cfg(wz_hands_samples)]
             expose,
             column: UnsafeCell::new(None),
             hold: UnsafeCell::new(None),
@@ -99,6 +103,7 @@ impl SubscriberShown {
     }
 
     /// Whether the callback sees each sample's timestamp.
+    #[cfg(wz_hands_samples)]
     pub(crate) fn exposes(&self) -> bool {
         self.expose
     }

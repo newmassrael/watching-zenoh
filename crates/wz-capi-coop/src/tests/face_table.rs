@@ -64,7 +64,7 @@ fn a_declaration_and_a_put_reach_every_face() {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -379,7 +379,7 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,

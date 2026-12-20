@@ -316,7 +316,7 @@ pub mod thin_call;
 
 // The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
 // caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
-pub mod cache_chunk;
+pub mod cache_arena;
 
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the

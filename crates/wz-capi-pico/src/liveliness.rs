@@ -53,7 +53,7 @@ pub struct z_liveliness_token_options_t {
 /// pico `z_liveliness_subscriber_options_t` — `{ bool history }`
 /// (`api/liveliness.h:89-91`), 1 B measured. `history` requests the peer's
 /// CURRENT-state replay at declare time, which wz carries as the `history` of the port's
-/// liveliness subscriber order (`EntityOrder::liveliness_subscriber`).
+/// liveliness subscriber order (`crate::session::Order::liveliness_subscriber`).
 #[repr(C)]
 pub struct z_liveliness_subscriber_options_t {
     pub history: bool,
@@ -91,7 +91,7 @@ unsafe fn token_order(
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
 ) -> crate::session::Order {
-    wz_capi_port::EntityOrder::token()
+    crate::session::Order::token(())
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -108,7 +108,7 @@ pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFac
     retraction: crate::door::Retraction::NamingKey,
     lends_key: false,
     door: Door::Token,
-    order: token_order,
+    ask: crate::door::AskOf::Listener(token_order),
 };
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
@@ -133,10 +133,10 @@ pub(crate) fn declare_token(
         keyexpr,
         existing,
         false,
-        wz_capi_port::EntityOrder::token(),
+        crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
         links,
     )
-    .map(|declared| declared.id)
+    .map(|(row, _)| row)
 }
 
 /// The defaults [`z_liveliness_token_options_default`] writes: its one byte zero.
@@ -380,7 +380,7 @@ unsafe fn liveliness_subscriber_order(
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    wz_capi_port::EntityOrder::liveliness_subscriber(history, liveliness_sink(closure, then))
+    crate::session::Order::liveliness_subscriber(history, liveliness_sink(closure, then))
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness
@@ -398,14 +398,14 @@ pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
         retraction: crate::door::Retraction::ById,
         lends_key: true,
         door: Door::Entity,
-        order: liveliness_subscriber_order,
+        ask: crate::door::AskOf::Listener(liveliness_subscriber_order),
     };
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` as its door does
 /// ([`LIVELINESS_SUBSCRIBER_FACTS`]), its row holding `closure`, with `session`, the hold a
 /// background subscriber's session's close waits on, let go of after the closure: for a composite
 /// that knows the engine and not the session's role, which a liveliness subscriber's retraction
-/// does not read. Answers its row and its key as the declaration lent it, for its handle
+/// does not read. Answers its row, for its handle
 /// ([`crate::entity_handle::EntityHandle::declared`]); a refused declaration lets go of the row's
 /// callback, which drops the closure.
 ///
@@ -421,7 +421,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     closure: crate::pubsub::CClosure,
     history: bool,
     session: Option<wz_capi_port::LetGo>,
-) -> Result<wz_capi_port::Declared<wz_capi_port::EntityRow>, ZResult> {
+) -> Result<wz_capi_port::EntityRow, ZResult> {
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = liveliness_sink(closure, session);
@@ -433,9 +433,12 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         keyexpr,
         existing,
         false,
-        wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
+        crate::session::RowAsk::Listener(&mut Some(crate::session::Order::liveliness_subscriber(
+            history, sink,
+        ))),
         wz_session_core::link_restriction::EntityLinks::ANY,
     )
+    .map(|(row, _)| row)
 }
 
 // --- liveliness GET ---------------------------------------------------------

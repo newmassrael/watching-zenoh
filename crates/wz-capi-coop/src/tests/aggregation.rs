@@ -60,7 +60,7 @@ fn subscribe(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -191,7 +191,7 @@ fn a_subscriber_whose_aggregate_finds_no_id_is_taken_back_whole() {
                     "demo/a",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             into.lock().unwrap().push(sample.keyexpr.to_owned());

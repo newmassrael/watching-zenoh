@@ -145,9 +145,8 @@ pub(in crate::engine) struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
     pub(in crate::engine) links: RowLinks,
-    /// The one node its publisher is addressed to, as the filter's row keeps it
-    /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
-    /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
+    /// The one node its publisher is addressed to, as the filter's row keeps it, which a put that
+    /// names no node of its own goes to alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     pub(in crate::engine) node: Option<SessionZid>,
     /// What its publisher's gates read as the put was decided (`link-history-gate`), kept in
     /// their own table beside the filter's row: `None` for a publisher no gate holds, and for a
@@ -1649,8 +1648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The key `put` is named by and its wire form, read under the take `core` is, `row` its
     /// filter's row as the take looked it up: the caller's, or, for a write of a filter's entity,
     /// the key the row keeps and the declaration it holds that names the whole key, the literal
-    /// where it holds none, as the entity was declared with them
-    /// (`wz_capi_port::SessionApi::declare_filtered`). `None` for a filter the tables hold no more.
+    /// where it holds none, as the entity was declared with them. `None` for a filter the tables hold no more.
     #[inline(always)]
     pub(in crate::engine) fn key_of<'p>(
         core: &EngineState<L, C, Abi>,
@@ -1687,7 +1685,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The key the write filter's `row` keeps for its entity and its wire form: the declaration
     /// the row holds that names the whole key, the literal where it holds none, as the entity was
-    /// declared with them (`wz_capi_port::SessionApi::declare_filtered`).
+    /// declared with them.
     ///
     /// # Safety
     /// The filter stands for `'p`: the key's text lies in the session's key arena, unmoved while

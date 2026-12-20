@@ -99,7 +99,7 @@ use crate::sub::{
 };
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, WireKey};
+use wz_capi_port::{ListenerAsk, LivelinessSink, Refusal, WireKey};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 use wz_session_core::listener_set::ListenerSet;
 
@@ -2129,7 +2129,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             &ke,
             WireKey::literal(),
             None,
-            EntityOrder::liveliness_subscriber(history, sink),
+            ListenerAsk::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
@@ -2547,7 +2547,7 @@ mod tests {
 
         let token = |key: &str| {
             engine
-                .declare_entity_on_wire(key, WireKey::literal(), None, EntityOrder::token())
+                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
                 .expect("an open session with ids left declares");
         };
         token("demo/other/@adv/pub/p");

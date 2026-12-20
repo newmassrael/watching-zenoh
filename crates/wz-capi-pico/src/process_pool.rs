@@ -722,7 +722,7 @@ impl Plan {
         // the process's would let one session's entities spend another's.
         // A publisher, a subscriber, a queryable, a liveliness token and a liveliness subscriber
         // keep no place: their handles are their engine and their row
-        // (`crate::entity_handle::EntityHandle`, `crate::pubsub::PublisherHandle`).
+        // (`crate::entity_handle::EntityHandle`, `crate::write_filter::FilterHandle`).
         plan = plan.with::<crate::pubsub::KeptSample>(Kind::Sample, objects.samples);
         #[cfg(feature = "query")]
         {

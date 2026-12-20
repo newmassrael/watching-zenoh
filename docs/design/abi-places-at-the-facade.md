@@ -284,7 +284,7 @@ without the hold-back share. None of them touches a place; they touch the parts 
 
 | file, item | m2b2-1209 | doors-1209 | 6a-1 | kind of overlap |
 |---|---|---|---|---|
-| `entity_place.rs`: the advanced caches' trait | the ring's trait becomes the chunk table's, over `wz_session_core::cache_chunk::CacheTable` | the same | removes `PlaceLender`, `EntityPlace`, `keeps_place` from the same file | text: neighbouring hunks |
+| `entity_place.rs`: the advanced caches' trait | the ring's trait becomes the chunk table's, over the chunk module's `CacheTable` (an arena since, `wz_session_core::cache_arena`) | the same | removes `PlaceLender`, `EntityPlace`, `keeps_place` from the same file | text: neighbouring hunks |
 | `arena.rs` `ArenaPart`: the cache ring's two parts | become the chunk table's two parts and their limits | the same | removes the place parts beside them | text |
 | `arena.rs` `ARENA_ROWS` and the row constants | `CACHE_RING_ROWS` renamed for the chunk table | the same | removes `ENTITY_PLACE_ROWS`, `HANDLE_ROWS`, `ABI_VALUE_ROWS` from the same sum and keeps `LOOKUP_ROWS` (6b's) | text, one expression |
 | `arena.rs` `SessionRows`: `cache_bytes` | adds a hold-back share for each advanced subscriber, read by `EntityKind::AdvancedSubscriber` of the session's rows | the chunk table without the share | keeps `EntityRows`; `EntityKind` has moved to L3 in 6a-0 | the share's read of `EntityKind` takes the new path: one import |
