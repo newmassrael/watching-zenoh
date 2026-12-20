@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test that lends a schema in pieces is built where a marshal lends one.
+'''
+changes = '''
+crates/wz-capi-pico/src/encoding.rs: the test of the longest schema in pieces is built with query or advanced, as EncodingState::lent_over is.
+'''
+verification = '''
+Clippy of wz-capi-pico over all targets passes in the form that refused it, host-std, link-tcp, link-udp, multi-thread, os-host and transport-link-quic, and in the default form.
+'''
+carry = '''
+none
+'''
