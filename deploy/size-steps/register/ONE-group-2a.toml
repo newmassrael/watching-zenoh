@@ -8,15 +8,15 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "group-session-note-1220"
 # The send half of step 2 of ONE-group. Judged with the replacement, at ONE-group.
-# Measured at fa7eccd370 over 3d45ccc887; ship is not measured. The bodies of GroupTxCore and its
+# Measured at 2b2d19c132 over 1232f06ec2; ship is not measured. The bodies of GroupTxCore and its
 # driver were 2,388 B of the api: the JOIN's encoding is written into join_at_once and the link's
 # record has a placing of its own, 1,038. The estimate's high end is the note's targets of the send
 # and the beacon, 2,530 to 250 and 888 to 950; no low end was set before it was read.
 # Static RAM +0. A session's arena holds the group's batch as a ring of the link, where the heap held
 # it in a block made again at each join. The links' slots are laid at the group's batch where that is
 # the greater, 1,450 B with a UDP group.
-# Left of step 2, the receive half: join_group, GroupPlace::open, GroupRow::place, GroupPump and
-# GroupRows, 16,759 B of the api to 3,690.
+# GroupRow::place went with this half. Left of step 2, the receive half: join_group,
+# GroupPlace::open, GroupPump and GroupRows, 16,759 B of the api to 3,690.
 estimate = [0, 2218]
-measured = ["nostd=+0", "pdef=-1326", "api=-1877"]
+measured = ["nostd=+0", "pdef=-1374", "api=-1893"]
 deletes = ["GroupTxCore::push_riding", "GroupTxCore::offer_reply_body", "GroupTxCore::join_at_once", "GroupTxCore::send_unframed", "GroupTxCore::own_sends", "TxWire::offer", "GroupSide", "GroupCore", "ClockPace"]

@@ -19,6 +19,6 @@ owner = "group-session-note-1220"
 # buffer (39e3443380) grew each of the 32 member rows by 16 B, which step 2 pays back where it makes
 # the member table's rows.
 # Step 2 lands in two halves: ONE-group-2a is the send's. The receive's, which deletes join_group,
-# GroupPlace::open, GroupRow::place, GroupPump and GroupRows, is this row's (the note's 4.1).
+# GroupPlace::open, GroupPump and GroupRows, is this row's (the note's 4.1).
 estimate = [7401, 25651]
 deletes = ["GroupStep", "GroupPump", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]

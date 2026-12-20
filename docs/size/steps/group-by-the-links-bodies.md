@@ -222,12 +222,12 @@ One stage was added to `DispatchStage`, `OfGroup`: a group is offered each messa
 where a link is sent its own, and its sender waits for the link's room where it stands, the group
 having no peer whose acknowledgement ends the wait.
 
-Read at `fa7eccd370` over main `3d45ccc887`: api -1,877, pdef -1,326, nostd +0, RAM +0 in each. The
+Read at `2b2d19c132` over main `1232f06ec2`: api -1,893, pdef -1,374, nostd +0, RAM +0 in each. The
 bodies of `GroupTxCore` and its driver took 2,388 of the api. `GroupTx` grew by 1,215, most of it
 `join_at_once` 1,170, into which the JOIN's encoding went; `place_group_link` takes 1,038, and
 `place_actions` 697 is a body of its own, which `place_link_session` held inlined before.
 
-The receive half is what is left. In the api at `fa7eccd370`:
+The receive half is what is left. In the api at `2b2d19c132`:
 
 | part | B now | target |
 |---|---:|---:|
@@ -236,8 +236,8 @@ The receive half is what is left. In the api at `fa7eccd370`:
 | the record: `TransportState::open_group` 2,069, `place_group_link` 1,038, `GroupRows::over` 579, `group_at` 63 | 3,749 | 1,100 |
 | **the receive half** | **16,759** | **3,690** |
 
-It deletes the five names the step is done by: `join_group`, `GroupPlace::open`, `GroupRow::place`,
-`GroupPump` and `GroupRows`. It also takes the copy of the group's parameters out of the row: the row
+It deletes the names the step is done by that are left: `join_group`, `GroupPlace::open`,
+`GroupPump` and `GroupRows`; `GroupRow::place` went with the send half. It also takes the copy of the group's parameters out of the row: the row
 is 11,224 B on the host with it and 10,968 or less is asked.
 
 The member table and its rows stay, as zenoh-pico's list does. No type is added: the group's
