@@ -4806,8 +4806,10 @@ pub(crate) mod block_tests {
             let mut slice = z_owned_slice_t::null_value();
             assert_eq!(z_slice_clone(&mut slice, &src), Z_OK);
             assert_eq!(src._len, 3, "a clone leaves its source");
+            // The mutable loan first: it would end a shared loan taken before it.
+            let view_mut = z_slice_loan_mut(&mut slice).cast_const();
             let view = z_slice_loan(&slice);
-            assert_eq!(view, z_slice_loan_mut(&mut slice).cast_const());
+            assert_eq!(view, view_mut);
             assert_ne!((*view)._start, text.as_ptr(), "a clone copies");
             assert_eq!(lent_bytes((*view)._start, (*view)._len), b"run");
             let run = &*(&slice as *const z_owned_slice_t).cast::<ByteBuf>();
@@ -4827,8 +4829,9 @@ pub(crate) mod block_tests {
                 lent._start.is_null() && lent._len == 0,
                 "a take empties its source"
             );
+            let string_view_mut = z_string_loan_mut(&mut string).cast_const();
             let string_view = z_string_loan(&string);
-            assert_eq!(string_view, z_string_loan_mut(&mut string).cast_const());
+            assert_eq!(string_view, string_view_mut);
             assert_eq!(lent_bytes((*string_view)._start, 4), b"run\0");
             assert_eq!((*string_view)._len, 3);
 
