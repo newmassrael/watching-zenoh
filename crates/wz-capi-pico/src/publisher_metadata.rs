@@ -484,7 +484,8 @@ mod sessions {
 
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
     use crate::encoding::{
-        z_encoding_drop, z_encoding_from_str, z_encoding_loan, z_encoding_move, z_owned_encoding_t,
+        encoding_view, z_encoding_drop, z_encoding_from_str, z_encoding_loan, z_encoding_move,
+        z_owned_encoding_t,
     };
     use crate::encoding_parts::zext_encoding_parts_t;
     use crate::publication::{zext_declare_publisher, zext_publisher_options_t};
