@@ -134,9 +134,41 @@ which section 1 has for the sending side from a run and for the receiving side f
 ## 7. What was built
 
 **PL-1 and PL-2 are the link lane's LNK-2a and LNK-2.** The read runs each step that may write (the KeepAlive, a
-Close, a step of the handshake) under the session's send lock (`EventSink::sends`), by waiting, as
-`_zp_unicast_send_keep_alive` does, and not by the try this note proposed. The send half keeps no flag. One send of
-the read was left outside: the Close that answers a peer's Close (`loss-close`). It is written there too now.
+Close, a step of the handshake) under the session's send lock (`EventSink::sends`). The send half keeps no flag.
+One send of the read was left outside: the Close that answers a peer's Close (`loss-close`). It is written there
+too now.
+
+**The KeepAlive waits in the lock's line for a bounded while.** Neither of the two plain ways holds:
+
+| how the read takes the lock for its KeepAlive | the test it fails |
+|---|---|
+| waits to the end (LNK-2a as it landed) | `two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive`: each put holds its session's lock for room only the other's read makes, both reads stand behind their own put, and both puts wait out their bound (2 reads stood, 10 s waited). Main before the bundle passes it: its KeepAlive took the conduit, not this lock. |
+| tries once | `sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives` and `a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease`: a program that puts faster than one slow peer reads leaves no gap a try finds, and the idle peer ends the link at its lease. |
+
+So the read takes the lock as `pthread_mutex_timedlock` does: `RawLock::try_lock_for`, the lock's one contended
+body (`lock_contended`) given a deadline, `None` for every other take, so the uncontended take is the one exchange
+it was. A waiter is counted in the word as any is, so a release within its wait hands it the lock however soon
+the holder takes it again; one whose time runs out counts itself out, and a release that handed it the lock first
+fails that exchange, so the lock is taken after all. The wait is `PICO_SOCKET_TIMEOUT_MS` (100 ms), as long as
+zenoh-pico's read waits on its socket before it turns to its other tasks. A KeepAlive kept out past it is owed
+(`SendWireError::HeldConduit` sets `keep_alive_owed`, as `NoRoom` does) and leaves by
+`send_owed_keep_alive`, due at once rather than a tick on: the next take waits its turn likewise, so the read
+reads between two waits and stands behind no put for longer than one.
+
+Where zenoh-pico's own read is, at each send of the read (its read, KeepAlive, lease and accept tasks are one
+executor thread's, added together at the transport's start: `vendor/zenoh-pico/src/net/session.c` @
+`tasks[_Z_TRANSPORT_TASK_READ] = _zp_unicast_read_task_fn;`):
+
+| the read's send | zenoh-pico: the task, and what it waits for | wz, in the form that waits in place |
+|---|---|---|
+| KeepAlive | the keep-alive task, `_mutex_tx` to the end, so its read stops too | the send lock 100 ms in its line, then owed |
+| InitAck, OpenAck | the accept task, `_z_link_send_t_msg` on the socket, no transmit lock | the send lock to the end |
+| Close on a lease's end, a refusal, the session's close | the lease task or the program, `_mutex_tx` to the end | the send lock to the end |
+| the answer to a peer's Close | none is sent | the send lock to the end |
+| a query's reply and its Final, an interest's answer | the read task, in the program's callback, `_mutex_tx` and the socket (`BLOCK`) | the send lock and the link's room, to its bound |
+
+The sends below the first wait as zenoh-pico's do, or longer where zenoh-pico takes no lock; none of them is made
+at every tick, and each of the replies waits on the program's own call.
 
 **PL-3 is SND-2b.** The conduit is held as the session's other values are, and the debug build checks its takers.
 A put sent takes S1 and S2: 2, as zenoh-pico's.
@@ -162,7 +194,17 @@ What holds the order, each with a test:
 | the handshake's number and a put's are never drawn beside each other | `a_handshake_numbers_its_link_apart_from_the_puts_beside_it` |
 | the puts of several threads and the KeepAlives mix no byte | `the_puts_of_several_threads_and_the_reads_keep_alives_reach_the_peer_whole` |
 
-The first is true of the default times: a put waits `min(wait_before_close, lease)`, 5 s, and a KeepAlive is due
-each 3.33 s of a lease of 10 s, 8.33 s at most. A session whose lease is under 7.5 s has no such promise.
+and the three of the line: `two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive`,
+`sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives`,
+`a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease`, and the lock's own
+(`a_timed_take_of_a_lock_held_past_its_wait_is_refused_and_counts_itself_out`,
+`a_timed_take_is_handed_a_lock_let_go_within_its_wait`, and the model
+`a_timed_take_beside_a_holder_takes_the_lock_or_leaves_no_trace`).
+
+The first is not true of the worst case of the default times. A line that spoke just after a tick began is silent
+up to two intervals before its KeepAlive is due (6.67 s of a lease of 10 s), and a put that holds the lock then
+waits up to `min(wait_before_close, lease)`, 5 s: 11.67 s. The promise holds only for a put's wait under a third of
+the lease. The bound `docs/size/steps/links-pico.md` section 7 names, `min(wait, lease, lease - 2 intervals)`, is
+not the one `blocking_wait_us` computes; that bound is the link lane's.
 
 PL-4 is not built. One face's wait would put off the placing of another's link, and what that costs is not measured.
