@@ -4721,6 +4721,8 @@ fn wire_form<'k, P: Storage>(
 
 /// `whole` as the wire carries it, named by the declaration `prefix`, whose key starts `whole`,
 /// where it stands and the peers were told it, and whole otherwise.
+// Out of line: every form of a key named by a declaration is cut by this one body.
+#[inline(never)]
 fn wire_form_under<'k, Key: KeyBacking, Len: crate::bounded::KeyLength>(
     prefix: Option<&KeyDeclarationRow<Key, Len>>,
     whole: &'k str,
@@ -4767,6 +4769,8 @@ fn retraction_key(form: WireForm<'_>) -> RetractionKey {
 /// last holder let go of it and its row went, which the caller owes the faces
 /// ([`SessionTables::owe_keyexpr_retraction`]). A told one `retires` keeps stays, `Retired`, and
 /// nothing is answered, as of one still held.
+// Out of line: an entity's going and a key's release give a hold back by this one body.
+#[inline(never)]
 fn give_back_hold<Key, Len: crate::bounded::KeyLength>(
     handle: KeyexprHandle,
     entry: Entry<'_, kind::Keyexpr, KeyDeclarationRow<Key, Len>>,
@@ -6866,6 +6870,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A matching listener declared on the write filter `filter`, the first the one table of
     /// entities holds; none for a filter none is declared on.
+    // Out of line: the walk of the listeners, apart from the undeclaration of a filter none is on.
+    #[inline(never)]
     fn listener_on(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
         self.matching_listeners()
             .iter()
