@@ -125,53 +125,41 @@ fn an_undeclaration_names_the_row_by_its_whole_generation() {
     });
 }
 
-/// The port's undeclaration of an entity lets a row of no entity be: a write filter's row, named by
-/// its word, is answered unknown and stands, as the one undeclaration of every table would
-/// otherwise take it. Turned red by `Session::undeclare_entity_as` handing a row of a table that
-/// keeps no entity to `undeclare_row_as`.
+/// The undeclaration of an entity is one for every kind: a publisher's, named by the word its
+/// declaration answered, takes its write filter's row, and that word is answered unknown after it.
+/// The CONTROL is the filter standing before. Turned red by `Session::undeclare_entity_as`
+/// answering a filter's word as no entity's, or leaving the row.
 #[test]
-fn an_entitys_undeclaration_lets_a_write_filters_row_be() {
-    use core::num::NonZeroU32;
-    use wz_session_core::session_tables::{kind, DeclaredRow};
-    use wz_session_core::slot_map::Handle;
-
+fn an_entitys_undeclaration_takes_a_write_filters_row() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
-        let filter = engine
-            .declare_write_filter(
-                wz_capi_port::FilterPlane::Subscribers,
+        let (row, _) = engine
+            .declare_row(
                 "demo/be/filter",
-                &WireKey::literal(),
-                None,
-                Locality::Any,
-                None,
+                super::filter_key(None),
+                wz_session_core::link_restriction::EntityLinks::ANY,
+                super::publisher_ask(super::levels_to(Locality::Any), false),
             )
-            .expect("a row is free")
-            .id;
-        let handle =
-            Handle::<kind::WriteFilter>::from_bits(NonZeroU32::new(filter).expect("a row"))
-                .expect("a filter's handle");
-        // The filter's word as a declaration answers it: its table above its handle's bits, the
-        // whole generation's low half.
-        let word = wz_capi_port::EntityRow::from_bits(
-            (u64::from(DeclaredRow::of(handle).table as u8)
-                << wz_session_core::session_tables::ENTITY_WORD_TABLE_SHIFT)
-                | handle.to_word(),
-        );
-        assert_eq!(
-            engine.undeclare_entity(word),
-            wz_capi_port::Retraction::Unknown
-        );
+            .expect("a row is free");
+        let filter = row.row_id();
         assert!(
             engine.filter_key_loan(filter).is_some(),
-            "the filter stands"
+            "CONTROL: the filter stands"
         );
-        engine.undeclare_write_filter(filter);
+        assert_eq!(
+            engine.undeclare_entity(row),
+            wz_capi_port::Retraction::Retracted
+        );
         assert!(
             engine.filter_key_loan(filter).is_none(),
-            "CONTROL: its own undeclaration takes it"
+            "the undeclaration takes it"
+        );
+        assert_eq!(
+            engine.undeclare_entity(row),
+            wz_capi_port::Retraction::Unknown,
+            "which names no row once it went"
         );
     });
 }
