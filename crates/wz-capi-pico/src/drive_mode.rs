@@ -511,7 +511,7 @@ mod world_tests {
             assert!(!zp_read_task_is_running(z_session_loan(driven.place())));
             assert_eq!(
                 zp_start_read_task(
-                    z_session_loan_mut(at as *mut z_owned_session_t),
+                    z_session_loan_mut(driven.place().cast_mut()),
                     core::ptr::null()
                 ),
                 ZEXT_ERR_APP_DRIVEN
