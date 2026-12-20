@@ -326,7 +326,7 @@ impl WriteFilter {
     /// # Safety
     /// The filter's row stands for `'a`: its session is open and held so, or the caller holds the
     /// row.
-    pub(crate) unsafe fn facts_standing<'a>(&'a self) -> &'a FilterFacts {
+    pub(crate) unsafe fn facts_standing(&self) -> &FilterFacts {
         // SAFETY: the caller's.
         unsafe { FilterFacts::beside_loan(self.loan) }
     }
