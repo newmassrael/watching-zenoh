@@ -8470,10 +8470,10 @@ mod tests {
     /// A stream that fails a write while its reads stand ends the link for that failure at the
     /// next receive that finds nothing more queued, after what was queued is handed over, and where
     /// the link's writes may be owed (`keeps-rest`) the sender is told the link owes that end
-    /// (`owes_write_if_free`), which wakes its reader: a link that writes nothing more keeps no peer, whose end the stream may never give. Turned red by a
-    /// receive that keeps a link whose write failed when nothing more is queued (the `Ok(None)` arm
-    /// of `StreamFlow::receive`), and by a failed link that owes nothing, whose reader then waits
-    /// for input that never comes.
+    /// (`owes_write_if_free`), which wakes its reader: a link that writes nothing more keeps no
+    /// peer, whose end the stream may never give. Turned red by a receive that keeps a link whose
+    /// write failed when nothing more is queued (the `Ok(None)` arm of `StreamFlow::receive`), and
+    /// by a failed link that owes nothing, whose reader then waits for input that never comes.
     #[test]
     fn a_failed_write_ends_the_link_once_its_receive_finds_nothing_more_queued() {
         let link = trying();
