@@ -334,7 +334,8 @@ Where an answer of a send is thrown away on the send path (`let _ =`, read in th
 
 One case is open in the images as in zenoh-pico: inside a window the program opened (`zp_batch_start`) a
 reply joins the batch, is answered `Ok`, and the batch may be lost after it. The loss is answered to the
-message that pushed the batch out, or to the program's flush, and the Final still goes.
+message that pushed the batch out, or to a client's own flush (a peer's hears `Ok`), and the Final still
+goes.
 
 ### Debt: one lock and a stream that keeps no rest
 
