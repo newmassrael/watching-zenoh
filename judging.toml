@@ -1,0 +1,7 @@
+value = "a92656cb3e077086923f64b7e90e39c878c3b10a"
+at = 1797734237
+
+[[prefixes]]
+items = [3156, 3119, 3120, 3121, 3122, 3123, 3124, 3125, 3126, 3127, 3128, 3129, 3130, 3131, 3132, 3133, 3134, 3135, 3136, 3137, 3138, 3139, 3140]
+verdict = "fail"
+said = 'form:wz-capi-coop.dc7f8f0f: e/src/pubsub.rs:10533: all(test, feature = "codec-push", feature = "codec-declare", feature = "codec-response-final", feature = "pubsub-put", feature = "pubsub-delete", feature = "pubsub-attachment", feature = "p...'
