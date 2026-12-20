@@ -6797,7 +6797,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 #[inline(never)]
 fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi>(
     face: &DirectFace<L, C, Abi>,
-    #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
+    #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'_, L, C, Abi>>,
     state: &mut EngineState<L, C, Abi>,
     sender: GroupOf<L>,
     params: SessionInitParams,
