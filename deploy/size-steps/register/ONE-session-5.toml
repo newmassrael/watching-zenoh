@@ -1,0 +1,17 @@
+title = "an open takes the region its door names and counts no shape of its config"
+design = "docs/size/steps/one-session-open.md"
+section = "4"
+status = "branch"
+branch = "one-session-5-1220"
+change = "Ie96916d48fbaea2fa1f3c5830e23dddd61de89f4"
+families = ["open-close", "peers"]
+cases = ["*"]
+owner = "one-owner-1218"
+# Step 5 of ONE-session. The door makes the config and names the region of its kind beside it, and
+# the open counted the config's shape again and compared it with the region's, limits and all. It
+# takes the region as named. The plan of an open laid out from its config is made in the one arm
+# that lays it out. A build that opens on one stack names its regions by its open's type.
+# Measured at ac54e0b9d3 over e8c2b408fe, less steps 2 to 4 as read at b71d55eb87 over the same
+# main; OP-4, which the tip holds beside them, read +0 in all four. RAM +0 in all four.
+deletes = ["SessionPlan", "plan_session", "lay_region_plan", "admit_shape", "admit_limits", "admit_region", "ArenaRegion::lay_out_on", "OpenRegion", "RegionSet::admitted", "ArenaLimit::LimitsDifferFromBuild"]
+measured = ["nostd=-1224", "pdef=-1104", "api=-976", "ship=-1136"]

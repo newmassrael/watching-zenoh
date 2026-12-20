@@ -4761,7 +4761,9 @@ fn subscribe(session: &Engine, key: &str) {
 
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
-/// it held one.
+/// it held one. Held once no face's replay is under way: a replay's first turn waits for its
+/// face's place on the read task (`Session::replay_face`), which `beside` waits on in turn, while
+/// a send of the session's own lets go of the place without the read.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn holding_place_beside<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
@@ -4769,6 +4771,9 @@ fn holding_place_beside<'s>(
     at: usize,
     beside: impl FnOnce(),
 ) -> bool {
+    until("every face to be told what the session holds", || {
+        listener.no_replay_under_way()
+    });
     let (held, holds) = std::sync::mpsc::channel();
     let (go, waits) = std::sync::mpsc::channel::<()>();
     let holder = scope.spawn(move || {

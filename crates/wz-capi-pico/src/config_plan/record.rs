@@ -17,7 +17,7 @@ use core::mem::size_of;
 #[cfg(wz_preset_regions)]
 use core::alloc::Layout;
 #[cfg(wz_preset_regions)]
-use wz_capi_coop::arena::{ArenaRefused, ShapeRegion};
+use wz_capi_coop::arena::{ArenaRefused, PlanShape, ShapeRegion};
 
 /// The record's layout, which its reader checks first.
 const VERSION: u64 = 1;
@@ -64,20 +64,24 @@ const fn written(rows: &mut [[u64; ROW]]) -> u64 {
     let mut count: u64 = 0;
     let mut stack: u64 = 0;
     let mut stacks = crate::session::PLANNED_STACKS;
+    // Each stack's regions are laid out for the same shapes, in this order.
+    let laid_for = crate::session::preset_layouts(&crate::session::opening_limits());
     while let [regions, others @ ..] = stacks {
-        let (mut shapes, _) = regions.regions().split_at(crate::session::PLANNED_SHAPES);
-        while let [region, rest @ ..] = shapes {
+        let (mut left, _) = regions.regions().split_at(crate::session::PLANNED_SHAPES);
+        let mut shapes: &[Result<PlanShape, ArenaRefused>] = &laid_for;
+        while let ([region, rest @ ..], [shape, after @ ..]) = (left, shapes) {
             assert!(!free.is_empty(), "the plan record has no room for a region");
             let held = free;
             free = match held.split_first_mut() {
-                Some((place, after)) => {
-                    *place = entry(stack, region);
-                    after
+                Some((place, others)) => {
+                    *place = entry(stack, shape, region);
+                    others
                 }
                 None => &mut [],
             };
             count = count.saturating_add(1);
-            shapes = rest;
+            left = rest;
+            shapes = after;
         }
         stack = stack.saturating_add(1);
         stacks = others;
@@ -92,11 +96,14 @@ const fn written(_: &mut [[u64; ROW]]) -> u64 {
 }
 
 #[cfg(wz_preset_regions)]
-const fn entry(stack: u64, region: &Result<ShapeRegion, ArenaRefused>) -> [u64; ROW] {
-    let Ok(region) = region else {
+const fn entry(
+    stack: u64,
+    shape: &Result<PlanShape, ArenaRefused>,
+    region: &Result<ShapeRegion, ArenaRefused>,
+) -> [u64; ROW] {
+    let (Ok(shape), Ok(region)) = (shape, region) else {
         return [stack, 0, 0, 0, 0, 0, 0, 0];
     };
-    let shape = region.shape();
     #[cfg(feature = "udp-listen")]
     let udp_listens = shape.udp_listens;
     #[cfg(not(feature = "udp-listen"))]
