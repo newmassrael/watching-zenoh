@@ -471,7 +471,6 @@ config WZ_CAP_MULTI_THREAD
 config WZ_CAP_SESSION_STEP
 	bool "session-step"
 	default n
-	select WZ_CAP_MULTI_THREAD
 	help
 	  One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors).
 	  Exported by: pico, c.
@@ -479,7 +478,6 @@ config WZ_CAP_SESSION_STEP
 config WZ_CAP_CONFIG_DRIVE
 	bool "config-drive"
 	default n
-	select WZ_CAP_MULTI_THREAD
 	help
 	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors).
 	  Exported by: pico, c.
@@ -1088,6 +1086,7 @@ config WZ_CAP_TASK_ATTRIBUTES
 	bool "task-attributes"
 	default n
 	select WZ_CAP_SESSION_STEP
+	select WZ_CAP_MULTI_THREAD
 	help
 	  The attributes of the threads the library starts for a session's tasks (its read task, each path's receive, lease and dispatch tasks), stated task by task as the session task doors key them (zext_session_task_set_attributes, zext_task_attributes_t): the bytes of a thread's stack, the CPUs it may run on, its priority under the host's time-sharing scheduler or POSIX's first-in-first-out or round-robin policy, and its name, each the host's default where it is not stated. An attribute the host has no form of or does not take is refused, by the door where it can be judged before a thread is made and by the task's start otherwise, never left unset; a name, which only labels a thread, is shown where the host names one and left out elsewhere.
 	  Exported by: pico.

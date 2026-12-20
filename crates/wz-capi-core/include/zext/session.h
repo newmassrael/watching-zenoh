@@ -53,8 +53,9 @@ typedef uint8_t zext_declaration_kind_t;
  *                the channel's try_recv until Z_CHANNEL_NODATA.
  *   4 each cycle zp_batch_start, the cycle's puts, zp_batch_flush: the puts
  *                leave together at the flush, and the window stays open.
- *                Single-threaded: then zp_spin_once; multi-threaded and
- *                opened without the read task: then zext_session_step.
+ *                Single-threaded: then zp_spin_once, or zext_session_step
+ *                where it is built; multi-threaded and opened without the
+ *                read task: then zext_session_step.
  *                Then pull the channels.
  *                Then wait for the cycle's absolute deadline (z_clock_now,
  *                z_clock_advance_ms) with z_condvar_wait_until or a sleep.
@@ -102,8 +103,11 @@ typedef struct zext_session_step_report_t {
  * again, runs what is due, and hands what it read to the callbacks before the
  * call returns. The program picks it at the open: z_open with
  * auto_start_read_task false in its z_open_options_t, then a step each cycle
- * where the read task would run. Steps made from two threads at once each
- * step the session, and each sample is handed out once. report, when it is
+ * where the read task would run. In the single-threaded arm there is no read
+ * task: the step is zp_spin_once with a bound on its wait and a report, and
+ * the program may use either. Steps made from two threads at once each step
+ * the session, and each sample is handed out once, in the multi-threaded arm
+ * alone (the single-threaded arm takes one call at a time). report, when it is
  * not NULL, is written what the step did and left, only with Z_OK and no
  * further than its struct_size: set struct_size first, e.g.
  * zext_session_step_report_t r = {.struct_size = sizeof r};.
@@ -114,10 +118,8 @@ typedef struct zext_session_step_report_t {
  * from a library that runs every session on a thread of its own;
  * ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose struct_size is
  * short of the struct, the session not stepped then.
- * Requires: session-step, Z_FEATURE_MULTI_THREAD, whose read task it stands
- * in for. Stable. */
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
+ * Requires: session-step, in either threading arm. Stable. */
+#if defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
                   zext_session_step_report_t *report);
@@ -225,15 +227,41 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *
  * zp_start_read_task on such a session answers ZEXT_ERR_APP_DRIVEN. A session
  * the library drives is refused (ZEXT_ERR_NOT_DRIVE_THREAD) a transport that
- * an application-driven session holds bound to its drive thread. */
+ * an application-driven session holds bound to its drive thread.
+ *
+ * THE SINGLE-THREADED ARM (Z_FEATURE_MULTI_THREAD 0) drives such a session
+ * the same way, with the same step, and differs in what another thread may
+ * do. Its library takes one call at a time, as zenoh-pico's single-threaded
+ * build does, so:
+ *   the drive    calls, zext_session_step, z_close, zp_read, zp_spin_once,
+ *   calls        zp_send_keep_alive and zp_send_join, are the drive
+ *                thread's alone: on any other thread each is refused with
+ *                ZEXT_ERR_NOT_DRIVE_THREAD, and from inside a step or a
+ *                transport call with ZEXT_ERR_STEP_REENTERED, nothing done.
+ *                zp_spin_once has no code to answer with, so it answers
+ *                false for a refusal as for a session with no work to do;
+ *                a program that must tell them apart steps with
+ *                zext_session_step. zp_read and zp_spin_once there are the
+ *                step with no bound and no report: they wait for nothing.
+ *   any other    call another thread makes once the drive thread's call
+ *   call         before it has returned is taken as on the drive thread,
+ *                except that nothing of it reaches the program's
+ *                transport there: a put's bytes are held and the next step
+ *                writes them, and a datagram is not sent and is counted in
+ *                sends_not_made. Over the system's sockets it is sent as
+ *                on the drive thread.
+ *   two calls    at once, on two threads, are the caller's breach of the
+ *                arm's contract, as in zenoh-pico's single-threaded build:
+ *                the library keeps no thread out. In the multi-threaded arm
+ *                they are safe: a put made while the drive thread steps is
+ *                held and written at the next step. */
 
 /* The session opened from config is driven as drive says. Z_OK;
  * ZEXT_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
  * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION from a library that runs
  * every session on a thread of its own. A second call replaces the first.
- * Requires: config-drive, Z_FEATURE_MULTI_THREAD. Stable. */
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(ZEXT_FEATURE_CONFIG_DRIVE) && ZEXT_FEATURE_CONFIG_DRIVE == 1
+ * Requires: config-drive, in either threading arm. Stable. */
+#if defined(ZEXT_FEATURE_CONFIG_DRIVE) && ZEXT_FEATURE_CONFIG_DRIVE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
                                                     zext_drive_t drive);
 #endif

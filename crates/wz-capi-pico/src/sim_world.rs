@@ -1045,7 +1045,11 @@ impl World {
             }
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
-            options.auto_start_read_task = false;
+            // The single-threaded arm's options have no read task to leave off.
+            #[cfg(feature = "multi-thread")]
+            {
+                options.auto_start_read_task = false;
+            }
             if !driven {
                 self.state().opening.push(index);
             }
