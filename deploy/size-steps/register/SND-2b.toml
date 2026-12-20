@@ -1,0 +1,12 @@
+title = "a conduit held under the one send lock: no lock of its own where every send is made under it"
+design = "docs/size/steps/put-locks.md"
+section = "7"
+status = "branch"
+branch = "put-one-lock-1221"
+change = "I8b4663c50a8976bb4f9b4877c1ccf550ac039224"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# A lock a put, not bytes: the put's send locks go from three to two with it, as zenoh-pico's.
+deletes = []
+after = ["LNK-2a"]

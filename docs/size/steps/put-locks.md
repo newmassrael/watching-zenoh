@@ -1,7 +1,7 @@
 # The locks of one put, sent and received
 
-Status: design, 2026-12-21, lane `fold-codec`. Nothing is built for it. The code is read at `70c2f1adc0`
-(main `1232f06ec2`), in the form `host-peer-admin` with threads: one send lock a session, every send ends
+Status: PL-1, PL-2 and PL-3 are built, 2026-12-21 (section 7). Sections 1 to 6 are the design as it was
+written before them, lane `fold-codec`. The code is read at `70c2f1adc0` (main `1232f06ec2`), in the form `host-peer-admin` with threads: one send lock a session, every send ends
 in its call, the faces' places behind locks of their own, a read task of the library's, one face, one
 subscriber. The target is 8 takes or fewer for a put sent and received.
 
@@ -41,8 +41,22 @@ Read-modify-writes that are no lock: the subscriber's latch 2 (`RowCall` begun a
 place 1. zenoh-pico counts its subscription's holders up and down there too.
 
 **Together 7 against 5.** By this count the target of 8 is met with a read task of the library's. A program that
-steps its sessions itself takes the drive lane's on top, four steps a put when `one-read.md` counted them:
-that form is not recounted here.
+steps its sessions itself is section 1.3.
+
+### 1.3 A put whose program steps its sessions
+
+Read off the code, not measured. `one-read.md` found 36 holds of the session a put in this form, nine in each of
+four steps. Its steps 1, 2a and 2b-1 are on main, and these are left of the 36:
+
+| | taken by | when | a put |
+|---|---|---|---:|
+| P1 | `Session::seat_wait`, the session's lock | the wait's entries are put anew; none where they are kept | 0, or 1 a step that puts them |
+| P2 | `Session::session_turn`, the session's lock | a count moved or a time came; none in a step that found nothing | 0 to 1 |
+| P3 | the row's read slot, R1 | a step that turns the row: the one that finds the message | 1 |
+
+So a put stepped by its program takes what sections 1.1 and 1.2 count, and P1 and P2 over it: 7 to 9 at
+`70c2f1adc0`, and 4 to 6 after PL-3. A session that keeps no entry for its next wait (a group's, a port asked at
+each step) pays P1 in every step.
 
 ## 2. What `session-holds.md` takes off these lines
 
@@ -111,8 +125,44 @@ R1 becomes the seat's word, which the drive lane has.
 - A KeepAlive put off by a send that waits on another face goes out late by that send's deadline. A test has to
   hold that the peer's lease outlasts it.
 
-## 6. The order
+## 6. The order, as designed
 
 PL-1 first, with PL-2 and PL-3 measured in one probe on top of it, since each alone was found not to pay. PL-4
 after the three, with a probe of its own. A put sent and received then has a test that counts every take of it,
 which section 1 has for the sending side from a run and for the receiving side from nothing.
+
+## 7. What was built
+
+**PL-1 and PL-2 are the link lane's LNK-2a and LNK-2.** The read runs each step that may write (the KeepAlive, a
+Close, a step of the handshake) under the session's send lock (`EventSink::sends`), by waiting, as
+`_zp_unicast_send_keep_alive` does, and not by the try this note proposed. The send half keeps no flag. One send of
+the read was left outside: the Close that answers a peer's Close (`loss-close`). It is written there too now.
+
+**PL-3 is SND-2b.** The conduit is held as the session's other values are, and the debug build checks its takers.
+A put sent takes S1 and S2: 2, as zenoh-pico's.
+
+| the lock that went | what guards its data now |
+|---|---|
+| S3, the conduit's | the session's send lock, held by every put and by every send of the read |
+| S4 and S5, the send half's flag | the same |
+
+**The form that keeps both: `reader-never-waits`** (and what names it: `face-send-places`, `atomic-tx`,
+`publish-targets`, `interest-answer`, `app-transport`). Its read waits for no send, so it cannot stand behind the
+one that holds the link. Taking the face's place for the read's sends there was built and failed nine tests: three
+of `tests::multilink_join`, four of `tests::listen_host` and, without an end, two of `tests::listen`, each of a
+read that goes on while a send holds that place. So the read's write and a put share no lock there but the
+conduit's own (`tx-conduit-lock`) and the half's flag (`keeps-rest`), and the capability turns both on. No build
+has both ways: each of the two is chosen when the crate is built.
+
+What holds the order, each with a test:
+
+| | test |
+|---|---|
+| a KeepAlive pushed back by a put that waits is inside the peer's lease | `a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_the_lease` |
+| the handshake's number and a put's are never drawn beside each other | `a_handshake_numbers_its_link_apart_from_the_puts_beside_it` |
+| the puts of several threads and the KeepAlives mix no byte | `the_puts_of_several_threads_and_the_reads_keep_alives_reach_the_peer_whole` |
+
+The first is true of the default times: a put waits `min(wait_before_close, lease)`, 5 s, and a KeepAlive is due
+each 3.33 s of a lease of 10 s, 8.33 s at most. A session whose lease is under 7.5 s has no such promise.
+
+PL-4 is not built. One face's wait would put off the placing of another's link, and what that costs is not measured.
