@@ -3604,10 +3604,18 @@ pub(crate) const WINDOW_REPLIES: u64 = 1 << 2;
 /// so a build without it raises no hold and its replies' conduits are never held.
 #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
 pub(crate) const REPLIES_HOLD: bool = cfg!(feature = "query-replies-with-final");
+/// A link let go of a frame while the face held its replies, or of what the hold left open as it
+/// ended, so a reply told as sent may be on no wire: no window, a mark beside them, raised by the
+/// send that learns it and taken by the hold's end (`SessionLinkActions::release_replies`).
+#[cfg(all(
+    feature = "transport-batching",
+    any(feature = "session-unicast", wz_data_send)
+))]
+pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.
 #[cfg(feature = "transport-batching")]
-const WINDOW_DRAINING: u64 = 1 << 3;
+const WINDOW_DRAINING: u64 = 1 << 4;
 
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
 /// inside the caller's or the link's window, or, for a `reply`, inside the hold of the replies.
@@ -3776,8 +3784,8 @@ impl Drop for PacedWake {
 pub struct TxConduits<R: SessionRuntime> {
     /// The face's send windows, a bit each in one word, so a message's send reads every one of
     /// them with one load: the caller's ([`WINDOW_CALLER`]), the link's writer's
-    /// (`WINDOW_LINK`) and the hold of the replies (`WINDOW_REPLIES`), with the drains under
-    /// way of a window just closed counted above them ([`WINDOW_DRAINING`]). The runtime's word
+    /// (`WINDOW_LINK`) and the hold of the replies (`WINDOW_REPLIES`), with the mark of a held
+    /// frame lost (`REPLIES_LOST`) and the drains under way of a window just closed above them ([`WINDOW_DRAINING`]). The runtime's word
     /// rather than a field of a conduit, because a window spans every conduit and no conduit's
     /// lock may stand for the others.
     #[cfg(feature = "transport-batching")]
@@ -4293,6 +4301,12 @@ impl<R: SessionRuntime> TxConduits<R> {
     ))]
     pub(crate) fn replies_held(&self) -> bool {
         self.windows() & WINDOW_REPLIES != 0
+    }
+
+    /// Whether a link let go of a frame of the replies the face holds ([`REPLIES_LOST`]).
+    #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
+    pub(crate) fn replies_lost(&self) -> bool {
+        self.windows() & REPLIES_LOST != 0
     }
 
     /// The caller's window alone (`zp_batch_start` .. `zp_batch_stop`), without the link's.

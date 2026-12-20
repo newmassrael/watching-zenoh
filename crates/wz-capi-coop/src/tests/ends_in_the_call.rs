@@ -34,6 +34,11 @@ pub(super) fn drain_us() -> u64 {
 /// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
 /// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
 pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
+    opened_holding(sim, keeps, false)
+}
+
+/// [`opened`], the replies of an answer held for its Final as `holds` says.
+fn opened_holding(sim: &Sim, keeps: bool, holds: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
     let client = sim.open_ip(
@@ -43,6 +48,7 @@ pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) 
                 wait_before_close_us: WAIT_US,
                 no_progress_us: None,
                 expiry_keeps_session: keeps,
+                replies_with_final: holds,
                 batching: false,
                 sizes: [1; wz_session_core::qos::Priority::NUM],
                 ..config.tx_queue
@@ -271,6 +277,148 @@ fn answered_through_a_loss(case: &Answers) {
             "each made while the link took nothing is refused: {made:?}"
         );
     });
+}
+
+/// What becomes of one answer whose replies are held for its Final.
+#[cfg(feature = "query-replies-with-final")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loses {
+    /// Nothing: the stream takes every byte.
+    Nothing,
+    /// The one frame of it, as the hold ends.
+    AtTheEnd,
+    /// A frame a reply filled, the stream taking bytes again before the last reply.
+    AFullFrame,
+    /// The open frame, which a put made between two replies sends ahead of itself, the stream
+    /// taking bytes again before the reply after it.
+    BeforeAPut,
+}
+
+/// Where the replies of an answer are held for its Final, a held frame its link let go of carried
+/// replies already told as sent: the query is then ended with no Final, so its requester never takes
+/// a short answer for a whole one, and each reply after the loss is refused, one made later of a kept
+/// query among them. The query after it is answered whole. CONTROL: an answer that loses nothing is
+/// heard whole, its Final after it. Turned red by a Final sent behind a lost frame, by a reply
+/// taken after one, or by a mark that outlives the query.
+#[cfg(feature = "query-replies-with-final")]
+#[test]
+fn no_final_follows_a_held_reply_that_was_lost() {
+    for (loses, keeps_query) in [
+        (Loses::Nothing, false),
+        (Loses::Nothing, true),
+        (Loses::AtTheEnd, false),
+        (Loses::AtTheEnd, true),
+        (Loses::AFullFrame, false),
+        (Loses::BeforeAPut, false),
+        (Loses::BeforeAPut, true),
+    ] {
+        each_seed(|_| held_through_a_loss(loses, keeps_query));
+    }
+}
+
+#[cfg(feature = "query-replies-with-final")]
+fn held_through_a_loss(loses: Loses, keeps_query: bool) {
+    use wz_capi_port::{QueryRow, WireKey};
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+    let batch = usize::from(super::client_config().batch_size);
+    // More than one batch together where a reply is to fill one.
+    let (replies, len) = match loses {
+        Loses::AFullFrame => (batch / 1024 + 8, 1024),
+        _ => (3, 64),
+    };
+    let sim = Sim::new(1);
+    let (router, client) = opened_holding(&sim, true, true);
+    let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let (into, slot) = (made.clone(), kept.clone());
+    declare(&client, "demo/held/**", move |engine, query, row| {
+        if keeps_query {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        }
+        for n in 0..replies {
+            if loses == Loses::BeforeAPut && n == 1 {
+                let _ = engine.publish_on_wire_all(
+                    "demo/beside",
+                    &WireKey::literal(),
+                    b"beside",
+                    &PublishOptions::put().with_congestion_control(CongestionControl::Block),
+                );
+            }
+            if (loses == Loses::BeforeAPut && n == 1)
+                || (loses == Loses::AFullFrame && n + 1 == replies)
+            {
+                room_again(STAND_IN_AT);
+            }
+            let answer = reply_own(engine, query, row, &vec![0x5a; len]);
+            into.lock().unwrap().push(answer);
+        }
+    });
+    sim.rest(&client);
+    if loses != Loses::Nothing {
+        sim.withhold_room(STAND_IN_AT);
+    }
+    router.send(Command::Query(70, "demo/held/a"));
+    sim.steps_until(&client, 0, "every reply to be made", || {
+        made.lock().unwrap().len() == replies
+    });
+    sim.rest(&client);
+    sim.give_room(STAND_IN_AT);
+    if let Some(row) = kept.lock().unwrap().take() {
+        let key = "demo/held/a";
+        let late = client.reply_query(
+            row,
+            key,
+            &AnswerParts::keyed(key, b"late").into(),
+            ReplyFrom::default(),
+        );
+        made.lock().unwrap().push(late);
+        client.release_query(row);
+    }
+    sim.rest(&client);
+    assert!(!SessionDrive::is_closed(&*client), "the session is kept");
+    let heard = |of: u32| {
+        router.seen(|s| {
+            let count = |kind: &str| {
+                s.answers
+                    .iter()
+                    .zip(&s.answer_ids)
+                    .filter(|(answer, id)| **answer == kind && **id == of)
+                    .count()
+            };
+            (count("reply"), count("final"))
+        })
+    };
+    let made = made.lock().unwrap().clone();
+    let told = made.iter().filter(|answer| answer.is_ok()).count();
+    let what = format!("{loses:?}, kept: {keeps_query}: {made:?}");
+    if loses == Loses::Nothing {
+        assert_eq!(told, made.len(), "CONTROL: {what}");
+        assert_eq!(heard(70), (told, 1), "CONTROL: {what}");
+    } else {
+        assert!(
+            heard(70).0 < told,
+            "CONTROL: a reply told as sent was lost: {what}"
+        );
+        assert_eq!(heard(70).1, 0, "no Final: {what}");
+        let lost = Err(ReplyError::NoRoom);
+        let last = made.last().copied();
+        if loses == Loses::AtTheEnd && !keeps_query {
+            assert_eq!(told, replies, "CONTROL: each joined the one frame: {what}");
+        } else {
+            assert_eq!(last, Some(lost), "a reply after the loss: {what}");
+        }
+    }
+    // Whole again, and the put of its own that loses nothing this time is not the answer's.
+    let before = router.seen(|s| s.answers.len());
+    router.send(Command::Query(71, "demo/held/b"));
+    sim.rest(&client);
+    if let Some(row) = kept.lock().unwrap().take() {
+        client.release_query(row);
+        sim.rest(&client);
+    }
+    assert!(router.seen(|s| s.answers.len()) > before, "{what}");
+    assert_eq!(heard(71), (replies, 1), "the query after it: {what}");
 }
 
 /// While a program's blocking put waits for its link's room, the session's own lock is free, so

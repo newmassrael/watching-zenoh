@@ -3451,7 +3451,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     }
 
     fn release_replies(&self, raised: bool) {
-        SessionLinkActions::release_replies(self, raised);
+        let _ = SessionLinkActions::release_replies(self, raised);
     }
 
     // The replies of a drain and the `Final` that ends them leave as one frame. The window is
@@ -11744,7 +11744,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
             Pushed::Written(Ok(PushOutcome::Lost))
-                if self.lost_for_room() && self.settle_blocking_expiry() == TxExpiry::Kept =>
+                if self.lost_for_room() && self.settle_lost() == TxExpiry::Kept =>
             {
                 Err(self.kept_expiry())
             }
@@ -11975,13 +11975,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::SENDS_END_IN_CALL && self.session_send_available()
     }
 
+    /// Settle a frame lost for want of room ([`Self::lost_for_room`]): where the face holds its
+    /// replies, one told as sent may have been in it, which the hold's end tells
+    /// ([`Self::release_replies`]).
+    #[cfg(wz_data_send)]
+    fn settle_lost(&self) -> TxExpiry {
+        #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
+        if self.tx.conduits.replies_held() {
+            self.note_replies_lost();
+        }
+        self.settle_blocking_expiry()
+    }
+
+    #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
+    fn note_replies_lost(&self) {
+        self.tx
+            .conduits
+            .set_window(crate::transport_tx::REPLIES_LOST, true);
+    }
+
+    /// Whether a link let go of a frame while the face held its replies, the hold standing still: a
+    /// reply told as sent may be on no wire, so no reply joins the hold and no query whose reply did
+    /// is ended as answered. A build that holds none answers `false`.
+    pub fn replies_lost(&self) -> bool {
+        #[cfg(feature = "transport-batching")]
+        return crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_lost();
+        #[cfg(not(feature = "transport-batching"))]
+        false
+    }
+
     /// Settle a drain of the conduits that `lost` what they held, for want of room where it was
     /// ([`Self::lost_for_room`]): no message of it has a sender to settle it.
     #[cfg(feature = "transport-batching")]
     fn settle_drained(&self, lost: bool) -> bool {
         #[cfg(wz_data_send)]
         if lost && self.lost_for_room() {
-            self.settle_blocking_expiry();
+            self.settle_lost();
         }
         lost
     }
@@ -12010,11 +12039,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         false
     }
 
-    /// End the hold [`Self::hold_replies`] raised, when `raised`, and send what it held. Lowered
-    /// before the drain, so a reply racing the release joins no frame the drain has passed. A
-    /// window the caller or the link keeps open is theirs to drain, and the held frames, which
-    /// joined it, leave with it.
-    pub fn release_replies(&self, raised: bool) {
+    /// End the hold [`Self::hold_replies`] raised, when `raised`, and send what it held: whether the
+    /// link let go of a frame of it, then or before, where every send ends in its call
+    /// (`SessionRuntime::SENDS_END_IN_CALL`), which keeps no such frame. Lowered before the drain, so
+    /// a reply racing the release joins no frame the drain has passed. A window the caller or the link
+    /// keeps open is theirs to drain, and the held frames, which joined it, leave with it.
+    pub fn release_replies(&self, raised: bool) -> bool {
         #[cfg(feature = "transport-batching")]
         if crate::transport_tx::REPLIES_HOLD && raised {
             self.tx
@@ -12025,12 +12055,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !self.tx.conduits.caller_window_open()
                         && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
                     {
-                        self.flush_open_batch();
+                        let _lost = self.flush_open_batch();
+                        #[cfg(feature = "query-replies-with-final")]
+                        if _lost && R::SENDS_END_IN_CALL {
+                            self.note_replies_lost();
+                        }
                     }
                 });
+            return self
+                .tx
+                .conduits
+                .set_window(crate::transport_tx::REPLIES_LOST, false);
         }
-        #[cfg(not(feature = "transport-batching"))]
         let _ = raised;
+        false
     }
 
     /// Send `message`, an answer to a query (a `Response` or a `ResponseFinal`), by its own QoS on

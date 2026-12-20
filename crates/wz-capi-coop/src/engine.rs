@@ -20898,8 +20898,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(wz_owes_answers)]
             let went = self.reply_behind_owed(actions, to, parts, reads);
+            // A reply after one told as sent was lost is refused, as the answer is not whole any more.
+            #[cfg(wz_holds_in_call)]
+            let whole = !answer.short && !actions.replies_lost();
+            #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
+            let whole = true;
             #[cfg(not(wz_owes_answers))]
-            let went = actions.send_reply_or_err(parts).is_some();
+            let went = whole && actions.send_reply_or_err(parts).is_some();
+            #[cfg(wz_holds_in_call)]
+            if went {
+                self.plane
+                    .with_holds(|holds| holds.joined_held(generation, answer.rid));
+            }
             if !went {
                 unsent.set(true);
             }
@@ -21233,11 +21243,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         due: &dyn Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
     ) {
         let owes = core::cell::Cell::new(None);
+        // Whether a reply of the query waits in the hold, read before its row goes with its Final.
+        #[cfg(wz_holds_in_call)]
+        let held = core::cell::Cell::new(false);
         let end = |actions: &LinkActions<C, SinkOf<L>>| {
             if let Some(qos) = owes.take() {
-                actions.send_response_final(rid, qos);
+                #[cfg(wz_holds_in_call)]
+                let whole = !(held.get() && actions.replies_lost());
+                #[cfg(not(wz_holds_in_call))]
+                let whole = true;
+                if whole {
+                    actions.send_response_final(rid, qos);
+                }
             }
-            actions.release_replies(replies);
+            let _lost = actions.release_replies(replies);
+            #[cfg(wz_holds_in_call)]
+            if replies {
+                self.plane
+                    .with_holds(|holds| holds.end_held(generation, _lost));
+            }
             true
         };
         #[cfg(feature = "group")]
@@ -21250,6 +21274,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {
+            #[cfg(wz_holds_in_call)]
+            held.set(
+                self.plane
+                    .with_holds(|holds| holds.has_held(generation, rid)),
+            );
             let (at, qos) = due();
             owes.set(qos);
             at

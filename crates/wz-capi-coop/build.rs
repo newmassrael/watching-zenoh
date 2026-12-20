@@ -238,6 +238,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_face_read)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
@@ -532,6 +533,11 @@ fn main() {
     let owes_answers = queryables && !in_place;
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
+    }
+    // The replies of an answer wait in an open frame whose link, where each send ends in its call,
+    // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.
+    if queryables && in_place && set("CARGO_FEATURE_QUERY_REPLIES_WITH_FINAL") {
+        println!("cargo:rustc-cfg=wz_holds_in_call");
     }
     // Whether a send of the calling thread may wait for its links' room
     // (`Session::waits_for_no_room`): asked by every send that waits for room with nothing held,

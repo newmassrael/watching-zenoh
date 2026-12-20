@@ -84,6 +84,15 @@ impl Marks {
     /// the one thing left of it, which the engine sends and then lets go of
     /// (`FinalHolds::final_left`).
     const UNSENT: u8 = 1 << 4;
+    /// A reply of the query told as sent waits in its link's open frame
+    /// ([`FinalHolds::joined_held`]).
+    #[cfg(feature = "query-replies-with-final")]
+    const HELD: u8 = 1 << 5;
+    /// A reply of the query told as sent was in a frame its link let go of: the query is ended with no
+    /// Final, so its requester waits out its get rather than take the answer for whole
+    /// ([`FinalHolds::end_held`]).
+    #[cfg(feature = "query-replies-with-final")]
+    const SHORT: u8 = 1 << 6;
 
     const fn has(self, bit: u8) -> bool {
         self.0 & bit != 0
@@ -115,6 +124,10 @@ pub struct RowAnswer {
     pub in_call: bool,
     /// Whether a reply of the call that runs raised the hold on the link's replies already.
     pub raised: bool,
+    /// Whether a reply of the query told as sent was lost ([`FinalHolds::end_held`]): the query
+    /// takes no other.
+    #[cfg(feature = "query-replies-with-final")]
+    pub short: bool,
 }
 
 /// A Final kept in its row for its link to take ([`FinalHolds::owed_at`]): the query it ends, where
@@ -423,7 +436,44 @@ impl<P: Storage> FinalHolds<P> {
             at: usize::from(row.at),
             in_call: self.in_call(at),
             raised: row.marks.has(Marks::RAISED),
+            #[cfg(feature = "query-replies-with-final")]
+            short: row.marks.has(Marks::SHORT),
         })
+    }
+
+    /// A reply to the query of `rid` on link `generation`, told as sent, joined the frame its link's
+    /// replies are held in (`SessionLinkActions::hold_replies`).
+    #[cfg(feature = "query-replies-with-final")]
+    pub fn joined_held(&mut self, generation: u64, rid: RequestId) {
+        if let Some(row) = self.row(generation, rid) {
+            row.marks.set(Marks::HELD, true);
+        }
+    }
+
+    /// Whether a reply of the query of `rid` on link `generation` waits in a held frame
+    /// ([`Self::joined_held`]).
+    #[cfg(feature = "query-replies-with-final")]
+    pub fn has_held(&self, generation: u64, rid: RequestId) -> bool {
+        self.at(generation, rid)
+            .and_then(|at| self.holds.get(at))
+            .is_some_and(|row| row.marks.has(Marks::HELD))
+    }
+
+    /// The hold of the replies of link `generation` ended, `lost` where the link let go of a frame of
+    /// it: each query with a reply in the hold is then short of one told as sent, so it takes no
+    /// other ([`RowAnswer::short`]) and no Final of it is due.
+    #[cfg(feature = "query-replies-with-final")]
+    pub fn end_held(&mut self, generation: u64, lost: bool) {
+        for row in self
+            .holds
+            .iter_mut()
+            .filter(|row| row.generation == generation_key(generation))
+        {
+            let short = lost && row.marks.has(Marks::HELD);
+            row.marks.set(Marks::HELD, false);
+            row.marks
+                .set(Marks::SHORT, short || row.marks.has(Marks::SHORT));
+        }
     }
 
     /// Whether the query of the row at `at` is held by more than the keeps of programs: by the
@@ -658,6 +708,8 @@ impl<P: Storage> FinalHolds<P> {
             return None;
         }
         let due = hold.owed();
+        #[cfg(feature = "query-replies-with-final")]
+        let due = due.filter(|_| !hold.marks.has(Marks::SHORT));
         if keeps && due.is_some() {
             hold.marks.set(Marks::UNSENT, true);
             return due;
