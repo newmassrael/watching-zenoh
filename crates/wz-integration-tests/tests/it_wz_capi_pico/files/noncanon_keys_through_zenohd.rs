@@ -6,11 +6,11 @@
 //! scenario against a pinned zenohd of its own, and the answers printed as one table.
 //!
 //! The upstream Rust API refuses such a text at every door that makes a key
-//! (`conformance/differential/tests/zenoh_api_noncanon_keys.rs`); zenoh-pico's owned
-//! constructors copy it unjudged, and so do wz's, whose put and get send its canon form. Whether a router matches what pico sends is
-//! the evidence that decides which of the two answers is the preset's, so each row records, per
-//! door, its return code, the keys the subscriber under test was given, whether the router lived,
-//! and the router's log lines that name a key of the scenario.
+//! (`conformance/differential/tests/zenoh_api_noncanon_keys.rs`), and so do wz's owned
+//! constructors; zenoh-pico's copy it unjudged and send it. Each row records, per door, its return
+//! code, the keys the subscriber under test was given, whether the router lived, and the router's
+//! log lines that name a key of the scenario, so the table shows what a program loses by a key wz
+//! refuses to make: what the router does with the text zenoh-pico sends.
 //!
 //! "Not given" is read at a marker: a canon key put after the scenario's puts on the same session,
 //! subscribed on the subscriber's session after the subscriber under test. A router forwards one
@@ -34,8 +34,8 @@ use wz_integration_tests::common::{
 
 use crate::drop_in::{Handle, PicoLib, Slot, Z_CONFIG_CONNECT_KEY, Z_OK};
 
-/// zenoh-pico's code of an invalid argument, which a put or a get of a text with no canon form
-/// answers in wz.
+/// zenoh-pico's code of an invalid argument, which wz's constructors answer a text not in canon
+/// form.
 const Z_EINVAL: i8 = -75;
 
 /// The stall guard of every wait; no outcome is judged by it.
@@ -751,88 +751,70 @@ fn a_router_answers_what_each_pico_library_sends_of_a_key_not_in_canon_form() {
             .find(|row| row.library == library && row.scenario == scenario)
             .unwrap()
     };
-    // The same: a subscriber the session declares on a text not in canon form is declared as
-    // given, and the router gives it what it gives zenoh-pico's.
-    for name in ["s1", "s2", "s4", "s11"] {
-        let (wz, pico) = (row_of("wz", name), row_of("zenoh-pico", name));
-        assert!(wz.marker && pico.marker, "{name}: a marker was lost");
-        assert_eq!(wz.given, pico.given, "{name}: the same, as zenoh-pico's");
-    }
-    // A stronger guarantee: a put on a text not in canon form is sent in its canon form, which
-    // the router gives the subscriber; zenoh-pico's text as given the router drops.
-    for (name, form) in [("s3", "nc/s3/**/b"), ("s5", "nc/s5/**/b")] {
-        let (wz, pico) = (row_of("wz", name), row_of("zenoh-pico", name));
-        assert!(wz.marker && pico.marker, "{name}: a marker was lost");
-        assert_eq!(wz.given, [form], "{name}: the canon form is given");
-        assert!(pico.given.is_empty(), "{name}: zenoh-pico's is dropped");
-    }
-    // The same: a text with no canon form reaches nobody. wz refuses its put and get before
-    // anything is sent; zenoh-pico sends it and the router drops it.
-    for name in ["s9", "s10"] {
-        let (wz, pico) = (row_of("wz", name), row_of("zenoh-pico", name));
-        assert!(wz.marker && pico.marker, "{name}: a marker was lost");
-        for row in [wz, pico] {
-            assert!(
-                row.given.is_empty() && row.asked.is_empty(),
-                "{name}: {} reached somebody",
-                row.library
-            );
-        }
-        let sent: Vec<&String> = wz
-            .puts
-            .iter()
-            .flat_map(|(_, doors)| doors.iter())
-            .filter(|door| door.starts_with("put=") || door.starts_with("get="))
-            .collect();
+    // A preset divergence (owner, 2026-12-19): wz refuses the text where the key is made, so no
+    // subscriber of one is declared and no put or get of one is sent, and nobody is given anything.
+    let refused = [format!("from_str={Z_EINVAL}")];
+    for scenario in SCENARIOS
+        .iter()
+        .filter(|s| !["s6", "s7", "s8"].contains(&s.name))
+    {
+        let name = scenario.name;
+        let wz = row_of("wz", name);
+        assert!(wz.marker, "{name}: wz's marker was lost");
         assert!(
-            !sent.is_empty()
-                && sent
-                    .iter()
-                    .all(|door| door.ends_with(&format!("={Z_EINVAL}"))),
-            "{name}: wz's put and get answer Z_EINVAL: {sent:?}"
+            wz.given.is_empty() && wz.asked.is_empty(),
+            "{name}: wz's key reached somebody"
+        );
+        if ["s1", "s2", "s4", "s11"].contains(&name) {
+            assert_eq!(wz.sub_doors, refused, "{name}: the subscriber's key");
+        } else {
+            for (text, doors) in &wz.puts {
+                assert_eq!(*doors, refused, "{name}: {text}");
+            }
+        }
+    }
+    // zenoh-pico sends the text its key holds. A put or a get of one reaches nobody: the router
+    // drops it.
+    for name in ["s3", "s5", "s9", "s10"] {
+        let pico = row_of("zenoh-pico", name);
+        assert!(pico.marker, "{name}: zenoh-pico's marker was lost");
+        assert!(
+            pico.given.is_empty() && pico.asked.is_empty(),
+            "{name}: zenoh-pico's text is dropped"
         );
     }
-    // The same: a zenoh router passes a subscriber on to another router under the text it was
-    // declared with, as a wz router does under its `router-declared-key` default, `as-given`;
-    // under `canon` a wz router passes on its canon form
+    // A zenoh router passes a subscriber on to another router under the text it was declared
+    // with, as a wz router does under its `router-declared-key` default, `as-given`; under
+    // `canon` a wz router passes on its canon form
     // (`a_subscriber_declared_on_a_key_not_in_canon_form_is_passed_on_as_the_policy_says` in
     // wz-router-core).
-    for library in ["wz", "zenoh-pico"] {
-        assert!(
-            row_of(library, "s11")
-                .log
-                .iter()
-                .any(|line| line.starts_with("(second)")
-                    && line.contains("register_subscriber{self=north res=nc/s11/**/**/b}")),
-            "{library}: the second zenohd was not passed the text as declared"
-        );
-    }
+    assert!(
+        row_of("zenoh-pico", "s11")
+            .log
+            .iter()
+            .any(|line| line.starts_with("(second)")
+                && line.contains("register_subscriber{self=north res=nc/s11/**/**/b}")),
+        "the second zenohd was not passed the text as declared"
+    );
 }
 
-/// An owned key of `lib` made by `z_keyexpr_from_str` of `text`, as both libraries take a text
-/// not in canon form, and the answer `z_keyexpr_includes` gives of `superset` over `subset`.
+/// The answer `z_keyexpr_includes` of `lib` gives of `superset` over `subset`, each viewed by
+/// `z_view_keyexpr_from_str_unchecked`, the one constructor of wz's that takes a text not in canon
+/// form.
 unsafe fn includes(lib: &PicoLib, superset: &str, subset: &str) -> bool {
-    let keys: Vec<Box<Slot>> = [superset, subset]
-        .into_iter()
+    let texts = [superset, subset].map(|text| CString::new(text).unwrap());
+    let views: Vec<Box<Slot>> = texts
+        .iter()
         .map(|text| {
-            let text = CString::new(text).unwrap();
-            let mut owned = Box::new(Slot::zeroed());
-            assert_eq!(
-                (lib.z_keyexpr_from_str)(owned.ptr(), text.as_ptr()),
-                Z_OK,
-                "{text:?} is taken as given"
-            );
-            owned
+            let mut view = Box::new(Slot::zeroed());
+            (lib.z_view_keyexpr_from_str_unchecked)(view.ptr(), text.as_ptr());
+            view
         })
         .collect();
-    let answer = (lib.z_keyexpr_includes)(
-        (lib.z_keyexpr_loan)(keys[0].as_const()),
-        (lib.z_keyexpr_loan)(keys[1].as_const()),
-    );
-    for mut key in keys {
-        (lib.z_keyexpr_drop)((lib.z_keyexpr_move)(key.ptr()));
-    }
-    answer
+    (lib.z_keyexpr_includes)(
+        (lib.z_view_keyexpr_loan)(views[0].as_const()),
+        (lib.z_view_keyexpr_loan)(views[1].as_const()),
+    )
 }
 
 /// A preset defect, fixed: the three keys not in canon form whose inclusion the matcher reads

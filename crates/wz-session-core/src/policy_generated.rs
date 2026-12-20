@@ -3473,8 +3473,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("held-replies-at-deadline", Original::Zenoh, "deliver"),
     ("consolidation-tie", Original::ZenohC, "last"),
     ("consolidation-tie", Original::Zenoh, "last"),
-    ("keyexpr-canonical-only", Original::ZenohC, "on"),
-    ("keyexpr-canonical-only", Original::Zenoh, "on"),
     ("redeclared-key-announce", Original::ZenohC, "once"),
     ("redeclared-key-announce", Original::Zenoh, "once"),
     ("reply-err-key", Original::ZenohC, "query-key"),
@@ -4369,7 +4367,6 @@ impl SessionPolicy {
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             consolidation_tie: Bound::inside(ConsolidationTie::of_original(original)),
-            keyexpr_canonical_only: Bound::inside(KeyexprCanonicalOnly::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
@@ -4527,11 +4524,6 @@ impl SessionPolicy {
             self,
             Self::select_consolidation_tie,
             ConsolidationTie::STATED,
-        )?;
-        pick.select(
-            self,
-            Self::select_keyexpr_canonical_only,
-            KeyexprCanonicalOnly::STATED,
         )?;
         pick.select(
             self,
@@ -17075,7 +17067,7 @@ impl KeyexprCanonicalOnly {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY");
-        policy_bool(stated, false)
+        policy_bool(stated, true)
     }
 }
 
@@ -17113,21 +17105,10 @@ impl PolicyValue for KeyexprCanonicalOnly {
         ],
         Self::DEFAULT as usize,
         BUILD_DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Runtime;
     const BINDING: Binding = Binding::Build;
@@ -17137,59 +17118,6 @@ impl PolicyValue for KeyexprCanonicalOnly {
 
     fn index(self) -> usize {
         self as usize
-    }
-}
-
-impl KeyexprCanonicalOnly {
-    /// Whether the build's environment states `keyexpr-canonical-only` (`WZ_POLICY_KEYEXPR_CANONICAL_ONLY`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else the declared default.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::Off;
-        };
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::Off,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::Off
-        } else {
-            own
-        }
     }
 }
 
@@ -21816,7 +21744,7 @@ const OWN_ZENOH_PICO: [OwnValue; 125] = [
     ),
     OwnValue::new(
         "keyexpr-canonical-only",
-        "off",
+        "on",
         <KeyexprCanonicalOnly as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
