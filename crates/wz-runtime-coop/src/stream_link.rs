@@ -2672,13 +2672,22 @@ mod tx_half {
     /// link's close reaches it, and the session makes each under its own transmit lock, as
     /// zenoh-pico makes every send under `_mutex_tx`
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`), so
-    /// the half keeps no mark of a hold.
+    /// the half keeps no mark of a hold. A debug build on `std` checks that every hold of it made
+    /// since a second thread first held it was made under one lock in common (`crate::lockset`).
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands.
         #[cfg(feature = "keeps-rest")]
         held: AtomicBool,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
+        /// The locks every hold was made under since a second thread made one.
+        #[cfg(all(
+            debug_assertions,
+            feature = "std",
+            feature = "runtime",
+            not(feature = "keeps-rest")
+        ))]
+        locks: crate::lockset::Lockset,
         /// What the last frame written to the stream found of its room, and a question of room since:
         /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`].
         #[cfg(not(feature = "keeps-rest"))]
@@ -2716,6 +2725,13 @@ mod tx_half {
                 #[cfg(feature = "keeps-rest")]
                 held: AtomicBool::new(false),
                 region: tx,
+                #[cfg(all(
+                    debug_assertions,
+                    feature = "std",
+                    feature = "runtime",
+                    not(feature = "keeps-rest")
+                ))]
+                locks: crate::lockset::Lockset::new(),
                 #[cfg(not(feature = "keeps-rest"))]
                 full: AtomicU8::new(HAD_ROOM),
                 #[cfg(wz_room_promises)]
@@ -2764,7 +2780,16 @@ mod tx_half {
         #[cfg(not(feature = "keeps-rest"))]
         #[inline(always)]
         pub(super) fn hold(&self) -> TxHold<'_, C> {
-            TxHold { half: self }
+            TxHold {
+                half: self,
+                #[cfg(all(
+                    debug_assertions,
+                    feature = "std",
+                    feature = "runtime",
+                    not(feature = "keeps-rest")
+                ))]
+                _sole: self.locks.take("a link's send half"),
+            }
         }
 
         /// Whether the last frame found the stream full, and no one has found it room since: what a
@@ -2808,6 +2833,13 @@ mod tx_half {
     /// A hold of a link's [`TxHalf`], the one way to its ring. Let go of as it drops.
     pub(super) struct TxHold<'a, C: CellFlag> {
         half: &'a TxHalf<C>,
+        #[cfg(all(
+            debug_assertions,
+            feature = "std",
+            feature = "runtime",
+            not(feature = "keeps-rest")
+        ))]
+        _sole: crate::lockset::Serial<'a>,
     }
 
     impl<C: CellFlag> TxHold<'_, C> {
