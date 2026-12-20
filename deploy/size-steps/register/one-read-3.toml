@@ -1,0 +1,14 @@
+title = "one read, step 3: a row closed by the look, whose input is found in one place"
+design = "docs/design/one-read.md"
+section = "1"
+status = "branch"
+branch = "one-read-2"
+change = "I219eda6a8073b1879eeef32a2b461287df1a16cd"
+families = ["peers"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# An intermediate step that grows the api: measured over the step it stands on, api +144 and RAM +0,
+# the look's own bodies nostd -52. Over main with the three steps of one-drive before it (nostd,
+# pdef, api, ship): flash -272, -1600, -3304, -3136; RAM +0.
+deletes = ["Session::close_row", "Session::look's own reading of the causes"]
+after = ["one-drive-3b"]

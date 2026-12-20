@@ -26,12 +26,18 @@ again from the state, and `SessionState::look` is the body that acts on it. zeno
 that finds: the read that failed calls `_zp_unicast_failed_result` itself
 (`unicast/read.c:401` to `:404`).
 
-**Can they be one.** Yes. The step hands the event (`LinkInput`) to the look, and `close_row` calls
-the same look with `LinkInput::Close`. The second look then has one caller and is inlined. What
-goes: `look_input`, the second reading of the causes (`end_cause_of`, `stands_of`,
-`closed_whole_of` in the look), `row_turn`'s five tests of whether to look, and the carry call of
-`close_row`. A look made because a time came still asks the dial and the node
-(`DirectFace::next_input`), since no step saw an event.
+**Can they be one.** Not by handing the event over, as this note first had it. What the step saw is
+not yet the life's event: whether a link that ended is lost, refused or closed by its peer is judged
+by `DirectFace::next_input` from the node the row asks, the refusal kept and the dial's answer, and a
+look made because a time came saw no event at all. So one finding stays, `look_input`, and step 3
+made it the only one: it reads why the link ended, the time and the event, once. `close_row` is
+gone, its close made by `Session::look` told so.
+
+The second look stays a body, with one caller. Written into that caller it took the api 1152 more
+than apart and the nostd 672: it was one copy already, so nothing went, and its effects' frame lay
+under every call the look makes with the lock let go. The two are not the duplicate this section
+took them for: `_zp_unicast_failed_result` and `_z_client_reopen_task_fn` are two as well. What is
+above zenoh-pico in the life is the effects themselves, which no step here removes (3.3).
 
 One family stays a risk: a link whose send place is held when the look wants it (`placing_left`,
 `leave_to_place`, `room_takes_link`). It exists because the look takes the place by a try under the
@@ -68,14 +74,14 @@ The bound set for a step is 1190.
 
 | line | a put | a step | stays, a step that finds input | stays, a step that finds nothing | what stays | what is deleted |
 |---|---:|---:|---:|---:|---|---|
-| entry and guards | 3124 | 781 | 210 | 210 | the door 60, the closed word and the drive thread 45, one clock reading 55, the report 50 | `step_reported`'s clock reading and two holds, `step_once`'s hold of the dials and its two takes of the lock to call, `report_read`'s second gathering of the dues |
+| entry and guards | 3124 | 781 | 225 | 225 | the door 60, the closed word and the drive thread 45, one clock reading 55, the report 50, the three words of the transport's table below 15 | `step_reported`'s clock reading and two holds, `step_once`'s hold of the dials and its two takes of the lock to call, `report_read`'s second gathering of the dues |
 | the reader's seat | 2164 | 541 | 60 | 60 | one mark taken and let go, the pump's loop | `lead_read`, `lead`, `ReaderSeat::sit`'s hold, `step_lent`, `give_back`, `make_seat_calls`, the claims, for a sole read |
 | the wait | 3204 | 801 | 400 | 400 | `seat_wait` 170 of its 492: the walk of the faces' entries and the due; the links asked 230 of 308 | `seat_wait`'s own clock reading and hold where its entries are kept, the faces walked again for the due, the second settle of the ports |
 | `row_turn` | 2978 | 745 | 370 | 0 | the receive 250, the row's marks and its due 120 | `row_turn`, `walk`, `walk_read`, `RowRx::take_held`, `RowRx::serve`, `LinkRx::stepped`, `StreamFlow::lend` with its closure |
 | `session_turn` | 3284 | 821 | 120 | 0 | one hold and the let-go's one comparison, where a count moved or a time came | `session_turn`, `serve_stepped`, `accept_links` where no port was found ready, the walk of the jobs before their due |
-| sum | 14754 | 3689 | 1160 | 670 | | |
+| sum | 14754 | 3689 | 1175 | 685 | | |
 
-The sum with input is 1160, under the bound by 30, so no line is over; the line that could put it
+The sum with input is 1175, under the bound by 15, so no line is over; the line that could put it
 over is the wait, whose 230 is the transport's table asked by its handle (`Rows::find`, 44 a put),
 the transport lane's PC-1. A connection taken off a port is about 340 more, in the step that finds
 the port ready.
@@ -84,16 +90,26 @@ The counts that go with it, a put: 36 holds of the session let go to at most 1 a
 and 0 in one without; 14 clock readings to 4; 16 `lock_called` to 0.
 
 The report's count of links up is taken on the faces the wait's walk passes, so the report takes no
-hold. The due it answers is written once, as the step ends: the least of the faces' dues, the
-session's, and the calls the transport's table still has to make (a close, a drained link).
+hold. The due it answers is written once, as the step ends: the least of the faces' dues and the
+session's.
+
+What the transport's table is asked beside the wait is three words, each read without its lock:
+
+- `settle`, as the step ends (`DriveThread::step`), makes the closes and the drained links the table
+  still owes. They are no due of the report's. One atomic read where nothing is owed.
+- `in_program_call` stays: a step made from inside a call into the program's transport is refused by
+  it alone. The thread that asks is the one that would have written the word, so it needs no lock.
+- `take_sends_not_made` stays, the report's count: one atomic read, and a swap where it is not zero.
+
+The last two take the table's lock today, 4 each a put. Their file is the transport lane's.
 
 | one operation | now | after this note | zenoh-pico's structure asks | what is left |
 |---|---:|---:|---|---|
-| put of 8 bytes, its steps with it | 18542 | 6468 | four spins that find no task | none |
-| the same received | 11239 | 5030 | one read among them | the message 1184 with the program's call 251 in it, and the bytes handed in 676 |
+| put of 8 bytes, its steps with it | 18542 | 6528 | four spins that find no task | none |
+| the same received | 11239 | 5090 | one read among them | the message 1184 with the program's call 251 in it, and the bytes handed in 676 |
 
-The received put is 1160, three steps of 670, the message 1184 and the handing in 676 (both read at
-`86e9183176`). It is not yet under the 4254 it is compared with: the 776 over it are in the two
+The received put is 1175, three steps of 685, the message 1184 and the handing in 676 (both read at
+`86e9183176`). It is not yet under the 4254 it is compared with: the 836 over it are in the two
 last parts and in the links asked, none of them the turn's. A query and a declaration keep costs
 this note does not read, and none is claimed for them.
 
@@ -119,9 +135,12 @@ request, the answer's decode and the calls. This note does not claim the whole g
 |---|---|---:|---:|---:|---|
 | the wait, the walk, the accept, the books | `pump` 1608 / 968, `seat_wait` 3170 / 0, `session_turn` 3416 / 0, `poll_on` 446 / 0 | 8640 / 968 | 2836 / 856 | 4200 / 900 | entries of ports, dials and groups in one wait; periodic jobs |
 | the turn of a row and the receive | `row_turn` 1527 / 760, `walk_read` 736 / 636, `take_held` 741 / 644, `serve` 582 / 651, `receive` 3941 / 3731, `dispatch_network_message_in` 888 / 1047 and, api, `read_link_head` inlined | 8415 / 7469 | 2183 / 2183 | 3200 / 2900 | datagram and stream framings in one link; a refused head reported with its cause |
-| the life | `Session::look`, `SessionState::look`, `UnicastLink::input` 1154 / 942, `tell_faces` 1090 / 0 | 10934 / 3653 | 2322 / 1126 | 4400 / 1900 | dials of a list beside each other; a paced replay; the close written before the link goes |
+| the life | `Session::look`, `SessionState::look`, `UnicastLink::input` 1154 / 942, `tell_faces` 1090 / 0 | 10934 / 3653 | 2322 / 1126 | 11291 / 3715, measured after step 3 | the effects of a life, not a second body: dials of a list beside each other, a paced replay, the close written before the link goes; with it `close_row` went, 114 in the nostd and 199 in the api |
 | own time | `read_due` 1060 / 1031, `due_ms` 225 / 229 | 1285 / 1260 | 1183 / 536 | 1100 / 900 | one body for the lease and the keep-alive, with the open's times |
-| sum | | 29274 / 13350 | 8524 / 4701 | 12900 / 6600 | |
+| sum | | 29274 / 13350 | 8524 / 4701 | 19791 / 8415 | |
+
+The life is then the largest part left, at about five times zenoh-pico's in the api. It is to be
+read effect by effect before a target is written for it; none is claimed here.
 
 Beside it and not in the sum, two decodes:
 
@@ -144,7 +163,7 @@ Beside it and not in the sum, two decodes:
 | `dispatch_units`: one loop over a unit's messages | `_z_unicast_process_messages`, `_z_unicast_handle_transport_message` |
 | `frame_in_place` | `_z_unicast_handle_frame` |
 | `DirectSink::walk_lent` and its record | `_z_handle_network_message` |
-| `Session::look`, told its event | `_zp_unicast_failed_result`, `_z_client_reopen_task_fn` |
+| `Session::look` with `SessionState::look` | `_zp_unicast_failed_result`, `_z_client_reopen_task_fn` |
 | `TransportTimers::read_due` | `_zp_unicast_lease_task_fn`, `_zp_unicast_keep_alive_task_fn` |
 | `Session::accept_links`, where a port was found ready | `_zp_unicast_accept_task_fn` |
 | `Session::serve_session` with the jobs | the executor's timed tasks |
@@ -158,7 +177,7 @@ Beside it and not in the sum, two decodes:
   `pass_books` beside `end_pass`, `session_turn`, `serve_stepped`, `pass_reading`.
 - The turn in pieces: `row_turn`, `walk` and `walk_read` become lines of the pump's loop, with
   `FaceStep`, `Looked`, `RowWalk`, `step_due` and `step_owed`.
-- The look's finding: `look_input`, the second reading of causes, `SessionState::look`'s own body.
+- The look's second finding: the reading of causes beside `look_input`, and `Session::close_row`.
 - The read's ledger for a link: `RowRx::take_held`, `RowRx::serve`, `LinkRx::stepped`,
   `FaceRead::walk_beside` and the walks beside it, `run_rx`, `ReadInput`, `ThroughInput`,
   `InputTurn`.
@@ -176,7 +195,11 @@ No type, wrapper or place is added. The one function added answers for a method 
    nothing ends at the wait; a port is asked only when found ready. Moves the program's form alone.
    The file is the transport lane's (`app_link.rs`), so the step is asked of it or made with it.
 2. **One reader, no seat.** A session's sole read runs `pump` in every form, with one hold at most
-   and one clock reading; the report is written as the step ends.
+   and one clock reading; the report is written as the step ends. A read that finds the session read
+   already is refused by the one mark (`SoleRead`) and says so: `Session::sit_to_read` answers it as
+   a step that went well, so a program that loops on that answer makes empty steps for as long as
+   the other reads. Under `concurrent-reads` a step with a bound waits for the leader and then
+   leads, and a step with none is refused the same way.
 3. **One look.** Section 1.
 4. **The receive answers its unit.** `receive` fills and answers the front; the pump's loop spends it.
    A part of a frame stays in the link's buffer and the read returns, as today. A socket that lends
@@ -217,3 +240,5 @@ of step 2's one due.
 1. Whether step 1's `wait_ready` is the transport lane's to write or this lane's.
 2. Whether the claims of `lead` stay behind `concurrent-reads`, as written here.
 3. Which lane has the two decodes of 3.3.
+4. The code of a step refused because another read is under way (step 2): `StepRefused` and the two
+   C doors have none today, and `zp_read` documents `Z_OK` for it.
