@@ -517,6 +517,8 @@ fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {
     let engine = sim.open(sim.config());
     sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
     sim.rest(&engine);
+    // A reading of 0 is the report's word for none, where the world's clock begins.
+    sim.advance_ms(1);
     // A step keeps the entries its wait put for the next.
     let _ = engine.step_reported(0);
     let takes = || engine.takes.core.load(Ordering::SeqCst);
