@@ -343,10 +343,16 @@ impl QuerierHandle {
         }
     }
 
-    /// The global id `z_querier_id` reports: the session's id and the `eid` the filter's row
-    /// keeps; the null id's `eid`, `0`, once the session closed; none once it is gone.
+    /// What `z_querier_id` reports: the `eid` the filter's row keeps, with the engine whose
+    /// session's zid it is said of; the null id's `eid`, `0`, once the session closed; none once
+    /// it is gone.
     #[cfg(feature = "unstable-api")]
-    pub(crate) fn global_id(&self) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
+    pub(crate) fn global_id(
+        &self,
+    ) -> Option<(
+        crate::session::EngineHold,
+        wz_session_core::wire_id::EntityId,
+    )> {
         let engine = self.engine.hold()?;
         let eid = self.filter.facts(&engine).map_or(0, |words| {
             // SAFETY: the words lie in the filter's row, which stands while the querier does, and
@@ -354,7 +360,7 @@ impl QuerierHandle {
             let [eid] = unsafe { words.as_ptr().read() };
             eid
         });
-        Some((engine.zid(), eid))
+        Some((engine, eid))
     }
 }
 
@@ -879,6 +885,57 @@ mod handle_tests {
         engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
         z_session_loan, z_session_loan_mut, z_session_move,
     };
+
+    /// A querier's global id is its session's zid and the eid its filter's row keeps, which no other
+    /// querier of the session shares; a null pointer and a querier whose session is gone read as
+    /// the null id. Turned red by an id whose zid is not the engine's the querier holds, or whose
+    /// eid is not its row's (`QuerierHandle::global_id`), and by a door that says an id of no
+    /// entity (`entity_id_of`'s null arm).
+    #[cfg(all(feature = "link-tcp", feature = "query", feature = "unstable-api"))]
+    #[test]
+    fn a_queriers_id_is_its_rows_and_null_once_its_session_is_gone() {
+        use crate::session::z_querier_id;
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let zid = unsafe { crate::zid::z_info_zid(loaned_session) };
+        let declare = |key: &str| {
+            let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+            // SAFETY: an owned querier is plain words, all zero for the null one.
+            let mut owned: z_owned_querier_t = unsafe { core::mem::zeroed() };
+            // SAFETY: every pointer is live; null options are pico's defaults.
+            let code = unsafe {
+                z_declare_querier(loaned_session, &mut owned, &caller, core::ptr::null_mut())
+            };
+            assert_eq!(code, Z_OK);
+            owned
+        };
+        let mut first = declare("demo/id/first");
+        let mut second = declare("demo/id/second");
+        let id_of = |owned: &z_owned_querier_t| {
+            // SAFETY: each querier stands until it is let go of below, and its block is its loan.
+            let id = unsafe { z_querier_id(core::ptr::from_ref(owned).cast()) };
+            (id.zid.id, id.eid)
+        };
+        let (one, other) = (id_of(&first), id_of(&second));
+        assert_eq!(one.0, zid.id, "the session's zid");
+        assert_eq!(other.0, zid.id, "the session's zid");
+        assert_ne!(one.1, 0, "an entity's eid, not the null id's");
+        assert_ne!(one.1, other.1, "each querier its own");
+        let null = ([0; crate::zid::Z_ID_SIZE], 0);
+        // SAFETY: a null pointer is a querier of no entity.
+        let none = unsafe { z_querier_id(core::ptr::null()) };
+        assert_eq!((none.zid.id, none.eid), null, "a null pointer");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        assert_eq!(id_of(&first), null, "once the session is gone");
+        // SAFETY: the queriers declared above, each let go of once here.
+        unsafe {
+            z_querier_drop(z_querier_move(&mut first));
+            z_querier_drop(z_querier_move(&mut second));
+        }
+    }
 
     /// A publisher and a querier on a key not in canon form, which only a view made unchecked
     /// holds, are declared on the text as the key holds it, as zenoh-pico declares the text a key

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An entity's id is read through one body behind every door that gives it out.
+'''
+changes = '''
+wz-capi-pico and wz-capi-coop: z_info_zid, z_timestamp_new, the entity id doors, the advanced subscriber's state and the admin space's start pad and read an id through one body each.
+'''
+verification = '''
+Against main at f02d751022: nostd -48, pdef -48, api -752, ship -1124, RAM +0. Instruction counts on host-peer-admin, net of the empty call, against the same commit: put 2394.7 to 2395.2, a received declaration 3500.5 to 3483.3, get 13680.7 to 13681.0, the answering peer 11636.2 to 11640.8. Six named tests and clippy in four forms pass.
+'''
+carry = '''
+None.
+'''
