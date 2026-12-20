@@ -13417,7 +13417,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (owes, stopped) = (owes || answer_owed, stopped || answer_stops);
         // A step that ended the pump or moved the link's session tells the life an event, which the
         // turn looks at after the step (`Self::row_turn`).
+        #[cfg(all(wz_leaders, feature = "udp-listen"))]
+        let waited_for_buffer = face.site.facts().read().waits_for_buffer;
         let moved = face.tell_facts(read, mark, taken != 0, owes, stopped);
+        // A step that took a new source off a socket its link shares with a port leaves the port
+        // naming no wait (`LinkListener::input_wait`), while the entries the reader's wait keeps
+        // still name its socket, whose datagram is gone: the next wait puts them anew, so the port
+        // is asked at each step until it takes the source.
+        #[cfg(all(wz_leaders, feature = "udp-listen"))]
+        if !waited_for_buffer && face.site.facts().read().waits_for_buffer {
+            self.waits_moved.store(true, Ordering::Release);
+        }
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
         #[cfg(feature = "router")]
