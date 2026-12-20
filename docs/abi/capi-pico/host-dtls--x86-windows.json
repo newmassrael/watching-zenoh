@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 126,
+ "revision": 127,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -40,6 +40,15 @@
     "macro ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK removed",
     "macro ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK removed",
     "macro ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 127,
+   "reason": "outbound-key-canon-capability: A break, approved by the owner, 2026-12-19: The doors' second judgement refused a key its constructor had already admitted, or one a program\nmade unchecked and answers for itself, which upstream zenoh and zenoh-pico send as it is held. Of a\nkey in canon form it refused only those zenoh-pico's canonizer fails on, which is that library's to\nmend and not a form this one withholds. A reply named with an unchecked key is sent under it as\nwell: whether the query covers the key is judged, as zenoh-pico judges it, and its form is not.; outbound-key-canon-policy: A break, approved by the owner, 2026-12-20: A policy that chooses nothing would be a false surface, and one that answered `Z_OK` for `on` would\npromise a refusal no door makes. A program that wants its keys in canon form has it of the checked\nconstructors, which refuse any other text in every build.",
+   "breaks": [
+    "macro ZEXT_CAP_OUTBOUND_KEY_CANON removed",
+    "macro ZEXT_FEATURE_OUTBOUND_KEY_CANON removed"
    ]
   }
  ],
@@ -2348,7 +2357,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 126",
+  "ZEXT_ABI_REVISION": "= 127",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2403,6 +2412,7 @@
   "ZEXT_CAP_GET_OPTIONS": "= 41",
   "ZEXT_CAP_GET_TO_PEER": "= 40",
   "ZEXT_CAP_GOSSIP": "= 25",
+  "ZEXT_CAP_GROUP_ANSWER_RESUME": "= 188",
   "ZEXT_CAP_GROUP_JOIN_RETRY": "= 187",
   "ZEXT_CAP_GROUP_OWN_SOURCE_FILTER": "= 181",
   "ZEXT_CAP_GROUP_PORT_KEPT": "= 182",
@@ -2467,7 +2477,6 @@
   "ZEXT_CAP_OBJECT_POOL": "= 61",
   "ZEXT_CAP_OBJECT_POOL_REGION": "= 62",
   "ZEXT_CAP_OPEN_DECLARED": "= 38",
-  "ZEXT_CAP_OUTBOUND_KEY_CANON": "= 98",
   "ZEXT_CAP_PANIC_REPORT_FORMATTED": "= 110",
   "ZEXT_CAP_PEER": "= 3",
   "ZEXT_CAP_PEER_CLOSE_FINAL": "= 169",
@@ -2723,6 +2732,7 @@
   "ZEXT_FEATURE_GET_OPTIONS": "= 0",
   "ZEXT_FEATURE_GET_TO_PEER": "= 0",
   "ZEXT_FEATURE_GOSSIP": "= 0",
+  "ZEXT_FEATURE_GROUP_ANSWER_RESUME": "= 0",
   "ZEXT_FEATURE_GROUP_JOIN_RETRY": "= 0",
   "ZEXT_FEATURE_GROUP_OWN_SOURCE_FILTER": "= 0",
   "ZEXT_FEATURE_GROUP_PORT_KEPT": "= 0",
@@ -2779,7 +2789,6 @@
   "ZEXT_FEATURE_OBJECT_POOL": "= 0",
   "ZEXT_FEATURE_OBJECT_POOL_REGION": "= 0",
   "ZEXT_FEATURE_OPEN_DECLARED": "= 0",
-  "ZEXT_FEATURE_OUTBOUND_KEY_CANON": "= 0",
   "ZEXT_FEATURE_PANIC_REPORT_FORMATTED": "= 0",
   "ZEXT_FEATURE_PEER_CLOSE_FINAL": "= 0",
   "ZEXT_FEATURE_PEER_SLOTS": "= 0",

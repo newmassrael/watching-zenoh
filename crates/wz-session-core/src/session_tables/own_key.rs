@@ -13,7 +13,6 @@
 //! registers the key and the row: the caller hands the row's callback made, and tells the peers
 //! what the take made afterwards, in the order it was made.
 
-use crate::declare_form::RetractionKey;
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
 use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
@@ -26,29 +25,15 @@ use crate::wire_id::EntityId;
 #[cfg(doc)]
 use super::EntityAsk;
 use super::{
-    DeclaredEntity, FilterAsk, InterestName, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
-    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
-    OwnDeclaration, Plane, Retraction, RowCallbacks, SessionTables,
+    DeclaredEntity, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared, KeyexprGone,
+    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, OwnDeclaration, Plane,
+    Retraction, RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
-use crate::outbound_key_gate::OutboundKeyGate;
 use crate::policy::{
-    EntityLinkRestriction, LocalQueryable, LocalSubscriber, OutboundKeyCanon, SessionPolicy,
-    WriteFilterScope,
+    EntityLinkRestriction, LocalQueryable, LocalSubscriber, SessionPolicy, WriteFilterScope,
 };
 use crate::policy_binding::{in_build, Bound, PolicyValue};
-
-/// What a kind's retraction names beside its id, where its declaration states a key for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RetractAs {
-    /// Its id alone, whatever the declaration states: a liveliness subscriber's Interest and a
-    /// write filter's.
-    ById,
-    /// The key as its announcement names it: a token's.
-    AsAnnounced,
-    /// The key as the declaration states it: a subscriber's and a queryable's.
-    Named,
-}
 
 /// What the session's policies rule of its own declarations, stated once at its open
 /// ([`SessionTables::rule`]). Each policy is held as the session's policy holds it ([`Bound`]), so
@@ -65,9 +50,6 @@ pub struct DeclareRules {
     own_queryables: Bound<LocalQueryable, { LocalQueryable::HELD }>,
     /// `entity-link-restriction`: whether a set of links an entity is limited to is honoured.
     honours: Bound<EntityLinkRestriction, { EntityLinkRestriction::HELD }>,
-    /// `outbound-key-canon`: the gate each new key of the session's own is judged by before any
-    /// link is told it.
-    outbound: Bound<OutboundKeyCanon, { OutboundKeyCanon::HELD }>,
 }
 
 impl Default for DeclareRules {
@@ -93,7 +75,6 @@ impl DeclareRules {
             EntityLinkRestriction::Off,
             EntityLinkRestriction::Off as usize,
         ),
-        outbound: Bound::or_build_default(OutboundKeyCanon::Off, OutboundKeyCanon::Off as usize),
     };
 
     /// The rules `policy` states. Each value is one the policy holds, so inside the build's
@@ -106,7 +87,6 @@ impl DeclareRules {
             honours: Bound::inside(EntityLinkRestriction::from(
                 policy.entity_link_restriction(),
             )),
-            outbound: Bound::inside(OutboundKeyCanon::from(policy.outbound_key_canon())),
         }
     }
 
@@ -126,15 +106,6 @@ impl DeclareRules {
     /// Whether a set of links an entity is limited to is honoured.
     fn honours(self) -> bool {
         self.honours.get() == EntityLinkRestriction::On
-    }
-
-    /// The gate each new key of the session's own is judged by.
-    fn outbound(self) -> OutboundKeyGate {
-        if self.outbound.get() == OutboundKeyCanon::On {
-            OutboundKeyGate::Canon
-        } else {
-            OutboundKeyGate::AsHeld
-        }
     }
 }
 
@@ -241,13 +212,12 @@ pub struct HeldDeclaration {
     pub prefix_len: usize,
 }
 
-/// The part of a key an entity's own declaration covers, the key past it, and the declaration that
-/// covers that part already: the id `0` for an empty part, which declares nothing, and the
+/// The part of a key an entity's own declaration covers, and the declaration that covers that part
+/// already: the id `0` for an empty part, which declares nothing, and the
 /// caller's when it covers exactly that part; `None` when the part is to be declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnCut<'k> {
     pub prefix: &'k str,
-    pub rest: &'k str,
     pub named: Option<KeyexprRef>,
 }
 
@@ -264,7 +234,7 @@ impl<'k> OwnCut<'k> {
         held: Option<HeldDeclaration>,
     ) -> Result<Self, RegisterError> {
         measured(longest, key)?;
-        let (prefix, rest) = own.split(key);
+        let (prefix, _) = own.split(key);
         // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
         // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
         // caller's key is the declaration already.
@@ -274,11 +244,7 @@ impl<'k> OwnCut<'k> {
             held.filter(|held| held.prefix_len == prefix.len())
                 .map(|held| held.declaration)
         };
-        Ok(Self {
-            prefix,
-            rest,
-            named,
-        })
+        Ok(Self { prefix, named })
     }
 }
 
@@ -299,9 +265,16 @@ fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
 /// its order is made ([`DeclareOrder::new`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStated {
-    /// By the declaration the caller named it by, which goes on the wire with its first entity,
-    /// its retraction naming `retraction`, `None` for none.
-    Given { retraction: Option<RetractionKey> },
+    /// By the declaration the caller named it by, `named`, the id `0` for a key it names by its
+    /// text, which goes on the wire with its first entity; `own` is the declaration the caller
+    /// states as the entity's own, the id `0` for none, its hold handed to the row where
+    /// `hands`; its retraction naming its own key where `retracts`.
+    Given {
+        named: KeyexprRef,
+        own: KeyexprRef,
+        hands: bool,
+        retracts: bool,
+    },
     /// By the entity's own declaration of the key up to `cut`, the caller holding `held`, its
     /// retraction naming its own key where `retracts`; announced on the key the caller handed
     /// where `announced`, or on that declaration. The session's key gate admits the key in the
@@ -315,9 +288,27 @@ pub enum KeyStated {
     },
 }
 
+impl KeyStated {
+    /// The declaration `key`, the entity's, goes on the wire by as the caller named it, the id
+    /// `0` for none: the one it states, or the one the caller holds where the entity is announced
+    /// on the caller's key (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_subscriber`);
+    /// none for one longer than the key.
+    pub(super) fn named(&self, key: &str) -> KeyexprRef {
+        match *self {
+            Self::Given { named, .. } => named,
+            Self::Own {
+                announced: true,
+                held: Some(held),
+                ..
+            } if held.prefix_len <= key.len() => held.declaration,
+            Self::Own { .. } => KeyexprRef::default(),
+        }
+    }
+}
+
 /// A declaration of the session's own as its door orders it, handed whole to the tables' one
 /// declaration ([`SessionTables::declare`]): its key and how its caller states the key is named,
-/// what the key the caller handed names, and the links it is limited to.
+/// and the links it is limited to.
 #[derive(Clone, Copy, Debug)]
 pub struct DeclareOrder<'k> {
     /// The entity's key.
@@ -327,15 +318,9 @@ pub struct DeclareOrder<'k> {
     /// The part of the key the entity's own declaration covers ([`OwnCut::of`]), `None` for a
     /// key the caller named, whose declaration measured it; refused for a key longer than the
     /// session holds. Made once by [`Self::new`] for every reader of the order (the door's
-    /// refusals, the key step, the retraction, the Interest's name): a cut made at each reader
+    /// refusals, the key step): a cut made at each reader
     /// is compiled into each.
     cut: Result<Option<OwnCut<'k>>, RegisterError>,
-    /// The declaration the key the caller handed names, the id `0` for none.
-    pub given: KeyexprRef,
-    /// What that key states as the entity's own declaration, and whether it hands the row its
-    /// hold: what the row owns of a key the caller named.
-    pub given_own: KeyexprRef,
-    pub given_hands: bool,
     /// The links the entity is limited to, which its own declaration is declared on.
     pub links: RowLinks,
     /// Whether the entity is limited to a set at all.
@@ -344,20 +329,11 @@ pub struct DeclareOrder<'k> {
 
 impl<'k> DeclareOrder<'k> {
     /// The order of an entity on `key`, named as `stated` says, the session holding keys up to
-    /// `longest`: the key the caller handed names `given`, states `given_own` as the entity's own
-    /// declaration and hands the row its hold where `given_hands`; limited to a set where
-    /// `restricted`, on every link until the take sets [`Self::links`]. The key is cut here, once.
+    /// `longest`; limited to a set where `restricted`, on every link until the take sets
+    /// [`Self::links`]. The key is cut here, once.
     // Out of line: the engine's declaration and its canon form of the key make it.
     #[inline(never)]
-    pub fn new(
-        key: &'k str,
-        stated: KeyStated,
-        longest: Quota,
-        given: KeyexprRef,
-        given_own: KeyexprRef,
-        given_hands: bool,
-        restricted: bool,
-    ) -> Self {
+    pub fn new(key: &'k str, stated: KeyStated, longest: Quota, restricted: bool) -> Self {
         let cut = match stated {
             KeyStated::Given { .. } => Ok(None),
             KeyStated::Own { cut, held, .. } => OwnCut::of(longest, key, cut, held).map(Some),
@@ -366,9 +342,6 @@ impl<'k> DeclareOrder<'k> {
             key,
             stated,
             cut,
-            given,
-            given_own,
-            given_hands,
             links: RowLinks::ANY,
             restricted,
         }
@@ -393,55 +366,14 @@ impl<'k> DeclareOrder<'k> {
         }
     }
 
-    /// The key past the entity's own declaration: the whole key where the caller named it, and
-    /// where the cut refused it, an order the key step refuses before anything reads its rest.
-    fn rest(&self) -> &'k str {
-        match self.cut {
-            Ok(Some(cut)) => cut.rest,
-            Ok(None) | Err(_) => self.key,
-        }
-    }
-
-    /// The retraction of the entity whose kind's retraction names `retract` beside its id, and
-    /// whose own declaration the key step left as `own`.
-    fn retraction(&self, retract: RetractAs, own: Option<KeyexprRef>) -> Retraction {
-        let named = match self.stated {
-            KeyStated::Given { retraction } => retraction,
-            KeyStated::Own { retracts, .. } => retracts.then(|| match own {
-                Some(own) if own.id != 0 => RetractionKey::declared(own.id, self.rest()),
-                _ => RetractionKey::literal(),
-            }),
-        };
-        match (retract, named) {
-            (RetractAs::Named, Some(key)) => Retraction::Named(key),
-            (RetractAs::AsAnnounced, Some(_)) => Retraction::AsAnnounced,
-            _ => Retraction::ById,
-        }
-    }
-
-    /// How a write filter's Interest names its key: by the entity's own declaration where that
-    /// names the key on the wire, with the rest past it, the whole key where it covers none;
-    /// as `name` says otherwise.
-    pub fn interest_name(
-        &self,
-        own: Option<KeyexprRef>,
-        name: InterestName<'k>,
-    ) -> InterestName<'k> {
+    /// What the entity's retraction names beside its id, `retract` by its kind: its id alone
+    /// where the declaration states no key for it.
+    fn retraction(&self, retract: Retraction) -> Retraction {
         match self.stated {
-            KeyStated::Own {
-                announced: false, ..
-            } => {
-                let (mapping_id, suffix) = match own {
-                    Some(own) if own.id != 0 => (own.id, self.rest()),
-                    _ => (0, self.key),
-                };
-                InterestName {
-                    mapping_id,
-                    suffix: crate::wire_key::KeyText::new(suffix),
-                    aggregate: name.aggregate,
-                }
+            KeyStated::Given { retracts: true, .. } | KeyStated::Own { retracts: true, .. } => {
+                retract
             }
-            _ => name,
+            _ => Retraction::ById,
         }
     }
 }
@@ -466,8 +398,6 @@ pub enum Unnamed {
     Gate(crate::key_gate::Refusal),
     /// A set of links the session honours none of.
     SetNotHonoured,
-    /// The outbound key gate, which no link would carry the key past.
-    Outbound,
     /// The telling: a client's one link refused a row of it.
     Untold,
     /// The entity's kind: one this build keeps no row of, which another crate of the build
@@ -484,8 +414,8 @@ pub enum RowAsk<'k, 's, C> {
     /// row's write. The order leaves the place only for the write; a refusal leaves it there.
     Listener(&'s mut Option<ListenerAsk<C>>),
     /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
-    /// session's own entities and the peers' declarations count, how its Interest names its key
-    /// where the filter's own declaration does not ([`DeclareOrder::interest_name`]), when the
+    /// session's own entities and the peers' declarations count, whether its Interest asks for
+    /// aggregated answers, when the
     /// session's faces are asked it, and the schema of its entity's encoding; and how a write of
     /// its entity that brings nothing of its own is sent plain, `None` for the general way, which
     /// its row keeps where the entity's own declaration names its key.
@@ -493,7 +423,7 @@ pub enum RowAsk<'k, 's, C> {
         plane: Plane,
         count_local: bool,
         count_peers: bool,
-        name: InterestName<'k>,
+        aggregate: bool,
         asks: Asking,
         schema: Option<&'k [u8]>,
         #[cfg(feature = "alloc")]
@@ -548,9 +478,10 @@ impl Asking {
 }
 
 impl<C> RowAsk<'_, '_, C> {
-    /// What the entity's retraction names beside its id, by its kind: [`Unnamed::NotBuilt`] for
-    /// an entity's order of a kind this build keeps no row of, which its door left out.
-    pub(super) fn retract(&self) -> Result<RetractAs, Unnamed> {
+    /// What the entity's retraction names beside its id by its kind, where its declaration states
+    /// that it names the key: [`Unnamed::NotBuilt`] for an entity's order of a kind this build
+    /// keeps no row of, which its door left out.
+    pub(super) fn retract(&self) -> Result<Retraction, Unnamed> {
         match self {
             Self::Listener(place) => match place.as_ref().map(ListenerAsk::kind) {
                 None => Err(Unnamed::NotBuilt),
@@ -558,12 +489,12 @@ impl<C> RowAsk<'_, '_, C> {
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
                 // A token's retraction names its key as its announcement does, and no door lends
                 // its key.
-                Some(ListenerKind::Token) => Ok(RetractAs::AsAnnounced),
+                Some(ListenerKind::Token) => Ok(Retraction::AsAnnounced),
                 // Its Interest names no key when it ends: its id alone does.
-                Some(ListenerKind::Tokens) => Ok(RetractAs::ById),
-                Some(_) => Ok(RetractAs::Named),
+                Some(ListenerKind::Tokens) => Ok(Retraction::ById),
+                Some(_) => Ok(Retraction::Own),
             },
-            Self::WriteFilter { .. } => Ok(RetractAs::ById),
+            Self::WriteFilter { .. } => Ok(Retraction::ById),
         }
     }
 }
@@ -614,9 +545,7 @@ pub struct Made {
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Declare `prefix` as the session's own on `links`, or hold the declaration of it the session
     /// made already once more, under an id `usable` admits: a full table makes room of a
-    /// declaration the session keeps for the peers until its close, and a new key the session's
-    /// outbound gate refuses (`outbound-key-canon`, [`DeclareRules`]) is not declared, as no link would
-    /// carry it. What the peers are told of it is written to `told`, which the caller hands as
+    /// declaration the session keeps for the peers until its close. What the peers are told of it is written to `told`, which the caller hands as
     /// nothing told: the row told now, a new one the session tells as it is made, the row told
     /// again, and the declaration evicted for room, whose retraction goes first; that one is
     /// written there when the key is refused too.
@@ -641,14 +570,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             made => made,
         };
         let declared = made.map_err(Unnamed::Table)?;
-        let (on_wire, refused) = self.keyexpr(declared.handle).map_or((false, false), |row| {
-            let refuses = || self.declare_rules.outbound().refuses(row.key());
-            (row.told(), declared.new && refuses())
-        });
-        if refused {
-            self.let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
-            return Err(Unnamed::Outbound);
-        }
+        let on_wire = self.keyexpr(declared.handle).is_some_and(|row| row.told());
         told.rows[0] = (declared.new && on_wire).then_some(declared.handle);
         told.again =
             (!declared.new && on_wire && self.keyexpr_rules.again()).then_some(declared.handle);
@@ -730,7 +652,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// way, which `told` names then too; an entity's order stays in the caller's place as the door
     /// made it, for the caller to let go of where it holds no lock. A write filter asks the faces
     /// its Interest as its rule says ([`Asking`]), whether a router is a peer read of `side` only
-    /// where the rule asks it; its row keeps the name each group is asked by, asked or not. `side`
+    /// where the rule asks it; its row keeps the id each group is asked by, asked or not. `side`
     /// says which entity an aggregate of its own stands for ([`DeclareSide::stands_on`]).
     // Out of line, every kind's declaration this one body: what it takes is written where it
     // keeps it, and what it answers is by value.
@@ -754,13 +676,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The caller's declaration and the entity's own, each found once and named by its row from
         // here on: the own one at the row the step took its hold at, or with the caller's where
         // the caller's key names both by one.
-        let given = self.keyexpr_at(order.given);
-        let (own, handed) = match step.own {
-            Some(own) => (own, step.handed),
-            None => (order.given_own, order.given_hands),
+        let named = order.stated.named(order.key);
+        let given = self.keyexpr_at(named);
+        let (own, handed) = match (step.own, order.stated) {
+            (Some(own), _) => (own, step.handed),
+            (None, KeyStated::Given { own, hands, .. }) => (own, hands),
+            (None, KeyStated::Own { .. }) => (KeyexprRef::default(), false),
         };
         let own = match own.row {
-            _ if own == order.given => given,
+            _ if own == named => given,
             Some(row) if step.handed => Some(row),
             _ => self.keyexpr_at(own),
         };
@@ -772,7 +696,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 _ => given,
             },
             own: own.map(|handle| OwnDeclaration { handle, handed }),
-            retraction: order.retraction(retract, step.own),
+            retraction: order.retraction(retract),
         };
         let written = match entity {
             // Taken out of the caller's place once the table admits the row, and left there when
@@ -795,7 +719,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 plane,
                 count_local,
                 count_peers,
-                name,
+                aggregate,
                 asks,
                 schema,
                 #[cfg(feature = "alloc")]
@@ -815,7 +739,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "alloc")]
                     plain: plain.zip(step.own.filter(|own| own.id != 0)),
                 };
-                let name = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.
                 #[cfg(feature = "declaration-aggregation")]
@@ -828,12 +751,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     true => Asking::Always,
                     false => Asking::Never,
                 };
-                // The groups are asked by the name whether the faces are asked it or not.
-                let number = match name {
-                    Some(name) if asks.asks(|| side.router_peer()) => {
-                        super::FilterNumber::Asks(name)
-                    }
-                    name => super::FilterNumber::Spends(name),
+                // The groups are asked by the id whether the faces are asked by it or not.
+                let number = if rules.filters_ask_none() {
+                    super::FilterNumber::Spends
+                } else if asks.asks(|| side.router_peer()) {
+                    super::FilterNumber::Asks { aggregate }
+                } else {
+                    super::FilterNumber::Names
                 };
                 self.put_entity_filter(filter, number, form, order.links)
             }

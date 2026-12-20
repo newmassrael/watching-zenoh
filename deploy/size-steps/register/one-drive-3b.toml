@@ -1,0 +1,14 @@
+title = "one read, step 3b: a batch's own questions asked once"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-9c"
+change = "I1832a6678d8a4ca518b8b4e66bc1f4df86113d7e"
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# Measured with the steps of one-drive-2f and 3a that land beside it, over main (nostd, pdef, api,
+# ship): flash -192, -1792, -3448, -3344; RAM +0. Only the api was read again after the fix that
+# leaves a link's word read as its step ends; before that fix it was -3672 over an earlier main.
+deletes = ["Session::take_link", "Session::drop_taken"]
+after = ["one-drive-3a"]

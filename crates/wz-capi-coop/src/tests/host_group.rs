@@ -381,7 +381,7 @@ mod counted_when_lost {
     use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
     use wz_session_core::transport_refusal::LinkOpenError;
 
-    use crate::tests::sim::Sim;
+    use crate::tests::sim::{SeededEntropy, Sim};
 
     /// How long after its loss the group is joined again, in milliseconds.
     const REJOIN_MS: u16 = 10_000;
@@ -447,13 +447,13 @@ mod counted_when_lost {
         }
     }
 
-    type InMemoryLinks = <IpLinks<
+    type InMemoryLinks = <<IpLinks<
         host::UdpSocket,
         host::TcpDial,
         NoDial,
         InMemory,
         crate::LinkCount,
-    > as crate::ComposedLinks>::Closed;
+    > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
 
     /// The transports `registry` counts as open, and whether it keeps one marked disconnected.
     fn counted(registry: StatsRegistry) -> (String, bool) {
@@ -506,7 +506,8 @@ mod counted_when_lost {
         let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(joins.clone())
-            .closed();
+            .closed()
+            .drawing();
         let member: EngineHold<Session<InMemoryLinks, _>> =
             Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
                 .expect("the member joins the group in memory");
@@ -761,7 +762,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
 /// on the announcement and shuts on the retraction. The CONTROL is the filter before any
 /// declaration. Turned red by a retraction the groups are not told (`Replays::retract`'s groups),
 /// which leaves the filter open, or by an announcement they are not told
-/// (`Replays::tell_groups_declared`), which never opens it.
+/// (`Replays::announce`), which never opens it.
 #[cfg(feature = "threads")]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

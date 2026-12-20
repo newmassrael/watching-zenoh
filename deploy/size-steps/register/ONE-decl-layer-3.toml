@@ -1,0 +1,15 @@
+title = "what a declared row tells, read of the row and kept nowhere beside it"
+design = "docs/design/one-decl-layer.md"
+section = "7"
+status = "branch"
+branch = "decl-filter-name-1219"
+change = "I7f556077986fb57d0e62dac57d90d04407f03266"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# The walk's own reader of a row, InterestName, KeptName, HeldInterest, SessionApi::filter_facts,
+# RetractAs and the RetractionKey a Retraction kept: inlined or a part of a body that stays, so no
+# symbol of the image is named.
+estimate = [2000, 4000]
+deletes = []
+after = ["ONE-decl-layer-2"]

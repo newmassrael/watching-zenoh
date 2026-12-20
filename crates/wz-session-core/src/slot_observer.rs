@@ -843,12 +843,16 @@ impl QuerySink for NoSink {
 }
 
 impl DeclSink for NoSink {
+    const OBSERVES: bool = false;
+
     fn on_declared(&mut self, _decl: &dyn crate::decl_sink::DeclView) {
         match *self {}
     }
 }
 
 impl UndeclSink for NoSink {
+    const OBSERVES: bool = false;
+
     fn on_undeclared(&mut self, _id: u64) {
         match *self {}
     }
@@ -2457,7 +2461,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
         let told = crate::declare::remote::Told::Elsewhere;
         #[cfg(feature = "liveliness-token")]
-        if named == Some(DeclKind::Token) {
+        if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
+            && named == Some(DeclKind::Token)
+        {
             #[cfg(feature = "liveliness-get")]
             let claimed = |id: u64| requesters.claims(id);
             #[cfg(not(feature = "liveliness-get"))]
@@ -3728,6 +3734,23 @@ mod tests {
             Some(crate::extbound::INITIAL_INTEREST_ID)
         ));
         assert!(peers.remote_subscribers().initial_declarations_final());
+    }
+
+    /// The planes that tell a peer's declarations to observers leave a build whose sink types make
+    /// no value, and stay in one whose do. Turned red by `NoSink` answering that it observes, or by
+    /// a sink of values answering that it does not.
+    #[test]
+    fn only_a_sink_type_that_makes_values_observes() {
+        use crate::decl_sink::{DeclSink, UndeclSink};
+        assert_eq!(
+            [
+                <NoSink as DeclSink>::OBSERVES,
+                <NoSink as UndeclSink>::OBSERVES,
+                <crate::decl_sink::BoxedDeclSink as DeclSink>::OBSERVES,
+                <crate::decl_sink::BoxedUndeclSink as UndeclSink>::OBSERVES,
+            ],
+            [false, false, true, true],
+        );
     }
 
     /// A Declare's own entry, which a caller that matched the record's kind once hands it, still

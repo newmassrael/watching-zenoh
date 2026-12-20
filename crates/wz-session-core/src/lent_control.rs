@@ -3019,7 +3019,7 @@ mod tests {
     /// (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
     /// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`); the exact Interest is
     /// the owned builder's bytes. A key whose rest past its declaration is empty reaches the writer
-    /// with no suffix (`session_tables::InterestName`, whose suffix is a `wire_key::KeyText`).
+    /// with no suffix (`SessionTables::filter_interest`).
     /// Turned red by a writer that sets `N` or writes a suffix length for no suffix.
     #[cfg(all(
         feature = "declare-subscriber",

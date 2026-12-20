@@ -6132,7 +6132,6 @@ mod wake_budget_tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
-            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -7867,7 +7866,6 @@ mod slot_step_tests {
             limits: wz_session_core::limits::SessionLimits::BUILD,
             cookie_signing_key: SigningKey::from_slice(&[7u8; 32]).expect("key").into(),
             region: None,
-            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 

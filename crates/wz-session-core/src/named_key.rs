@@ -44,26 +44,11 @@ impl<'p> Prefix<'p> {
 }
 
 /// A key a session sends: its whole text and the form the wire names it by, which agree.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NamedKey<'a> {
     text: KeyText<'a>,
     wire: WireKey<'a>,
-    /// Whether the text passed the wire's pre-emit gate where the session's tables kept it
-    /// (`Self::check_outbound`): set by those tables alone, from the judgement of the row. Only a
-    /// build with the gate judges a key.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    proven: bool,
 }
-
-/// Two keys are one key when their texts and wire forms are: what is known of the text is not
-/// part of the key.
-impl PartialEq for NamedKey<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text && self.wire == other.wire
-    }
-}
-
-impl Eq for NamedKey<'_> {}
 
 impl<'a> NamedKey<'a> {
     /// `text`, named whole on the wire; `None` for an empty text, which names no key.
@@ -72,8 +57,6 @@ impl<'a> NamedKey<'a> {
             Some(text) => Some(Self {
                 text,
                 wire: WireKey::Literal(text),
-                #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-                proven: false,
             }),
             None => None,
         }
@@ -86,8 +69,6 @@ impl<'a> NamedKey<'a> {
         Some(Self {
             text: KeyText::new(text)?,
             wire: WireKey::mapped(prefix.id, KeyText::new(rest)),
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven: false,
         })
     }
 
@@ -121,8 +102,6 @@ impl<'a> NamedKey<'a> {
         Some(Self {
             text: KeyText::new(text)?,
             wire: WireKey::Id(MappedId::new(head.id())?),
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven: false,
         })
     }
 
@@ -134,12 +113,7 @@ impl<'a> NamedKey<'a> {
             WireKey::Id(id) => (Some(id), 0),
             WireKey::IdSuffix(id, rest) => (Some(id), rest.as_str().len()),
         };
-        KeyShape {
-            by,
-            rest,
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven: self.proven,
-        }
+        KeyShape { by, rest }
     }
 
     /// The whole text.
@@ -151,55 +125,16 @@ impl<'a> NamedKey<'a> {
     pub const fn wire(self) -> WireKey<'a> {
         self.wire
     }
-
-    /// This key, its text proven to pass the wire's pre-emit gate: for the session's tables, which
-    /// judged it once where they kept it ([`crate::session_tables::SessionTables::named`]).
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    pub(crate) const fn proven(self) -> Self {
-        Self {
-            proven: true,
-            ..self
-        }
-    }
-
-    /// Whether the text was proven to pass the wire's pre-emit gate where it was kept.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    pub const fn is_proven(self) -> bool {
-        self.proven
-    }
-
-    /// The wire's pre-emit gate on the text under the session's `gate`
-    /// ([`OutboundKeyGate::judge`]), judged again only for a key not proven where it was kept:
-    /// every send of a declaration reads it, so a key the tables judged when they kept it is not
-    /// walked again at each link it is announced or replayed on. A session that sends keys as they
-    /// are held ([`OutboundKeyGate::AsHeld`]), and a build without the gate
-    /// (`outbound-key-canon`), admit every key, as zenoh-pico sends the key its program holds.
-    ///
-    /// [`OutboundKeyGate::judge`]: crate::session_init_params::OutboundKeyGate::judge
-    /// [`OutboundKeyGate::AsHeld`]: crate::session_init_params::OutboundKeyGate::AsHeld
-    #[cfg(feature = "storage-profile")]
-    pub fn check_outbound(
-        self,
-        gate: crate::session_init_params::OutboundKeyGate,
-    ) -> Result<(), crate::keyexpr_canon::OutboundKeyexprError> {
-        #[cfg(feature = "outbound-key-canon")]
-        if self.proven {
-            return Ok(());
-        }
-        gate.judge(self.text())
-    }
 }
 
 /// How a key is named apart from its text ([`NamedKey::shape`]): the declaration it is named by,
-/// if any, how many bytes at the end of its text follow that declaration, and whether its text
-/// was proven where it was kept. It borrows nothing, so a holder that copies a key's text out of
-/// the tables that keep it names the copy by it as the tables named the original.
+/// if any, and how many bytes at the end of its text follow that declaration. It borrows nothing,
+/// so a holder that copies a key's text out of the tables that keep it names the copy by it as the
+/// tables named the original.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyShape {
     by: Option<MappedId>,
     rest: usize,
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    proven: bool,
 }
 
 impl KeyShape {
@@ -216,8 +151,6 @@ impl KeyShape {
         Some(NamedKey {
             text: KeyText::new(text)?,
             wire,
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven: self.proven,
         })
     }
 }
@@ -317,45 +250,5 @@ mod tests {
         );
         assert_eq!(NamedKey::by_key_table("built/rig/x"), None);
         assert_eq!(NamedKey::by_key_table("home/temp"), None);
-    }
-
-    /// A key made by a front end is not proven and is judged by the wire's gate, which refuses a
-    /// text of the family pico aborts on; a key the tables proved is admitted with no walk, and is
-    /// the same key as the unproven one. Turned red by a key proven where it was made
-    /// (`NamedKey::literal`), or by the gate trusting an unproven key.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    #[test]
-    fn only_a_key_the_tables_proved_skips_the_wire_gate() {
-        use crate::session_init_params::OutboundKeyGate::Canon;
-        let refused = NamedKey::literal("**/c/*").unwrap();
-        assert!(!refused.is_proven());
-        assert!(refused.check_outbound(Canon).is_err());
-        let plain = NamedKey::literal("home/temp").unwrap();
-        assert!(!plain.is_proven());
-        assert!(plain.check_outbound(Canon).is_ok());
-        let proven = plain.proven();
-        assert!(proven.is_proven());
-        assert!(proven.check_outbound(Canon).is_ok());
-        assert_eq!(
-            proven, plain,
-            "what is known of the text is not part of the key"
-        );
-    }
-
-    /// A session that sends keys as they are held, and every session of a build without the
-    /// outbound key gate, passes every key: the family a zenoh-pico peer's canonizer aborts on, and
-    /// a text not in canon form, as well as a plain key. A session held to canon form refuses the
-    /// first two exactly where the build has the gate. Turned red by `check_outbound` judging a key
-    /// by the build alone, or under `AsHeld`.
-    #[cfg(feature = "storage-profile")]
-    #[test]
-    fn a_key_is_judged_only_under_a_canon_gate_of_a_build_with_it() {
-        use crate::session_init_params::OutboundKeyGate::{AsHeld, Canon};
-        for text in ["**/c/*", "demo//a", "home/temp"] {
-            let key = NamedKey::literal(text).unwrap();
-            assert_eq!(key.check_outbound(AsHeld), Ok(()), "{text}");
-            let refused = cfg!(feature = "outbound-key-canon") && text != "home/temp";
-            assert_eq!(key.check_outbound(Canon).is_err(), refused, "{text}");
-        }
     }
 }

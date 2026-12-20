@@ -101,11 +101,9 @@ pub struct zext_session_facts_t {
     /// How many frames one instance's ring of a replay cache made on the session may keep
     /// (`REPLAY_DEPTH_MAX`), 0 for no bound. Added in minor version 1.
     pub replay_depth_max: usize,
-    /// Whether the session holds a key it declares, asks or sends to the outbound key gate: its
-    /// `outbound-key-canon` policy is on, in a build that has the gate. A door that judges a key
-    /// before it reaches the session judges it then, and only then. Added in minor version 6, and
-    /// written by `struct_size`: only into a struct that holds it, so a caller of an earlier minor
-    /// version is still answered, and read only where the `struct_size` written covers it.
+    /// Reserved: always false, and read by nothing. A key is judged where it is made, and no
+    /// session judges it again. Added in minor version 6, and written by `struct_size`: only into a
+    /// struct that holds it, so a caller of an earlier minor version is still answered.
     pub outbound_key_canon: bool,
     /// Whether a put the session makes may be addressed to one node (`zext_put`'s destination):
     /// its `targeted-publication` is on. Added in minor version 9, in the bytes minor version 8
@@ -333,7 +331,7 @@ pub unsafe extern "C" fn zext_interface_session_facts(
             replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max()),
             #[cfg(not(feature = "query"))]
             replay_depth_max: 0,
-            outbound_key_canon: handle.ext.key_gate().judges(),
+            outbound_key_canon: false,
             targeted_publication: BINDING_READS && policy.targeted_publication(),
             link_peer_carried: LINK_PEER_CARRIED,
             reserved_tail: [0; 5],

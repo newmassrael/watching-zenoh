@@ -362,7 +362,7 @@ use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
-use wz_session_core::keyexpr_canon::{into_canon_form, is_canon, KeyexprDialect};
+use wz_session_core::keyexpr_canon::{into_canon_form, is_canon};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::lent_control::{LentDeclaration, LiteralKeyexpr};
 use wz_session_core::linkstate_oam::{
@@ -2564,7 +2564,7 @@ fn push_in_canon_form(push: RoutedPush<'_, '_>, text: &str) -> Option<(String, P
 fn held_declared_key(form: RouterDeclaredKey, text: String) -> Option<String> {
     match wz_session_core::policy_binding::in_build(form) {
         RouterDeclaredKey::Canon => into_canon_form(text),
-        RouterDeclaredKey::AsGiven if is_canon(&text, KeyexprDialect::Pico) => Some(text),
+        RouterDeclaredKey::AsGiven if is_canon(&text) => Some(text),
         RouterDeclaredKey::AsGiven => into_canon_form(text.clone()).map(|_| text),
     }
 }
@@ -10557,7 +10557,7 @@ impl<
         // the one key it is routed by. The face's alias names the text as declared, so its legs
         // are not the form's.
         let canonized;
-        let (push, keyexpr, alias) = if is_canon(&keyexpr, KeyexprDialect::Pico) {
+        let (push, keyexpr, alias) = if is_canon(&keyexpr) {
             (push, keyexpr, alias)
         } else {
             let Some((form, held)) = push_in_canon_form(push, &keyexpr) else {

@@ -133,6 +133,16 @@ impl Ledger {
         seen != self.seen
     }
 
+    /// Whether the links moved since the last service left their count, now at `moves`, or the
+    /// bookkeeping is owed whatever the counts (`Self::owe`): what the session's entries of a
+    /// read's wait are put anew for (`Session::session_turn`), which a write of the faces'
+    /// declaration tables does not change.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[inline]
+    pub(super) fn links_moved(&self, moves: u32) -> bool {
+        self.owed || self.seen.moves != moves
+    }
+
     /// The bookkeeping is owed at the next step, whatever the time and the counts.
     #[inline]
     pub(super) fn owe(&mut self) {

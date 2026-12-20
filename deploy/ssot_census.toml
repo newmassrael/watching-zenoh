@@ -35,15 +35,10 @@
 #   config_default  ssot_config_default_gate  a declared default restated as a literal
 
 # ---- type_twin ----
-#
-# Red and kept, with the commits that made them: shape:LinkKey=OwedKey. OwedKey (6e108da5c8) is
-# the tag of a LinkKey (2044424493) a kept Interest answer holds with the key's text beside it;
-# a LinkKey borrows that text, which the row cannot hold. It goes when the kept answer holds the
-# key in a form that lends a LinkKey.
 
 [totals.type_twin]
-items = 418
-bytes = 245055
+items = 415
+bytes = 242763
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -1357,19 +1352,6 @@ register = ["G0-e"]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:GroupRows"
-count = 2
-bytes = 268
-allow = "two concepts named alike: the slot rows of the engine's groups in its face table (e41507660f) and the groups a pico config's rows name (93a4ac52e2)"
-sites = [
-  "crates/wz-capi-coop/src/engine/group.rs:564",
-  "crates/wz-capi-pico/src/session_groups.rs:206",
-]
-source = "crates/wz-capi-coop/src/engine/group.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:GroupState"
 count = 2
 bytes = 458
@@ -1469,21 +1451,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:HeldInterest"
-count = 2
-bytes = 456
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["interest"]
-sites = [
-  "crates/wz-router-core/src/router_forward/brokered_interest.rs:98",
-  "crates/wz-session-core/src/session_tables.rs:2386",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
-
-[[type_twin]]
 key = "name:HeldLink"
 count = 3
 bytes = 310
@@ -1512,19 +1479,6 @@ sites = [
 source = "crates/wz-session-core/src/row_link.rs"
 register = []
 why = "one compound name in 3 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:HeldRows"
-count = 2
-bytes = 160
-allow = "two concepts named alike: a pump's count of held rows (224cb696fc) and the table of a session's held replies (e7e414b89b)"
-sites = [
-  "crates/wz-runtime-coop/src/pump_rows.rs:46",
-  "crates/wz-session-core/src/reply_hold.rs:574",
-]
-source = "crates/wz-session-core/src/reply_hold.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:HelloState"
@@ -2030,19 +1984,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:LinkStage"
-count = 2
-bytes = 917
-allow = "two concepts named alike: what a pico session makes its links with (088ab1284f) and the stage of one peer's link in its row (02c670b7eb)"
-sites = [
-  "crates/wz-capi-pico/src/session.rs:6029",
-  "crates/wz-session-core/src/peer_row.rs:429",
-]
-source = "crates/wz-session-core/src/peer_row.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:LinkState"
 count = 3
 bytes = 1570
@@ -2340,19 +2281,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:NoLink"
-count = 2
-bytes = 202
-allow = "two concepts named alike: a datagram link no stack has (a2e6ead492) and the parts of a peer row that holds no link (b1ab32d758)"
-sites = [
-  "crates/wz-capi-coop/src/engine/registry.rs:1042",
-  "crates/wz-runtime-coop/src/link_body.rs:86",
-]
-source = "crates/wz-runtime-coop/src/link_body.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:NoPlace"
 count = 3
 bytes = 610
@@ -2366,19 +2294,6 @@ sites = [
 source = ""
 register = []
 why = "one compound name in 3 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:NoPlaces"
-count = 2
-bytes = 102
-allow = "two concepts named alike: an ABI that keeps no places of its own (bcf2847d9b) and a face table range that hands out no place (ee3ac712d7)"
-sites = [
-  "crates/wz-capi-port/src/abi_places.rs:219",
-  "crates/wz-session-core/src/face_table.rs:110",
-]
-source = "crates/wz-session-core/src/face_table.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:NoReplies"
@@ -3205,23 +3120,6 @@ sites = [
   "crates/wz-capture/src/exchange.rs:430",
   "crates/wz-session-core/src/row_link.rs:601",
   "crates/wz-session-core/src/sink.rs:384",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:RowPlaces"
-count = 3
-bytes = 658
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["interest"]
-allow = "three concepts named alike: the types share no member"
-sites = [
-  "crates/wz-capi-coop/src/engine/reach.rs:225",
-  "crates/wz-session-core/src/peer_row.rs:541",
-  "crates/wz-session-core/src/session_tables/told.rs:519",
 ]
 source = ""
 register = []
@@ -6160,18 +6058,6 @@ register = []
 why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:LinkKey=OwedKey"
-count = 2
-bytes = 491
-sites = [
-  "crates/wz-capi-coop/src/engine/replay.rs:2407",
-  "crates/wz-session-core/src/pubsub.rs:771",
-]
-source = "crates/wz-session-core/src/pubsub.rs"
-register = []
-why = "3 members, the same set, in 2 crates"
-
-[[type_twin]]
 key = "shape:LoadRequest=PluginLoad=PluginLoadRequest"
 count = 3
 bytes = 591
@@ -6185,21 +6071,6 @@ sites = [
 source = ""
 register = []
 why = "4 members, the same set, in 3 crates"
-
-[[type_twin]]
-key = "shape:OwnCut=OwnKeyStep"
-count = 2
-bytes = 432
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["decl"]
-sites = [
-  "crates/wz-capi-port/src/declare_request.rs:440",
-  "crates/wz-session-core/src/session_tables/own_key.rs:248",
-]
-source = "crates/wz-session-core/src/session_tables/own_key.rs"
-register = []
-why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:OwnedReply=OwnedReplyCallback"
