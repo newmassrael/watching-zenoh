@@ -13,6 +13,7 @@
 use core::num::NonZeroU64;
 #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 use wz_open_plan::auth_statement::AuthStatement;
+use wz_open_plan::configured_zid::ConfiguredZid;
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 #[cfg(feature = "interceptors")]
 use wz_open_plan::policy_statement::PolicyStatement;
@@ -423,7 +424,7 @@ impl PlannedOpen {
                 listen_pace: PaceRule::of(listen.schedule),
             },
             whatami: plan.role,
-            zid: plan.zid.map(|zid| zid.wire_zid()),
+            zid: plan.zid.map(ConfiguredZid::into_wire),
             owned_address: plan.session.owned_address,
             batch_size: plan.batch_size,
             lease_ms: plan.lease_ms,

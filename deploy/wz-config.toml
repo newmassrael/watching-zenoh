@@ -3678,7 +3678,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A group's join the stack has not answered by the open's timeout is given up, and one whose session did not go past its first step by then is stopped (a join again once the group was up by the reconnect attempt's bound, each by the bound the group's endpoint states); a join that came to nothing before any was up is tried again at the pace of the open's listen retry while it lasts (wz-own). Off, a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once, as zenoh-pico's open of a group fails with its transport; a group lost once up is joined again past its reopen wait either way."
+help = "A group's join the stack has not answered by the open's timeout is given up, and one whose session did not go past its first step by then is stopped (a join again once the group was up by the reconnect attempt's bound, each by the bound the group's endpoint states); a join that came to nothing before any was up is tried again at the pace of the open's listen retry while it lasts (wz-own). Off, a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once, as zenoh-pico's open of a group fails with its transport; a group lost once up is joined again at once, and at its reopen wait after a try that failed, either way."
 
 # A member's answer the group's socket refused part of, kept in the group's row and gone on with
 # from the refused reply (wz-capi-coop's feature of the same name). Off in a build that names
@@ -9076,10 +9076,11 @@ binding_fixed = "none"
 read = "snapshot"
 wire = "timing"
 help = '''
-How long, in milliseconds, a session waits to join a multicast group again
-once the group it had joined was lost, and between the tries after, whatever
-its reconnect policy, as zenoh-pico reopens a failed multicast transport a
-second after a try that failed. Read by the cooperative engine.
+How long, in milliseconds, a session waits between its tries to join again a
+multicast group it had joined and lost, whatever its reconnect policy: the
+first is made at once, and each after a try that failed, as zenoh-pico reopens
+a failed multicast transport at once and then a second after each try that
+failed. Read by the cooperative engine.
 '''
 
 [limit.pico]

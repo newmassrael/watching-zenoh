@@ -1054,7 +1054,8 @@ group-port-kept = []
 # that came to nothing before any was up tried again at the pace of the open's listen retry while
 # it lasts. Off, as zenoh-pico's open of a group, a join is waited for with no deadline and one
 # that comes to nothing before any was up goes to the session at once. A group lost once up is
-# joined again past its reopen wait either way, as zenoh-pico's reopen task rejoins it.
+# joined again at once, and at its reopen wait after a try that failed, either way, as
+# zenoh-pico's reopen task rejoins it.
 group-join-retry = []
 # `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused,
 # its Final not sent, kept in the group's row and gone on with from that reply by the row's walks

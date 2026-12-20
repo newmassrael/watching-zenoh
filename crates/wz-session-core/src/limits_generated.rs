@@ -2076,10 +2076,11 @@ const _: LimitDomain = ReconnectAttemptTimeoutMs::DOMAIN;
 pub type ReconnectAttemptTimeoutMsHeld =
     Limited<ReconnectAttemptTimeoutMs, { ReconnectAttemptTimeoutMs::HELD }>;
 
-/// `MULTICAST_REOPEN_INTERVAL_MS`: How long, in milliseconds, a session waits to join a
-/// multicast group again once the group it had joined was lost, and between the tries
-/// after, whatever its reconnect policy, as zenoh-pico reopens a failed multicast transport
-/// a second after a try that failed.
+/// `MULTICAST_REOPEN_INTERVAL_MS`: How long, in milliseconds, a session waits between its
+/// tries to join again a multicast group it had joined and lost, whatever its reconnect
+/// policy: the first is made at once, and each after a try that failed, as zenoh-pico
+/// reopens a failed multicast transport at once and then a second after each try that
+/// failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MulticastReopenIntervalMs;
 

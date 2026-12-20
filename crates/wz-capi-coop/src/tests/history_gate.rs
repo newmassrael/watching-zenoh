@@ -475,7 +475,7 @@ fn a_put_to_a_node_behind_a_closed_gate_reaches_none_until_it_opens() {
         let filter = filter.expect("gated");
         let to = |zid| {
             PublishOptions::put()
-                .with_target_peer(super::config_zid(zid).expect("the stand-in's id").zid())
+                .with_target_peer(super::config_zid(zid).expect("the stand-in's id"))
         };
         for (what, node, sent) in [
             ("CONTROL: an open link", super::ROUTER_ZID, [1, 0, 0]),
@@ -534,7 +534,6 @@ fn a_set_with_a_node_behind_a_closed_gate_is_sent_to_none_until_it_opens() {
         let set = [super::ROUTER_ZID, SECOND_ZID].map(|zid| {
             super::config_zid(zid)
                 .expect("the stand-in's id")
-                .zid()
                 .to_padded()
         });
         let to = |nodes| {

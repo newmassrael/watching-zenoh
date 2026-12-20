@@ -829,7 +829,7 @@ R5a landed: section 7.7.
 - **The close** (`DirectFaces::leave_groups`): under the session's lock, before the links end,
   each group row's slot is tried and its session left; a row a read holds is left by that read,
   which finds the session closed after its step or before it pays a seat. The engine's drop
-  leaves each row's group with the faces owned whole (`DirectFace::let_go_owned`).
+  lets go of a group a row holds still with the faces owned whole (`Session::let_groups_go`).
 - **Held by:** `tests::one_thread`'s `a_groups_session_lies_in_the_row_of_its_place` (the rows
   holding a group's session are the groups' places, before and after a join again: red if the
   session lies apart from the table, in another row, or moves);

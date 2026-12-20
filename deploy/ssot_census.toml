@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 415
-bytes = 242763
+items = 414
+bytes = 242481
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -485,21 +485,6 @@ sites = [
 ]
 source = "crates/wz-session-core/src/periodic_jobs.rs"
 register = ["OI-9"]
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:KeyexprRow"
-count = 2
-bytes = 253
-linked = { api = 74, client = 74, peer = 74 }
-images = ["api", "client", "peer"]
-folds = ["codec", "decl"]
-sites = [
-  "crates/wz-capture/src/agg.rs:448",
-  "crates/wz-session-core/src/session_tables.rs:1224",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]

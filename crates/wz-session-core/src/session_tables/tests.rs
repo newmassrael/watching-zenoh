@@ -950,11 +950,12 @@ fn a_key_expression_declared_twice_is_held_twice_and_retracted_by_its_last_holde
     assert_eq!(tables.undeclare_keyexpr(first.handle), None);
 }
 
-/// A declaration names the count of the row its hold was taken in, a new row's and one held again
-/// alike, so a holder names its row with no second look at the table. Turned red by a count read
-/// off another row, or a hold not taken on the count named.
+/// A declaration names where the row its hold was taken in lies, a new row's and one held again
+/// alike, so a holder names its row with no second look at the table, and reads the facts, the key
+/// and its length there. Turned red by another row's place, a hold not taken on the count there, or
+/// a head that no longer leads its row.
 #[test]
-fn a_key_expression_declaration_names_its_rows_count() {
+fn a_key_expression_declaration_names_its_row() {
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/").unwrap();
     let again = tables.declare_keyexpr("demo/").unwrap();
@@ -962,17 +963,24 @@ fn a_key_expression_declaration_names_its_rows_count() {
         .keyexprs()
         .get(first.handle)
         .expect("the declared row");
+    assert_eq!(first.at, row.held_at(), "the new row");
+    assert_eq!(again.at, first.at, "the row held again is the same row");
+    assert!(
+        core::ptr::eq(
+            first.at.as_ptr().cast_const().cast(),
+            core::ptr::from_ref(row)
+        ),
+        "the facts a holder reads lie at the row's own address"
+    );
     // SAFETY: the row stands, held by both declarations, and nothing was put in the table since.
-    let (named, held) = unsafe { (first.count(), again.count()) };
-    assert!(
-        core::ptr::eq(named, row.head().count()),
-        "the new row's count"
+    let (facts, held) = unsafe { (first.at.as_ref(), Tables::row_held(again.at)) };
+    assert_eq!(facts.count().holds(), 2, "both holds taken on its count");
+    assert_eq!(held.key(), "demo/", "its key is read at its address");
+    assert_eq!(
+        held.head().key_len(),
+        "demo/".len(),
+        "and how much it covers"
     );
-    assert!(
-        core::ptr::eq(held, named),
-        "the row held again names the same count"
-    );
-    assert_eq!(named.holds(), 2, "both holds taken on that count");
 }
 
 /// A hold taken for a copied holder keeps the declaration until that holder lets go too; a handle
@@ -5461,7 +5469,8 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     // SAFETY: the words are a standing row's loan, read while nothing writes them.
     let word = |loan: NonNull<[usize; KEY_LOAN_WORDS]>, at: usize| unsafe { (*loan.as_ptr())[at] };
     let count_of = |tables: &Tables, handle: KeyexprHandle| {
-        core::ptr::from_ref(tables.keyexprs().get(handle).unwrap().head().count()) as usize
+        let row = tables.keyexprs().get(handle).unwrap();
+        row.held_at().addr().get()
     };
     let form = KeyForm {
         prefix: Some(prefix.handle),
@@ -14322,17 +14331,17 @@ fn a_declarations_facts_are_read_at_its_counts_address() {
     for declared in [&first, &second] {
         let row = tables.keyexprs().get(declared.handle).unwrap();
         assert_eq!(
-            core::ptr::from_ref(row.head().count()) as usize,
-            declared.count,
-            "the declaration names its count where the row keeps it"
+            row.held_at(),
+            declared.at,
+            "the declaration names its row where the table keeps it"
         );
         assert_eq!(
             core::ptr::from_ref(row.head().count()).cast::<u8>(),
             core::ptr::from_ref(row.head().facts()).cast::<u8>(),
             "the count is the first of the facts"
         );
-        // SAFETY: the count is a row's, standing for the read.
-        let facts = unsafe { row.head().count().facts() };
+        // SAFETY: the row stands for the read.
+        let facts = unsafe { declared.at.as_ref() };
         assert_eq!(facts.id(), declared.id);
         assert!(facts.links() == row.links());
         assert_eq!(facts.count().holds(), 1);

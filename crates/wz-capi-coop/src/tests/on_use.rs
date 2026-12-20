@@ -212,11 +212,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
         [wz_capi_port::PlaceRow::session(core::alloc::Layout::new::<
             u64,
         >())];
-    let mut plan = ArenaPlan::planned(
-        PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
-        &SessionLimits::BUILD,
-    )
-    .expect("the build's client");
+    let mut plan = ArenaPlan::vacant();
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {
@@ -224,6 +220,8 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
             #[cfg(feature = "lookup-walk")]
             lookup: None,
         },
+        PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
+        &SessionLimits::BUILD,
     )
     .expect("the holds lay out");
     assert!(
