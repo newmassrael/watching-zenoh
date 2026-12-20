@@ -3834,7 +3834,7 @@ pub(crate) struct Takes {
     /// that holds one gives it back at its next turn (`Session::group_entry`).
     #[cfg(all(wz_owners, feature = "group"))]
     pub(crate) groups_kept: core::sync::atomic::AtomicBool,
-    /// The links taken on a port and placed in a face (`direct`'s `take_link`).
+    /// The links taken on a port and placed in a face (`direct`'s `begin_handshake`).
     #[cfg(all(wz_owners, feature = "listen"))]
     pub(crate) links_taken: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.

@@ -969,6 +969,16 @@ new one, no RAM grown.
    `FaceUp::brought_up`, `Besides::look_at` and its `Due`, the endpoint arm of
    `AddedFaces::dial_face` with `Beside`, `AddedFaces::besides_dialled` and
    `AddedFaces::room_for_taken`.
+   3b, what a batch asks once is asked once. A link taken off a port is written in its face's
+   record and its life told, and the look that places a dial's made link places it, where a body of
+   its own placed it and took the face out again. Whether a look is owed is judged in the turn
+   alone (`Session::row_turn`), and the look judges no second time whether its link moved. A row's
+   own time is judged once a turn (`Session::step_due`), for whether the step is owed and for what
+   it serves. A standing link's due is its row's word alone: the step no longer copies it into the
+   pump's due. A get is ended by the step's one reading of the clock; only an error reads it
+   again. A due job is found by the one due the jobs keep. Deletes `Session::take_link` and
+   `Session::drop_taken`, the walk of the ports' second judging of a refused one, and the jobs'
+   second walk for their earliest due.
    This takes the two steps `docs/size/steps/look-by-events.md` (RD-1-P2)
    left after its first.
 4. **The group as a row.** A group's row is stepped by `walk` and told by the carry, as a
