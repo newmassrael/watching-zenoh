@@ -353,6 +353,9 @@ before: the comparisons are the put's, and what they cost it is judged by its in
 before and after. A build of the dial role's face alone keeps `left_us` and the second bodies, as it
 keeps no word.
 
+None of the four images is of that form: with the steps before it, over main `8b63f26613`, they stand
+where 2b-1 left them (3.7).
+
 2b-2 is the rest of step 2: the slot of a row in a session with one reader, the one hold of a step
 that finds input, and the refusal by name.
 
