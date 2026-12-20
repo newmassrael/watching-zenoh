@@ -222,14 +222,12 @@ One stage was added to `DispatchStage`, `OfGroup`: a group is offered each messa
 where a link is sent its own, and its sender waits for the link's room where it stands, the group
 having no peer whose acknowledgement ends the wait.
 
-Read at `8dfa04444e` over main `07d0b7c3b7`: api -1,013, pdef -366, nostd -16, RAM +0 in each. The
-bodies of `GroupTxCore` and its driver took 2,722 of the api. `GroupTx` grew by 1,310, most of it
-`join_at_once` 1,170, into which the JOIN's encoding went; `place_group_link` takes 1,038, `place_actions`
-697 and `dispatch_network_message_in` 690 as bodies of their own, which the session's one caller
-held inlined before. nostd has no group: its 16 B are `dispatch_network_message_in` alone, where the
-one changed line it compiles is the route bound by name before the push on it.
+Read at `fa7eccd370` over main `3d45ccc887`: api -1,877, pdef -1,326, nostd +0, RAM +0 in each. The
+bodies of `GroupTxCore` and its driver took 2,388 of the api. `GroupTx` grew by 1,215, most of it
+`join_at_once` 1,170, into which the JOIN's encoding went; `place_group_link` takes 1,038, and
+`place_actions` 697 is a body of its own, which `place_link_session` held inlined before.
 
-The receive half is what is left. In the api at `8dfa04444e`:
+The receive half is what is left. In the api at `fa7eccd370`:
 
 | part | B now | target |
 |---|---:|---:|
