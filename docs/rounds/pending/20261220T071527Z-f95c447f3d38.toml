@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The retried put of a group's test is one Frame of the group's datagram.
+'''
+changes = '''
+crates/wz-capi-coop/src/tests/host_app.rs: the payload follows UDP_GROUP_DATAGRAM, the datagram a group's frames are cut to. At 1,500 bytes the put left as two Fragments, which the test's count of Frames does not see.
+'''
+verification = '''
+The test passes with its expectation as it was, and a variant that sends the group on every pass turns it red. A probe saw one set of datagrams leave for the group on each put.
+'''
+carry = '''
+none
+'''
