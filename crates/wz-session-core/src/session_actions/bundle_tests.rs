@@ -8161,6 +8161,46 @@ mod facts_lock {
         assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
+    /// A line that spoke just after its keep-alive's tick began is silent two intervals before its
+    /// KeepAlive is due, and a message that may not be dropped then keeps that KeepAlive behind
+    /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
+    /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
+    /// advertised (`SessionLinkActions::paced_lease_ms`), at the session's default times and
+    /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
+    /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
+    /// the session's parameters alone, or by a lease as a whole.
+    #[cfg(feature = "codec-open-body")]
+    #[test]
+    fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease_the_peer_holds() {
+        use crate::policy::LinkLease;
+        let own = super::params().lease_ms;
+        let wait_us = super::params().tx_queue.wait_before_close_us;
+        let mut read = 0;
+        for advertised in [own * 2 / 5, own] {
+            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
+                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
+                let held_us = advertised.min(own) * 1_000;
+                let interval_us = actions.keepalive_interval_ms() * 1_000;
+                assert!(
+                    wait_us > held_us - 2 * interval_us,
+                    "CONTROL: {value:?}: {advertised}"
+                );
+                let waited_us = u64::try_from(actions.wait_before_close().as_micros())
+                    .expect("a wait in range");
+                let silent_us = 2 * interval_us - 1 + waited_us;
+                assert!(
+                    silent_us < held_us,
+                    "{value:?}: silent {silent_us} us where the peer holds the link {held_us} us"
+                );
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
+    }
+
     /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
     /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
