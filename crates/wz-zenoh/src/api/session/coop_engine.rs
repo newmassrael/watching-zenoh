@@ -149,14 +149,21 @@ type SessionClock = wz_capi_coop::time_base::TimeBaseClock<host::Clock>;
 type SessionClock = host::Clock;
 
 /// The clock of a session opened with `config` ([`SessionClock`]).
+///
+/// # Safety
+///
+/// As `TimeBaseClock::of`, for the time base `config` names.
 #[cfg(feature = "time-base")]
-fn session_clock(config: &Config) -> SessionClock {
-    SessionClock::of(
-        config
-            .time_base()
-            .map(crate::api::time_base::TimeBase::hold),
-        host::clock(),
-    )
+unsafe fn session_clock(config: &Config) -> SessionClock {
+    // SAFETY: the caller's.
+    unsafe {
+        SessionClock::of(
+            config
+                .time_base()
+                .map(crate::api::time_base::TimeBase::hold),
+            host::clock(),
+        )
+    }
 }
 #[cfg(not(feature = "time-base"))]
 fn session_clock(_: &Config) -> SessionClock {
@@ -437,6 +444,12 @@ impl CoopSession {
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
         let scouting = ScoutedPlan::of(&plan);
+        // SAFETY: the clock and its copies go to this session's engine alone, opened with the word
+        // of the same time base (`clock_moves`, below), which keeps the contract
+        // (`TimeBaseClock::of`); the open reads it before that under `config`'s hold.
+        #[cfg(feature = "time-base")]
+        let clock = unsafe { session_clock(config) };
+        #[cfg(not(feature = "time-base"))]
         let clock = session_clock(config);
         // The program's word that its time moved on, which ends a wait of the session's reads
         // beside its links; none for a session on the host's clock, which moves by itself. Its

@@ -1481,3 +1481,7 @@ change = "I482f683f473570550ee43b56818a12ef397b711c"
 [[landed]]
 step = "ONE-session-5"
 change = "Ie96916d48fbaea2fa1f3c5830e23dddd61de89f4"
+
+[[landed]]
+step = "ONE-session-7"
+change = "I15bdd5a15cfaad26dbb72f3150b2ab57c7aac0cf"

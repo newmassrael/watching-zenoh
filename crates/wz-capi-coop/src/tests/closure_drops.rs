@@ -836,6 +836,22 @@ mod searches {
         (router, engine)
     }
 
+    /// A session a search opens gives its faces to a pool of owners of the search's run, not to
+    /// the process's, whose places the sessions of the tests beside it fill and empty while the
+    /// search replays what it read of them. Turned red by a world that leaves its sessions the
+    /// process's pool (`sim::owned_in_the_search`).
+    #[test]
+    #[cfg(wz_owners)]
+    fn a_searched_session_gives_its_faces_to_a_pool_of_the_searchs_own() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            assert!(
+                !core::ptr::eq(engine.pool(), &crate::engine::owners::PROCESS),
+                "the session gives its faces to the process's pool"
+            );
+        });
+    }
+
     /// A call of a callback one thread makes, which another waits to begin.
     #[derive(Default)]
     struct Call {

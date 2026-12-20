@@ -5436,6 +5436,31 @@ unsafe fn place_session(
     if drive == crate::drive_mode::Drive::Application && scouts {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
+    // A session the application drives has one reader, the program's steps on its drive thread,
+    // and starts no read task: what its config states of `concurrent-reads` has nothing to hear,
+    // so the engine is handed the policy off, its reads and writes take no reader's seat, and a
+    // path that asks a receive task, which nothing would start, is refused at the open.
+    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
+    let policy = {
+        let mut policy = policy;
+        if drive == crate::drive_mode::Drive::Application {
+            policy
+                .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::Off)
+                .map_err(|_| crate::result::Z_ERR_CONFIG_INVALID_VALUE)?;
+        }
+        policy
+    };
+    // Nor does it start a path's lease task, which runs beside the read task alone: a path that
+    // asks one is refused at the open rather than never run.
+    #[cfg(all(feature = "link-tasks", feature = "config-drive"))]
+    if drive == crate::drive_mode::Drive::Application
+        && cfg
+            .link_settings
+            .paths()
+            .any(|path| path.tasks().lease_apart)
+    {
+        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
     // A session whose statements move its links to the system's sockets opens over those, the
@@ -5563,8 +5588,11 @@ unsafe fn place_session(
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
     // The clock every timer of the session reads: the time base the config names, or the host's.
+    // SAFETY: the clock and its copies go to this session's engine alone, opened with the word of
+    // the same time base (`clock_moves`, below), which keeps the contract (`TimeBaseClock::of`); the
+    // open reads it before that under the config's hold.
     #[cfg(feature = "time-base")]
-    let clock = crate::time_base::session_clock(cfg.time_base.as_ref());
+    let clock = unsafe { crate::time_base::session_clock(cfg.time_base.as_ref()) };
     #[cfg(not(feature = "time-base"))]
     let clock = crate::coop_host::clock();
     // The word that the program's clock moved on, read before the clock is handed to the engine.

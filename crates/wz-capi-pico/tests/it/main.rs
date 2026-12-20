@@ -56,7 +56,8 @@ mod program_transports;
             feature = "session-groups",
             feature = "time-base",
             feature = "session-step",
-            feature = "config-drive"
+            feature = "config-drive",
+            feature = "multi-thread"
         )
     )
 ))]
@@ -67,7 +68,8 @@ mod group_peers;
 #[cfg(all(
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 #[path = "../support/program_world.rs"]
 mod world;
@@ -77,7 +79,8 @@ mod world;
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 #[path = "../support/program_streams.rs"]
 mod streams;

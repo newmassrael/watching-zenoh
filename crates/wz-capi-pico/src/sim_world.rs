@@ -221,7 +221,8 @@ struct State {
     #[cfg(any(
         feature = "config-limits",
         feature = "config-policy",
-        feature = "entropy-source"
+        feature = "entropy-source",
+        feature = "link-tasks"
     ))]
     statements: Vec<Configure>,
 }
@@ -233,7 +234,8 @@ struct State {
 #[cfg(any(
     feature = "config-limits",
     feature = "config-policy",
-    feature = "entropy-source"
+    feature = "entropy-source",
+    feature = "link-tasks"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
 
@@ -701,7 +703,8 @@ impl World {
     #[cfg(any(
         feature = "config-limits",
         feature = "config-policy",
-        feature = "entropy-source"
+        feature = "entropy-source",
+        feature = "link-tasks"
     ))]
     pub(crate) fn configure_next_open(
         &self,
@@ -748,7 +751,10 @@ impl World {
     }
 
     /// [`Self::driven`], or the code the library refused the open with.
-    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    #[cfg(any(
+        all(feature = "config-policy", feature = "listen-in-background"),
+        feature = "link-tasks"
+    ))]
     pub(crate) fn try_driven(self: &Arc<Self>) -> Result<Node, ZResult> {
         self.try_open(Z_CONFIG_CONNECT_KEY, true)
     }
@@ -1035,7 +1041,8 @@ impl World {
             #[cfg(any(
                 feature = "config-limits",
                 feature = "config-policy",
-                feature = "entropy-source"
+                feature = "entropy-source",
+                feature = "link-tasks"
             ))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
@@ -1045,7 +1052,11 @@ impl World {
             }
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
-            options.auto_start_read_task = false;
+            // The single-threaded arm's options have no read task to leave off.
+            #[cfg(feature = "multi-thread")]
+            {
+                options.auto_start_read_task = false;
+            }
             if !driven {
                 self.state().opening.push(index);
             }

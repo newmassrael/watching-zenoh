@@ -21147,7 +21147,9 @@ async fn a_stable_declarations_wait_on_program_time_ends_only_when_that_time_pas
 
     let now = Arc::new(AtomicU64::new(0));
     let hold = TimeBaseHold::new(Box::new(SetTime(now.clone())));
-    let clock = TokioTime::on_time_base(hold.time());
+    // SAFETY: the test's runtime runs every task on its thread, and `hold` is dropped last, after
+    // every copy of the clock was read.
+    let clock = TokioTime::on_time_base(unsafe { hold.time() });
     // The actions on the same clock, so the owed answer's own stall bound stands still too.
     let actions = crate::session_glue::new_session_actions(
         crate::test_fixtures::recording_driver(),

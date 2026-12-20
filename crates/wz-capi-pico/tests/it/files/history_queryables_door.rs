@@ -16,7 +16,8 @@
     feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 use wz_capi_pico::history_queryables::zext_session_set_history_queryables;

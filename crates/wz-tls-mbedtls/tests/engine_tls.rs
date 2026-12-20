@@ -36,7 +36,7 @@ use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
+use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
@@ -230,7 +230,7 @@ fn listening(dial: TlsDial<PosixTcpDial>, zid: SessionZid) -> (Stepped, String) 
         dial,
         CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: Some(zid.into()),
+            zid: Some(zid),
             ..base_config()
         },
         &[],
@@ -253,7 +253,7 @@ fn client(
     open(
         dial,
         CoopConfig {
-            zid: Some(zid.into()),
+            zid: Some(zid),
             open_timeout_ms,
             ..base_config()
         },
