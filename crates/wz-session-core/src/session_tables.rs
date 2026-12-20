@@ -2194,7 +2194,9 @@ impl FilterWords {
 
     /// The words of the loan, where they lie: at this value's own address.
     pub fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+        // Taken of the whole words, not of the loan's field: the facts beside the loan are read
+        // through this address too ([`FilterFacts::beside_loan`]), past the loan's own bytes.
+        core::ptr::NonNull::from(self).cast()
     }
 
     /// The words of the facts, where they lie.
@@ -2938,7 +2940,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
     /// they lie: zero until that ABI writes them, and at this address while the row stands.
     pub fn key_loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.words.loan.words()
+        self.words.loan()
     }
 
     /// The words its entity's ABI keeps the entity's facts in ([`FilterFacts`]), where they lie.
@@ -4895,6 +4897,11 @@ trait KeyedRow {
 
     /// The loan of the key ([`KeyLoan`]), where the row keeps it.
     fn loan(&self) -> &KeyLoan;
+
+    /// The words of the loan, where they lie, as the address the ABI keeps of them.
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan().words()
+    }
 }
 
 /// A write filter's key is lent with the one declaration its row holds, the one it is named by.
@@ -4905,6 +4912,10 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
 
     fn loan(&self) -> &KeyLoan {
         &self.words.loan
+    }
+
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.words.loan()
     }
 }
 
@@ -5287,7 +5298,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             handle,
             id,
             key,
-            loan: row.loan().words(),
+            loan: row.loan_words(),
         };
         (declared, core::ptr::NonNull::from(row))
     }
