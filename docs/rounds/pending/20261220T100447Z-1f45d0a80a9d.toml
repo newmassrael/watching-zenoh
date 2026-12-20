@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The key form test of wz-capi-c is built only where every door it names is built. A build with the peer role alone did not compile it, and the queue returned item 3210 for that.
+'''
+changes = '''
+- tests/it/files/key_form.rs is gated on peer, query, queryable and liveliness
+'''
+verification = '''
+Clippy of wz-capi-c with os-host, peer and zenoh-c-shared-memory failed on main c83f2b1a01 with the same errors as the returned item and passes with the gate. The test still runs and passes in the default build.
+'''
+carry = '''
+None.
+'''
