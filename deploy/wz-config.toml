@@ -5832,6 +5832,11 @@ with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
 arena holds it.
 '''
 
+[limit.grows_with]
+per = "PICO_FRAG_MAX_BYTES"
+each = 20
+reason = "Beside the blocks of a build's own counts, the arena holds twenty of the largest message a session rejoins from fragments, each with its key and its 272-byte head, which zenoh-pico's value switch of that size sets (FRAG_MAX_SIZE): 20 of 4,368 bytes at its default of 4,096. A build that raises that size alone leaves its twenty large values no room, so two builds that are one another but for zenoh-pico's value switches state this twenty bytes apart for each byte they state that size apart."
+
 [limit.pico]
 bound = "none"
 reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."

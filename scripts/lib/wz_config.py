@@ -762,6 +762,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
     out += validate_limit_default_from(data)
+    out += validate_limit_growths(data)
     out += validate_limit_openings(data)
     out += validate_limit_layers(data)
     out += validate_open_counts(data)
@@ -1877,6 +1878,14 @@ def pico_value_macros(text: str) -> dict[str, str]:
             if not m.group(2).startswith("Z_FEATURE_")}
 
 
+def pico_anchored_limits(switches: list[dict]) -> set[str]:
+    """The ids of the limits a zenoh-pico `maps` row of `switches` (the declaration's
+    `[[upstream_switch]]` rows) anchors to: the limits a value switch of zenoh-pico's sets."""
+    return {str(s["anchor"])[len(LIMIT_ANCHOR):] for s in switches
+            if s.get("original") == "zenoh-pico" and s.get("class") == "maps"
+            and str(s.get("anchor", "")).startswith(LIMIT_ANCHOR)}
+
+
 def limit_rows(decl: dict) -> list[tuple[str, str]]:
     """(switch, limit id) of every zenoh-pico `maps` row that anchors to a limit, in row order."""
     return [(s["switch"], s["anchor"][len(LIMIT_ANCHOR):]) for s in decl["switches"]
@@ -2150,7 +2159,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from", "layers_owed", "capability"}
+              "derived", "opening", "no_os", "default_from", "layers_owed", "capability", "grows_with"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2246,6 +2255,14 @@ LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # for a build whose environment no resolver wrote (`rust_raised`, `rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
 # (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
+# A limit a build sizes by the value of a zenoh-pico value switch as well as by counts of its own
+# (`[limit.grows_with]`): `per`, the limit the switch anchors to, each unit of which takes `each`
+# more of this one, and `reason`. It is no floor and no default: a build states the number, whose
+# counts of its own differ from build to build, and nothing computes it. It says how two builds that
+# are one another but for the numbers of zenoh-pico's value switches state it apart: by exactly
+# `each` times their difference of `per` (`grown_apart`), so a number one of them changes alone
+# is a finding where the two are held together (pico_windows_package.py's layout arms).
+LIMIT_GROWS_WITH_KEYS = {"per", "each", "reason"}
 # A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
 # symbol defaults to the other's, so a configuration that states the other and not this one gets
 # the same number, and the generated Rust of a build whose environment states nothing of it takes
@@ -2410,6 +2427,75 @@ def validate_limit_default_from(data: dict) -> list[str]:
         if not least <= source_least <= source_most <= most:
             out.append(f"{where}: its default is taken from `{source}`, whose values "
                        f"{source_least}..={source_most} are not all within its own {least}..={most}")
+    return out
+
+
+def validate_limit_growths(data: dict) -> list[str]:
+    """A limit that grows with a value switch (`[limit.grows_with]`) names, as `per`, a declared
+    limit other than itself that a zenoh-pico value switch anchors to and that grows with none, with
+    a positive `each` and a reason; and no derivation or taken default beside it, each of which
+    already says how it follows another."""
+    out: list[str] = []
+    by_id = {lim.get("id"): lim for lim in data["limit"]}
+    anchored = pico_anchored_limits(data.get("upstream_switch", []))
+    for lim in data["limit"]:
+        if "grows_with" not in lim:
+            continue
+        lid = lim.get("id", "?")
+        where = f"limit `{lid}`"
+        rule = lim["grows_with"]
+        if not isinstance(rule, dict):
+            out.append(f"{where}: `grows_with` is a table of `per`, `each` and `reason`")
+            continue
+        for key in sorted(set(rule) - LIMIT_GROWS_WITH_KEYS):
+            out.append(f"{where}: `grows_with.{key}` is not a key a growth has")
+        source = rule.get("per")
+        other = by_id.get(source) if isinstance(source, str) else None
+        if source == lid:
+            out.append(f"{where}: it grows with itself")
+        elif other is None:
+            out.append(f"{where}: it grows with `{source}`, which is no declared limit")
+        elif source not in anchored:
+            out.append(f"{where}: it grows with `{source}`, which no value switch of zenoh-pico's "
+                       f"anchors to")
+        elif "grows_with" in other:
+            out.append(f"{where}: it grows with `{source}`, which grows with another itself")
+        each = rule.get("each")
+        if not isinstance(each, int) or isinstance(each, bool) or each < 1:
+            out.append(f"{where}: `grows_with.each` is not a positive integer")
+        reason = rule.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its growth states no reason")
+        for beside in ("derived", "default_from"):
+            if beside in lim:
+                out.append(f"{where}: it grows with `{source}` and `{beside}` makes it follow "
+                           f"another")
+    return out
+
+
+def grown_apart(decl: dict, env: dict[str, str], other: dict[str, str]) -> dict[str, str | None]:
+    """Each limit that grows with a value switch (`[limit.grows_with]`) whose number or whose
+    `per` the build environments `env` and `other` state apart, by its Kconfig symbol: `None`
+    where the two state it apart by exactly its `each` times their difference of `per`, and
+    otherwise the finding that says by how much each is apart. A limit an environment states
+    nothing of is at its declared default there."""
+    by_id = {lim["id"]: lim for lim in decl["limits"]}
+
+    def value(of: dict[str, str], lim: dict) -> int:
+        return int(of.get(lim["kconfig"], lim["default"]))
+
+    out: dict[str, str | None] = {}
+    for lim in decl["limits"]:
+        rule = lim.get("grows_with")
+        if rule is None:
+            continue
+        source = by_id[rule["per"]]
+        apart, source_apart = value(env, lim) - value(other, lim), value(env, source) - value(other, source)
+        if apart == 0 and source_apart == 0:
+            continue
+        out[lim["kconfig"]] = None if apart == rule["each"] * source_apart else (
+            f"{lim['id']} is {apart} apart where {rule['each']} for each unit of {source['id']}, "
+            f"{source_apart} apart, makes {rule['each'] * source_apart}")
     return out
 
 
@@ -2635,9 +2721,7 @@ def validate_limit_presets(data: dict) -> list[str]:
     constant."""
     import upstream_citation_anchor_gate as anchors
 
-    anchored = {str(s["anchor"])[len(LIMIT_ANCHOR):] for s in data.get("upstream_switch", [])
-                if s.get("original") == "zenoh-pico" and s.get("class") == "maps"
-                and str(s.get("anchor", "")).startswith(LIMIT_ANCHOR)}
+    anchored = pico_anchored_limits(data.get("upstream_switch", []))
     out: list[str] = []
     for lim in data["limit"]:
         if "pico_preset" not in lim:
@@ -13097,6 +13181,55 @@ def cmd_selftest() -> int:
     expect("a default taken from another limit beside a derivation per a limit is refused",
            any("`derived` gives it another" in p for p in validate_limit_default_from({"limit": [
                batch_b, held, {**record, "derived": pool["derived"]}]})))
+    # A limit that grows with a value switch: twenty of ARENA for each unit of BATCH_B, which a
+    # zenoh-pico value switch anchors to.
+    arena = {**base_limit, "id": "ARENA", "kconfig": "WZ_LIMIT_ARENA", "default": 300,
+             "grows_with": {"per": "BATCH_B", "each": 20, "reason": "twenty of the largest"}}
+    batch_switch = [{"original": "zenoh-pico", "class": "maps", "anchor": f"{LIMIT_ANCHOR}BATCH_B"}]
+
+    def growth_problems(*lims: dict, switches: list[dict] = batch_switch, **rule: object) -> list[str]:
+        grows = {**arena, "grows_with": {**arena["grows_with"], **rule}}
+        return validate_limit_growths({"limit": [batch_b, grows, *lims], "upstream_switch": switches})
+
+    expect("a limit that grows with a declared limit a zenoh-pico value switch anchors to is held",
+           growth_problems() == [])
+    for words, lims, switches, rule in (
+            ("grows with itself", (), batch_switch, {"per": "ARENA"}),
+            ("which is no declared limit", (), batch_switch, {"per": "NO_SUCH"}),
+            ("which no value switch of zenoh-pico's anchors to", (), [], {}),
+            ("not a positive integer", (), batch_switch, {"each": 0}),
+            ("not a positive integer", (), batch_switch, {"each": True}),
+            ("states no reason", (), batch_switch, {"reason": " "}),
+            ("not a key a growth has", (), batch_switch, {"plus": 2})):
+        expect(f"a growth is refused where it {words}",
+               any(words in p for p in growth_problems(*lims, switches=switches, **rule)))
+    expect("a growth with a limit that grows itself is refused",
+           any("grows with another itself" in p for p in validate_limit_growths({
+               "limit": [{**batch_b, "grows_with": {"per": "BATCH_A", "each": 1, "reason": "r"}},
+                         batch_a, arena],
+               "upstream_switch": batch_switch
+               + [{"original": "zenoh-pico", "class": "maps", "anchor": f"{LIMIT_ANCHOR}BATCH_A"}]})))
+    for beside, value in (("derived", pool["derived"]), ("default_from", "BATCH_B")):
+        expect(f"a growth beside `{beside}` is refused",
+               any(f"`{beside}` makes it follow" in p for p in validate_limit_growths({
+                   "limit": [batch_b, {**arena, beside: value}], "upstream_switch": batch_switch})))
+    expect("`grows_with` is a key a limit has", "grows_with" in LIMIT_KEYS)
+    grown_decl = {"limits": [batch_b, arena]}
+    at = {"WZ_LIMIT_BATCH_B": "10", "WZ_LIMIT_ARENA": "300"}
+    expect("two builds that state the limit and its switch alike leave nothing grown apart",
+           grown_apart(grown_decl, at, at) == {} and grown_apart(grown_decl, {}, at) == {})
+    expect("two builds apart by the declared share of their switch's difference are no finding, and "
+           "a build that states nothing of the two is at their defaults",
+           grown_apart(grown_decl, {"WZ_LIMIT_BATCH_B": "13", "WZ_LIMIT_ARENA": "360"}, at)
+           == {"WZ_LIMIT_ARENA": None}
+           and grown_apart(grown_decl, {"WZ_LIMIT_BATCH_B": "12", "WZ_LIMIT_ARENA": "340"}, {})
+           == {"WZ_LIMIT_ARENA": None})
+    for words, env in (("the number alone", {**at, "WZ_LIMIT_ARENA": "316"}),
+                       ("the switch alone", {**at, "WZ_LIMIT_BATCH_B": "11"}),
+                       ("both, off the share", {"WZ_LIMIT_BATCH_B": "11", "WZ_LIMIT_ARENA": "321"})):
+        found = grown_apart(grown_decl, env, at).get("WZ_LIMIT_ARENA")
+        expect(f"two builds apart by {words} are a finding naming the limit ({found})",
+               isinstance(found, str) and found.startswith("ARENA is "))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
              "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
     expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "
