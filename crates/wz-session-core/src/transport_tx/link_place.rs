@@ -21,16 +21,18 @@ use crate::reliability::Reliability;
 #[cfg(wz_whole_frames)]
 use sce_forge_runtime::codec::CodecError;
 
-#[cfg(feature = "transport-tx-lend")]
+#[cfg(all(feature = "transport-tx-lend", not(wz_ring_place)))]
 use crate::send_place::Reserved;
 #[cfg(wz_whole_frames)]
 use crate::send_place::WholeFrame;
-use crate::send_place::{BatchBytes, BatchFor, BatchLend, PlaceOffer, PlaceWire, Waited};
+#[cfg(not(wz_ring_place))]
+use crate::send_place::{BatchBytes, BatchFor, BatchLend};
+use crate::send_place::{PlaceOffer, PlaceWire, Waited};
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::send_wire_error::SendWireError;
 #[cfg(any(
     feature = "transport-fragmentation",
-    feature = "transport-tx-lend",
+    all(feature = "transport-tx-lend", not(wz_ring_place)),
     wz_whole_frames
 ))]
 use crate::tx_deadline::PushDeadline;
@@ -227,6 +229,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
 
 /// Where the bytes of a claimed batch are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(not(wz_ring_place))]
 enum Lent {
     /// In a slot the conduit's link lent.
     #[cfg(feature = "transport-tx-lend")]
@@ -245,6 +248,7 @@ enum Lent {
 /// buffer of the place's own, kept for the batches after it. Each batch is counted by where it
 /// was written and what it opened with, once its first frame is in it. The conduit's index is
 /// read off the claim (`conduit_of`), which names the conduit, so the lender keeps none.
+#[cfg(not(wz_ring_place))]
 pub struct LinkLend {
     /// What the claimed batch opened with, and where it is written; `None` with no claim.
     claim: Option<(BatchFor, Lent)>,
@@ -277,6 +281,7 @@ pub struct LinkLend {
     frames: super::FrameLendCounts,
 }
 
+#[cfg(not(wz_ring_place))]
 impl core::fmt::Debug for LinkLend {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LinkLend")
@@ -285,12 +290,14 @@ impl core::fmt::Debug for LinkLend {
     }
 }
 
+#[cfg(not(wz_ring_place))]
 impl Default for LinkLend {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(wz_ring_place))]
 impl LinkLend {
     /// The bytes of a conduit's batches, none claimed.
     pub fn new() -> Self {
@@ -472,6 +479,7 @@ impl LinkLend {
     }
 }
 
+#[cfg(not(wz_ring_place))]
 impl BatchBytes for LinkLend {
     /// What the batch asks for: the frame budget bounds it, and a link lends a slot of what it
     /// is asked.
@@ -546,6 +554,7 @@ impl BatchBytes for LinkLend {
     }
 }
 
+#[cfg(not(wz_ring_place))]
 impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     /// A slot of the link the conduit routes to, held to the batch; where it lends none, or none
     /// that holds the batch, the place's own buffer, except in a build that has none, where the
@@ -694,7 +703,8 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     /// A lend-only build has no buffer of its own: a batch its link lends no slot for is refused,
     /// as the claim counted it.
     #[cfg(feature = "tx-lend-only")]
-    fn unlent(&self) -> Result<PushOutcome, SendWireError> {
+    fn unlent(&self, wire: &LinkWire<'r, 'a, R>) -> Result<PushOutcome, SendWireError> {
+        let _ = wire;
         Err(SendWireError::LinkRefused(
             crate::link::LinkDropCause::NoTxSlot,
         ))
@@ -712,6 +722,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
 }
 
 #[cfg(not(feature = "tx-lend-only"))]
+#[cfg(not(wz_ring_place))]
 impl LinkLend {
     /// Hand the batch's `len` bytes, written in the place's own buffer, to the link its conduit
     /// routes to: what that link made of them, the batch kept under `claim` where the link cannot
@@ -761,6 +772,7 @@ impl LinkLend {
 }
 
 #[cfg(feature = "transport-tx-lend")]
+#[cfg(not(wz_ring_place))]
 impl LinkLend {
     /// Claim a slot of the link the conduit routes to for a batch of up to `want` bytes opened
     /// as `what` says, with that link's room for the batch's frame asked in the same ask where
@@ -820,12 +832,14 @@ impl LinkLend {
 /// the batch's slot at: the one the sender's route took the conduit by
 /// (`TxConduits::conduit_index`).
 #[cfg(feature = "transport-tx-lend")]
+#[cfg(not(wz_ring_place))]
 fn conduit_of<R: SessionRuntime>(priority: Priority) -> usize {
     super::TxConduits::<R>::conduit_index(priority)
 }
 
 /// What a link answered a claim's ask for a slot.
 #[cfg(feature = "transport-tx-lend")]
+#[cfg(not(wz_ring_place))]
 enum SlotAnswer {
     /// A slot that holds the batch, held for the conduit on the link that lent it, and whether
     /// that link's pool has another free for the session's other links.
@@ -844,6 +858,7 @@ enum SlotAnswer {
 // Out of line: a frame sent whole and a batch's claim ask their room through this one body.
 #[cfg(feature = "transport-tx-lend")]
 #[inline(never)]
+#[cfg(not(wz_ring_place))]
 fn room_lent<R: SessionRuntime, D: BoxedLinkDriver + ?Sized>(
     driver: &D,
     reliability: Reliability,
@@ -864,6 +879,7 @@ fn room_lent<R: SessionRuntime, D: BoxedLinkDriver + ?Sized>(
 
 /// Which link a lent batch left by.
 #[cfg(feature = "transport-tx-lend")]
+#[cfg(not(wz_ring_place))]
 enum Led {
     /// The link that lent its slot, which took the slot itself.
     ByLender,
@@ -876,6 +892,7 @@ enum Led {
 }
 
 #[cfg(feature = "transport-tx-lend")]
+#[cfg(not(wz_ring_place))]
 impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
     /// A slot of up to `want` bytes for a batch opened as `what` says, of the link conduit
     /// `conduit` routes to: held to `want` and recorded on that link as the conduit's. Where
