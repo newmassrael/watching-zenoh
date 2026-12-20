@@ -1,0 +1,16 @@
+title = "one read, step 2e: a quiet read waits with no take of the session"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-5"
+change = "I36603cfac6772b84afa1f59c2cffa9f35df3d182"
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# Speed debt left: a listening side's round trip takes the session's lock 2 times, 1 before step 1a
+# (3 and 2 where Pushes run in no run), the one more being its wait's, for its ports' entries.
+# Measured over step 2b with step 2d and the one tail of both waits (nostd, pdef, api, ship): flash
+# +0, +64, +552, +552; RAM +0. The growth is seat_wait's: the rows' dues read in its walk, and the
+# wait made with nothing held beside the one under the lock.
+adds = ["Session::own_wait"]
+after = ["one-drive-2d"]

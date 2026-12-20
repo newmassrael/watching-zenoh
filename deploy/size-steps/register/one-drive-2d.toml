@@ -1,0 +1,11 @@
+title = "one read, step 2d: the rows' dues read in the walk that gathers the wait"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-5"
+change = "Ia775bef894630d3cae5e49f8c58207a35d52fa9c"
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+deletes = ["Session::pass_wait_due"]
+after = ["one-drive-2b"]

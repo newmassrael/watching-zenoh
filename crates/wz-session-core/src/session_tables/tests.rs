@@ -640,23 +640,22 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
     assert_eq!(token.id, 2, "the refusal spent no id");
 }
 
-/// What an ask carries beside its callback reaches the row's maker with the callback, the ask's
-/// facts as the door made them, and a refusal leaves the ask whole in its place: its facts as they
-/// were and what it carries beside its callback. Turned red by a carry that drops or swaps what
-/// it carries, or loses the facts (`ListenerAsk::carrying`), or by a refusal that leaves the
-/// callback alone or facts the table changed (`SessionTables::declare_listener_on`).
+/// An ask's facts reach the row as the door made them, and a refusal leaves the ask whole in its
+/// place: its facts and its callback as they were. Turned red by a row that loses the facts, or by
+/// a refusal that leaves the callback alone or facts the table changed
+/// (`SessionTables::declare_listener_on`).
 #[test]
-fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
+fn an_asks_facts_reach_the_row_and_come_back_with_a_refusal() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
     });
-    let maker = |(with, callback): (u32, EntityCallback<u16, u16, (), u16>)| match callback {
-        EntityCallback::Samples(part) => Listener::Samples(with + u32::from(part)),
+    let maker = |callback: EntityCallback<u16, u16, (), u16>| match callback {
+        EntityCallback::Samples(part) => Listener::Samples(100 + u32::from(part)),
         _ => unreachable!("only a subscriber is asked"),
     };
-    let mut ask = Some(ListenerAsk::subscriber(Locality::SessionLocal, 7).carrying(100));
+    let mut ask = Some(ListenerAsk::subscriber(Locality::SessionLocal, 7));
     tables
         .declare_listener_on("a", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap();
@@ -665,7 +664,7 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
         reached(&tables, "a", false).is_empty(),
         "the origin as the door made it: the session's own samples alone"
     );
-    let mut ask = Some(ListenerAsk::subscriber(Locality::Remote, 8).carrying(200));
+    let mut ask = Some(ListenerAsk::subscriber(Locality::Remote, 8));
     let refused = tables
         .declare_listener_on("b", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap_err();
@@ -676,10 +675,7 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
         (ListenerKind::Samples, Locality::Remote),
         "the refused ask's facts as they were handed"
     );
-    assert!(matches!(
-        left.into_callback(),
-        (200, EntityCallback::Samples(8))
-    ));
+    assert!(matches!(left.into_callback(), EntityCallback::Samples(8)));
 }
 
 #[test]
@@ -720,7 +716,7 @@ fn an_undeclared_entity_hands_its_callback_back_and_its_handle_goes_stale() {
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.taken.unwrap(), 7);
-    assert_eq!(undeclared.keyexpr, None);
+    assert_eq!(undeclared.key, None);
     assert!(tables.undeclare_subscriber(sub.handle).is_none());
     assert!(reached(&tables, "a", false).is_empty());
 }
@@ -1044,7 +1040,7 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
     assert_eq!(tables.undeclare_keyexpr(prefix.handle), None);
     // The subscriber's retraction retracts the declaration with it.
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
+    assert_eq!(undeclared.key.map(|gone| gone.id), Some(prefix.id));
     assert!(tables.keyexprs().is_empty());
 }
 
@@ -3503,8 +3499,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
 }
 
 /// A get its deadline ended is handed zenoh's timeout reply when it is told by reply, and nothing
-/// when it is told silently; neither is handed one while it stands, nor once its answer ended it.
-/// The row keeps how it is told. Turned red by `timeout_reply_of` reading anything but the row's
+/// when it is told silently; none is handed one once its answer ended it. The row keeps how it is
+/// told. Turned red by `TakenGet::timeout_reply` reading anything but the fate and the row's
 /// column, or by `begin_get` not writing it.
 #[test]
 fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() {
@@ -3532,25 +3528,31 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
             .map(|(_, row)| row.deadline_told()),
         Some(DeadlineTold::Silent)
     );
-    assert!(
-        tables.timeout_reply_of(replied.handle).is_none(),
-        "CONTROL: a get that stands is handed no timeout"
-    );
     assert_eq!(tables.settle_get(answered.handle), Some(LegEnded::Over));
     assert!(tables.time_out_get(replied.handle));
     assert!(tables.time_out_get(silent.handle));
-    let told = tables
-        .timeout_reply_of(replied.handle)
-        .expect("a get told by reply is handed the timeout");
-    assert_eq!(told.rid, replied.request());
-    assert_eq!(told.payload, b"Timeout");
-    assert!(
-        tables.timeout_reply_of(silent.handle).is_none(),
-        "a get told silently is handed none"
-    );
-    assert!(
-        tables.timeout_reply_of(answered.handle).is_none(),
-        "a get its answer ended is handed none"
+    let claim = tables.take_ended_gets().expect("the gets ended");
+    let (mut cursor, mut told) = (0, Vec::new());
+    while let Some(taken) = tables.take_get(
+        GetsPicked::Claim(claim),
+        &mut cursor,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut Ender::default(),
+    ) {
+        let reply = taken.timeout_reply();
+        if let Some(reply) = &reply {
+            assert_eq!(reply.payload, b"Timeout");
+        }
+        told.push((taken.handle, reply.map(|reply| reply.rid)));
+    }
+    assert_eq!(
+        told,
+        [
+            (replied.handle, Some(replied.request())),
+            (silent.handle, None),
+            (answered.handle, None),
+        ],
+        "a get told by reply is handed the timeout, one told silently or answered none"
     );
 }
 
@@ -3968,7 +3970,10 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         &mut ender,
     ) {
         assert!(get.callback.is_some(), "no call runs");
-        assert!(get.timeout.is_none(), "a pick's take hands no timeout");
+        assert!(
+            get.timeout_reply().is_none(),
+            "a pick's take hands no timeout"
+        );
         assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
         assert!(get.held.is_empty(), "nor lends what it held");
@@ -4370,7 +4375,10 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             );
         }
         let keys = lent_keys(&get.held);
-        let timeout = get.timeout.map(|reply| reply.payload == b"Timeout");
+        // What zenoh's reply of a timeout carries: the text, under `zenoh/string` with no schema.
+        let timeout = get
+            .timeout_reply()
+            .map(|reply| reply.payload == b"Timeout" && reply.encoding == Some((2, None)));
         taken.push((get.handle, get.end, get.told, keys, timeout, get.more));
         tables.give_held_back(get.held);
     }
@@ -4470,7 +4478,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         taken.callback.is_none(),
         "a call runs, so the get leaves after its calls"
     );
-    assert!(taken.timeout.is_some(), "a get told by reply");
+    assert!(taken.timeout_reply().is_some(), "a get told by reply");
     assert!(!taken.more, "the claim's one get");
     // A build whose domain leaves `deliver` out lends nothing a timed out get held, so no row
     // stays lent past it: what follows reads lent rows.
@@ -4585,7 +4593,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
             "{at_deadline:?}: what is handed before the timeout"
         );
         assert!(
-            taken.timeout.is_some(),
+            taken.timeout_reply().is_some(),
             "{at_deadline:?}: the timeout is owed under either value"
         );
         assert!(taken.callback.is_some());
@@ -6505,13 +6513,13 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
         Some((own.id, "/**"))
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, None, "its key was named whole");
-    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
+    assert_eq!(undeclared.key.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
 }
 
-/// An entity's undeclaration hands back each declaration it held last with the links it was told
-/// to, and the entity's own links. A row named as another kind than its table's name says is not
+/// An entity's undeclaration hands back the one declaration it held last with the links it was
+/// told to, and the entity's own links; the caller's declaration its key was announced on is not
+/// the row's to hold, so the program's undeclaration of it retracts it at once. A row named as another kind than its table's name says is not
 /// undeclared.
 ///
 /// # Control
@@ -6519,7 +6527,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
 /// A declaration another row holds still stands after it. An `undeclare` that skips the
 /// kind check reds the refusal.
 #[test]
-fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
+fn an_entitys_undeclaration_hands_back_the_declaration_it_held_last() {
     let mut tables = of_build::<Calls>();
     let other = tables.declare_keyexpr("other").unwrap();
     let prefix = tables.declare_keyexpr("demo").unwrap();
@@ -6534,8 +6542,8 @@ fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
         .unwrap();
     assert_eq!(
         tables.undeclare_keyexpr(prefix.handle),
-        None,
-        "the row holds it"
+        Some(prefix.id),
+        "the row holds its own declaration alone"
     );
     assert_eq!(
         tables.undeclare_keyexpr(own.handle),
@@ -6560,21 +6568,20 @@ fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
     let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
-    assert_eq!(told(undeclared.keys[0]), Some((prefix.id, RowLinks::ANY)));
-    assert_eq!(told(undeclared.keys[1]), Some((own.id, RowLinks::ANY)));
+    assert_eq!(told(undeclared.key), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 
-/// A liveliness subscriber goes through the undeclaration every kind does: it lets go of both
-/// declarations it holds, the one its key is named by and its own, retracting each it held last,
-/// and hands its callback back.
+/// A liveliness subscriber goes through the undeclaration every kind does: it lets go of the one
+/// declaration it holds, its own, retracting it where it held it last, and hands its callback back.
 ///
 /// # Control
 ///
-/// Releasing only the declaration the key is named by in `end_entity` reds `named`; an
-/// `into_parts` of the liveliness subscriber's row that kept its callback reds `taken`.
+/// Holding the declaration the key is named by besides (`EntityKey::holds` reading `prefix`)
+/// reds the first `undeclare_keyexpr`; an `into_parts` of the liveliness subscriber's row that
+/// kept its callback reds `taken`.
 #[test]
-fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
+fn a_liveliness_subscriber_lets_go_of_the_declaration_it_holds() {
     let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
     let own = tables.declare_keyexpr("demo/l").unwrap();
@@ -6588,8 +6595,8 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
         .unwrap();
     assert_eq!(
         tables.undeclare_keyexpr(prefix.handle),
-        None,
-        "the row holds it"
+        Some(prefix.id),
+        "the row holds its own declaration alone"
     );
     assert_eq!(
         tables.undeclare_keyexpr(own.handle),
@@ -6599,8 +6606,7 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
     let undeclared = tables.undeclare_liveliness_subscriber(live.handle).unwrap();
     assert_eq!(undeclared.id, live.id);
     assert_eq!(undeclared.taken, Some(3));
-    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
-    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
+    assert_eq!(undeclared.key.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(prefix.id), None);
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert!(
@@ -6640,7 +6646,7 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.named.map(|gone| gone.id),
+        undeclared.key.map(|gone| gone.id),
         Some(own.id),
         "it went with the row"
     );
@@ -6728,7 +6734,7 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
     assert_eq!(
-        undeclared.named.map(|gone| gone.id),
+        undeclared.key.map(|gone| gone.id),
         Some(own.id),
         "it went with the row"
     );
@@ -6813,7 +6819,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr.map(|gone| gone.id),
+        undeclared.key.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -6861,7 +6867,7 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr.map(|gone| gone.id),
+        undeclared.key.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -6953,8 +6959,7 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
     assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
     assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
     let undeclared = tables.undeclare_token(token.handle).unwrap();
-    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(declared.id));
-    assert_eq!(undeclared.named, None);
+    assert_eq!(undeclared.key.map(|gone| gone.id), Some(declared.id));
     assert_eq!(tables.keyexpr_by_id(declared.id), None);
 }
 
@@ -6976,7 +6981,7 @@ fn a_named_retraction_without_its_declaration_names_the_key_whole() {
     };
     let token = tables.declare_token(key, gone).unwrap();
     let row = tables.tokens().get(token.handle).unwrap().key();
-    assert_eq!(row.holds(), (None, None));
+    assert_eq!(row.holds(), None);
     assert_eq!(
         tables.retraction_of(row).map(|names| names.names(key)),
         Some((0, key))
@@ -6994,7 +6999,7 @@ fn a_named_retraction_without_its_declaration_names_the_key_whole() {
         tables.retraction_of(row).map(|names| names.names(key)),
         Some((0, key))
     );
-    assert_eq!(tables.undeclare_token(held.handle).unwrap().named, None);
+    assert_eq!(tables.undeclare_token(held.handle).unwrap().key, None);
 }
 
 /// The declaration of an entity's own key the form states is held by its row whatever its
@@ -7022,7 +7027,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
+    assert_eq!(undeclared.key.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         KeyForm::default()
@@ -7034,16 +7039,17 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
 
 /// A row takes over the hold its declaring caller hands it of the declaration of its own key: it
 /// takes none of its own, so the declaration goes with the row once the caller let go of it no
-/// other way; a full count does not refuse the hold it already counts; and a refused entity
-/// leaves the hold with the caller. The same holds where the handed declaration is also the one
-/// the key is named by, as a queryable's and a token's are.
+/// other way; a full count does not refuse the hold it already counts, nor does the full count of
+/// the caller's declaration its key is announced on, which the row does not hold. The same holds
+/// where the handed declaration is also the one the key is named by, as a queryable's and a
+/// token's are.
 ///
 /// # Control
 ///
 /// `Declaring::declare` holding the handed declaration once more reds the first and the third
 /// retractions (the declaration outlives the row); `admit_key` refusing a handed full
-/// count reds the full declaration's token; a refusal that takes the hold reds the last
-/// `undeclare_keyexpr`.
+/// count reds the full declaration's token; holding the caller's declaration besides
+/// (`EntityKey::holds` reading `prefix`) reds the last subscriber's declaration.
 #[test]
 fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     let mut tables = of_build::<Calls>();
@@ -7055,7 +7061,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         .unwrap();
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.named.map(|gone| gone.id),
+        undeclared.key.map(|gone| gone.id),
         Some(own.id),
         "the row's hold was the last"
     );
@@ -7077,7 +7083,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         KeyexprHolds::MAX,
         "no hold was taken"
     );
-    assert_eq!(tables.undeclare_token(token.handle).unwrap().keyexpr, None);
+    assert_eq!(tables.undeclare_token(token.handle).unwrap().key, None);
 
     // Named by the declaration it hands too: held once, and let go of with the row.
     let both = tables.declare_keyexpr("demo/q").unwrap();
@@ -7088,30 +7094,39 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     };
     let token = tables.declare_token("demo/q/x", form).unwrap();
     let row = tables.tokens().get(token.handle).unwrap().key();
-    assert_eq!(row.holds(), (Some(both.handle), None));
+    assert_eq!(row.holds(), Some(both.handle));
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr.map(|gone| gone.id),
+        undeclared.key.map(|gone| gone.id),
         Some(both.id),
         "the row's hold was the last"
     );
 
-    // Refused for a declaration it would hold besides: the caller keeps the hold it handed.
+    // Announced on a full declaration besides the one it owns: that one is not the row's to
+    // hold, so its full count refuses nothing and takes no hold.
     while tables.retain_keyexpr(full.handle) {}
     let kept = tables.declare_keyexpr("demo/k").unwrap();
-    let refusing = KeyForm {
+    let besides = KeyForm {
         prefix: Some(full.handle),
         own: Some(OwnDeclaration::handed(kept.handle)),
         retraction: Retraction::ById,
     };
-    let Err(refused) = tables.declare_subscriber("demo/f/k", Locality::Any, refusing, 2) else {
-        panic!("a subscriber holding the full declaration was declared");
-    };
-    assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
+    let sub = tables
+        .declare_subscriber("demo/f/k", Locality::Any, besides, 2)
+        .expect("its own declaration alone is held");
     assert_eq!(
-        tables.undeclare_keyexpr(kept.handle),
+        tables.keyexprs().get(full.handle).unwrap().holds(),
+        KeyexprHolds::MAX,
+        "no hold was taken of the caller's"
+    );
+    assert_eq!(
+        tables
+            .undeclare_subscriber(sub.handle)
+            .unwrap()
+            .key
+            .map(|gone| gone.id),
         Some(kept.id),
-        "the caller's hold is the one left"
+        "the handed hold was the last"
     );
 }
 
@@ -7190,7 +7205,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     };
     let token = tables.declare_token("demo/g/x", whole).unwrap();
     let row = tables.tokens().get(token.handle).unwrap().key();
-    assert_eq!(row.holds(), (None, None));
+    assert_eq!(row.holds(), None);
     assert_eq!(tables.wire_of(row).mapping, 0);
 }
 
@@ -7211,7 +7226,7 @@ fn a_retracted_declaration_goes_whatever_holds_it() {
     assert_eq!(tables.wire_of(key).mapping, 0);
     assert_eq!(tables.retract_keyexpr(declared.handle), None);
     // The token's retraction finds no declaration left to let go of.
-    assert_eq!(tables.undeclare_token(token.handle).unwrap().keyexpr, None);
+    assert_eq!(tables.undeclare_token(token.handle).unwrap().key, None);
 }
 
 #[test]
@@ -7299,6 +7314,82 @@ fn an_entity_told_again_is_named_by_its_own_declaration() {
         wire(plain.handle, Telling::AsMade),
         "an entity that owns no declaration is told again as it was made"
     );
+}
+
+/// An entity whose caller's declaration went before it is named by what still stands, as
+/// zenoh-pico's subscription, which holds its own declared key alone: told again by its own
+/// declaration, as made and in its retraction by its whole key, never by the id of the
+/// declaration that went nor by one a later declaration took its place with; its undeclaration
+/// retracts its own declaration, the one it held. The CONTROL is the caller's declaration naming
+/// the key while it stands.
+///
+/// # Control
+///
+/// The row holding the caller's declaration besides (`EntityKey::holds` reading `prefix`) reds
+/// `retracted at once`; naming the key by the gone declaration's handle unchecked
+/// (`SessionTables::named` without its row lookup) reds `whole once it went`; told again by the
+/// announced declaration (`EntityKey::told_by`) reds `by its own declaration`; letting go of
+/// the caller's declaration at the entity's going reds `not the entity's`.
+#[test]
+fn an_entity_outlives_the_callers_declaration_its_key_was_announced_on() {
+    use crate::named_key::NamedKey;
+    use crate::wire_key::{KeyText, MappedId, WireKey};
+    let mut tables = of_build::<Calls>();
+    let callers = tables.declare_keyexpr("demo/").unwrap();
+    let own = tables.declare_keyexpr("demo/x").unwrap();
+    let key = "demo/x/y";
+    let form = KeyForm {
+        prefix: Some(callers.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::AsAnnounced,
+    };
+    let sub = tables
+        .declare_subscriber(key, Locality::Any, form, 1)
+        .unwrap();
+    let by = |declared: ExprId, rest| {
+        WireKey::mapped(MappedId::new(declared).unwrap(), KeyText::new(rest))
+    };
+    fn wire(tables: &Tables, handle: SubscriberHandle, telling: Telling) -> Option<WireKey<'_>> {
+        let row = tables.subscribers().get(handle).unwrap().key();
+        tables.named(row, telling).map(|named| named.wire())
+    }
+    assert_eq!(
+        wire(&tables, sub.handle, Telling::AsMade),
+        Some(by(callers.id, "x/y")),
+        "CONTROL: announced on the caller's declaration while it stands"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(callers.handle),
+        Some(callers.id),
+        "retracted at once"
+    );
+    // A declaration of the same key made after may take the slot the caller's left.
+    let later = tables.declare_keyexpr("demo/").unwrap();
+    let row = tables.subscribers().get(sub.handle).unwrap().key();
+    assert_eq!(
+        tables.named(row, Telling::AsMade),
+        NamedKey::literal(key),
+        "whole once it went"
+    );
+    assert_eq!(
+        tables.retraction_of(row).map(|names| names.names(key)),
+        Some((0, key)),
+        "whole once it went"
+    );
+    assert_eq!(
+        wire(&tables, sub.handle, Telling::Again),
+        Some(by(own.id, "/y")),
+        "by its own declaration"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row holds it"
+    );
+    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
+    assert_eq!(undeclared.key.map(|gone| gone.id), Some(own.id));
+    assert_eq!(tables.keyexpr_by_id(own.id), None);
+    assert!(tables.keyexpr(later.handle).is_some(), "not the entity's");
 }
 
 /// The session mints no id the build's table lists, whose ids name the table's keys on every node
@@ -11990,15 +12081,15 @@ fn gets_left_for_another_thread_are_taken_once_and_together() {
     assert_eq!(claimed(&tables, own), [(gets[1], GetFate::TimedOut)]);
 }
 
-/// The facts of the entity a row names, read by its table: its id and the declarations it holds,
+/// The facts of the entity a row names, read by its table: its id and the declaration it holds,
 /// as bits to compare.
 fn facts_of(
     tables: &Tables,
     row: DeclaredRow,
-) -> Option<(EntityId, Option<core::num::NonZeroU32>, bool)> {
+) -> Option<(EntityId, Option<core::num::NonZeroU32>)> {
     tables
         .entity_of(row)
-        .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
+        .map(|(id, held)| (id, held.map(Handle::to_bits)))
 }
 
 /// One undeclaration serves every kind of entity, the kind read off the row's table: each row is
@@ -12041,7 +12132,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
     for (row, id) in rows.iter().zip(ids) {
         assert_eq!(
             facts_of(&tables, *row),
-            Some((id, Some(prefix.handle.to_bits()), false)),
+            Some((id, Some(prefix.handle.to_bits()))),
             "each row is read by its own table"
         );
         assert!(tables.holds_row(*row));
@@ -12839,16 +12930,12 @@ fn one_undeclaration_takes_a_row_of_every_table() {
     let Some(Undone::Gone(first)) = tables.undeclare(row, Going::Told) else {
         panic!("a key's row is given back a hold");
     };
-    assert_eq!(first.keys, [None, None], "one hold stays");
+    assert_eq!(first.key, None, "one hold stays");
     assert!(tables.keyexpr(key.handle).is_some(), "CONTROL: it stands");
     let Some(Undone::Gone(last)) = tables.undeclare(row, Going::Told) else {
         panic!("a key's row is given back a hold");
     };
-    assert_eq!(
-        last.keys[0].map(|gone| gone.id),
-        Some(key.id),
-        "the last hold"
-    );
+    assert_eq!(last.key.map(|gone| gone.id), Some(key.id), "the last hold");
     assert!(tables.keyexpr(key.handle).is_none());
 
     let filter = tables
@@ -14795,8 +14882,8 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
         "an entity on it is named whole"
     );
 
-    assert_eq!(tables.tell_keyexpr(by_id), Some(declared.handle));
-    assert_eq!(tables.tell_keyexpr(by_id), None, "told once");
+    assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
+    assert_eq!(tables.tell_keyexpr(declared.handle), None, "told once");
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::OnWire);
     assert!(tables.names_on_wire(by_id));
     assert_eq!(
@@ -14810,17 +14897,18 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     // A tell no peer took holds it back again.
     tables.untell_keyexpr(declared.handle);
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
+    assert!(tables.retract_keyexpr(declared.handle).is_none());
     assert_eq!(
-        tables.tell_keyexpr(KeyexprRef::by_id(0)),
+        tables.tell_keyexpr(declared.handle),
         None,
-        "the id 0 names none"
+        "a row that went is told no more"
     );
 
     // CONTROL: upstream's rule tells a declaration as it is made.
     let mut upstream = of_build::<Calls>();
     let told = upstream.declare_keyexpr("demo/k").unwrap();
     assert_eq!(stage_of(&upstream, &told), KeyexprStage::OnWire);
-    assert_eq!(upstream.tell_keyexpr(KeyexprRef::by_id(told.id)), None);
+    assert_eq!(upstream.tell_keyexpr(told.handle), None);
 }
 
 /// A declaration no peer was told goes with its last holder with nothing to retract, by every way
@@ -14850,7 +14938,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     assert!(tables.keyexprs().is_empty());
 
     let told = tables.declare_keyexpr("demo/told").unwrap();
-    assert!(tables.tell_keyexpr(KeyexprRef::by_id(told.id)).is_some());
+    assert!(tables.tell_keyexpr(told.handle).is_some());
     let gone = tables
         .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
         .expect("the last hold");
@@ -14893,7 +14981,7 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, None, "nothing to retract");
+    assert_eq!(undeclared.key, None, "nothing to retract");
     assert_eq!(stage_of(&tables, &again), KeyexprStage::Retired);
 
     // A declaration taken back goes, retired or not.
@@ -14950,11 +15038,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.id, sub.id, "the entity's own retraction");
     assert!(undeclared.retraction.is_some(), "read off its row");
-    assert_eq!(
-        (undeclared.keyexpr, undeclared.named),
-        (None, None),
-        "no key to retract"
-    );
+    assert_eq!(undeclared.key, None, "no key to retract");
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Retired);
     assert_eq!(tables.keyexpr_by_id(declared.id), Some(declared.handle));
 
@@ -15157,10 +15241,9 @@ type OrderOf<F> = EntityCallback<
     <F as RowCallbacks>::Queryable,
 >;
 
-/// A declaration refused: why, the retractions it answers, and the order left in its place.
+/// A declaration refused: why, and the order left in its place.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
-    gone: [Option<KeyexprGone>; 2],
     back: Option<ListenerAsk<OrderOf<F>>>,
 }
 
@@ -15168,7 +15251,6 @@ impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StepRefused")
             .field("at", &self.at)
-            .field("gone", &self.gone)
             .finish_non_exhaustive()
     }
 }
@@ -15201,17 +15283,30 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
-) -> Result<own_key::Made<'k>, StepRefused<F>> {
-    declare_routed(tables, ask, entity, &mut || false)
+) -> Result<own_key::Made, StepRefused<F>> {
+    declare_told(tables, ask, entity).0
 }
 
-/// [`declare_in`], what the declaration reads beside the tables read of `side`.
+/// [`declare_in`], beside it what it wrote of the peers' telling.
+fn declare_told<'k, F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: Asked<'k>,
+    entity: Entity<'k, '_, F>,
+) -> (Result<own_key::Made, StepRefused<F>>, own_key::KeyTold) {
+    let mut told = own_key::KeyTold::default();
+    let made = declare_routed(tables, ask, entity, &mut || false, &mut told);
+    (made, told)
+}
+
+/// [`declare_in`], what the declaration reads beside the tables read of `side` and what it writes
+/// of the peers' telling written to `told`.
 fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
     side: &mut impl own_key::DeclareSide,
-) -> Result<own_key::Made<'k>, StepRefused<F>> {
+    told: &mut own_key::KeyTold,
+) -> Result<own_key::Made, StepRefused<F>> {
     let mut back = None;
     let entity = match entity {
         Entity::Listener(order) => {
@@ -15227,12 +15322,8 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             .expect("a kind the tables keep")
     };
     tables
-        .declare(&ask.ask(), entity, make, |_| true, side)
-        .map_err(|refused| StepRefused {
-            at: refused.at,
-            gone: refused.gone,
-            back,
-        })
+        .declare(&ask.ask(), entity, make, |_| true, side, told)
+        .map_err(|at| StepRefused { at, back })
 }
 
 /// The entity's own key is cut where its declaration ends, named by the caller's declaration
@@ -15532,6 +15623,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
 
     let mut tables = of_build::<Calls>();
     let next = tables.next_entity_id();
+    let mut told = own_key::KeyTold::default();
     let refused = tables
         .declare(
             &Asked {
@@ -15548,11 +15640,12 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             |_| unreachable!("no row is made of no order"),
             |_| true,
             &mut || false,
+            &mut told,
         )
         .map(|_| ())
         .expect_err("a kind with no row");
-    assert_eq!(refused.at, RefusedAt::Entity(Unnamed::NotBuilt));
-    assert!(refused.gone.iter().all(Option::is_none));
+    assert_eq!(refused, RefusedAt::Entity(Unnamed::NotBuilt));
+    assert_eq!(told, own_key::KeyTold::default(), "nothing to tell");
     assert!(tables.keyexprs().is_empty(), "nothing declared");
     assert_eq!(tables.next_entity_id(), next, "no id taken");
 }
@@ -15601,12 +15694,8 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     tables.entity_ids_from(None);
     let refused = declare_in(&mut tables, ask(own, false), numbered());
     assert_eq!(
-        refused.map(|_| ()).map_err(|refused| (
-            refused.at,
-            refused.gone.map(|gone| gone.map(|gone| gone.told))
-        )),
-        Err((RefusedAt::Id, [None, Some(false)])),
-        "its key's declaration answered gone, with nothing to retract"
+        refused.map(|_| ()).map_err(|refused| refused.at),
+        Err(RefusedAt::Id)
     );
     assert!(
         tables.keyexprs().is_empty(),
@@ -15614,18 +15703,19 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     );
 
     tables.entity_ids_from(Some(5));
-    let made = declare_in(&mut tables, ask(own, false), numbered()).expect("CONTROL: an id left");
+    let (made, told) = declare_told(&mut tables, ask(own, false), numbered());
+    let made = made.expect("CONTROL: an id left");
     assert_eq!(made.id, 5);
     assert!(made.made);
-    assert_eq!(made.told.rows[0], made.own.and_then(|own| own.row));
+    assert_eq!(told.rows[0], made.own.and_then(|own| own.row));
 }
 
 /// An entity refused at its id gives back the hold its key step took of a retired declaration it
-/// held again: the declaration is retired once more, still the peers', and the refusal answers
-/// nothing to retract; one the step made now goes untold, answered with nothing to retract.
-/// Turned red by a give-back that discards the revived declaration or answers it to be retracted,
-/// or a refusal that drops what the give-back let go of (`SessionTables::name_key`,
-/// `SessionTables::declare`).
+/// held again: the declaration is retired once more, still the peers'; one the step made now goes
+/// with its row, as no peer was told it; and the retired one a full table evicted for that one is
+/// left to the caller to retract. Turned red by a give-back that discards the revived declaration
+/// or retires the one made now (`SessionTables::give_back`), or a refusal that drops what was
+/// evicted on the way (`SessionTables::declare`).
 #[test]
 fn a_refused_id_retires_a_revived_declaration_again() {
     use crate::link_restriction::RowLinks;
@@ -15659,27 +15749,35 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         restricted: false,
     };
     tables.entity_ids_from(None);
-    let refused = declare_in(&mut tables, ask("demo/r"), numbered())
-        .map(|_| ())
-        .expect_err("no id left");
-    assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 2]));
+    let refused = |tables: &mut SessionTables<Calls, _>, key| {
+        let (made, told) = declare_told(tables, ask(key), numbered());
+        let refused = made.map(|_| ()).expect_err("no id left");
+        assert_eq!(refused.at, RefusedAt::Id);
+        told.evicted.map(|gone| (gone.handle, gone.told))
+    };
+    assert_eq!(refused(&mut tables, "demo/r"), None);
     assert_eq!(
         stage(&tables),
         Some(KeyexprStage::Retired),
         "the revived declaration retired once more"
     );
 
-    let refused = declare_in(&mut tables, ask("demo/s"), numbered())
-        .map(|_| ())
-        .expect_err("no id left");
+    assert_eq!(refused(&mut tables, "demo/s"), None);
+    assert_eq!(tables.keyexprs().len(), 1, "made now, it goes with its row");
+
+    tables.limit_to(&TableRows {
+        keyexprs: 1,
+        ..rows()
+    });
     assert_eq!(
-        refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, Some(false)],
-        "made now, it goes untold"
+        refused(&mut tables, "demo/s"),
+        Some((handle, true)),
+        "the retired row a full table made room of is the caller's to retract"
     );
+    assert!(tables.keyexprs().is_empty());
 }
 
-/// What the key step took is given back with nothing to retract when no peer was told it: a
+/// What the key step took is given back when no peer was told it: a
 /// declaration it made taken back whole and its id given back, as a row refused after its id
 /// does. Rows held `Local` again from a place on keep the ones before it told. Turned red by an
 /// untold declaration answered to be retracted, an id kept, or a told row put back
@@ -15709,11 +15807,6 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         refused.at,
         own_key::RefusedAt::Entity(own_key::Unnamed::Table(RegisterError::TableFull))
     );
-    assert_eq!(
-        refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, Some(false)],
-        "untold: it goes with nothing to retract"
-    );
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
 
@@ -15723,11 +15816,11 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     });
     // Each declaration is taken back whole, its key's declaration held back from `back` on.
     let mut key_told = |key, back: usize| {
-        let made =
-            declare_in(&mut tables, Asked { key, ..ask }, numbered()).expect("a row with room");
-        assert!(made.told.rows[0].is_some(), "made now, told as it is made");
-        match tables.undeclare(made.entity.row, Going::Untold(&made.told.rows[back..])) {
-            Some(Undone::Gone(gone)) => gone.keys[0].map(|key| key.told),
+        let (made, told) = declare_told(&mut tables, Asked { key, ..ask }, numbered());
+        let made = made.expect("a row with room");
+        assert!(told.rows[0].is_some(), "made now, told as it is made");
+        match tables.undeclare(made.entity.row, Going::Untold(&told.rows[back..])) {
+            Some(Undone::Gone(gone)) => gone.key.map(|key| key.told),
             _ => panic!("the row goes"),
         }
     };
@@ -15773,11 +15866,6 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     assert_eq!(
         refused.at,
         RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull))
-    );
-    assert_eq!(
-        refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, Some(false)],
-        "its key goes with nothing to retract"
     );
     assert!(
         matches!(
@@ -15862,8 +15950,9 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         subscribers: 1,
         ..rows()
     });
-    let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
-    assert_eq!(made.told.rows, [None, Some(handle), None]);
+    let (made, told) = declare_told(&mut tables, ask, subscriber(6));
+    made.expect("a row with room");
+    assert_eq!(told.rows, [None, Some(handle), None]);
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
 }
 
@@ -16192,18 +16281,16 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 }
 
 /// A write filter whose rule asks while some peer is a router asks the faces its Interest only
-/// where one is, the router read for that rule alone; whatever its rule, each group is asked by
-/// the name the declaration answers, which an entity of another kind is not answered, nor any
-/// filter under `write-filter-scope = off`, and its row keeps that name and the id it spent for
-/// the groups' ask whether the faces are asked or not. Turned red by a filter that asks whatever
-/// its peers are, the router read for a rule that does not ask it, a name answered where none is
-/// asked (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the
-/// faces are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
+/// where one is, the router read for that rule alone; whatever its rule, its row keeps the name
+/// each group is asked by and the id it spent for that ask, whether the faces are asked or not,
+/// and none under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
+/// are, the router read for a rule that does not ask it, a name kept where none is asked
+/// (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the faces
+/// are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
 #[test]
-fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
+fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{Asking, KeyStated};
-    use crate::wire_key::KeyText;
     let mut tables = of_build::<Calls>();
     let given = |key| Asked {
         key,
@@ -16227,34 +16314,25 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 #[cfg(feature = "alloc")]
                 plain: None,
             });
-            let made = declare_routed(tables, given(key), filter, &mut move || {
-                router.expect("the router is read for the rule that asks it alone")
-            })
-            .expect("a filter with room");
-            assert_eq!(
-                made.listener, None,
-                "a write filter keeps no listener's facts"
-            );
+            let mut router =
+                move || router.expect("the router is read for the rule that asks it alone");
+            let mut told = own_key::KeyTold::default();
+            let made = declare_routed(tables, given(key), filter, &mut router, &mut told)
+                .expect("a filter with room");
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
             let row = tables.write_filters().get(handle).unwrap();
             let faces = row.interest().is_some();
-            let groups = made
-                .interest
-                .map(|name| (name.mapping_id, name.suffix.map(KeyText::as_str)));
-            let kept = row.group_ask();
+            let asked = row.group_ask();
+            let groups =
+                asked.map(|ask| (ask.mapping_id, ask.suffix.map(std::string::String::from)));
             assert_eq!(
-                kept.map(|ask| (ask.mapping_id, ask.suffix)),
-                groups,
-                "{key}: the row keeps the name its groups are asked by"
-            );
-            assert_eq!(
-                kept.map(|ask| ask.id),
-                groups.map(|_| made.entity.id),
+                asked.map(|ask| ask.id),
+                groups.as_ref().map(|_| made.entity.id),
                 "{key}: by the id the filter spent"
             );
             (faces, groups)
         };
-    let whole = |key| Some((0, Some(key)));
+    let whole = |key| Some((0, Some(std::string::String::from(key))));
     assert_eq!(
         declared(&mut tables, "demo/r/a", Asking::Always, None),
         (true, whole("demo/r/a"))
@@ -16279,24 +16357,6 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
         (true, whole("demo/r/x")),
         "a router is a peer"
     );
-    let made = declare_in(
-        &mut tables,
-        given("demo/r/s"),
-        Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1)),
-    )
-    .expect("a subscriber with room");
-    assert_eq!(made.interest, None, "a subscriber asks no group");
-    assert_eq!(
-        made.listener
-            .map(|facts| (facts.kind, facts.origin, facts.history)),
-        Some((
-            crate::row_callback::ListenerKind::Samples,
-            Locality::Any,
-            false
-        )),
-        "what its row keeps beside its callback"
-    );
-
     let mut policy = upstream_policy();
     policy
         .select_write_filter_scope(crate::policy::WriteFilterScope::Off)
@@ -16348,7 +16408,14 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     };
     let mut untold = |side: &mut Aggregates, key| {
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Remote, 1));
-        let made = declare_routed(&mut tables, given(key), subscriber, side).expect("room");
+        let made = declare_routed(
+            &mut tables,
+            given(key),
+            subscriber,
+            side,
+            &mut Default::default(),
+        )
+        .expect("room");
         let handle: SubscriberHandle = made.entity.row.handle().unwrap();
         tables.subscriber(handle).unwrap().untold()
     };
@@ -16368,15 +16435,18 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             #[cfg(feature = "alloc")]
             plain: None,
         });
-        let made = declare_routed(&mut tables, given(key), filter, side).expect("room");
-        assert!(made.interest.is_some(), "{key}: its groups are asked");
+        let made = declare_routed(
+            &mut tables,
+            given(key),
+            filter,
+            side,
+            &mut Default::default(),
+        )
+        .expect("room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
-        tables
-            .write_filters()
-            .get(handle)
-            .unwrap()
-            .interest()
-            .is_some()
+        let row = tables.write_filters().get(handle).unwrap();
+        assert!(row.group_ask().is_some(), "{key}: its groups are asked");
+        row.interest().is_some()
     };
     let publishers = Plane::Subscribers;
     let queriers = Plane::Queryables {

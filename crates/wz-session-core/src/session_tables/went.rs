@@ -16,10 +16,8 @@ pub(crate) struct Went<T, K> {
     pub(crate) id: EntityId,
     /// Its callback; `None` while a call of it runs.
     pub(crate) taken: Option<T>,
-    /// The declaration its key was named by, where it held it last.
-    pub(crate) keyexpr: Option<KeyexprGone>,
-    /// The declaration of its own key, where that was another and it held it last.
-    pub(crate) named: Option<KeyexprGone>,
+    /// The one declaration it held ([`super::EntityKey::holds`]), where it held it last.
+    pub(crate) key: Option<KeyexprGone>,
     /// The facts its retraction is told by.
     pub(crate) retraction: Option<Retracting<K>>,
     /// The id of the Interest that ended with it.
@@ -47,12 +45,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(Undone::Gone(gone)) = self.undeclare(row, Going::Told) else {
             return None;
         };
-        let [keyexpr, named] = gone.keys;
         Some(Went {
             id: gone.id,
             taken: gone.taken,
-            keyexpr,
-            named,
+            key: gone.key,
             retraction: gone.facts,
             interest_final: gone.interest.and_then(|ended| ended.interest),
         })
@@ -71,8 +67,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(Went {
             id: went.id,
             taken,
-            keyexpr: went.keyexpr,
-            named: went.named,
+            key: went.key,
             retraction: went.retraction,
             interest_final: went.interest_final,
         })
@@ -141,7 +136,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(FilterWent {
             interest_final: ended.interest,
             asked_groups: ended.asked_groups,
-            keyexpr: gone.keys[0],
+            keyexpr: gone.key,
         })
     }
 

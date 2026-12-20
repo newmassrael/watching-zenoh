@@ -17,7 +17,7 @@ use wz_capi_port::EngineCallbacks;
 #[cfg(any(feature = "engine-rows", test))]
 use wz_capi_port::EngineHolder;
 use wz_own::RetiresFirst;
-use wz_runtime_coop::kept::{Shared, SharedWeak};
+use wz_runtime_coop::kept::{KeptHold, Shared, SharedWeak};
 
 #[cfg(any(feature = "engine-rows", test))]
 use super::ReachEngine;
@@ -50,6 +50,25 @@ impl<E> EngineHold<E> {
 }
 
 impl<E: wz_capi_port::SessionApi> EngineHold<E> {
+    /// This holder, handed to a closure's let-go, which gives it back after the closure's C drop:
+    /// a background entity's or a get's hold of its session, as zenoh-pico's callbacks in flight
+    /// hold theirs, counted in the engine's one count.
+    pub fn into_let_go(this: Self) -> wz_capi_port::LetGo {
+        /// The holder handed out, given back.
+        ///
+        /// # Safety
+        /// `count` is the count of one holder handed out, given back once.
+        unsafe fn give_back(count: *mut core::ffi::c_void) {
+            // SAFETY: the caller's: the count is live while that holder is owed to it, and an
+            // engine is sent and shared between threads, so its last holder runs on any.
+            drop(unsafe { KeptHold::of(core::ptr::NonNull::new_unchecked(count.cast())) });
+        }
+        // The holder is owed from here by what `give_back` is handed.
+        let this = core::mem::ManuallyDrop::new(this);
+        // SAFETY: `give_back` takes back the one holder above, once, on any thread.
+        unsafe { wz_capi_port::LetGo::new(give_back, Shared::kept(&this.0).as_ptr().cast()) }
+    }
+
     /// Where the engine lies, fixed while it stands: what a record that lies where no holder does
     /// names the session by, read back by [`Self::hold_at`].
     pub fn address(this: &Self) -> core::ptr::NonNull<E> {
