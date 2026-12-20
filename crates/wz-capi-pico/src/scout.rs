@@ -1882,6 +1882,10 @@ mod tests {
     /// past what `zext_scout_storage_size` answers.
     #[cfg(feature = "os-host")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test scouts over the host's interfaces and sockets, which isolation keeps from the interpreter"
+    )]
     fn a_window_writes_nothing_outside_the_storage_it_is_lent() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2050,6 +2054,10 @@ mod tests {
     /// because another thread scouts.
     #[cfg(feature = "os-host")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test scouts over the host's interfaces and sockets, which isolation keeps from the interpreter"
+    )]
     fn two_threads_that_scout_at_once_both_complete() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
