@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The text of a tls endpoint's row is written into room its caller lends.
+'''
+changes = '''
+wz-capi-coop open_source.rs, wz-capi-pico endpoint.rs, tls_config.rs: the type RowText is deleted.
+'''
+verification = '''
+The ship image shrinks 312 B against the item it follows; the other three images and RAM are unchanged. Tests by name 13 and 36 passed, clippy of three forms rc 0.
+'''
+carry = '''
+The ship image is 608 B over the state before the defect fix: what writes an endpoint's text without its material.
+'''

@@ -9,6 +9,7 @@
 
 use wz_session_core::caps::MAX_LOCATOR_LEN;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::locator_directory::LocatorText;
 
 /// Whether a unicast endpoint the program wrote can be handed to a session of the cooperative
 /// engine: a scheme this build has no link for is refused first, with pico's
@@ -81,8 +82,9 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     if judged {
         match wz_capi_coop::locator_text::endpoint_extent(endpoint) {
             Some(read) if !unread => {
-                let fits = wz_capi_coop::open_source::row_text_of(endpoint, read)
-                    .is_some_and(|handed| handed.as_str().len() <= MAX_LOCATOR_LEN);
+                let mut made = LocatorText::new();
+                let fits = wz_capi_coop::open_source::row_text_of(endpoint, read, &mut made)
+                    .is_some_and(|handed| handed.len() <= MAX_LOCATOR_LEN);
                 if !fits {
                     return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
                 }
@@ -97,7 +99,7 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
     if crate::tls_config::reads_tls_keys(view.scheme) {
-        crate::tls_config::LocatorTls::read(endpoint).link_locator()?;
+        crate::tls_config::LocatorTls::read(endpoint).link_locator(&mut LocatorText::new())?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
     let named = !(streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp))
