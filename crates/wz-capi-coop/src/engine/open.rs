@@ -111,6 +111,7 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The clock the runtime runs over.
     pub(in crate::engine) clock: &'a C,
     /// The handles the session's links may hold at once, which the stack's waits keep for.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(in crate::engine) handles: usize,
 }
 
@@ -153,8 +154,9 @@ pub(in crate::engine) struct Lent<
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
-    /// The session's waits, taken once for its life once its links were lent their wake
-    /// ([`session_waits`]).
+    /// The session's waits, taken once for its life once its links were lent their wake in the
+    /// image ([`session_waits`]).
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(in crate::engine) waits: L::Waits,
 }
 
@@ -174,8 +176,8 @@ pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
     unsafe { links.lend_wake(place) }.map_err(|bytes| OpenError::from(heap_refused(bytes)))
 }
 
-/// The session's waits, taken once for its life (`SessionLinks::waits`), after its links were
-/// lent their wake: its wake is made of them, and its rooms wait with them, so a stack whose waits
+/// The session's waits, taken once for its life (`SessionLinks::waits`), after any wake its links
+/// are lent (`SessionLinks::lend_wake`): its wake is made of them, and its rooms wait with them, so a stack whose waits
 /// are made anew at each ask (a port of the session's own) wakes the waits the reader waits on.
 /// What the stack's waits keep for each of the `handles` the session's links may hold at once is
 /// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its

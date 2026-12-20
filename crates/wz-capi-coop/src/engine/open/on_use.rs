@@ -68,16 +68,7 @@ pub(in crate::engine) fn lend_session<
         groups,
         tables,
         clock,
-        handles,
     } = asks;
-    // The links' one wake, of the heap, as every part of a session whose tables take their memory
-    // on use, and the session's waits, taken after it (`session_waits`): first, as neither reads
-    // the plan, so a refusal of either gives nothing back.
-    #[cfg(feature = "app-transport")]
-    links
-        .lend_heap_wake()
-        .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
-    let session = session_waits(links, handles)?;
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
@@ -364,7 +355,6 @@ pub(in crate::engine) fn lend_session<
         wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
-        waits: session,
     })
 }
 

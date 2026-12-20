@@ -15228,6 +15228,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
+        // The session's waits, taken once for its life before its image where its links lend no
+        // wake in the image (`open::session_waits`), so a refusal gives nothing back: links over a
+        // program's transport whose tables take their memory on use are lent one of the heap first.
+        // Links over a program's transport placed in the image are lent their wake there, and the
+        // lend takes the waits after it.
+        #[cfg(all(wz_on_use, feature = "app-transport"))]
+        links
+            .lend_heap_wake()
+            .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
+        #[cfg(not(all(feature = "app-transport", not(wz_on_use))))]
+        let waits = open::session_waits(&links, planned.handles)?;
         // The link admission, over a row for each link the plan holds buffers for, which the lend
         // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
         // link taken off a port supersedes the ones its node held that the session's
@@ -15258,6 +15269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait_rows,
             #[cfg(feature = "connectivity")]
             watchers,
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             waits,
         } = lend_session::<L, C, Abi>(
             &mut links,
@@ -15272,6 +15284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups: (planned.group_rows, member_keys),
                 tables,
                 clock: &clock,
+                #[cfg(all(feature = "app-transport", not(wz_on_use)))]
                 handles: planned.handles,
             },
             #[cfg(feature = "link-admission")]

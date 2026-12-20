@@ -104,6 +104,7 @@ pub(in crate::engine) fn lend_session<
         groups,
         tables,
         clock,
+        #[cfg(feature = "app-transport")]
         handles,
     } = asks;
     #[cfg(any(feature = "runtime-plan", test))]
@@ -186,6 +187,7 @@ pub(in crate::engine) fn lend_session<
         // count is of.
         unsafe { lend_wake(links, arena.wake_place(at)) }?;
     }
+    #[cfg(feature = "app-transport")]
     let waits = session_waits(links, handles)?;
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
@@ -530,6 +532,7 @@ pub(in crate::engine) fn lend_session<
         room,
         #[cfg(feature = "connectivity")]
         watchers,
+        #[cfg(feature = "app-transport")]
         waits,
         beside: LentBeside {
             #[cfg(feature = "group")]
