@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each test of wz-capi-pico's files opens with its program's permit.
+'''
+changes = '''
+crates/wz-capi-pico/tests/it/files: the permit is the first statement of the 17 tests that took it inside a helper, after a constant or not at all, and the helpers take none, so no test holds two.
+'''
+verification = '''
+The 23 tests of the five files and of programs pass in the form that builds them, with every_test_of_the_files_opens_with_its_programs_permit among them. Clippy of wz-capi-pico over all targets passes there and in the default form.
+'''
+carry = '''
+none
+'''
