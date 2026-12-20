@@ -17487,7 +17487,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(
             test,
             feature = "std",
-            any(feature = "push", feature = "liveliness-get")
+            any(
+                all(feature = "push", not(feature = "tx-lend-only")),
+                feature = "liveliness-get"
+            )
         )
     ))]
     fn live_to_send(&self) -> Option<LiveCore<'_, L, C, Abi>> {
