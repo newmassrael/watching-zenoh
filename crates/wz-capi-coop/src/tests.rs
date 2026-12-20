@@ -9033,23 +9033,33 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         cfg!(wz_face_places),
         takes_faces && !one_lock && cfg!(feature = "face-send-places")
     );
-    assert_eq!(cfg!(any(wz_face_places, wz_one_send_place)), takes_faces);
+    assert_eq!(
+        cfg!(any(wz_face_places, wz_one_send_place)),
+        takes_faces || cfg!(wz_send_lock)
+    );
 }
 
 /// The send-lock form (`wz_send_lock`) is kept by exactly the `threads` builds with the face's
-/// locks that take faces past the dial role's and name no `face-send-places`: zenoh-pico's locks,
-/// every face sharing one send place behind the session's send lock. Such a build writes no plan
+/// locks that name no `face-send-places`, but for one of the dial role's face alone whose reader
+/// waits for no room (`reader-never-waits`), which keeps that face's place apart: zenoh-pico's
+/// locks, every face sharing one send place behind the session's send lock. Such a build writes no plan
 /// (`wz_plans`), which every other `threads` build with the face's locks writes. Turned red by a script that keeps the per-face form in a
-/// build without the switch, takes the send-lock form where the switch is named or the dial role's
-/// face is the only one, or writes plans in it.
+/// build without the switch, takes the send-lock form where the switch is named, leaves a client
+/// whose sends end in their call without it, or writes plans in it.
 #[test]
 fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_one_place() {
     let takes_faces = cfg!(any(feature = "listen", feature = "group"));
     let threads_with_face_locks = cfg!(all(feature = "threads", not(wz_one_lock)));
-    let send_lock = threads_with_face_locks && takes_faces && !cfg!(feature = "face-send-places");
+    let send_lock = threads_with_face_locks
+        && (takes_faces || !cfg!(feature = "reader-never-waits"))
+        && !cfg!(feature = "face-send-places");
     assert_eq!(cfg!(wz_send_lock), send_lock);
     assert!(!(send_lock && cfg!(wz_face_places)));
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
+    assert_eq!(
+        cfg!(wz_dial_alone),
+        !takes_faces && !send_lock && !cfg!(wz_one_lock)
+    );
 }
 
 /// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name

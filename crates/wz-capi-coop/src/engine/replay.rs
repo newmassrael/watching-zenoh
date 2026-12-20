@@ -2787,7 +2787,7 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// Whether the faces and the groups are told anything ([`Self::untold`]). Where the dial
     /// role's face is the only one and an operation holds its place, a hold of no wire says it
     /// alone.
-    #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+    #[cfg(not(wz_dial_alone))]
     tells: bool,
     /// The faces still owed changes of the declarations as the operation decides, which no message
     /// of its own overtakes (`Self::stand_behind`), and those its own message was held back from.
@@ -2818,7 +2818,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own,
-            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            #[cfg(not(wz_dial_alone))]
             tells: true,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             behind: super::ToldFaces::NONE,
@@ -2851,7 +2851,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own: None,
-            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            #[cfg(not(wz_dial_alone))]
             tells: false,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             behind: super::ToldFaces::NONE,
@@ -2873,7 +2873,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             abi: core::marker::PhantomData,
             draft: Some(draft),
             own: None,
-            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            #[cfg(not(wz_dial_alone))]
             tells: true,
         }
     }
@@ -2960,7 +2960,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// any send ([`super::lends_no_link`]): never for a plan, whose legs are written after the
     /// lock, each under its face's own place; always for legs that tell nothing.
     pub(super) fn lends_no_link(&self) -> bool {
-        #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+        #[cfg(not(wz_dial_alone))]
         if !self.tells {
             return true;
         }

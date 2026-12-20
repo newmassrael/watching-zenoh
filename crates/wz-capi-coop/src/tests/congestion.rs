@@ -1158,13 +1158,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
 /// Turned red by a droppable leg that waits for the place as a blocking one does
 /// (`Session::on_faces`). Run in the simulated world under each seed of its list.
-#[cfg(all(
-    feature = "threads",
-    feature = "std",
-    debug_assertions,
-    not(any(feature = "listen", feature = "group")),
-    not(wz_one_lock)
-))]
+#[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1236,13 +1230,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
 /// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
 /// under each seed of its list.
-#[cfg(all(
-    feature = "threads",
-    feature = "std",
-    debug_assertions,
-    not(any(feature = "listen", feature = "group")),
-    not(wz_one_lock)
-))]
+#[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
