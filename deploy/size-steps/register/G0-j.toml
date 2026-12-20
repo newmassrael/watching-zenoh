@@ -1,0 +1,15 @@
+title = "what a group's join and open held twice, or at one value, gone"
+design = "docs/size/steps/group-one-face.md"
+section = "2.10"
+status = "branch"
+branch = "group-join-open-1219"
+change = "I2290a52d416ceab23c5c90dbaf8dcc27c16d8cc2"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-join-open-1219"
+# By its parts, each read against the tip of the part before it: the join's parameters -472,
+# the join's stand -220, the host transport's halves -392, the joined socket's egress and hop limit
+# -784, the dialect -1480. The batch window's part is not in the sum: it was not read alone.
+measured = ["pico-api-coop-nostd=-3348"]
+deletes = ["PosixUdpSocket::set_multicast_hops"]
+after = ["G0-s1"]

@@ -76,6 +76,8 @@ use wz_session_core::declare_form::GroupDeclaration;
 use wz_session_core::extbound::{
     declaration_interest, DeclarationCause, DeclaredFace, INITIAL_INTEREST_ID,
 };
+#[cfg(feature = "group")]
+use wz_session_core::lent_control::LentDeclaration;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::link_life::LinkPhase;
 #[cfg(feature = "interest-answer")]
@@ -85,8 +87,6 @@ use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::locality::Locality;
 #[cfg(feature = "group")]
 use wz_session_core::multicast_reply_sink::MulticastReply;
-#[cfg(feature = "group")]
-use wz_session_core::multicast_tx::DeclarationReply;
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_core::named_key::KeyShape;
 use wz_session_core::named_key::NamedKey;
@@ -2061,7 +2061,7 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
         let asked = core::num::NonZero::new(id).filter(|_| asks && self.asked.meets(key));
         if let Some(mapping_id) = asked {
             self.reply(MulticastReply::Declaration(
-                DeclarationReply::Keyexpr {
+                LentDeclaration::KeyexprReply {
                     interest_id: self.asked.id,
                     mapping_id,
                     keyexpr: key,
@@ -2096,7 +2096,7 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
 
     fn end(&mut self) {
         self.reply(MulticastReply::Declaration(
-            DeclarationReply::Final {
+            LentDeclaration::FinalReply {
                 interest_id: self.asked.id,
             },
             self.answering.form.get(),
@@ -2120,7 +2120,7 @@ fn entity_reply(
 ) -> Option<MulticastReply<'_>> {
     match what {
         GroupDeclaration::Subscriber => Some(MulticastReply::Declaration(
-            DeclarationReply::Subscriber {
+            LentDeclaration::SubscriberReply {
                 interest_id,
                 subscriber_id: id,
                 keyexpr,
@@ -2129,7 +2129,7 @@ fn entity_reply(
         )),
         #[cfg(feature = "queryable")]
         GroupDeclaration::Queryable { complete } => Some(MulticastReply::Declaration(
-            DeclarationReply::Queryable {
+            LentDeclaration::QueryableReply {
                 interest_id,
                 queryable_id: id,
                 keyexpr,
@@ -2138,12 +2138,14 @@ fn entity_reply(
             form,
         )),
         #[cfg(feature = "liveliness")]
-        GroupDeclaration::Token => Some(MulticastReply::Token {
-            token_id: id,
-            keyexpr,
-            interest_id,
+        GroupDeclaration::Token => Some(MulticastReply::Declaration(
+            LentDeclaration::TokenReply {
+                token_id: id,
+                keyexpr,
+                interest_id,
+            },
             form,
-        }),
+        )),
         #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
         _ => None,
     }
@@ -4370,14 +4372,14 @@ mod tests {
     fn answer_line(reply: MulticastReply<'_>) -> alloc::string::String {
         match reply {
             MulticastReply::Declaration(
-                DeclarationReply::Subscriber {
+                LentDeclaration::SubscriberReply {
                     interest_id,
                     subscriber_id,
                     keyexpr,
                 },
                 _,
             ) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
-            MulticastReply::Declaration(DeclarationReply::Final { interest_id }, _) => {
+            MulticastReply::Declaration(LentDeclaration::FinalReply { interest_id }, _) => {
                 alloc::format!("final {interest_id}")
             }
             _ => alloc::string::String::from("other"),
