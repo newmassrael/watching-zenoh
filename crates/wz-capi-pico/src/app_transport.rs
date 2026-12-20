@@ -9,9 +9,8 @@
 //! of the unstable surface: the `app-transport` capability implies `unstable-api`.
 //!
 //! The transport object is engine-neutral (`wz_session_core::app_transport`), its table held
-//! under the port's lock, and the links over it are the engine's: the tokio engine's
-//! (`wz_runtime_tokio::app_link`) or the cooperative engine's (`wz_runtime_coop::app_link`),
-//! whichever the build has. This file is the pico ABI's names, result codes and ownership around
+//! under the port's lock, and the links over it are the cooperative engine's
+//! (`wz_runtime_coop::app_link`), the one engine that carries a program's transport. This file is the pico ABI's names, result codes and ownership around
 //! them; the port that turns the program's function pointers into the calls the engine makes is
 //! the one every C ABI over the cooperative engine shares (`wz_capi_coop::program_port`).
 //!
