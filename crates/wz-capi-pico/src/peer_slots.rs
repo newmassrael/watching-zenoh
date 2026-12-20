@@ -218,18 +218,27 @@ mod tests {
             });
         }
 
-        /// A listening session's open refuses a table that gives a node its port's slot or the
-        /// dial role's, and a table on a session whose `entity-link-restriction` is off, each with
-        /// `Z_ERR_CONFIG_INVALID_VALUE`; a slot past its port opens, which is the CONTROL. Turned
-        /// red by an open that hands the engine no table, or reads the policy for none.
+        /// An open refuses a table that gives a node a slot the session numbers a link of its own
+        /// by, and a table on a session whose `entity-link-restriction` is off, each with
+        /// `Z_ERR_CONFIG_INVALID_VALUE`: a listening session's port's slot, and a dialling
+        /// session's dial's. A slot the session numbers none of its links by opens, at either end
+        /// of the dials: the first dial's on a session that dials nothing, the second's on one that
+        /// dials one, and a slot past the port, which is the CONTROL. Turned red by an open that
+        /// hands the engine no table, reads the policy for none, or judges a slot by the range of
+        /// its kind rather than by the links the session numbers.
         #[test]
         fn an_open_refuses_a_table_its_session_cannot_honour() {
-            static PORT: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 1)];
+            static PORT: [zext_peer_slot_row_t; 1] = [const_row(
+                0xc1,
+                wz_session_core::link_restriction::LISTENER_SLOTS.start,
+            )];
             static DIAL: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 0)];
+            static SECOND_DIAL: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 1)];
             static FREE: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 9)];
-            // SAFETY: the rows are statics.
+            // SAFETY: the rows are statics; the world's place, config and options, handed on
+            // whole.
             unsafe {
-                for (value, rows) in [(c"on", &PORT), (c"on", &DIAL), (c"off", &FREE)] {
+                for (value, rows) in [(c"on", &PORT), (c"off", &FREE)] {
                     let world = World::new();
                     configure_with(&world, value, rows);
                     assert_eq!(
@@ -240,10 +249,26 @@ mod tests {
                     );
                     world.end([]);
                 }
+                for rows in [&FREE, &DIAL] {
+                    let world = World::new();
+                    configure_with(&world, c"on", rows);
+                    let session = world.listening();
+                    world.end([session]);
+                }
                 let world = World::new();
-                configure_with(&world, c"on", &FREE);
-                let session = world.listening();
-                world.end([session]);
+                let listening = world.listening();
+                configure_with(&world, c"on", &DIAL);
+                let refused = world.try_dialling_by(|session, config, options| {
+                    crate::session::z_open(session, config, options)
+                });
+                assert_eq!(
+                    refused.err(),
+                    Some(Z_ERR_CONFIG_INVALID_VALUE),
+                    "the dial's slot"
+                );
+                configure_with(&world, c"on", &SECOND_DIAL);
+                let dialling = world.dialling();
+                world.end([dialling, listening]);
             }
         }
 
