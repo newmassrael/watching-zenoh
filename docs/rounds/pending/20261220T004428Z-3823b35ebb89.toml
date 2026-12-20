@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The time left on a port's own timer is one number in every build of the wait.
+'''
+changes = '''
+wz-runtime-coop: the wait of a session's reads keeps the earliest timer of a port's stack as one number, u64::MAX where none runs, in place of an Option read back at the end; a build with dtls and no listen holds no literal None.
+'''
+verification = '''
+clippy of wz-tls-mbedtls with dtls, fragment-pacing, host-lock and vendored, which fails on main, passes at this commit. It is the commit of the session drive's branch, picked by its Change-Id.
+'''
+carry = '''
+Nothing is left of this change.
+'''
