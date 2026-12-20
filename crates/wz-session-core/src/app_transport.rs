@@ -111,10 +111,12 @@ pub struct AppTransport {
     /// transport that is never bound.
     thread: Option<fn() -> usize>,
     /// Whether the table owes the program a close or a drained ([`AppLinkTable::owes_calls`]),
-    /// written in [`Self::with`] alone, under the lock, as the hold that changed it ends: what
-    /// [`Self::settle`] reads without the lock, so a step that owes nothing takes none. A settle
-    /// that reads it just before a hold sets it leaves the call to the next settle, as one made
-    /// just before that hold would.
+    /// what [`Self::settle`] reads without the lock, so a step that owes nothing takes none.
+    /// Written at its two changes alone, each in the hold of the table that ends a
+    /// [`Self::perform`]: set by a thread that may not call the program and leaves a call due,
+    /// which every table method that queues one hands to `perform` as its effects, and cleared
+    /// by one that may once it made every call it could. A settle that reads it just before such
+    /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
     calls_owed: AtomicBool,
 }
 
@@ -221,12 +223,19 @@ impl AppTransport {
     /// Perform, on a thread that may call the program, the closes and drained that a thread that
     /// may not left due ([`Self::perform`]). The drive thread settles at each step; on any other
     /// thread, and on a transport that is never bound, this does nothing.
+    #[inline]
     pub fn settle(&self) {
-        if self.thread.is_none() || !self.calls_owed.load(Ordering::Relaxed) {
-            return;
+        if self.calls_owed.load(Ordering::Acquire) {
+            self.settle_owed();
         }
+    }
+
+    /// [`Self::settle`] once the calls are owed: out of line, as a step that owes nothing does
+    /// not take it.
+    #[inline(never)]
+    fn settle_owed(&self) {
         let word = self.caller();
-        if self.with(|table| table.may_call(word) && table.owes_calls()) {
+        if self.with(|table| table.may_call(word)) {
             self.perform_due(word);
         }
     }
@@ -234,12 +243,7 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        self.table.with(|table| {
-            let answer = f(table);
-            // Relaxed: a settle that reads it set takes the lock, which orders the table for it.
-            self.calls_owed.store(table.owes_calls(), Ordering::Relaxed);
-            answer
-        })
+        self.table.with(f)
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -265,7 +269,13 @@ impl AppTransport {
     fn perform_due(&self, word: usize) {
         while let Some(due) = self.with(|table| {
             let calls = table.may_call(word);
-            table.next_due_where(calls)
+            let due = table.next_due_where(calls);
+            if due.is_none() {
+                // The hold that ends the perform: a thread that may not call leaves what it
+                // queued for a settle, and one that may leaves none but a call behind one out.
+                self.calls_owed.store(table.owes_calls(), Ordering::Release);
+            }
+            due
         }) {
             match due {
                 Due::Close(link) => {
@@ -550,6 +560,8 @@ mod tests {
         locators: Mutex<Vec<String>>,
         closes: Mutex<Vec<LinkHandle>>,
         drained: Mutex<Vec<LinkHandle>>,
+        /// What the program does inside its next close, once.
+        on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     struct Port(Arc<Calls>);
@@ -565,6 +577,10 @@ mod tests {
         }
         fn close(&self, link: LinkHandle) {
             self.0.closes.lock().unwrap().push(link);
+            let inside = self.0.on_close.lock().unwrap().take();
+            if let Some(inside) = inside {
+                inside();
+            }
         }
         fn drained(&self, link: LinkHandle) {
             self.0.drained.lock().unwrap().push(link);
@@ -585,6 +601,17 @@ mod tests {
     /// shares, and never 0.
     fn this_thread() -> usize {
         MARK.with(|mark| core::ptr::from_ref(mark) as usize)
+    }
+
+    std::thread_local! {
+        /// The word the calling thread poses as (`posed`).
+        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
+    }
+
+    /// The word the calling thread poses as, so one thread of a test is the drive thread and
+    /// another in turn, every hold of the table in the order the test makes it.
+    fn posed() -> usize {
+        POSED.get()
     }
 
     /// A transport over `Port` that can be bound to a drive thread.
@@ -939,10 +966,10 @@ mod tests {
         transport.release_drive(word);
     }
 
-    /// What a settle reads without the lock follows the table at the end of every hold: set by the
-    /// hold that leaves a close due, so a settle that read it clear before that hold leaves the
-    /// close to the next settle, which makes it, and clear once it is made. Turned red by a hold
-    /// that leaves it unwritten, and by one that writes it as anything but the table's due.
+    /// What a settle reads without the lock is set by the perform of a thread that left a close
+    /// due, so a settle that read it clear before leaves the close to the next settle, which makes
+    /// it, and clear once it is made. Turned red by a perform that leaves it unwritten, and by one
+    /// that writes it as anything but the table's due.
     #[test]
     fn the_unlocked_due_follows_the_table_at_each_hold() {
         let (calls, transport) = bindable();
@@ -969,6 +996,59 @@ mod tests {
             !transport.calls_owed.load(Ordering::Relaxed),
             "clear once made"
         );
+        transport.release_drive(word);
+    }
+
+    /// A close another thread queues is never left behind a clear bit, wherever it falls beside
+    /// the drive thread's settle: after a settle that found nothing due, the next settle of the
+    /// drive thread makes it, another thread's making none; while the drive thread's settle is
+    /// inside a call of the program, between its holds, that settle makes it before it ends; and
+    /// the bit is clear after each. Turned red by a perform that clears the bit on a thread that
+    /// may not call, or leaves it clear behind a close it could not make, and by a settle that
+    /// leaves it set once every close is made.
+    #[test]
+    fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
+        const DRIVE: usize = 1;
+        const OTHER: usize = 2;
+        let (calls, transport) = transport();
+        let transport = Arc::new(transport.with_thread_reader(posed));
+        POSED.set(DRIVE);
+        let (first, second) = (open(&transport), open(&transport));
+        let word = transport.bind_drive().expect("the drive thread binds");
+        let owed = || transport.calls_owed.load(Ordering::Acquire);
+        transport.settle();
+        assert!(!owed(), "CONTROL: nothing due");
+
+        POSED.set(OTHER);
+        transport.release(first);
+        transport.settle();
+        assert!(
+            calls.closes.lock().unwrap().is_empty(),
+            "CONTROL: another thread makes no close"
+        );
+        assert!(owed(), "the close another thread queued is owed");
+        POSED.set(DRIVE);
+        transport.settle();
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [first]);
+        assert!(!owed(), "clear once made");
+
+        let beside = Arc::clone(&transport);
+        *calls.on_close.lock().unwrap() = Some(Box::new(move || {
+            POSED.set(OTHER);
+            beside.release(second);
+            POSED.set(DRIVE);
+        }));
+        let third = open(&transport);
+        POSED.set(OTHER);
+        transport.release(third);
+        POSED.set(DRIVE);
+        transport.settle();
+        assert_eq!(
+            calls.closes.lock().unwrap().as_slice(),
+            [first, third, second],
+            "the close queued inside the settle's call is made by that settle"
+        );
+        assert!(!owed(), "clear once every close is made");
         transport.release_drive(word);
     }
 
