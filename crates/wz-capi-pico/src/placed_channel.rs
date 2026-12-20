@@ -2067,12 +2067,7 @@ mod tests {
 
             /// Lend the callback a reply of `kind`.
             fn put_as(&self, kind: ReplyKind, payload: &[u8]) {
-                put_through_as(
-                    self.callback.context as usize,
-                    self.callback.call,
-                    kind,
-                    payload,
-                );
+                put_through_as(self.callback.context, self.callback.call, kind, payload);
             }
 
             fn counts(&self) -> zext_channel_counts_t {
@@ -2145,12 +2140,12 @@ mod tests {
 
         /// Lend a reply of `kind` to the callback of context and call, as the session's get does.
         fn put_through_as(
-            context: usize,
+            context: *mut c_void,
             call: crate::get::z_closure_reply_callback_t,
             kind: ReplyKind,
             payload: &[u8],
         ) {
-            let closure = CReplyClosure::uncounted(context as *mut c_void, call, None);
+            let closure = CReplyClosure::uncounted(context, call, None);
             wz_session_core::callbacks::GetCallback::hand(
                 &reply_callback(closure, None),
                 &ReplyRef::new(1, "demo/placed", kind, payload),
@@ -2604,7 +2599,7 @@ mod tests {
                 let (context, call) = (channel.callback.context as usize, channel.callback.call);
                 let putter = wz_host_sync::spawn_fn(move || {
                     wz_host_sync::sleep_ms(50);
-                    put_through_as(context, call, ReplyKind::Put, b"late");
+                    put_through_as(context as *mut c_void, call, ReplyKind::Put, b"late");
                 })
                 .expect("a thread of the model");
                 let waited = recv(&channel, Some(deadline_in(10_000)));
