@@ -1239,22 +1239,44 @@ fn a_port_held_right_after_the_seat_is_handed_on_is_left_out_of_the_next_wait() 
 
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
-/// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
-/// the ports that does not read the session's role (`AddedFaces::hold_ports_while_handshaking`).
+/// peer's port takes it and lets it go at that bound. A client that is a node, the gateway of what
+/// its south partition places south, takes it as the peer does. CONTROL: the peer. Turned red by a
+/// hold of the ports that does not read the session's role, or that holds a client node's
+/// (`AddedFaces::hold_ports_while_handshaking`).
 #[test]
 fn a_clients_port_is_bound_and_takes_no_connection() {
+    #[allow(unused_mut)]
+    let mut rows = vec![
+        (WhatAmI::Peer, false, true),
+        (WhatAmI::Client, false, false),
+    ];
+    #[cfg(feature = "router")]
+    rows.push((WhatAmI::Client, true, true));
     each_seed(|seed| {
-        for (whatami, takes) in [(WhatAmI::Peer, true), (WhatAmI::Client, false)] {
+        for &(whatami, node, takes) in &rows {
             let sim = Sim::new(seed);
             let (listener, endpoint) = world_listening(&sim, |config| {
                 config.whatami = whatami;
                 config.timeouts.accepting_inactivity_ms = 300;
+                #[cfg(feature = "router")]
+                if node {
+                    config.node = Some(crate::NodeAsk {
+                        south: wz_session_core::region_partition::SouthPartition::Auto,
+                        timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                        runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                        drop_future_timestamp: false,
+                        interest_timeout: None,
+                        link_weights: Default::default(),
+                    });
+                }
+                #[cfg(not(feature = "router"))]
+                let _ = node;
             });
             let waiting = raw_dial(&endpoint, 3);
             if takes {
                 sim.turns_with_time(
                     10,
-                    "CONTROL: the peer's port to take it and let it go",
+                    "the port of a peer or of a client node to take it and let it go",
                     || closed_by_peer(&waiting),
                 );
             } else {
@@ -1268,7 +1290,11 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
                     "a connection to a client's port waits on it, never taken"
                 );
             }
-            assert_eq!(listener.faces_up(), 0, "{whatami:?}: no face stands");
+            assert_eq!(
+                listener.faces_up(),
+                0,
+                "{whatami:?} (a node: {node}): no face stands"
+            );
         }
     });
 }
@@ -3193,11 +3219,13 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 
 /// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
 /// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
-/// is: heard by no client and its caller told (`FanoutError::HeldConduit`), with its filter's
-/// word not read (`Session::put_prepared` asks for the prepared put first). Where sends end in
-/// their calls the waiting put holds the send lock, and the prepared put is dropped as it finds it
-/// held, before anything kept is read; elsewhere it takes the lock and is dropped behind the
-/// waiters. CONTROL: of the three bare puts before the wait the first plans, the second prepares
+/// is: heard by no client and its caller told (`FanoutError::HeldConduit`). Where sends end in
+/// their calls the waiting put holds the send lock, and the prepared put finds it held with
+/// nothing kept read: it is left to the take every put makes, which reads its filter's word once
+/// before it tries the lock, the order zenoh-pico's put reads its filter and tries its transmit
+/// lock in, and is dropped there. Elsewhere it takes the lock, reads no word
+/// (`Session::put_prepared` asks for the prepared put first) and is dropped behind the waiters.
+/// CONTROL: of the three bare puts before the wait the first plans, the second prepares
 /// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
 /// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
 /// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
@@ -3273,8 +3301,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         }
         assert_eq!(
             prepared() - ready,
-            1,
-            "CONTROL: the third is sent as prepared"
+            2,
+            "CONTROL: each after the first is sent as prepared"
         );
         sim.turns_until("CONTROL: every client to hear the three", || {
             heard_each() == [3; 4]
@@ -3332,8 +3360,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         assert_eq!(heard_each(), [3; 4], "heard by no client");
         assert_eq!(
             ways() - read,
-            fills,
-            "the blocking puts' ways alone: the prepared put's word is not read"
+            fills + usize::from(cfg!(wz_in_place)),
+            "the blocking puts' ways, and the dropped put's where it finds the lock held"
         );
         assert_eq!(
             prepared() - ready,
@@ -3347,7 +3375,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
 /// send-lock form, is written to every face its take reached, each face once and marked as the
 /// send's (`SendingOn`), from the head the plan kept, and every client hears it once: a lane of one
 /// face read off its set once, one of four walked. CONTROL: of the three bare puts before it the
-/// third is sent as prepared, each heard by every client. Turned red by a prepared put's lane that
+/// second and the third are sent as prepared, each heard by every client. Turned red by a prepared put's lane that
 /// stops at a face before the set's last (`Session::write_lane` walking one face), sends a face
 /// twice, or writes a face unmarked or from no head. Run under each seed of `SEEDS`, every session
 /// handed to the world.
@@ -3421,8 +3449,8 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     }
     assert_eq!(
         read(&takes.prepared) - ready,
-        1,
-        "CONTROL: the third is sent as prepared, {faces} faces"
+        2,
+        "CONTROL: each after the first is sent as prepared, {faces} faces"
     );
     sim.turns_until("CONTROL: every client to hear the three", || {
         heard_each() == vec![3; every]

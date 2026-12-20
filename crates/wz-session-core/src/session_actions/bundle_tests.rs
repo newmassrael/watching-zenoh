@@ -79,10 +79,11 @@ use host_locks as locks;
 use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
-/// from the test's own thread, or from the threads of a model checker's run.
-struct PlainRuntime;
+/// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
+/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`.
+struct PlainRuntime<const ENDS_IN_CALL: bool = false>;
 
-impl Runtime for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
     where
@@ -190,14 +191,16 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl ShareValues for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> ShareValues for PlainRuntime<ENDS_IN_CALL> {
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
         Ok(Arc::new(value))
     }
 }
 
-impl SessionRuntime for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
+    const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
+
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
@@ -271,7 +274,7 @@ impl SessionRuntime for PlainRuntime {
     }
 }
 
-impl WrapsActions for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> WrapsActions for PlainRuntime<ENDS_IN_CALL> {
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -1349,7 +1352,7 @@ fn a_places_facts_are_its_links_and_none_once_retired() {
     use crate::link_facts::PlacedFacts;
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
         Arc::new(BoundLink::new(512, ("here", "there"), LinkKind::Tcp));
-    let place = PlainRuntime::place_link(sink);
+    let place = <PlainRuntime>::place_link(sink);
     let placed = PlacedFacts::<PlainRuntime>::placed_in(&place);
     assert_eq!(placed.words().rx_capacity(), 512, "the link's bound");
     assert_eq!(
@@ -1642,6 +1645,48 @@ fn a_link_that_names_its_ends_opens_a_stats_slot() {
     assert!(
         unnamed.link.tx.stats_slot().is_none(),
         "no slot for a link that names no ends"
+    );
+}
+
+/// A session made for a host that keeps no registry makes no partition of one, under a filter list
+/// too, and its link no slot. The CONTROL is the same link in a session made with nothing said,
+/// which has both. Turned red by `LinkSeed::open` opening the link whatever `MadeIn` says.
+#[cfg(all(feature = "transport-stats", not(feature = "session-slot")))]
+#[test]
+fn a_session_no_registry_reads_makes_no_partition_for_its_link() {
+    let filters = || {
+        crate::stats_registry::StatsKeyFilters::new(vec![alloc::string::String::from("demo/**")])
+            .expect("one filter")
+    };
+    let made = |made_in| {
+        let named: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+            512,
+            ("stats-local", "stats-peer"),
+            crate::link::LinkKind::Tcp,
+        ));
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+            named,
+            params(),
+            StillClock,
+            made_in,
+        )
+        .expect("the heap has room");
+        assert_eq!(actions.set_stats_key_filters(filters()), Ok(()));
+        (
+            actions.tx.metrics(|_| ()).is_some(),
+            actions.link.tx.stats_slot().is_some(),
+            actions.stats_metrics() == crate::stats_registry::TransportMetrics::default(),
+        )
+    };
+    assert_eq!(
+        made(super::MadeIn::default()),
+        (true, true, false),
+        "CONTROL: a partition, and the link's slot in it"
+    );
+    assert_eq!(
+        made(super::MadeIn::default().unregistered()),
+        (false, false, true),
+        "neither, read as an empty partition"
     );
 }
 
@@ -2276,7 +2321,7 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
     all(feature = "codec-response", not(feature = "tx-lend-only")),
     all(
         feature = "transport-stats",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "storage-profile",
         not(feature = "tx-lend-only")
     )
@@ -2297,7 +2342,8 @@ fn established_bundle() -> (
     feature = "transport-stats",
     not(feature = "tx-lend-only"),
     any(
-        all(feature = "codec-request", feature = "storage-profile"),
+        all(feature = "codec-push", feature = "transport-tx-lend"),
+        all(feature = "request-query", feature = "storage-profile"),
         feature = "codec-response"
     )
 ))]
@@ -7144,6 +7190,133 @@ mod staged_replies {
     }
 }
 
+/// A Put or a Del written from its parts is sent so by a session that counts, and is counted once,
+/// as the owned Push of the same parts is counted by a session that sends that message: one network
+/// message, one of its kind in the space of its key, by its payload and its attachment as far as
+/// the build writes it.
+#[cfg(all(
+    feature = "transport-stats",
+    feature = "codec-push",
+    feature = "transport-tx-lend",
+    not(feature = "tx-lend-only")
+))]
+mod counted_publications {
+    use alloc::boxed::Box;
+
+    use super::counted_as;
+    use crate::metadata::PushMetadata;
+    use crate::named_key::NamedKey;
+    use crate::network_message::NetworkMessage;
+    use crate::push_build::{build_push_del_literal_with_meta, build_push_literal_with_meta};
+    use crate::qos::Priority;
+    use crate::sample::{EncodingRef, SampleKind, TimestampHint};
+    use crate::session_actions::{EgressAsk, Probed, PushAsk, PushParts, PushPromise, SendAs};
+    use crate::stats::{StatMessage, StatSpace};
+
+    const SEND: SendAs = SendAs {
+        reliable: true,
+        express: true,
+        priority: Priority::DEFAULT,
+    };
+
+    /// Turned red by a `put_by` or a `promise_push` that declines a publication where the counters
+    /// are built (its answer is `None` there), or by one that hands its dispatch a class of another
+    /// kind, space or payload than the owned Push's.
+    #[test]
+    fn a_publication_sent_from_its_parts_is_counted_once_as_its_owned_push_is() {
+        let stamp = TimestampHint::new(0x1234, &[7; 16]).expect("an id of sixteen bytes");
+        let bare = PushMetadata::default();
+        let stamped = PushMetadata {
+            timestamp: Some(&stamp),
+            ..PushMetadata::default()
+        };
+        let encoded = PushMetadata {
+            encoding: Some(EncodingRef {
+                packed_id: 42 << 1,
+                schema: None,
+            }),
+            ..PushMetadata::default()
+        };
+        let attached = PushMetadata {
+            timestamp: Some(&stamp),
+            attachment: Some(b"attached"),
+            ..PushMetadata::default()
+        };
+        // The attachment counts where the build writes it.
+        let attachment = if cfg!(feature = "pubsub-attachment") {
+            "attached".len()
+        } else {
+            0
+        };
+        let value: &[u8] = b"payload";
+        let cases = [
+            (SampleKind::Put, &stamped, value.len()),
+            (SampleKind::Put, &encoded, value.len()),
+            (SampleKind::Put, &attached, value.len() + attachment),
+            (SampleKind::Del, &bare, 0),
+            (SampleKind::Del, &attached, attachment),
+        ];
+        for (text, space) in [
+            ("demo/told", StatSpace::User),
+            ("@/demo/told", StatSpace::Admin),
+        ] {
+            let key = NamedKey::literal(text).expect("a key");
+            for (kind, meta, bytes) in cases {
+                let (message, value) = match kind {
+                    SampleKind::Put => (StatMessage::Put, value),
+                    SampleKind::Del => (StatMessage::Del, b"".as_slice()),
+                };
+                let parts = PushParts {
+                    kind,
+                    value: crate::byte_run::RunRef::of(value),
+                    meta,
+                    head: None,
+                };
+                let case = (text, kind, bytes);
+                let sent = counted_as(message, space, |actions| {
+                    assert_eq!(
+                        actions.send_put(key, parts, SEND, PushAsk::Send(EgressAsk::Admission)),
+                        Some(Ok(Probed::Sent)),
+                        "{case:?}: sent from its parts"
+                    );
+                });
+                let promised = counted_as(message, space, |actions| {
+                    let Some(Ok(PushPromise::Held(mut room))) =
+                        actions.promise_push(key, parts, SEND, EgressAsk::Admission)
+                    else {
+                        panic!("{case:?}: promised from its parts");
+                    };
+                    assert_eq!(
+                        actions.send_promised_push(key, parts, &mut room),
+                        Some(Ok(Probed::Sent)),
+                        "{case:?}: sent under its promise"
+                    );
+                });
+                let owned = counted_as(message, space, |actions| {
+                    let push = match kind {
+                        SampleKind::Put => build_push_literal_with_meta(text, value, meta),
+                        SampleKind::Del => build_push_del_literal_with_meta(text, meta),
+                    }
+                    .expect("the owned Push");
+                    assert_eq!(
+                        actions.send_network_message_asked(
+                            NetworkMessage::Push(Box::new(push)),
+                            SEND.reliable,
+                            SEND.express,
+                            SEND.priority,
+                            EgressAsk::Admission,
+                        ),
+                        Ok(())
+                    );
+                });
+                assert_eq!(sent, owned, "{case:?}: counted as its owned Push is");
+                assert_eq!(promised, owned, "{case:?}: so is one under a promise");
+                assert_eq!(sent, (1, 1, bytes), "{case:?}: one in its key's space");
+            }
+        }
+    }
+}
+
 /// A get written from its parts is counted once, as the owned `Request` of the same parts is
 /// counted by a session that sends that message: one network message, one query in the space of
 /// its key, by the payload of its value and its attachment as far as the build writes them.
@@ -7153,7 +7326,7 @@ mod staged_replies {
 /// send resolves it through (`SessionLinkActions::with_outbound_mapping`).
 #[cfg(all(
     feature = "transport-stats",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     not(feature = "tx-lend-only")
 ))]
@@ -12286,7 +12459,7 @@ mod group_tx_tests {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
         let group =
-            GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits(), waits());
+            GroupTx::<PlainRuntime>::placed(<PlainRuntime>::place_link(sink), 7, limits(), waits());
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
@@ -12947,6 +13120,42 @@ mod room_ask {
         assert_eq!(actions.room_ask(), RoomAsk::Spent);
     }
 
+    /// A session whose sends end in their call asks as one that waits, whatever way its owner
+    /// names: a put its link has no room for waits its whole wait there and is answered as that
+    /// wait's drop, and none is handed back to a sender that never comes back. Turned red by
+    /// `room_ask` or `set_room_ask` reading the way named past
+    /// `SessionRuntime::SENDS_END_IN_CALL`.
+    #[test]
+    fn a_session_whose_sends_end_in_their_call_waits_whatever_way_is_named() {
+        for named in [RoomAsk::Tries, RoomAsk::Spent] {
+            let link = RoomLink::new(false);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+                sink,
+                params(),
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            assert_eq!(actions.set_room_ask(named), RoomAsk::Waits);
+            assert_eq!(
+                actions.room_ask(),
+                RoomAsk::Waits,
+                "{named:?} names nothing"
+            );
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND),
+                Some(Ok(())),
+                "the put is a drop past its wait ({named:?})"
+            );
+            assert_eq!(link.asked(), [drop_wait_us()], "its whole wait ({named:?})");
+            assert!(
+                !actions.take_room_refused(),
+                "nothing is handed back ({named:?})"
+            );
+        }
+    }
+
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
     /// ask with no wait: nothing left, no sequence number was taken (the put sent once the link
     /// has room carries the first), and no close was ordered; the refusal is the owner's to read,
@@ -13055,6 +13264,55 @@ mod room_ask {
         });
         assert_eq!(written[0].len(), 1, "the Final left once there was room");
         assert_eq!(written[0], written[1], "the same bytes from both queues");
+    }
+
+    /// A token's answer to an Interest that its link has no room for, on a session that waits, waits
+    /// and ends as the `Final` after it does, in either form of a Declare: both leave in the class
+    /// that is never a congestion drop, so a token is not dropped with its sender told it left
+    /// while the `Final` tells the peer it was told every token. Upstream's router answers with one
+    /// class for both (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `ext_qos: declare::ext::QoSType::DECLARE,`). Turned red by a token's answer sent at another
+    /// QoS than the declare one (`lent_control::WrittenDeclaration::qos`).
+    #[cfg(feature = "liveliness-token")]
+    #[test]
+    fn a_tokens_answer_waits_for_room_as_its_final_does() {
+        use crate::declare_reply_sink::{DeclareReplySink, ReplySent};
+        use crate::policy::DeclareQosExt;
+        use crate::policy_binding::PolicyValue;
+        type Answer = fn(&dyn DeclareReplySink) -> ReplySent;
+        let token: Answer = |sink| sink.send_declare_token_reply(3, "demo/t", 42);
+        let last: Answer = |sink| sink.send_declare_final_reply(42);
+        let mut read = 0usize;
+        for form in [DeclareQosExt::Stamped, DeclareQosExt::Implied] {
+            if !<DeclareQosExt as PolicyValue>::DOMAIN.contains(form) {
+                continue;
+            }
+            let [token, last] = [token, last].map(|answer| {
+                let mut params = params();
+                params
+                    .policy
+                    .select_declare_qos_ext(form)
+                    .expect("a form of the build");
+                let link = RoomLink::new(false);
+                let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+                let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                    sink, params, StillClock,
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                let sent = answer(&*actions);
+                assert!(link.sent().is_empty(), "nothing left: {form:?}");
+                (sent, link.asked())
+            });
+            assert_eq!(token, last, "{form:?}");
+            assert_ne!(
+                last.1,
+                [drop_wait_us()],
+                "CONTROL: the Final does not wait as a droppable message: {form:?}"
+            );
+            read += 1;
+        }
+        assert!(read > 0, "a form was read");
     }
 
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has

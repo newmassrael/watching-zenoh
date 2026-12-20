@@ -1876,8 +1876,15 @@ publisher-metadata = ["publisher-settings", "wz-capi-coop?/filter-listeners"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it, on the
 # cooperative engine (`wz-capi-coop`'s `gossip`), under the policy the `scouting/gossip` keys of
 # the config's document resolve to (`src/gossip.rs`). Pico itself has no such plane, and the
-# preset leaves it off (decision Q7 of docs/c-abi-engine-and-memory.md).
-gossip = ["peer", "wz-capi-coop?/gossip", "dep:wz-router-core", "wz-router-core/gossip"]
+# preset leaves it off (decision Q7 of docs/c-abi-engine-and-memory.md). A session that gossips
+# admits its links (`link-admission`), as the policy's `held_on_by` declares.
+gossip = [
+    "peer",
+    "link-admission",
+    "wz-capi-coop?/gossip",
+    "dep:wz-router-core",
+    "wz-router-core/gossip",
+]
 # `multi-thread` (`Z_FEATURE_MULTI_THREAD`, on as upstream's is): which of pico's two header arms
 # this library is the drop-in for. On: the read and lease task doors (`zp_start_read_task`, ...),
 # the host mutex, condvar and task (`z_mutex_*`, `z_condvar_*`, `z_task_*`), the three-field

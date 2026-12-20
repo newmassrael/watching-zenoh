@@ -532,9 +532,11 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # is passed on, and a node the core names is dialled as a face of its own beside the dial role's,
 # so two nodes that each hold a link to a third come to hold one to each other. It needs the faces
 # beside the dial role's (`listen`) and the link-state OAM on the wire. The ABI resolves the policy
-# (`CoopConfig::gossip`); a build without it holds none.
+# (`CoopConfig::gossip`); a build without it holds none. A session that gossips admits its links
+# (`link-admission`), so two nodes told of each other at once keep one link between them.
 gossip = [
     "listen",
+    "link-admission",
     "dep:wz-router-core",
     "wz-router-core/gossip",
     "wz-session-core/codec-linkstate",
@@ -593,6 +595,12 @@ router = [
     "wz-open-plan?/routing-router-hat",
     "keeps-client-interests",
 ]
+# `tracing-spans`: the spans of upstream's routing (`demux`, `register_subscriber`,
+# `register_queryable`), which upstream's own test of its regions counts. A node's router opens them
+# round what it registers (the router core's), and a session that is no node round what its links
+# declare (`src/engine/routing_spans.rs`). Upstream's `zenoh` always carries `tracing`: the
+# facade's cooperative arm turns this on, and every image of this crate leaves it off.
+tracing-spans = ["router", "wz-router-core/tracing-spans"]
 # `link-admission`: one link to a remote node when both dial, or one dials twice. Each link is
 # given its place in the session's admission (the session core's `LinkRegistry`, laid out in the
 # session's arena) before its handshake runs, and a second link to a node the session holds is
@@ -1925,6 +1933,8 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
+# The spans a session opens under `tracing-spans`, read by a test's own subscriber.
+tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }

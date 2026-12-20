@@ -498,13 +498,13 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
                 core::mem::size_of::<[u32; 4]>() == CLASS_RECORD,
                 "the record a lent table lays"
             );
-            match CellClass::<Cell<bool>>::head_bytes(N) {
-                Some(head) => assert!(
-                    head == core::mem::offset_of!(Self, cells),
-                    "the cells where a lent table's lie"
+            assert!(
+                matches!(
+                    CellClass::<Cell<bool>>::head_bytes(N),
+                    Some(head) if head == core::mem::offset_of!(Self, cells)
                 ),
-                None => panic!("a table's head"),
-            }
+                "the cells where a lent table's lie"
+            );
         };
         Self {
             record: UnsafeCell::new([0; 4]),

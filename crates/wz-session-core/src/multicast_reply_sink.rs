@@ -1395,10 +1395,13 @@ mod tests {
         let _ = sink.send_declare_token_reply(9, "demo/token", 42);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let _ = sink.send_declare_token_reply(10, &past, 42);
-        let bytes = fx::answering(fx::declare(fx::decl_token(9, 0, Some("demo/token"))), 42)
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
+        let bytes = fx::stamped(fx::answering(
+            fx::declare(fx::decl_token(9, 0, Some("demo/token"))),
+            42,
+        ))
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec();
         let expected =
             wz_codecs::lent::Declare::decode(&mut sce_forge_runtime::codec::SceCursor::new(&bytes))
                 .and_then(|reply| {

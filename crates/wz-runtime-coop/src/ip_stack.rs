@@ -814,8 +814,8 @@ where
     /// whose session's tables have no buffers left, is [`LinkOpenError::Exhausted`]; a connection
     /// the other end does not take is [`LinkOpenError::Refused`]; a protocol the links do not
     /// carry (a `tls/` dial on links given no secure channel) is [`LinkOpenError::Unsupported`],
-    /// before any buffer is claimed; buffers claimed before a refusal go back with it. A stream is
-    /// dialled as an address of `peer` (`StreamDial::dial_for`).
+    /// before any socket is opened. A stream is dialled as an address of `peer`
+    /// (`StreamDial::dial_for`).
     pub fn dial(
         &self,
         to: Locator,
@@ -828,12 +828,12 @@ where
     /// Begin a dial of `to` as one address of `peer`: the link made in `place`, its stream's
     /// connection waited for no longer than the session told the links
     /// ([`SessionLinks::hold_dials_to`]), or, for a stream `left` under way, the dial that is asked
-    /// for it (`PendingStream`); a datagram link has no connection to wait for. The one body every dial of these links begins by, of every protocol and
-    /// whether the build leaves stream dials under way or not: a protocol the links do not carry
-    /// is refused before any buffer is claimed, and the buffers are claimed at one site, before the
-    /// socket is opened, and given back by a refused or abandoned dial. Out of line: every address
-    /// a dial begins at, the one an endpoint's text names and each of a host's (`crate::dial`),
-    /// calls it.
+    /// for it (`PendingStream`); a datagram link has no connection to wait for. The one body every
+    /// dial of these links begins by, of every protocol and whether the build leaves stream dials
+    /// under way or not: a protocol the links do not carry is refused before any socket is opened,
+    /// and the buffers are claimed once it is, the socket let go of when there are none. Out of
+    /// line: every address a dial begins at, the one an endpoint's text names and each of a host's
+    /// (`crate::dial`), calls it.
     #[inline(never)]
     fn begin_by(
         &self,
@@ -849,10 +849,10 @@ where
         if !Self::carries(ip.proto) {
             return Err(LinkOpenError::Unsupported);
         }
-        let (rx, tx) = self.shape.claim(match ip.proto {
-            LinkProto::Udp => self.shape.datagram_rx_ask::<U>(),
-            LinkProto::Tcp | LinkProto::Tls => RxAsk::Own(STREAM_RX_CAPACITY),
-        })?;
+        // The socket first and the buffers after it, as zenoh-pico opens its link before it makes the
+        // transport's buffers (`vendor/zenoh-pico/src/transport/manager.c` @
+        // `ret = _z_open_link(zl, locator, session_cfg);`), so a refused dial has none to give back.
+        let mut ask = RxAsk::Own(STREAM_RX_CAPACITY);
         let over = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
@@ -863,12 +863,14 @@ where
                     peer.endpoint(),
                     self.shape.interface_bind,
                 )?;
+                ask = self.shape.datagram_rx_ask::<U>();
                 over_own::<U, N, P>(socket, Some(ip.at))
             }
             LinkProto::Tcp => {
                 let socket = self.dial.dial_for(ip.at, peer, wait)?;
                 #[cfg(feature = "dial-in-flight")]
                 if left {
+                    let (rx, tx) = self.shape.claim(ask)?;
                     return Ok(DialBegun::Pending(LinkDial(Dialing::Tcp(PendingStream {
                         socket: Some(socket),
                         buffers: Some((rx, tx)),
@@ -881,6 +883,7 @@ where
                 let socket = self.tls.dial_for(ip.at, peer, wait)?;
                 #[cfg(feature = "dial-in-flight")]
                 if left {
+                    let (rx, tx) = self.shape.claim(ask)?;
                     return Ok(DialBegun::Pending(LinkDial(Dialing::Tls(PendingStream {
                         socket: Some(socket),
                         buffers: Some((rx, tx)),
@@ -890,6 +893,7 @@ where
                 Opening::stream(socket)
             }
         };
+        let (rx, tx) = self.shape.claim(ask)?;
         self.shape
             .place
             .link::<P, X>(over, rx, tx, place)
@@ -5329,13 +5333,64 @@ mod tests {
     /// checked, whether its stream is left under way or made in the call: while another link holds
     /// the only buffers of the tables the links were lent, a dial of a protocol they do not carry
     /// is refused as unsupported, for good, and a dial of one they carry, datagram or stream, as
-    /// exhausted; once that link is gone a datagram dial is made in its call and takes them. Turned
-    /// red by a claim made before the protocol is checked, or by a dial path of either policy that
-    /// does not claim from the tables.
+    /// exhausted, the connection it opened let go of; once that link is gone a datagram dial is
+    /// made in its call and takes them. Turned red by a claim made before the protocol is checked
+    /// or the connection made, by a dial path of either policy that does not claim from the tables,
+    /// or by one that keeps the connection of a dial it refuses.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn every_dial_claims_its_buffers_at_one_site_after_its_protocol_is_checked() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        /// The connections opened, and those of them let go of.
+        #[derive(Clone, Default)]
+        struct Counts(Rc<Cell<(u32, u32)>>);
+
+        /// A connection that counts its end.
+        struct Open(Stream, Counts);
+
+        impl Drop for Open {
+            fn drop(&mut self) {
+                let Counts(counts) = &self.1;
+                let (opened, ended) = counts.get();
+                counts.set((opened, ended + 1));
+            }
+        }
+
+        impl StreamSocket for Open {
+            type Error = ();
+            type Carried = crate::erased_socket::Present;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends().speaking(LinkProto::Tls)
+            }
+            fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+                self.0.write(bytes)
+            }
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+                self.0.try_read(buf)
+            }
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+        }
+
+        impl StreamDial for Counts {
+            type Stream = Open;
+            type Listener = crate::stream_link::NoListen<Open>;
+            fn dial(&self, to: SocketAddr) -> Result<Open, LinkOpenError> {
+                let stream = Dial.dial(to)?;
+                let (opened, ended) = self.0.get();
+                self.0.set((opened + 1, ended));
+                Ok(Open(stream, self.clone()))
+            }
+        }
 
         #[derive(Clone, Copy)]
         #[repr(C, align(16))]
@@ -5387,6 +5442,29 @@ mod tests {
                     "a dial past the tables is refused as it begins ({leaves_under_way})"
                 );
             }
+            if !leaves_under_way {
+                assert!(
+                    matches!(
+                        links.begin_initiator(Locator::tcp(refusing())),
+                        Err(LinkOpenError::Refused)
+                    ),
+                    "the connection is asked for before the buffers"
+                );
+            }
+            let counts = Counts::default();
+            let mut counted = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_tls(counts.clone());
+            counted.lend_buffers(Some(tables));
+            #[cfg(feature = "dial-in-flight")]
+            counted.dial_in_flight(leaves_under_way);
+            assert!(matches!(
+                counted.begin_initiator(Locator::tls(ROUTER)),
+                Err(LinkOpenError::Exhausted)
+            ));
+            assert_eq!(
+                counts.0.get(),
+                (1, 1),
+                "the connection opened for it is let go of ({leaves_under_way})"
+            );
             drop(held);
             assert_eq!(tables.in_use(), 0, "{leaves_under_way}");
             let mut datagram = links

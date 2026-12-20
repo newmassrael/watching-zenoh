@@ -3692,8 +3692,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         ResponseSink::end_burst(self, opened)
     }
     // The reply is written into the lent slot by the one writer of the declarations a link and a
-    // group send (`LentDeclaration::TokenReply`), on the control band with the default QoS a
-    // reply with no `ext_qos` reads as.
+    // group send (`LentDeclaration::TokenReply`), at the declare QoS.
     #[cfg(feature = "liveliness-token")]
     fn send_declare_token_reply(
         &self,
@@ -3881,11 +3880,12 @@ macro_rules! write_fields {
 }
 
 /// What opening a link in the session's stats partition leaves for the two halves of the bundle:
-/// the partition's metrics for the kernel and the link's slot in them for the link. Empty
-/// without `transport-stats`.
+/// the partition's metrics for the kernel and the link's slot in them for the link, neither where
+/// the session's host keeps no registry ([`MadeIn::unregistered`]). Empty without
+/// `transport-stats`.
 struct LinkSeed {
     #[cfg(feature = "transport-stats")]
-    metrics: crate::stats_registry::TransportMetrics,
+    metrics: Option<crate::stats_registry::TransportMetrics>,
     #[cfg(feature = "transport-stats")]
     slot: Option<crate::stats_registry::LinkSlot>,
 }
@@ -3897,9 +3897,16 @@ impl LinkSeed {
     /// asks (`crate::link_facts`). A link with no ends, or a place that
     /// resolves to none, gets no slot: its link-scoped families are not
     /// recorded, rather than recorded under invented labels.
-    fn open<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
+    /// A session whose host keeps no registry opens its link in none.
+    fn open<R: SessionRuntime>(place: &R::LinkPlace, made_in: &MadeIn) -> Self {
         #[cfg(feature = "transport-stats")]
         {
+            if made_in.unregistered {
+                return Self {
+                    metrics: None,
+                    slot: None,
+                };
+            }
             let mut metrics = crate::stats_registry::TransportMetrics::default();
             let slot = R::hold_link(place).and_then(|link| {
                 crate::link::BoxedLinkDriver::link_ends(&*link)
@@ -3909,30 +3916,50 @@ impl LinkSeed {
                             .open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                     })
             });
-            Self { metrics, slot }
+            Self {
+                metrics: Some(metrics),
+                slot,
+            }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = place;
+            let _ = (place, made_in);
             Self {}
         }
     }
 }
 
-/// The namespace a session is made in, fixed for its life (`HalvesMaking::made_in`). The same
-/// type in every build, so an opener states it whatever the build: `MadeIn::default()` makes a
-/// session in none, and only a build with `routing-namespace` can name one (`MadeIn::new`).
+/// The namespace a session is made in and whether its host keeps the registry its links count
+/// into, fixed for its life (`HalvesMaking::made_in`). The same type in every build, so an opener
+/// states it whatever the build: `MadeIn::default()` makes a session in no namespace whose
+/// partition is kept, and only a build with `routing-namespace` can name one (`MadeIn::new`).
 #[derive(Clone, Debug, Default)]
 pub struct MadeIn {
     #[cfg(feature = "routing-namespace")]
     namespace: Option<Namespace>,
+    /// Whether no host reads the session's registry partition (`Self::unregistered`).
+    #[cfg(feature = "transport-stats")]
+    unregistered: bool,
 }
 
-#[cfg(feature = "routing-namespace")]
 impl MadeIn {
     /// Made in `namespace`, `None` for none.
+    #[cfg(feature = "routing-namespace")]
     pub fn new(namespace: Option<Namespace>) -> Self {
-        Self { namespace }
+        Self {
+            namespace,
+            #[cfg(feature = "transport-stats")]
+            unregistered: false,
+        }
+    }
+
+    /// For a host that keeps no registry ([`crate::stats_registry::StatsRegistry`]): the session
+    /// makes no partition of one, which nothing would read, and takes no memory for it as a link
+    /// opens. Its wire counters ([`SessionLinkActions::stats_report`]) count all the same.
+    #[cfg(feature = "transport-stats")]
+    pub fn unregistered(mut self) -> Self {
+        self.unregistered = true;
+        self
     }
 }
 
@@ -3946,11 +3973,10 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     place: R::LinkPlace,
     params: SessionInitParams,
     clock: T,
-    seed: LinkSeed,
     /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
     due: Option<DueLend<R::Word>>,
-    /// The namespace the session is made in (`Self::made_in`).
-    namespace: MadeIn,
+    /// What the session is made in (`Self::made_in`).
+    made_in: MadeIn,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -3969,7 +3995,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
     /// caller drew of the session's source (`Namespace::draw`).
     pub fn made_in(mut self, made_in: MadeIn) -> Self {
-        self.namespace = made_in;
+        self.made_in = made_in;
         self
     }
 
@@ -3985,15 +4011,15 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             place,
             params,
             clock,
-            seed,
             due,
-            namespace,
+            made_in,
         } = self;
+        let seed = LinkSeed::open::<R>(&place, &made_in);
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
             SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
-            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, namespace);
+            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, made_in);
         }
     }
 
@@ -4134,14 +4160,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let seed = LinkSeed::open::<R>(&place);
         let (link, core) = hold(HalvesMaking {
             place,
             params,
             clock,
-            seed,
             due: None,
-            namespace: MadeIn::default(),
+            made_in: MadeIn::default(),
         })?;
         Ok(Self {
             link,
@@ -4169,7 +4193,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) {
         let place = R::place_link(driver);
-        let seed = LinkSeed::open::<R>(&place);
+        let made_in = MadeIn::default();
+        let seed = LinkSeed::open::<R>(&place, &made_in);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
             Self::init_link(
@@ -4259,7 +4284,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let namespace_egress = made_in.namespace.map(Namespace::into_prefix);
         #[cfg(not(feature = "routing-namespace"))]
-        let MadeIn {} = made_in;
+        let _ = made_in;
         // R121e — seed the outbound Frame SN with `params.initial_sn`
         // so the first emitted Frame matches the value announced in
         // the OpenSyn/OpenAck body. The peer enforces this start
@@ -4925,10 +4950,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2825 — a copy of this session's stats-registry partition, what a host
     /// hands its registry through
-    /// [`crate::stats_registry::StatsRegistry::set_transport_metrics`].
+    /// [`crate::stats_registry::StatsRegistry::set_transport_metrics`]; an empty one for a session
+    /// that keeps none ([`MadeIn::unregistered`]).
     #[cfg(feature = "transport-stats")]
     pub fn stats_metrics(&self) -> crate::stats_registry::TransportMetrics {
-        self.tx.metrics(|metrics| metrics.clone())
+        self.tx
+            .metrics(|metrics| metrics.clone())
+            .unwrap_or_default()
     }
 
     /// R2843 — the stats registry of a node that IS this session: this node's
@@ -5077,16 +5105,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         class: crate::stats::NetworkStatsClass,
         keyexpr: impl FnOnce() -> Option<K>,
     ) -> crate::stats::NetworkStatsClass {
-        if class.payload.is_none() || self.tx.metrics(|metrics| metrics.key_filters().is_empty()) {
+        let filtered = |metrics: &mut crate::stats_registry::TransportMetrics| {
+            !metrics.key_filters().is_empty()
+        };
+        if class.payload.is_none() || self.tx.metrics(filtered) != Some(true) {
             return class;
         }
         let Some(keyexpr) = keyexpr() else {
             return class;
         };
-        let keys = self
-            .tx
-            .metrics(|metrics| metrics.key_filters().matching(keyexpr.as_ref()));
-        class.with_keys(keys)
+        self.tx
+            .metrics(|metrics| metrics.key_filters().matching(keyexpr.as_ref()))
+            .map_or(class, |keys| class.with_keys(keys))
     }
 
     /// R2825 — count one network message on the link that carries it
@@ -6573,10 +6603,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
     /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
-    /// way under it.
+    /// way under it. A session whose sends end in the call that makes them
+    /// (`SessionRuntime::SENDS_END_IN_CALL`) asks as [`RoomAsk::Waits`] whatever is named.
     #[cfg(feature = "alloc")]
     pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
         let before = self.room_ask();
+        if R::SENDS_END_IN_CALL {
+            return before;
+        }
         crate::runtime_cell::FlagCell::store(
             &self.room_spent,
             ask == RoomAsk::Spent,
@@ -6642,6 +6676,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
         #[cfg(feature = "tx-kept-chain")]
         {
+            if R::SENDS_END_IN_CALL {
+                return 0;
+            }
             let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
             crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
             before
@@ -6674,7 +6711,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return false;
             }
             self.tx.conduits.keeps_chain_for(sender)
@@ -6696,7 +6733,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return None;
             }
             self.tx.conduits.kept_chain_sent(sender)
@@ -6720,6 +6757,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wait, and one that cannot ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]) is asked once.
     #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
+        if R::SENDS_END_IN_CALL {
+            return RoomAsk::Waits;
+        }
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
             if R::LINKS_WAIT_FOR_ROOM {
                 RoomAsk::Waits
@@ -7818,7 +7858,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let ends = link
                 .tx
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
-            let slot = ends.map(|ends| {
+            let slot = ends.and_then(|ends| {
                 self.tx.metrics(|metrics| {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                 })
@@ -10345,6 +10385,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::MaxLinks);
     }
 
+    /// Close this session because the node refuses to hold it: its region rules cannot place the
+    /// remote, or it would be a client node's second north-bound link. The three steps of
+    /// [`Self::close_for_capacity`], with the reason upstream closes a transport its runtime
+    /// refused with (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self.notify_new_transport_unicast(&t),`, `GENERIC`).
+    pub fn close_refused(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses
@@ -11052,14 +11101,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "alloc")]
-        {
-            self.dispatch_asked(stage, &message)
+        if !R::SENDS_END_IN_CALL {
+            return self.dispatch_asked(stage, &message);
         }
-        #[cfg(not(feature = "alloc"))]
-        {
-            let own = stage == DispatchStage::Fresh;
-            self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
-        }
+        let own = stage == DispatchStage::Fresh;
+        self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
     }
 
     /// Every send of a network message at `stage` but a Push's, for the sender that names no way
@@ -11501,7 +11547,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => deadline,
         };
         #[cfg(feature = "tx-kept-chain")]
-        let deadline = deadline.of_sender(self.chain_sender());
+        let deadline = if R::SENDS_END_IN_CALL {
+            deadline
+        } else {
+            deadline.of_sender(self.chain_sender())
+        };
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -13052,11 +13102,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         let form = parts.form(key)?;
-        // The network counters classify a publication by its owned message.
-        #[cfg(all(feature = "transport-stats", feature = "transport-tx-lend"))]
-        if matches!(form, PushForm::Publication(..)) {
-            return None;
-        }
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
         #[cfg(wz_egress_gate)]
@@ -14331,8 +14376,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// `None`, with nothing sent, where the owned message is what goes out
     /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]): a publication of a build that writes
-    /// none from its parts, one the counters classify by its owned message (`transport-stats`),
-    /// and every Push of a session that rewrites what it originates
+    /// none from its parts, and every Push of a session that rewrites what it originates
     /// ([`Self::rewrites_originated_keys`]), which the caller then sends. A Push the gate refuses
     /// is answered [`Probed::Sent`]: it is dropped by a rule that is not congestion.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -14393,14 +14437,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let qos = push_qos(parts.meta.qos);
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         #[cfg(feature = "transport-stats")]
-        let class = match form {
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(..) => return None,
-            PushForm::Head(_) | PushForm::Plain => self.stats_keys_of(
-                crate::network_message::named_put_stats_class(key.text(), value.len()),
-                || Some(key.text()),
+        let class = self.stats_keys_of(
+            crate::network_message::publication_stats_class(
+                0,
+                Some(key.text()),
+                parts.kind,
+                value.len(),
+                parts.meta,
+                |_| None,
             ),
-        };
+            || Some(key.text()),
+        );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let write = PushWire {
@@ -20503,11 +20550,10 @@ mod lent_declaration_tests {
     use super::LentDeclaration;
     use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
 
-    /// A token reply is written as the declaration of its own kind, whose envelope carries no
-    /// `ext_qos`, and leaves at the QoS a message without one reads as; a final reply leaves at
-    /// the declare QoS its envelope states. Turned red by a `TokenReply` arm that writes another
-    /// declaration or swaps its two ids, a count that is not the written length, or a `qos` that
-    /// answers the declare QoS for every kind.
+    /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
+    /// its envelope states, as the final reply after it does. Turned red by a `TokenReply` arm
+    /// that writes another declaration, swaps its two ids or leaves the `ext_qos` out, or a count
+    /// that is not the written length.
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
@@ -20515,10 +20561,13 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
+        let want = fx::stamped(fx::answering(
+            fx::declare(fx::decl_token(3, 0, Some("lv/a"))),
+            7,
+        ))
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;
@@ -20530,7 +20579,7 @@ mod lent_declaration_tests {
         assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
             reply.written_as(form).qos(),
-            crate::sample::QosLevel::DEFAULT
+            crate::declare_ext_qos::QOS_DECLARE
         );
         assert_eq!(
             LentDeclaration::FinalReply { interest_id: 7 }

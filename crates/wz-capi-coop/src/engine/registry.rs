@@ -1557,24 +1557,50 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Queryable;
-    // The program's watches of what the peers declare are the only observers this engine installs
-    // (`decl_watch`), each held in its row of an observer list; a build without them holds none,
-    // so its observer lists are of a sink that cannot be made and hold nothing to drop or free.
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+    // The program's watches of what the peers declare (`decl_watch`) and, with `tracing-spans`,
+    // the spans of what a session that is no node registers (`routing_spans`) are the only
+    // observers this engine installs, each held in its row of an observer list; a build with
+    // neither holds none, so its observer lists are of a sink that cannot be made and hold nothing
+    // to drop or free.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        not(feature = "tracing-spans")
     ))]
     type Declared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        feature = "tracing-spans"
+    ))]
+    type Declared = super::routing_spans::Spans<
+        WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>,
+    >;
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
     type Undeclared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
-    #[cfg(not(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )))]
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        not(feature = "tracing-spans")
+    ))]
     type Declared = NoSink;
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        feature = "tracing-spans"
+    ))]
+    type Declared = super::routing_spans::Spans<NoSink>;
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"

@@ -186,7 +186,7 @@ pub fn build_request_query_with_meta(
     form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
-    builder.query = QueryBuilder::from_meta(meta).numbered(form.consolidation);
+    builder.query = QueryBuilder::from_meta(meta).numbered(form.numbering);
     if let Some(target) = meta.target.filter(|_| form.carries_target()) {
         builder = builder.request_target(target);
     }

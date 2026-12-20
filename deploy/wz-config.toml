@@ -1538,8 +1538,12 @@ abis = ["core", "pico", "c"]
 # Off in the pico preset (decision Q7 of docs/c-abi-engine-and-memory.md): zenoh-pico has no such
 # plane, and the pico ABI runs it on the cooperative engine as an opt-in.
 default_off_abis = ["pico"]
-implies = ["peer"]
-help = "A session told of a node by one it holds a link to dials it."
+# The nodes the gossip dials are dialled with no regard to a link under way to them, which upstream
+# can do because its transport manager holds one transport to a node; a session that gossips admits
+# its links for the same reason (the link-admission policy's `held_on_by`), so the build carries the
+# admission.
+implies = ["peer", "link-admission"]
+help = "A session told of a node by one it holds a link to dials it, its links admitted as link-admission says, so two nodes told of each other at once keep one link between them."
 
 # The router data plane behind a session of the C ABI (`router-node`): a `mode: "router"` that
 # forwards between the clients that dial it, and a peer or client that keeps `gateway/south` apart.
@@ -5805,83 +5809,26 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the hellos a program keeps, and zenoh-pico allocates each clone on the heap with no constant; sixteen is MAX_SCOUT_HELLOS's default, a kept hello for each Hello one scouting window records."
 
 [[limit]]
-id = "PAYLOAD_SMALL_BLOCK_BYTES"
-kconfig = "WZ_LIMIT_PAYLOAD_SMALL_BLOCK_BYTES"
-kind = "parameter"
-range = [32, 1073741824]
-default = 64
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The bytes of each block of the smallest of the three pools of payload blocks a
-program of the pico C ABI holds the bytes of its owned payloads, strings and
-slices in, and the keys and parameters of the queries it keeps, a 16-byte head
-of each block included and rounded up to 16. A payload takes a block of the
-smallest of the three pools whose blocks hold it and its head and that has one
-free. At least 32.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps each payload at its own length on its heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration sizes the bytes a program's payloads carry, and zenoh-pico allocates each payload's on the heap at its own length. Sixty-four bytes hold a 16-byte head and 48 bytes: the default payloads of zenoh-pico's latency and throughput examples (`vendor/zenoh-pico/examples/unix/c11/z_ping.c` @ `#define DEFAULT_PKT_SIZE 8`), and the key texts and parameters of the queries its examples keep, each a few tens of bytes."
-
-[[limit]]
-id = "PAYLOAD_MEDIUM_BLOCK_BYTES"
-kconfig = "WZ_LIMIT_PAYLOAD_MEDIUM_BLOCK_BYTES"
-kind = "parameter"
-range = [32, 1073741824]
-default = 1040
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The bytes of each block of the middle one of the three pools of payload blocks
-a program of the pico C ABI holds the bytes of its owned payloads, strings and
-slices in, a 16-byte head of each block included and rounded up to 16. The
-largest pool's blocks are not stated: each holds the largest message a session
-of the build delivers (the larger of PICO_FRAG_MAX_BYTES,
-PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES) and its head, so a
-payload a session hands a program always has a block that holds it. At least
-32.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps each payload at its own length on its heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration sizes the bytes a program's payloads carry, and zenoh-pico allocates each payload's on the heap at its own length. 1,040 bytes hold a 16-byte head and a payload of 1,024 bytes, MAX_REPLY_PAYLOAD_BYTES's default, so a reply's payload a program keeps takes one of these blocks and no block of the largest."
-
-[[limit]]
-id = "HELD_SMALL_PAYLOAD_BLOCKS"
-kconfig = "WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS"
+id = "HELD_PAYLOAD_BYTES"
+kconfig = "WZ_LIMIT_HELD_PAYLOAD_BYTES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 256
+default = 137024
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The blocks of PAYLOAD_SMALL_BLOCK_BYTES bytes a program of the pico C ABI
-holds payload bytes in at once: the most blocks of the smallest of the three
-pools of payload blocks the library reserves at its first open, the count
+The bytes of the one arena a program of the pico C ABI holds the bytes of its
+owned payloads, strings and slices in, and the keys and parameters of the
+queries it keeps: the arena the library reserves at its first open, the bytes
 that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it
-states none. A payload whose bytes no free
-block of a pool that holds them takes is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
+states none, its allocator's control among them. A value takes one block of
+the arena of its own bytes and a 16-byte head, rounded up to 16, and is refused
+with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
+arena holds it.
 '''
 
 [limit.pico]
@@ -5890,69 +5837,7 @@ reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. 256 blocks of 64 bytes are 16 KiB, an eighth of the 128 KiB the three pools of the default hold together: eight short payloads, strings or kept query texts for each of the thirty-two payloads a host program whose threads each build theirs holds at once."
-
-[[limit]]
-id = "HELD_MEDIUM_PAYLOAD_BLOCKS"
-kconfig = "WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS"
-kind = "bound"
-process_open_count = true
-driven = "local"
-default = 32
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The blocks of PAYLOAD_MEDIUM_BLOCK_BYTES bytes a program of the pico C ABI
-holds payload bytes in at once: the most blocks of the middle one of the
-three pools of payload blocks the library reserves at its first open, the
-count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
-where it states none. A payload whose bytes no free
-block of a pool that holds them takes is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Thirty-two blocks are one for each of the thirty-two payloads a host program whose threads each build theirs holds at once, more than ten sets of the three zenoh-pico's programs hold, about a quarter of the 128 KiB the three pools of the default hold together."
-
-[[limit]]
-id = "HELD_LARGE_PAYLOAD_BLOCKS"
-kconfig = "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS"
-kind = "bound"
-process_open_count = true
-driven = "local"
-default = 20
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The blocks a program of the pico C ABI holds its largest payloads in at once:
-the most blocks of the largest of the three pools of payload blocks the
-library reserves at its first open, the count that open's config states
-(ZEXT_CONFIG_LIMITS_KEY) and this value where it states none, each block
-holding the largest message a session of the build
-delivers (the larger of PICO_FRAG_MAX_BYTES, PICO_UNICAST_BATCH_BYTES and
-PICO_MULTICAST_BATCH_BYTES) and a 16-byte head. A payload larger than such a
-block, or one no free block of a pool that holds it takes, is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Twenty blocks of the default's 4,112 bytes (PICO_FRAG_MAX_BYTES's 4,096 and the head) are about 80 KiB, which with the two smaller pools makes the 128 KiB the default held for its payloads before the pools of blocks, a whole message for each of HELD_SAMPLES's eighteen samples and two more."
+reason = "No key of upstream's configuration bounds the payload bytes a program holds, and zenoh-pico allocates each payload on the heap at its own length with no constant. 137,024 bytes are the memory the payload blocks of earlier builds held by default (256 of 64 bytes, 32 of 1,040 and 20 of 4,368), so a program of the default holds what it held then, in one arena that refuses a value only when no free block holds it."
 
 [[limit]]
 id = "HELD_ENCODINGS"
@@ -12157,6 +12042,11 @@ kind = "bool"
 kconfig = "WZ_POLICY_LINK_ADMISSION"
 default = "off"
 capability = "link-admission"
+# A session that gossips runs the policy on whatever is selected: its gossip dials a node it is told
+# of with no regard to a link under way to it, as upstream's does over a transport manager that
+# hands a second link to a node to the transport it holds (`io/zenoh-transport/src/unicast/manager.rs`
+# @ `self.init_existing_transport_unicast(`). zenoh-pico has no gossip, so its preset is not moved.
+held_on_by = ["gossip"]
 upstream = "Each link zenoh-pico's peer accepts or dials is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each other hold two links."
 scope = "session"
 binding = "open"
@@ -12172,7 +12062,9 @@ link to a node the session holds is refused as link-refusal says, a Close with
 MAX_LINKS or the link's end alone: of two links that went the same way the
 first up is kept, and of two nodes that dialled each other
 the link the link-tie-order policy names is kept at both ends. A build without
-the link-admission capability has only off.
+the link-admission capability has only off. A session that gossips runs it on
+whatever is selected here, since its gossip dials the nodes it is told of
+whether or not a link to them is under way.
 '''
 
 [policy.original_default]
@@ -12512,35 +12404,36 @@ zenoh-pico = "first"
 zenoh-c = "last"
 zenoh = "last"
 
-[[policy]]
-id = "held-payload-pieces"
-kind = "choice"
-kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"
-choices = ["whole", "fragments"]
-default = "whole"
-upstream = "Keeps no payload in several pieces of a store of its own: a payload a program is handed lies in the one slice it was decoded into (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`)."
-scope = "runtime"
-binding = "build"
-mutability = "fixed"
-# `wire` is none: what a program reads of a payload changes, and no byte a peer receives does.
-wire = "none"
-since = 2
-help = '''
-How a payload the session lends out of several chunks of its own store (a
-reply its own cache answers a get of the session with) is handed to the
-program. `whole` lays it into one block held for the call, so it is one
-piece and the contiguous view answers for it, as zenoh-pico's payload is one
-slice. `fragments` lends it where it lies, a chain of its pieces read by the
-slice iterator and the reader, with no copy, and the contiguous view refuses
-it. An attachment and an encoding's schema lent in several pieces are laid
-whole under either value. The library is built with one value, which no
-session or document chooses.
-'''
+# A build that states it is refused by name (`retired_assignments`, `rust_retired_refusals`).
+[[retired_limit]]
+id = "PAYLOAD_SMALL_BLOCK_BYTES"
+kconfig = "WZ_LIMIT_PAYLOAD_SMALL_BLOCK_BYTES"
+reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
 
-[policy.original_default]
-# zenoh-pico decodes a payload into one slice of the buffer it read (`vendor/zenoh-pico/src/protocol/codec.c` @
-# `_z_bytes_alias_arc_slice(bs, arcs);`), and keeps no store that lends one in several.
-zenoh-pico = "whole"
+[[retired_limit]]
+id = "PAYLOAD_MEDIUM_BLOCK_BYTES"
+kconfig = "WZ_LIMIT_PAYLOAD_MEDIUM_BLOCK_BYTES"
+reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
+
+[[retired_limit]]
+id = "HELD_SMALL_PAYLOAD_BLOCKS"
+kconfig = "WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS"
+reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
+
+[[retired_limit]]
+id = "HELD_MEDIUM_PAYLOAD_BLOCKS"
+kconfig = "WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS"
+reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
+
+[[retired_limit]]
+id = "HELD_LARGE_PAYLOAD_BLOCKS"
+kconfig = "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS"
+reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
+
+[[retired_policy]]
+id = "held-payload-pieces"
+kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"
+reason = "a session's own held pieces are always lent unflattened"
 
 [[policy]]
 id = "keyexpr-canonical-only"

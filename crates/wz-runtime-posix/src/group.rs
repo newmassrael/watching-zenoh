@@ -50,7 +50,7 @@ pub trait CallFailure: Copy {
 }
 
 /// The one text of a [`CallFailure`]: its call, then its code in parentheses where it has one
-/// (`Bind(10048)`, `NoPortChosen`).
+/// (`Bind(10048)`, `InterfaceFamily`).
 #[derive(Clone, Copy)]
 pub struct CallText<E>(pub E);
 
@@ -681,7 +681,6 @@ mod tests {
             PosixNetError::MulticastOption(1),
             PosixNetError::Listen(1),
             PosixNetError::SockName(1),
-            PosixNetError::NoPortChosen,
             PosixNetError::NoInterface,
             PosixNetError::Send(-1, 2),
             PosixNetError::Poll(1),
@@ -718,8 +717,8 @@ mod tests {
             "Send(7)"
         );
         assert_eq!(
-            std::format!("{}", CallText(PosixNetError::NoPortChosen)),
-            "NoPortChosen"
+            std::format!("{}", CallText(PosixNetError::InterfaceFamily)),
+            "InterfaceFamily"
         );
     }
 

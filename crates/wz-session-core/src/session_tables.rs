@@ -2164,12 +2164,46 @@ impl FilterFacts {
 /// The words a write filter's row keeps for the ABI that declared its entity, the loan of the
 /// entity's key first and its facts beside it: the address the ABI keeps of the loan reaches the
 /// facts ([`FilterFacts::beside_loan`]), so the ABI keeps one address of the row and no copy of
-/// what the row holds.
+/// what the row holds. An engine that keeps its write filters' records apart from a table of rows
+/// keeps the same words for each filter's entity, in a place of their own that does not move while
+/// the record stands, and the facts are reached beside its loan the same way.
 #[repr(C)]
 #[derive(Debug)]
-struct FilterWords {
+pub struct FilterWords {
     loan: KeyLoan,
     facts: FilterFacts,
+}
+
+impl FilterWords {
+    /// The zero words of a write filter, which its ABI writes once the filter is declared.
+    pub const fn new() -> Self {
+        Self {
+            loan: KeyLoan::zero(),
+            facts: FilterFacts::zero(),
+        }
+    }
+
+    /// The loan, which the engine lends the filter's key in as it makes the record
+    /// ([`KeyLoan::lend`]).
+    pub fn key_loan(&self) -> &KeyLoan {
+        &self.loan
+    }
+
+    /// The words of the loan, where they lie: at this value's own address.
+    pub fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// The words of the facts, where they lie.
+    pub fn facts(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
+        self.facts.words()
+    }
+}
+
+impl Default for FilterWords {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl core::fmt::Debug for FilterFacts {
@@ -3058,13 +3092,43 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if named.text() != self.key.as_str() {
             return false;
         }
-        let holds = self
-            .plain
-            .get()
-            .and_then(|way| way.head)
-            .is_some_and(|head| head.names(named.wire()));
+        let holds = self.head_named(named).is_some();
         self.planned.set(holds);
         holds
+    }
+
+    /// The head and the facts of the plain way where `named` is the filter's key named by that
+    /// head's declaration alone, what a put of the way is written from: `None` for a key named
+    /// otherwise and for a way that keeps no head.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn way_named(
+        &self,
+        named: crate::named_key::NamedKey<'_>,
+    ) -> Option<(
+        crate::lent_push::PutHead,
+        crate::publish_options::PlainPutParams,
+    )> {
+        if named.text() != self.key.as_str() {
+            return None;
+        }
+        Some((
+            self.head_named(named)?,
+            self.words.facts.levels().plain_params()?,
+        ))
+    }
+
+    /// The plain way's head, where the declaration it is written for alone is what `named` names
+    /// its key by.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    #[inline(always)]
+    fn head_named(
+        &self,
+        named: crate::named_key::NamedKey<'_>,
+    ) -> Option<crate::lent_push::PutHead> {
+        self.plain
+            .get()?
+            .head
+            .filter(|head| head.names(named.wire()))
     }
 
     /// Forget the plan, if one stands: what it was made for moved, and the next put plans again.

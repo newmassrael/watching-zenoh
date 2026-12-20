@@ -48,11 +48,13 @@ extern "C" {
  * declaration past what the session opened with is refused as one that
  * finds no memory is. Where the library has process pools, NAME may also be
  * a held value of the process (HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES,
- * HELD_ENCODINGS, HELD_HELLOS, HELD_SMALL_PAYLOAD_BLOCKS,
- * HELD_MEDIUM_PAYLOAD_BLOCKS, HELD_LARGE_PAYLOAD_BLOCKS): the process's first
- * open reserves those pools at the counts its config states, each up to the
+ * HELD_ENCODINGS, HELD_HELLOS, HELD_PAYLOAD_BYTES): the process's first open
+ * reserves those pools at the counts its config states, each up to the
  * build's value, and fixes them; a later open that states more of one is
- * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
+ * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Since revision
+ * @abi-revision(payload-arena-bytes) the payload memory is stated in bytes,
+ * HELD_PAYLOAD_BYTES; the three counts of payload blocks it replaced are
+ * refused as names no session limit is. */
 #define ZEXT_CONFIG_LIMITS_KEY ((uint8_t)0xC0)
 
 /* The most bytes a file zext_config_apply_file reads holds, 1 MiB; zenoh's own

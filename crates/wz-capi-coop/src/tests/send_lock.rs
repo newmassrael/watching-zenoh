@@ -363,7 +363,7 @@ mod group {
     }
 }
 
-/// A publisher's bare puts sent as the take of its plan prepared them, with the send lock alone held
+/// A publisher's bare puts sent as the take of its first kept them, with the send lock alone held
 /// (`Session::put_on_faces`), beside what else takes that lock on other threads.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod prepared {

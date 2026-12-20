@@ -79,12 +79,12 @@ pub(crate) enum Kind {
     // 22 was a link events listener's, whose handle is a transport events listener's.
     // 23 was a bytes writer's and a serializer's, which are the five words of the program's own
     // struct (`crate::serde::WriterState`).
-    // 24 to 26 are the pools of payload blocks.
+    // 24 is the payload arena's.
     /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
-    /// Its pool follows the pools of payload blocks, and no door's number names it: the pools of
-    /// its size class report it.
+    /// Its pool follows the payload arena's, and no door's number names it: the pools of its size
+    /// class report it.
     #[cfg(all(feature = "object-pool", feature = "query"))]
-    CancellationToken = 27,
+    CancellationToken = 25,
 }
 
 /// The place of one `T`, taken and not yet filled. Dropped unfilled, it is given back.
