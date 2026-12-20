@@ -4219,7 +4219,7 @@ fn read_until_quiet(listener: &IpEngine) {
 /// whose lease is short and whose wait bound is long, read as its read task reads it, keeps its one
 /// client's link up across eight KeepAlives while nothing but keep-alives crosses it. CONTROL: the
 /// face was found quiet, and the listener waited in quiet reads meanwhile. Turned red by a quiet
-/// read whose deadline leaves out the pump's due (`Session::unlent_due_us`, or the run's own after
+/// read whose deadline leaves out the pump's due (`Session::rows_due_us`, or the run's own after
 /// each step), which would wait past the lease the client holds the listener to, and so lose the
 /// link before the KeepAlives are sent. Run under each seed of `SEEDS`, the client handed to the
 /// world and every wait at rest spending its bound of the world's clock, so the lease is read on
@@ -4902,7 +4902,7 @@ fn an_established_faces_row_holds_its_links_due() {
 /// lease and keep-alive due, which its row's word holds, and of the rows' entries, so a wait ends
 /// no later than the link asks and no earlier than any row is due. CONTROL: the listener holds an
 /// established face whose word holds a due. Turned red by a walk of the rows that leaves out the
-/// links' words or the entries (`Session::unlent_due_us`). Run under each seed of `SEEDS`.
+/// links' words or the entries (`Session::rows_due_us`). Run under each seed of `SEEDS`.
 #[test]
 fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     each_seed(|seed| {
@@ -4925,7 +4925,7 @@ fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
 /// seat alone: asked while a reader sits there, the rows are due at once and the word stays, and
 /// asked with the seat free the word is read and the rows are due when the link is. CONTROL: the
 /// link is due later. Turned red by an asker that reads the word beside the reader
-/// (`Session::unlent_due_us` without its sit), whose hold of the row's slot the reader's turn
+/// (`Session::rows_due_us` without its sit), whose hold of the row's slot the reader's turn
 /// meets. Run under each seed of `SEEDS`.
 #[cfg(all(feature = "connectivity", not(wz_owners)))]
 #[test]

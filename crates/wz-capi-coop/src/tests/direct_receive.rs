@@ -2920,7 +2920,7 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
 /// in its row by the holder of the face's slot, which a read's wait reads off the rows it walks,
 /// with no row held. The session's link is up, so its pump is due at its keep-alive, never at no
 /// time. Turned red by an arm that leaves its entry unwritten (`Session::arm_pump`), a wait that
-/// reads a due other than the rows' (`Session::wait_due`, `Session::unlent_due_us`), or a step
+/// reads a due other than the rows' (`Session::wait_due`, `Session::rows_due_us`), or a step
 /// that leaves its pump's due unwritten (`Session::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {

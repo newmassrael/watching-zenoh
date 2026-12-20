@@ -88,7 +88,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ProgramTaskRefused::TaskRuns);
         }
         // Read under the reader's lock, which every stop moves the run under too.
-        let run = self.reader_run.load(Ordering::Acquire);
+        let run = self.begin_run();
         #[cfg(wz_owners)]
         let pooled = team && self.makes_owner_sets();
         #[cfg(not(wz_owners))]
@@ -119,9 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let turned = self.driven_step(most_ms, waits);
         let armed = self.driven_on(run, None);
         match turned {
-            Ok(ms) if armed && self.reader_run.load(Ordering::Acquire) == run.get() => {
-                DrivenTurn::Wait { ms }
-            }
+            Ok(ms) if armed && self.run_now() == run.get() => DrivenTurn::Wait { ms },
             _ => {
                 waits.clear();
                 DrivenTurn::Stopped
@@ -139,6 +137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(ReadTask::Driven { run: armed, .. }) if *armed == run.get()
         ) {
             *reader = None;
+            self.run_ended(run.get());
         }
         self.reader_ended.notify_all();
     }
@@ -161,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }) if *armed == run.get() => {
                 *turning = on;
                 // A turn begins only in the run current now; one ends whatever the run.
-                on.is_none() || self.reader_run.load(Ordering::Acquire) == run.get()
+                on.is_none() || self.run_now() == run.get()
             }
             _ => false,
         }
@@ -186,7 +185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.rooms.waits().wait(&[wake], 0);
         }
         self.ask_dials_at_step();
-        self.read_within(0)?;
+        self.read_within(0, &mut 0)?;
         let ms = self.driven_waits(super::step_bound_us(most_ms), |wait| {
             waits.push(handle_of(wait));
         })?;
