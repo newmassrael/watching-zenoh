@@ -5509,7 +5509,7 @@ unsafe fn place_session(
     // and the stacks the build carries beside them, made once the drive thread is bound and given
     // back before the engine is assembled, so none of the values they are wrapped through lies in
     // this frame while it is.
-    let links = session_links(LinkStage {
+    let links = session_links(LinkSources {
         limits,
         #[cfg(any(
             feature = "tls-mbedtls",
@@ -5960,9 +5960,9 @@ unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResul
     Z_OK
 }
 
-/// What the open's stage of links reads ([`session_links`]): borrowed, what the open goes on to
+/// What the open makes its links of ([`session_links`]): borrowed, what the open goes on to
 /// use after it, and moved, what of the request only the links take.
-struct LinkStage<'a> {
+struct LinkSources<'a> {
     /// The session limits, whose batch a datagram link reads into and whose accept timeout a
     /// `tls/` listener's handshake is given.
     limits: &'a SessionLimits,
@@ -6017,8 +6017,8 @@ struct LinkStage<'a> {
     )),
     inline(always)
 )]
-fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
-    let LinkStage {
+fn session_links(stage: LinkSources<'_>) -> Result<PicoLinks, ZResult> {
+    let LinkSources {
         limits,
         #[cfg(any(
             feature = "tls-mbedtls",

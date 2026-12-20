@@ -7260,7 +7260,7 @@ pub(super) unsafe fn inline_face_places<
                 NonNull::new_unchecked(core::ptr::addr_of_mut!((*engine_at).direct))
                     .cast::<DirectRows<L, C, Abi>>(),
             );
-        wz_session_core::peer_row::RowPlaces::over(
+        wz_session_core::peer_row::PeerRow::locked_places(
             rows.cast(),
             core::mem::size_of::<DirectFace<L, C, Abi>>(),
             1,
@@ -14956,7 +14956,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
-    /// (`Replays::announce_whole`), and whether a write refused it after the lock: the operation's
+    /// (`Replays::announce`), and whether a write refused it after the lock: the operation's
     /// to take back, as it does one refused under the lock.
     #[cfg(wz_plans)]
     #[inline(always)]

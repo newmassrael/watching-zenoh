@@ -414,23 +414,6 @@ impl WriteFilter {
         engine.filter_key_loan(self.id)
     }
 
-    /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
-    /// keeps them; `None` once the filter is gone or its session closed.
-    // Read by the querier's id door, which a build has with queries and the unstable API, and by
-    // the tests of a peer's lent keys, which reach a router over TCP.
-    #[cfg(any(
-        all(feature = "query", feature = "unstable-api"),
-        all(test, feature = "peer", feature = "link-tcp")
-    ))]
-    pub(crate) fn facts(
-        &self,
-        engine: &EngineHold,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        row_read();
-        engine.filter_facts(self.id)
-    }
-
     /// The schema the entity was declared with, where the filter's record on `engine` keeps it
     /// while the filter stands; `None` for none.
     pub(crate) fn schema(&self, engine: &EngineHold) -> Option<wz_capi_port::BytesView> {
@@ -625,12 +608,13 @@ mod tests {
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some("demo/filtered"));
             assert_eq!((*lent)._start, keyexpr.as_ptr(), "the record's text");
         }
-        let facts = filter
-            .facts(pico.engine)
-            .expect("the filter's row keeps facts");
-        // SAFETY: as the loan's: written at the declaration.
-        let [eid] = unsafe { facts.as_ptr().read() };
-        assert_eq!(eid, declared.entity, "the row keeps the entity's id");
+        // SAFETY: the loan is the filter's row's, which stands until the retract.
+        let facts = unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(loan) };
+        assert_eq!(
+            facts.entity(),
+            declared.entity,
+            "the row keeps the entity's id"
+        );
         assert!(
             filter.active(pico.engine),
             "nothing matches on a session with no peer"

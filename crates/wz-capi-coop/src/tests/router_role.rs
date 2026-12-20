@@ -974,8 +974,9 @@ fn router_messages(node: &IpEngine) -> Option<u64> {
 /// `Session::route_faces`), a declaration the router is not told of
 /// (`Session::host_in_router` in `Session::declare_row`), a hand-out of what the router
 /// handed that never runs (`Session::hand_routed` in `Session::carry_router`), a session
-/// subscriber hosted whatever its origin, or an undeclaration the router keeps hosting
-/// (`Session::unhost_in_router` in `Session::undeclare_row`).
+/// subscriber hosted whatever its origin, an undeclaration the router keeps hosting
+/// (`Session::unhost_in_router` in `Session::undeclare_row`), or one of a word that names no row,
+/// at another generation of the standing row's handle, that the router lets go of the row by.
 #[test]
 fn a_put_a_face_sends_reaches_the_routing_sessions_own_subscribers() {
     each_seed(|seed| {
@@ -1018,6 +1019,17 @@ fn a_put_a_face_sends_reaches_the_routing_sessions_own_subscribers() {
         assert!(
             heard(&own_only).is_empty(),
             "a subscriber of the session's own puts hears no face's"
+        );
+        // The same handle at another whole generation, which no row standing was taken at.
+        let other = EntityRow::from_bits(late_row.bits() + (1 << 32));
+        assert_eq!(
+            hub.undeclare_entity(other),
+            wz_capi_port::Retraction::Unknown
+        );
+        assert_eq!(
+            hub.router_hosted_subscribers(),
+            Some(2),
+            "a word that names no row lets the router's hosting be"
         );
         assert_eq!(
             hub.undeclare_entity(late_row),

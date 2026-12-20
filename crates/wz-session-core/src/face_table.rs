@@ -9,7 +9,7 @@
 //! to its maker uninitialised ([`FaceTable::take`]) and the value is dropped where it lies when
 //! the face goes ([`FaceTable::let_go`]). Where the places lie is the store's
 //! ([`PlaceStore`]): in a session's engine each place is the locked part of its peer's row
-//! (`crate::peer_row::RowPlaces`), wherever the row lies; or places a stride apart, written by
+//! (`crate::peer_row::PeerRow::locked_places`), wherever the row lies; or places a stride apart, written by
 //! nothing until a face first takes the place, so a place no face takes leaves its pages untouched
 //! ([`Strided::over`]).
 //! Beside its places the table holds the store of the session's groups' rows
