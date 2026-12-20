@@ -5011,7 +5011,10 @@ mod tests {
         link.input(LinkInput::Open, 0);
         link.bound_dial(LifeTimes {
             handshake_ms: Some(3),
-            ..LifeTimes::default()
+            #[cfg(feature = "link-times")]
+            retry: Default::default(),
+            #[cfg(feature = "link-times")]
+            attempt_ms: None,
         });
         assert!(link.input(LinkInput::DialPending, 0).is_empty());
         assert!(link.input(LinkInput::Tick, 3 * MS - 1).is_empty());

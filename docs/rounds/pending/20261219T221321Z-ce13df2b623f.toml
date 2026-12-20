@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of a link's life states its fields once.
+'''
+changes = '''
+wz-session-core tests only: a struct update that updates nothing is gone from link_life.rs.
+'''
+verification = '''
+Clippy with session-unicast, face-departures and link-settings is red at f02d751022 and passes now, as does the form with link-times; the test passes in both. The form is one a declared test leg uses.
+'''
+carry = '''
+None.
+'''
