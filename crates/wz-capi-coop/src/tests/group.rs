@@ -269,7 +269,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 
 /// A lost group the stack does not join again at once is joined again at its row's due: once the
 /// look at the group's life hears the refusal, the row holds the time of the next join, which a
-/// read's wait reads as it reads every face's (`Session::unlent_due_us`). CONTROL: the group waits
+/// read's wait reads as it reads every face's (`Session::rows_due_us`). CONTROL: the group waits
 /// to be joined again. Turned red by a join again whose time lies in the row's life alone, the row
 /// due at no time (`Session::look` not arming the life's wake).
 #[test]

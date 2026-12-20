@@ -383,7 +383,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "ADVANCED_CACHE_BYTES",
         "WZ_LIMIT_ADVANCED_CACHE_BYTES",
-        1712,
+        1632,
     ),
     (
         "MAX_ADVANCED_PUBLISHERS",
@@ -404,7 +404,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "ADVANCED_SUBSCRIBER_PENDING_BYTES",
         "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES",
-        1712,
+        1632,
     ),
     ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 270),
     (

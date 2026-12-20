@@ -19,8 +19,7 @@ use wz_capi_port::{
     ListenerAsk, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi, SubId,
     SubscriberSink, Tick, TickerId, WireKey,
 };
-use wz_heap::chunks::ChunkId;
-use wz_session_core::cache_chunk::{CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
+use wz_session_core::cache_arena::{table_bytes, CacheTable, HOLD_BACK_BYTES};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
@@ -35,6 +34,8 @@ use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
+use super::super::state::hold_back_bytes;
+use crate::advanced_cache::records::tests::bytes_of_records;
 use crate::advanced_cache::{CacheMemory, CacheMemoryAt};
 use crate::advanced_contract::AdvancedContract;
 
@@ -3590,7 +3591,7 @@ fn given_back_into(given: &AtomicU64) -> *mut core::ffi::c_void {
 /// or lets the lent hold-back go.
 #[test]
 fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
-    let bytes = super::super::state::hold_back_bytes(4, 32).expect("a span of four samples");
+    let bytes = hold_back_bytes(4, 32).expect("a span of four samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = core::ptr::NonNull::slice_from_raw_parts(
         core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
@@ -3636,10 +3637,11 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     let held = unsafe { &*core.0.as_ptr() }
         .held()
         .expect("a hold-back laid");
-    assert_eq!(
-        held.first_chunk_address(),
-        words.as_ptr() as usize,
-        "the hold-back's chunks are the lent bytes, from their first"
+    assert!(
+        words
+            .as_ptr_range()
+            .contains(&(held.first_block_address() as *const u64)),
+        "the hold-back's blocks lie in the lent bytes"
     );
 
     let mut callback = script.callback(0);
@@ -3659,17 +3661,19 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// A session's memory of chunks over the test's words.
+/// A session's memory over the test's words.
 struct SessionMemory {
     memory: Box<CacheMemory>,
-    _words: Vec<u64>,
+    _words: Vec<u128>,
 }
 
 impl SessionMemory {
-    /// A memory of `chunks` chunks, every one free.
-    fn of(chunks: usize) -> Self {
-        let bytes = chunks * CHUNK_BYTES;
-        let mut words = vec![0u64; bytes.div_ceil(8)];
+    /// A memory that holds `shares` subscribers' shares and no more, every byte free.
+    fn of(shares: usize) -> Self {
+        let blocks = shares * HOLD_BACK_BYTES;
+        let bytes = crate::advanced_cache::records::tests::bytes_of_blocks(blocks);
+        assert_eq!(table_bytes(bytes), bytes, "whole granules");
+        let mut words = vec![0u128; bytes.div_ceil(16)];
         let span = core::ptr::NonNull::slice_from_raw_parts(
             core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
             bytes,
@@ -3693,49 +3697,37 @@ impl SessionMemory {
 fn reserved_in(session: &SessionMemory) -> Option<CacheTable> {
     let reserved = super::HoldBack::share_of(Some(session.at())).reserved()?;
     match reserved.from {
-        super::super::state::HoldFrom::Memory(_, share) => Some(share),
+        super::super::state::HoldFrom::Memory(_, share) => share,
         other => panic!("a share of the session's memory, not {other:?}"),
     }
 }
 
-/// The chunks `share` holds free, by the table's indices, in order: each taken and given back.
-fn ids_of(share: &mut CacheTable) -> Vec<ChunkId> {
-    let mut ids = Vec::new();
-    while let Some(id) = share.take_chain(1) {
-        ids.push(id);
-    }
-    for id in &ids {
-        // SAFETY: a chain of one chunk taken just above, given up whole.
-        unsafe { share.give_chain(*id) };
-    }
-    ids.sort();
-    ids
-}
-
 /// A subscriber's hold-back is a share of its session's memory reserved whole, none once the
-/// memory has too few chunks free, and the chunks a share gave back are the ones the next share
-/// takes. Turned red by a reservation that takes part of a share, or a release that loses a chunk.
+/// memory has no block free that long, and the bytes a share gave back are the ones the next share
+/// takes. Turned red by a reservation that takes part of a share, or a release that loses bytes.
 #[test]
 fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
-    const { assert!(HOLD_BACK_CHUNKS > 0, "the build holds samples back") };
-    let session = SessionMemory::of(2 * HOLD_BACK_CHUNKS);
+    const { assert!(HOLD_BACK_BYTES > 0, "the build holds samples back") };
+    let session = SessionMemory::of(2);
     let memory = &session.memory;
-    let mut first = reserved_in(&session).expect("a share free");
+    let first = reserved_in(&session).expect("a share free");
     let second = reserved_in(&session).expect("a share free");
-    assert_eq!(
-        (first.free(), second.free(), memory.free()),
-        (HOLD_BACK_CHUNKS, HOLD_BACK_CHUNKS, 0)
-    );
+    assert_eq!(memory.free(), 0);
+    assert_eq!(first.free_bytes(), first.area_bytes(), "every block free");
+    assert_eq!(first.area_bytes(), second.area_bytes());
     assert!(reserved_in(&session).is_none(), "the memory is spent");
-    let given = ids_of(&mut first);
-    assert_eq!(given.len(), HOLD_BACK_CHUNKS);
-    assert_eq!(memory.release(first), HOLD_BACK_CHUNKS);
-    assert_eq!(memory.free(), HOLD_BACK_CHUNKS);
-    let mut again = reserved_in(&session).expect("a share free");
-    assert_eq!(ids_of(&mut again), given, "the chunks given back, again");
-    assert_eq!(memory.release(second), HOLD_BACK_CHUNKS);
-    assert_eq!(memory.release(again), HOLD_BACK_CHUNKS);
-    assert_eq!(memory.free(), 2 * HOLD_BACK_CHUNKS);
+    let given = first.base();
+    // SAFETY: each share holds no record, and is reached no more.
+    unsafe { memory.release(first) };
+    assert_eq!(memory.free(), HOLD_BACK_BYTES);
+    let again = reserved_in(&session).expect("a share free");
+    assert_eq!(again.base(), given, "the bytes given back, again");
+    // SAFETY: as above.
+    unsafe {
+        memory.release(second);
+        memory.release(again);
+    }
+    assert_eq!(memory.free(), 2 * HOLD_BACK_BYTES);
 }
 
 /// A subscriber declared over a share of its session's memory takes it as the declaration is
@@ -3744,7 +3736,7 @@ fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
 /// let-go that keeps the share, or a spent memory that answers another refusal.
 #[test]
 fn a_declaration_takes_its_session_share_and_its_subscriber_gives_it_back() {
-    let session = SessionMemory::of(HOLD_BACK_CHUNKS);
+    let session = SessionMemory::of(1);
     let script = Script::new(1);
     let given = AtomicU64::new(0);
     let mut cores: [SubscriberCore<Arc<wz_capi_port::PortEngine>>; 2] =
@@ -3791,16 +3783,16 @@ fn a_declaration_takes_its_session_share_and_its_subscriber_gives_it_back() {
     drop(unsafe { first.assume_init_read() });
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 2);
-    assert_eq!(session.memory.free(), HOLD_BACK_CHUNKS);
+    assert_eq!(session.memory.free(), HOLD_BACK_BYTES);
 }
 
 /// A subscriber over a share of its session's memory holds its samples there and, as it goes,
 /// lets go of every record it holds and hands its share back whole, which the memory takes back
-/// every chunk of. Turned red by a take-back that leaves a held record's chunks out of the share
+/// every byte of. Turned red by a take-back that leaves a held record's block out of the share
 /// (`State::let_go_every_held`).
 #[test]
 fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
-    let session = SessionMemory::of(HOLD_BACK_CHUNKS);
+    let session = SessionMemory::of(1);
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_holding_back_in(
@@ -3819,38 +3811,37 @@ fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
         "held while the startup get is out"
     );
     // SAFETY: no walk runs meanwhile.
-    let free = unsafe { &*shared.share.get() }.free();
+    let share = unsafe { &*shared.share.get() }.as_ref().expect("a share");
     assert!(
-        free < HOLD_BACK_CHUNKS,
-        "the held samples take chunks of the share"
+        share.free_bytes() < share.area_bytes(),
+        "the held samples take bytes of the share"
     );
     // SAFETY: no walk of the column runs from here on, as in the part's let-go.
-    let share = unsafe { super::take_share_back(shared) };
-    assert_eq!(share.free(), HOLD_BACK_CHUNKS, "every record let go of");
-    assert_eq!(session.memory.release(share), HOLD_BACK_CHUNKS);
-    assert_eq!(session.memory.free(), HOLD_BACK_CHUNKS);
+    let share = unsafe { super::take_share_back(shared) }.expect("a share");
+    assert_eq!(
+        share.free_bytes(),
+        share.area_bytes(),
+        "every record let go of"
+    );
+    // SAFETY: the share holds no record, and is reached no more.
+    unsafe { session.memory.release(share) };
+    assert_eq!(session.memory.free(), HOLD_BACK_BYTES);
 }
 
 /// The first byte of the payload `sample` carries, read where it lies, with no copy of the sample.
 fn first_byte(sample: &Delivery<'_>) -> u8 {
-    let mut byte = [0u8; 1];
-    sample.walked().payload.copy_into(&mut byte);
-    byte[0]
+    sample.with_view(|view| view.payload[0])
 }
 
 /// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
-/// for a ring of `samples` records whose key and payload take `sample_bytes`, which does
-/// `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
+/// as `bytes` bytes of a ring that does `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
 fn lent_core_over<E: super::SubscriberHost>(
     lent_core: &mut SubscriberCore<E>,
     words: &mut Vec<u64>,
-    samples: usize,
-    sample_bytes: usize,
+    bytes: usize,
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
 ) -> LentCore<E> {
-    let bytes =
-        super::super::state::hold_back_bytes(samples, sample_bytes).expect("a span of room");
     words.resize(bytes.div_ceil(8), u64::MAX);
     let span = core::ptr::NonNull::slice_from_raw_parts(
         core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
@@ -3901,7 +3892,8 @@ fn declared_in_lent(
 }
 
 /// A subscriber of the script's on `demo/data`, declared in `lent_core`, whose host lends it
-/// `words` for a ring of `samples` records of one-byte samples that does `overflow` when full,
+/// `words` for a ring of `samples` one-byte samples and not one more, that does `overflow` when
+/// full,
 /// recording what it delivers and the sizes of the holes it reports. The caller keeps
 /// `lent_core`, `words` and `given` past the script.
 fn lent_recording(
@@ -3912,8 +3904,8 @@ fn lent_recording(
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
 ) -> Recorded {
-    // Each record is `demo/data` and one byte of payload.
-    let lent = lent_core_over(lent_core, words, samples, 10, overflow, given);
+    let bytes = bytes_of_records(samples, &sample(0, 0).record());
+    let lent = lent_core_over(lent_core, words, bytes, overflow, given);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let misses = Arc::new(Mutex::new(Vec::new()));
     let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
@@ -4065,8 +4057,7 @@ fn putting_from_its_callback(
     let lent = lent_core_over(
         core,
         words,
-        samples,
-        10,
+        hold_back_bytes(samples, 10).expect("a span of room"),
         crate::advanced_cache::Overflow::RefuseNew,
         given,
     );
@@ -4252,7 +4243,8 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
     let mut words = Vec::new();
     let script = Script::new(1);
     // Each record is `demo/data` and three bytes of payload.
-    let lent = lent_core_over(&mut core, &mut words, samples, 12, overflow, &given);
+    let bytes = hold_back_bytes(samples, 12).expect("a span of room");
+    let lent = lent_core_over(&mut core, &mut words, bytes, overflow, &given);
     // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
     let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
     let delivered: Arc<Mutex<Vec<(u8, u16)>>> = Arc::default();
@@ -4263,7 +4255,7 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
         lent,
         move |s: Delivery<'_>| {
             let mut payload = [0u8; 3];
-            s.walked().payload.copy_into(&mut payload);
+            s.with_view(|view| payload.copy_from_slice(view.payload));
             let sn = u16::from_le_bytes([payload[1], payload[2]]);
             d.lock().unwrap().push((payload[0], sn));
         },

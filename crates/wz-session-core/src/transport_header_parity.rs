@@ -188,8 +188,9 @@ fn every_frame_header_written_here_is_the_header_the_document_reads() {
         for reliable in [false, true] {
             for qos in qos_cases() {
                 let mut unit = Vec::new();
-                over_vec(&mut unit, |buf| {
-                    begin_frame(buf, sn, frame_flags(reliable), qos)
+                over_vec(&mut unit, |out| {
+                    begin_frame(out, sn, frame_flags(reliable), qos);
+                    Ok(())
                 })
                 .expect("a Vec grows");
                 unit.extend_from_slice(&PAYLOAD);
@@ -202,8 +203,9 @@ fn every_frame_header_written_here_is_the_header_the_document_reads() {
 #[test]
 fn the_frame_header_written_here_for_upstreams_values_is_upstreams() {
     let mut header = Vec::new();
-    over_vec(&mut header, |buf| {
-        begin_frame(buf, 300, frame_flags(false), Some(Priority::from_wire(2)))
+    over_vec(&mut header, |out| {
+        begin_frame(out, 300, frame_flags(false), Some(Priority::from_wire(2)));
+        Ok(())
     })
     .expect("a Vec grows");
     assert_eq!(header, UPSTREAM_FRAME_QOS);
@@ -222,8 +224,9 @@ fn every_fragment_header_written_here_is_the_header_the_document_reads() {
                 {
                     for qos in qos_cases() {
                         let mut unit = Vec::new();
-                        over_vec(&mut unit, |buf| {
-                            write_fragment_head(buf, sn, reliable, more, first, drop_marker, qos)
+                        over_vec(&mut unit, |out| {
+                            write_fragment_head(out, sn, reliable, more, first, drop_marker, qos);
+                            Ok(())
                         })
                         .expect("a Vec grows");
                         unit.extend_from_slice(&PAYLOAD);
@@ -238,16 +241,17 @@ fn every_fragment_header_written_here_is_the_header_the_document_reads() {
 #[test]
 fn the_fragment_header_written_here_for_upstreams_values_is_upstreams() {
     let mut header = Vec::new();
-    over_vec(&mut header, |buf| {
+    over_vec(&mut header, |out| {
         write_fragment_head(
-            buf,
+            out,
             300,
             true,
             true,
             true,
             true,
             Some(Priority::from_wire(2)),
-        )
+        );
+        Ok(())
     })
     .expect("a Vec grows");
     assert_eq!(header, UPSTREAM_FRAGMENT_FIRST);
