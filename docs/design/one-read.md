@@ -1,6 +1,6 @@
 # one-read: one turn and one read, as zenoh-pico's read task and its call chain
 
-Kind: structural replacement `one-read`, step 0 of 5 (this note and its register row; no code).
+Kind: structural replacement `one-read`, five steps (section 6), of which 3 and 1 are made.
 Lane: `one-drive-1219`. Register row: `deploy/size-steps/register/one-read.toml`. It follows
 `docs/design/one-drive.md`, whose section 2 reads zenoh-pico's read line by line, and takes over
 what that note's steps 3 and 4 leave and the rows PC-2, PC-3 and PC-4 of
@@ -135,12 +135,9 @@ request, the answer's decode and the calls. This note does not claim the whole g
 |---|---|---:|---:|---:|---|
 | the wait, the walk, the accept, the books | `pump` 1608 / 968, `seat_wait` 3170 / 0, `session_turn` 3416 / 0, `poll_on` 446 / 0 | 8640 / 968 | 2836 / 856 | 4200 / 900 | entries of ports, dials and groups in one wait; periodic jobs |
 | the turn of a row and the receive | `row_turn` 1527 / 760, `walk_read` 736 / 636, `take_held` 741 / 644, `serve` 582 / 651, `receive` 3941 / 3731, `dispatch_network_message_in` 888 / 1047 and, api, `read_link_head` inlined | 8415 / 7469 | 2183 / 2183 | 3200 / 2900 | datagram and stream framings in one link; a refused head reported with its cause |
-| the life | `Session::look`, `SessionState::look`, `UnicastLink::input` 1154 / 942, `tell_faces` 1090 / 0 | 10934 / 3653 | 2322 / 1126 | 11291 / 3715, measured after step 3 | the effects of a life, not a second body: dials of a list beside each other, a paced replay, the close written before the link goes; with it `close_row` went, 114 in the nostd and 199 in the api |
+| the life | `Session::look`, `SessionState::look`, `UnicastLink::input` 1154 / 942, `tell_faces` 1090 / 0 | 10934 / 3653 | 2768 / 1126 | 4600 / 2100, of 11291 / 3715 after step 3 | what 3.4 finds no pair for and a capability asks: dials of a list beside each other, a paced replay, the close written before the link goes |
 | own time | `read_due` 1060 / 1031, `due_ms` 225 / 229 | 1285 / 1260 | 1183 / 536 | 1100 / 900 | one body for the lease and the keep-alive, with the open's times |
-| sum | | 29274 / 13350 | 8524 / 4701 | 19791 / 8415 | |
-
-The life is then the largest part left, at about five times zenoh-pico's in the api. It is to be
-read effect by effect before a target is written for it; none is claimed here.
+| sum | | 29274 / 13350 | 8970 / 4701 | 13100 / 6800 | |
 
 Beside it and not in the sum, two decodes:
 
@@ -152,6 +149,97 @@ Beside it and not in the sum, two decodes:
   zenoh-pico's 1188 for the four read here (`_z_transport_message_decode` 241, `_z_init_decode`
   614, `_z_open_decode` 307, `_z_keep_alive_decode` 26). It is written here and reads through the
   generated codecs, so part of it may be a step after step 5; it has not been read line by line.
+
+### 3.4 The life, job by job
+
+zenoh-pico's jobs are read line by line off `src/transport/unicast/lease.c` and
+`multicast/lease.c`, its bytes by the line table of its reference build (api). What a job's lines
+call inline from its headers is counted with the body (`transport.h` 92 to 205 and `executor.h` 19
+to 170 a body). wz's bodies are api / nostd at `e90b1f0f46`; the bytes inside a body are by the line
+table at `dbe6b92fda`, where `SessionState::look` was 5275, so they name the parts and their sizes
+to each other, not the bytes of today.
+
+| job | zenoh-pico, by line | bytes | wz's body for it | bytes |
+|---|---|---:|---|---|
+| a link was silent for its lease: judged, the mark cleared, the next reading set | `unicast/lease.c:126` to `:167` | 544 of `_zp_unicast_lease_task_fn` 673 | `TransportTimers::read_due`, `LinkSession::due_ms` | 1060, 225 / 940, 229; counted in "own time", at zenoh-pico's size |
+| a keep-alive where nothing was sent | `:172` to `:215`, `:66` to `:72` | 464, 46 | in `read_due` | above |
+| a link failed: its tokens retracted | `:75` to `:77` | 26, `_z_liveliness_subscription_undeclare_all` 287 | `Session::hand_lost_tokens` | 688 / 0 |
+| its loss told to the listeners | `:79` to `:95`, `:36` to `:62` | 105, 129, `_z_connectivity_peer_disconnected` 364, the event's copies 268 | `DirectIo::lose`, `lose_face_link`, `went`, `listening` in `SessionState::look`; `Session::tell_faces` | about 690; 1090 / 0 |
+| the link closed and let go | `:96` to `:104` | 21, `_z_transport_clear` 71, `_z_unicast_transport_close` 11 | `let_go`, `take_out` in `SessionState::look`; `DirectIo::end_handshake` | about 300; 359 / 260 |
+| the session set to open again | `:105` to `:123` | 118, the weak handle 55 | `UnicastLink::input`: the event to the life's next state | 1154 / 942 |
+| opened again, its declarations sent | `net/session.c:554` to `:612` | `_z_client_reopen_task_fn` 922, half of it the handle's count | `dial`, `begin_handshake`, the replay's first turn | about 150; 772 / 0; about 150 |
+| a link up, told to the listeners | `_z_connectivity_peer_connected` | 376 | `bring_up` in `SessionState::look` | about 900 |
+| a group's lease, keep-alive, JOIN and loss | `multicast/lease.c:98` to `:200` | 612, 348, 234 with 233, 244 | the group's arms of both looks, `tell_group`, and the making of a join | 3752 in `SessionState::look`, 1253 in `Session::look`, 941; the group's lane deletes them |
+
+What wz has beside those, with no line of zenoh-pico's to pair it, is the list to delete:
+
+| wz's body | bytes | why it is there | goes at step |
+|---|---|---|---:|
+| `look_input` with `next_input`, `read_face`, `read_departure` and the node's read: the event found again from the state | 1689 / not read | the read, the accept and the dial's answer each knew it, and answer a bool | 5 |
+| `end_cause_of`, `end_closed_facts`, `closed_whole_of`, `read_departure`, `ended_by`: why a link ended, decided in each body | about 170 | zenoh-pico's caller passes the reason to the one close | 5 |
+| `give_up_dial`, `give_up`: a dial ended by a body of its own beside `let_go` | 213 | zenoh-pico closes a link that did not open where it closes any | 5 |
+| the place read again after the life answered, and its next look armed by a second reading | about 220 of `Session::look` | the life's answer does not carry its next time | 5 |
+| the clock read by the look, and again after a dial | 2 readings | the pass read it already | 2 |
+| the dues walked apart: `arm_life`, `arm_pump`, the link's due word, the session's dues and the group's | in `seat_wait`, `row_turn` and `session_turn` | zenoh-pico has one time a task, in one heap | 2, 5 |
+| `carry`'s loop: an effect answered as the next input, the states between gone through one by one | 297, and 289 no line names | zenoh-pico's caller calls the next job | 5 |
+
+**The target.** zenoh-pico's bytes for the jobs wz does here are 2768 in the api (the
+failed and the reopened body 1391, the events 1008, the tokens 287, the two lets go 82) and 1126 in
+the client. To them is added what a capability asks and no line of zenoh-pico's does:
+the walk of a list of endpoints, which its open has (`UnicastLink::input` 1154 / 942), the queue that
+tells a listener with nothing held (about 500 of `tell_faces`), and the placing of a link whose place
+a send holds (about 200). It is 4622 / 2068, written 4600 / 2100. It is a target and nothing here
+proves it: the step that deletes a row above writes what it measured beside it.
+
+A callback into the program may end the session or ask its time from inside a look, so the look still
+lets go of the session before it tells a loss. That is one let go a look that tells something, and
+none in a step that does not.
+
+#### The holds of the session
+
+Read at `86e9183176` in the form whose program steps its sessions: 36 a put, nine in each of its four
+steps. A completed step takes the session once, and one with nothing to do takes no lock and reads
+the due word.
+
+| taken by | a put | becomes |
+|---|---:|---|
+| `step_reported`, the links up and the due of the report (`live`) | 8 | gone, step 2: both are read off the rows the wait walks |
+| `Session::step_once`, around its calls (`lock_called`) | 8 | gone, step 2 |
+| `Session::step_once`, the dials asked (`live`) | 4 | in the one hold, step 2 |
+| `ReaderSeat::sit` (`lock_called`) | 4 | gone, step 2 |
+| `Session::lead_read` (`lock_called`) | 4 | gone, step 2 |
+| `Session::seat_wait`, where its entries are put anew (`live`) | 4 | in the one hold, step 2; none where the entries are kept |
+| `Session::session_turn` (`live`) | 4 | in the one hold, step 5; gone already in a step that found nothing |
+
+So 12 go into the one hold and 24 are gone. Beside them the reader's word is asked under a lock by
+`read_task_is_running` (4) and the seat tried (`try_lock`, 4): both go at step 2. The 3 of
+`RowRx::serve` guard the requests staged on a link's session from outside its drive, a close asked or
+a congestion that ended it (`OutOfBand::take`, session core): each service takes the lock to find
+none, though `OutOfBand::staged` says so in one load. They go at step 5 with `RowRx::serve`, whose
+line of the pump asks `staged` first.
+
+The clock is read 16 times a put: `seat_wait` 6, `lead_read` 4, the report 4, `session_turn` 2.
+A step that did not wait reads it once and one that waited twice, from step 2 on.
+
+### 3.5 The idle step
+
+Step 1 of section 6, over the transport lane's `AppWaits::wait_ready`. A wait that found nothing,
+with nothing owed when it was gathered and nothing come due since, ends the read there
+(`Session::pump_wait`). What is owed and no entry of a wait brings is said in two lines, read by the
+wait and by the walk: `Session::step_unwaited` (a link with no entry, one that waits for another
+link's buffer, one that owes its stack a write) and `Session::look_unwaited` (an end that is over, a
+placing left to its place).
+
+| body | what became of it |
+|---|---|
+| `Session::whole_bound_ends`, `Waited::spent`, `Waited::found_any` | deleted: the pump's own reading of whether its wait ended for nothing |
+| the conditions of `step_owed`, `claim_owed` and `row_turn` on an owed row | each written once |
+| `walk_rows`, `turn_rows`, `session_turn`, `end_pass` in an idle step | not reached; the bodies stay, deleted at step 5 |
+| `lead`'s walk of the claims (`claim_owed`, `step_lent`) | stays, not reached in an idle step; deleted at step 2 for a sole read |
+| `step_owed`, the look at a link the wait did not name | stays for what no entry brings; deleted at step 5, where the loop turns the rows the wait named |
+
+A session that joins groups still turns its groups' rows after an idle wait, as a group's input is
+no entry of it; that arm goes with the group's lane.
 
 ## 4. The bodies that stay, one for each of zenoh-pico's
 
@@ -240,5 +328,7 @@ of step 2's one due.
 1. Whether step 1's `wait_ready` is the transport lane's to write or this lane's.
 2. Whether the claims of `lead` stay behind `concurrent-reads`, as written here.
 3. Which lane has the two decodes of 3.3.
-4. The code of a step refused because another read is under way (step 2): `StepRefused` and the two
-   C doors have none today, and `zp_read` documents `Z_OK` for it.
+4. The code of a step refused because another read is under way (step 2). Decided: inside the engine
+   a refusal of its own name, and at the C doors zenoh-pico's `_Z_NO_DATA_PROCESSED`, which its
+   `zp_read` answers where it took nothing (`src/transport/unicast/read.c:140`). The doc of
+   `zp_read`, which says `Z_OK` for it, moves with the code.
