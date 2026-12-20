@@ -970,6 +970,7 @@
 "wz-capi-coop:*:d4d9e385 local-subscriber" = ""
 "wz-capi-coop:*:d4d9e385 query" = ""
 "wz-capi-coop:*:d4d9e385 queryable" = ""
+"wz-capi-coop:*:d4d9e385 ws-link-tests" = ""
 
 # The engine whose tables take their memory at their first row (`tables-on-use`), each build's
 # whole suite: the form changes what every table of the session is made of, and its tests lie

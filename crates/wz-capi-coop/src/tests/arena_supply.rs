@@ -116,7 +116,8 @@ fn stalled_puts(sim: &Sim, _peer: &StandIn, engine: &EngineHold<IpEngine>) {
 /// A session whose `transport/link/tx/queue/allocation/mode` is `init` makes its queue's batches
 /// when its link is established, one for each slot, and none after; one whose mode is `lazy` has
 /// made fewer by then and makes the next the first time a put wants it, never more than the
-/// `init` queue's. Turned red by a link that takes its batches of the session's arena, by a queue
+/// `init` queue's. A link that keeps no rest of a frame has its batch back as each send returns, so
+/// none of these puts wants another and the `lazy` queue makes none. Turned red by a link that takes its batches of the session's arena, by a queue
 /// that makes no batch for a slot of its size (`TxLanes::shape`), or by one that makes a batch past
 /// those (`Book::free_for`).
 #[test]
@@ -148,9 +149,11 @@ fn an_init_queue_makes_its_batches_at_the_open_and_a_lazy_one_on_traffic() {
             init.after.made, init.open.made,
             "an init queue makes no batch after its open:\n{readings}"
         );
-        assert!(
+        assert_eq!(
             lazy.after.made > lazy.open.made,
-            "a lazy queue makes a batch when a put first wants it:\n{readings}"
+            cfg!(wz_runtime_link_owes),
+            "a lazy queue makes a batch when a put first wants it, as one does behind a batch the \
+             link keeps:\n{readings}"
         );
         assert!(
             lazy.after.made <= init.after.made,

@@ -11784,6 +11784,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
+            // A frame its link's stream took nothing of for the whole wait is a message that found no
+            // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
+            // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
+            // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            Pushed::Written(Ok(PushOutcome::Lost))
+                if self.lost_for_room() && self.settle_blocking_expiry() == TxExpiry::Kept =>
+            {
+                Err(self.kept_expiry())
+            }
             // Counted as pushed, as the link's own counts take the loss: what is answered is the
             // failure, to a sender that waits for the answer.
             Pushed::Written(Ok(PushOutcome::Lost)) => {
@@ -11835,7 +11844,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // ascending band: a conduit is still emitted whole under one hold, so
         // its frames keep their SN order, and the order across conduits is the
         // walk's.
-        self.route().drain_conduits(&|_| true, true).lost
+        self.settle_drained(self.route().drain_conduits(&|_| true, true).lost)
     }
 
     /// The drain an express message asks for, once it is staged on `priority`'s conduit: that
@@ -11878,7 +11887,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.conduit_priority(priority),
             );
             let drained = self.route().drain_conduits(&|idx| idx <= band, true);
-            self.answer_loss(drained.lost)
+            self.answer_loss(self.settle_drained(drained.lost))
         }
     }
 
@@ -12088,6 +12097,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(wz_data_send))]
         let _ = lost;
         Ok(())
+    }
+
+    /// Whether a frame the link lost was one its stream took nothing of for the whole wait
+    /// ([`crate::link::LinkDropCause::NoRoom`]), and no failure of the link: where each send ends in
+    /// its call, the link then still takes sends. It costs what a message refused for want of room
+    /// does ([`Self::settle_blocking_expiry`]).
+    #[cfg(wz_data_send)]
+    fn lost_for_room(&self) -> bool {
+        R::SENDS_END_IN_CALL && self.session_send_available()
+    }
+
+    /// Settle a drain of the conduits that `lost` what they held, for want of room where it was
+    /// ([`Self::lost_for_room`]): no message of it has a sender to settle it.
+    #[cfg(feature = "transport-batching")]
+    fn settle_drained(&self, lost: bool) -> bool {
+        #[cfg(wz_data_send)]
+        if lost && self.lost_for_room() {
+            self.settle_blocking_expiry();
+        }
+        lost
     }
 
     /// Hold the replies this face sends from now on in their conduits' open frames, until
