@@ -16359,14 +16359,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// When the earliest face is next due, as a read's wait reads it and as the rows' read halves
-    /// hold it.
+    /// When the earliest face is next due, as a read's wait reads it and as the rows hold it, in
+    /// their read halves and their links' words.
     #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) fn faces_due_waited_and_held(&self) -> (u64, u64) {
         let held = self
             .direct
             .iter()
-            .map(|face| face.words.read.due.earliest_us())
+            .map(|face| self.row_due_us(face))
             .min()
             .unwrap_or(u64::MAX);
         (self.unlent_due_us(NONE_LENT), held)
@@ -16871,8 +16871,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }))
     }
 
-    /// When each row of the face table is next due as its timers hold it, in the order of the
-    /// places, `u64::MAX` for a row due never or not made yet.
+    /// When each row of the face table is next due as its timers and its link's word hold it, in the
+    /// order of the places, `u64::MAX` for a row due never or not made yet.
     #[cfg(all(
         test,
         feature = "std",
@@ -16884,7 +16884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn row_dues(&self) -> Vec<u64> {
         self.direct
             .slots()
-            .map(|face| face.map_or(u64::MAX, |face| face.words.read.due.earliest_us()))
+            .map(|face| face.map_or(u64::MAX, |face| self.row_due_us(face)))
             .collect()
     }
 

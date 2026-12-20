@@ -4874,9 +4874,9 @@ fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
 }
 
 /// An established link's own work is done at the instant its row's word names, which the word alone
-/// holds: the wait sleeps until then and no longer, and the turn it ends serves the link. The
-/// listener's KeepAlive goes out at the word's due, on a clock moved off the instants its 10 s wait
-/// bound would end at (the CONTROL: nothing was due yet). Turned red by a wait that does not read
+/// holds: the wait sleeps until then and no longer, and the turn it ends serves the link, whose
+/// word then names a later one. The clock is moved off the instants the listener's 10 s wait bound
+/// would end at (the CONTROL: nothing was due yet). Turned red by a wait that does not read
 /// the word (`Session::row_due_us`), which sleeps past the due, and by a step that does not
 /// (`Session::step_owed`, `Session::walk`), which serves nothing there. Run under each seed of
 /// `SEEDS`.
@@ -4890,13 +4890,14 @@ fn a_links_work_is_done_at_the_instant_its_rows_word_names() {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
         sim.advance_us(437_000);
-        let (_, dues_us, _) = listener.rows_wait_and_link_dues_us();
-        let due_us = dues_us.iter().copied().fold(u64::MAX, u64::min);
-        let keep_alives = || listener.takes.keep_alives.load(Ordering::SeqCst);
-        let (clock, sent) = (sim.clock(), keep_alives());
+        let links_due_us = || {
+            let (_, dues_us, _) = listener.rows_wait_and_link_dues_us();
+            dues_us.into_iter().fold(u64::MAX, u64::min)
+        };
+        let (clock, due_us) = (sim.clock(), links_due_us());
         assert!(clock.now_us() < due_us, "CONTROL: nothing due yet");
         let mut reads = 0;
-        while keep_alives() == sent {
+        while links_due_us() == due_us {
             assert!(reads < READS, "the link served at the word's due");
             SessionDrive::read(&*listener, false).expect("the session is open");
             reads += 1;
@@ -4904,7 +4905,7 @@ fn a_links_work_is_done_at_the_instant_its_rows_word_names() {
         assert_eq!(
             clock.now_us(),
             due_us,
-            "the KeepAlive went out at the instant the word named"
+            "the link served at the instant the word named"
         );
     });
 }
