@@ -33,7 +33,10 @@ use wz_session_core::byte_cells::ByteBuf;
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-use wz_session_core::byte_cells::{CellFlag, LentByteCells};
+use wz_session_core::{
+    byte_cells::{CellFlag, LentByteCells},
+    caps::LINK_TX_BATCHES,
+};
 
 /// The most bytes one datagram of a UDP group carries, the unicast links' (`UDP_LINK_MTU`), as
 /// zenoh-pico's multicast link has its unicast one's
@@ -747,18 +750,21 @@ impl<L: RxBytes> GroupRx<alloc::vec::Vec<u8>, L> {
     }
 }
 
-/// Where the receive buffers of the groups a stack's links join come from, for links of the kind
+/// Where the buffers of the groups a stack's links join come from, what each receives into and the
+/// ring its link sends from, for links of the kind
 /// that names it ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)), which a session
-/// hands the stack once (`SessionLinks::lend_groups`): a table the session lent, for a kind whose
-/// sessions lend their links tables, or the length of the buffer each group takes of its own, for
+/// hands the stack once (`SessionLinks::lend_groups`): tables the session lent, for a kind whose
+/// sessions lend their links tables, or the lengths of the buffers each group takes of its own, for
 /// [`OnHeap`](crate::link_cells::OnHeap)'s. What a stack holds before a session hands it one gives
-/// each group the transport's own buffer, of the largest datagram it reads whole.
+/// each group the transport's own buffer, of the largest datagram it reads whole, and a ring of
+/// the largest a group's link sends. A group's buffers are sized apart from the links', whose
+/// batch is the session's and not the group's. `F` is the form of the links' flags.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-pub trait GroupSource: Copy + Default {
+pub trait GroupSource<F: CellFlag>: Copy + Default {
     /// The buffer a group of this source is lent ([`GroupRx::Lent`]): a cell of the table it
     /// lent, claimed by the table's flag, or [`NoneLent`] for a source that lends none, so a
     /// build whose groups are lent no table holds no lent buffer in its transports.
@@ -771,6 +777,16 @@ pub trait GroupSource: Copy + Default {
         &self,
     ) -> Result<GroupBuffer<Self::Lent>, wz_session_core::transport_refusal::LinkOpenError>;
 
+    /// The most bytes of each frame of a group's link: what its ring is laid for, whichever memory
+    /// the links' supply makes it of (`BufferSource::group_ring`).
+    fn slot_len(&self) -> usize;
+
+    /// The table the rings of the groups' links are claimed of, one for each group, where a
+    /// session lent one.
+    fn rings(&self) -> Option<&LentByteCells<F>> {
+        None
+    }
+
     /// Whether the source holds a table its groups' buffers are claimed of.
     fn lends(&self) -> bool;
 }
@@ -782,23 +798,26 @@ pub trait GroupSource: Copy + Default {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-pub type GroupLent<N> = <<N as crate::link_cells::CountKind>::Groups as GroupSource>::Lent;
+pub type GroupLent<N> = <<N as crate::link_cells::CountKind>::Groups as GroupSource<
+    <N as crate::link_cells::CountKind>::Flag,
+>>::Lent;
 
-/// A table a session lent, while it lent one: each group claims a buffer of it, a group past it
-/// is refused as exhausted, and the buffer goes back as the group is left.
+/// The tables a session lent, while it lent them, the groups' receive buffers then their links'
+/// rings: each group claims one of each, a group past them is refused as exhausted, and they go
+/// back as the group is left.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl<F: CellFlag> GroupSource for Option<LentByteCells<F>> {
+impl<F: CellFlag> GroupSource<F> for Option<(LentByteCells<F>, LentByteCells<F>)> {
     type Lent = ByteBuf<F>;
 
     fn buffer(
         &self,
     ) -> Result<GroupBuffer<ByteBuf<F>>, wz_session_core::transport_refusal::LinkOpenError> {
         match self {
-            Some(table) => table
+            Some((read, _)) => read
                 .claim()
                 .map(GroupBuffer::Lent)
                 .ok_or(wz_session_core::transport_refusal::LinkOpenError::Exhausted),
@@ -806,13 +825,24 @@ impl<F: CellFlag> GroupSource for Option<LentByteCells<F>> {
         }
     }
 
+    fn slot_len(&self) -> usize {
+        match self {
+            Some((_, rings)) => rings.size() / LINK_TX_BATCHES,
+            None => usize::from(UDP_GROUP_DATAGRAM),
+        }
+    }
+
+    fn rings(&self) -> Option<&LentByteCells<F>> {
+        self.as_ref().map(|(_, rings)| rings)
+    }
+
     fn lends(&self) -> bool {
         self.is_some()
     }
 }
 
-/// Each group a buffer of its own taken from the heap as it is joined, as long as the buffer of
-/// the session's table would be (`Self::sized`): the source of a kind whose sessions take their
+/// Each group buffers of its own taken from the heap as it is joined, as long as those of
+/// the session's tables would be (`Self::sized`): the source of a kind whose sessions take their
 /// links' memory on use, so a group holds what the session's table would have lent it and nothing
 /// is laid out for it before it is joined. The groups a session joins at once are its config's,
 /// which bounds them.
@@ -823,8 +853,9 @@ impl<F: CellFlag> GroupSource for Option<LentByteCells<F>> {
 ))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapGroups {
-    /// The bytes of a group's buffer, the length a buffer of the session's table would have.
-    bytes: Option<usize>,
+    /// The bytes of the buffer a group receives into, the length a buffer of the session's table
+    /// would have, and of each frame of the ring its link sends from.
+    sized: Option<(usize, usize)>,
 }
 
 #[cfg(all(
@@ -833,9 +864,12 @@ pub struct HeapGroups {
     not(feature = "session-slot")
 ))]
 impl HeapGroups {
-    /// Every group a buffer of `bytes`, the length a buffer of the session's table would have.
-    pub const fn sized(bytes: usize) -> Self {
-        Self { bytes: Some(bytes) }
+    /// Every group a buffer of `bytes` to receive into, the length a buffer of the session's table
+    /// would have, and a ring of frames of up to `slot` bytes to send from.
+    pub const fn sized(bytes: usize, slot: usize) -> Self {
+        Self {
+            sized: Some((bytes, slot)),
+        }
     }
 }
 
@@ -844,13 +878,20 @@ impl HeapGroups {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl GroupSource for HeapGroups {
+impl<F: CellFlag> GroupSource<F> for HeapGroups {
     type Lent = NoneLent;
 
     fn buffer(
         &self,
     ) -> Result<GroupBuffer<NoneLent>, wz_session_core::transport_refusal::LinkOpenError> {
-        Ok(self.bytes.map_or(GroupBuffer::Unsized, GroupBuffer::Sized))
+        Ok(self
+            .sized
+            .map_or(GroupBuffer::Unsized, |(bytes, _)| GroupBuffer::Sized(bytes)))
+    }
+
+    fn slot_len(&self) -> usize {
+        self.sized
+            .map_or(usize::from(UDP_GROUP_DATAGRAM), |(_, slot)| slot)
     }
 
     fn lends(&self) -> bool {
@@ -1782,6 +1823,16 @@ mod tests {
         assert_eq!(CELLS.in_use(), 0);
     }
 
+    /// `groups` as the source of links whose flags are one task's.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    fn one_task(groups: HeapGroups) -> impl GroupSource<core::cell::Cell<bool>, Lent = NoneLent> {
+        groups
+    }
+
     /// A source of the heap hands each group the length it was sized to, and none given, or a
     /// session that lent no table, the widest. Turned red by a heap source that hands no length,
     /// which leaves each group the widest datagram's buffer.
@@ -1793,18 +1844,104 @@ mod tests {
     #[test]
     fn a_heap_source_hands_each_group_its_sized_length() {
         assert!(matches!(
-            HeapGroups::sized(48).buffer(),
+            one_task(HeapGroups::sized(48, 32)).buffer(),
             Ok(GroupBuffer::Sized(48))
         ));
-        assert!(!HeapGroups::sized(48).lends());
+        assert!(!one_task(HeapGroups::sized(48, 32)).lends());
         assert!(matches!(
-            HeapGroups::default().buffer(),
+            one_task(HeapGroups::default()).buffer(),
             Ok(GroupBuffer::Unsized)
         ));
         assert!(matches!(
-            None::<LentByteCells>.buffer(),
+            None::<(LentByteCells, LentByteCells)>.buffer(),
             Ok(GroupBuffer::Unsized)
         ));
+    }
+
+    /// The ring of a group's link holds the frames its source states, apart from what the group
+    /// receives into: of the heap at the length given, a claim of the session's own table of them
+    /// where it lent one, and the widest datagram's where a session gave none, which links that
+    /// stand in lent tables alone are refused. CONTROL: the table past its one ring lends none, and
+    /// has it again as the link's goes. Turned red by a ring cut to the receive buffer's length, or
+    /// claimed of the receive buffers' table.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_groups_ring_is_as_long_as_its_source_states() {
+        use crate::link_storage::{BufferSource, HeapBuffers, LentBuffers};
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+        use wz_session_core::transport_refusal::LinkOpenError;
+
+        let links = HeapBuffers::<core::cell::Cell<bool>>::sized(16, 1);
+        let widest = usize::from(UDP_GROUP_DATAGRAM);
+        let sized = links
+            .group_ring(&one_task(HeapGroups::sized(48, 32)))
+            .expect("the heap's");
+        assert_eq!((sized.slots(), sized.slot_len()), (LINK_TX_BATCHES, 32));
+        let unsized_ring = links
+            .group_ring(&one_task(HeapGroups::default()))
+            .expect("the heap's");
+        assert_eq!(unsized_ring.slot_len(), widest);
+        let none_lent = None::<(LentByteCells, LentByteCells)>;
+        let links = LentBuffers::<core::cell::Cell<bool>>::default();
+        let refused = links.group_ring(&none_lent);
+        assert_eq!(refused.err(), Some(LinkOpenError::Exhausted));
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+        let (read, ring) = (64, 32 * LINK_TX_BATCHES);
+        let bytes = [read, ring]
+            .map(|each| Arena::byte_cells_bytes(each, 1).expect("within the address space"))
+            .iter()
+            .sum::<usize>();
+        let region: &'static mut [Block] =
+            alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives every buffer claimed from it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        let read = arena.lend_byte_cells(read, 1).expect("the receive buffers");
+        let rings: LentByteCells = arena.lend_byte_cells(ring, 1).expect("the rings");
+        let lent = Some((read, rings));
+        let held = links.group_ring(&lent).expect("the table's one ring");
+        assert_eq!((held.slots(), held.slot_len()), (LINK_TX_BATCHES, 32));
+        assert_eq!((read.in_use(), rings.in_use()), (0, 1));
+        assert_eq!(
+            links.group_ring(&lent).err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        drop(held);
+        assert_eq!(rings.in_use(), 0, "the table has its ring again");
+    }
+
+    /// Where the links' records are their pipeline's a group's link has them in its pipeline too,
+    /// as long as the group's frames, whatever length the session's links are sized to. Turned red
+    /// by a group given a ring of one batch there, behind whose held fragment a chain's drop marker
+    /// finds no room.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "link-pipeline",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_piped_links_group_frames_in_its_pipeline() {
+        use crate::link_storage::{BufferSource, PipelineBuffers};
+        use wz_session_core::link::TxLane;
+        use wz_session_core::priority::Priority;
+
+        let links = PipelineBuffers::<core::cell::Cell<bool>>::sized(16);
+        let ring = links
+            .group_ring(&one_task(HeapGroups::sized(48, 32)))
+            .expect("the heap's");
+        assert_eq!(ring.slot_len(), 32);
+        let lane = TxLane::of(Priority::DEFAULT);
+        let first = ring.lend_for(32, 0, lane).expect("a frame of the group's");
+        assert_eq!(first.len, 32);
+        assert!(ring.lend_for(1, 0, lane).is_some(), "and one behind it");
     }
 
     /// A kind whose sessions take their links' memory on use lends its groups no buffer, so a
@@ -1839,7 +1976,7 @@ mod tests {
             6,
             "no room for a buffer none lends"
         );
-        assert!(!None::<LentByteCells>.lends());
+        assert!(!None::<(LentByteCells, LentByteCells)>.lends());
     }
 
     /// An interface is named to a group in the group's own family, and the routing's choice to

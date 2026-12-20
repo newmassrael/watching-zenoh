@@ -69,13 +69,13 @@ use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
     GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
-    GroupTransport, JoinedPorts, RxBytes, SplitGroup, UDP_GROUP_DATAGRAM,
+    GroupTransport, JoinedPorts, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpPump, LinkPlace};
 use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{BufferSource, LinkBuffers, TxAsk};
+use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
     BodyPlace, DialBegun, IpLocator, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits,
     Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
@@ -2150,9 +2150,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     /// Where every link is placed ([`SessionLinks::lend_cells`]) and how it is set where it lies
     /// ([`Self::waited_by_owner`]), as a host's links are ([`LinkPlace`]).
     place: LinkPlace<N>,
-    /// Where the receive buffers of the groups the links join come from, as the session gave it
-    /// ([`SessionLinks::lend_groups`]): a table it lent, or the length of each group's own; a
-    /// group of links given none has the transport's own buffer.
+    /// Where the buffers of the groups the links join come from, each group's receive buffer and
+    /// its link's ring, as the session gave it ([`SessionLinks::lend_groups`]): tables it lent, or
+    /// the lengths of each group's own; a group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     /// The port of each group the links joined, which a group on another's port is refused by:
     /// the program tells no datagram's destination. A place for each group a session joins at
@@ -2592,11 +2592,10 @@ where
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
-        let (rx, tx) = self
-            .lent
-            .lending_buffers(usize::from(UDP_GROUP_DATAGRAM), TxAsk::for_link(0, 0))?;
+        let tx = self.lent.group_ring(&self.group_rx)?;
         let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED));
-        self.place.link(over.of_group(holds), rx, tx, place)
+        self.place
+            .link(over.of_group(holds), RxRegion::absent(), tx, place)
     }
 }
 
@@ -4075,7 +4074,7 @@ mod tests {
         struct Block([u8; ARENA_ALIGN]);
 
         let group_len = 48;
-        let bytes = Arena::byte_cells_bytes(group_len, 1).expect("within the address space");
+        let bytes = 2 * Arena::byte_cells_bytes(group_len, 1).expect("within the address space");
         let region: &'static mut [Block] =
             alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
@@ -4085,10 +4084,13 @@ mod tests {
         let groups = arena
             .lend_byte_cells(group_len, 1)
             .expect("the group table");
+        let rings = arena
+            .lend_byte_cells(group_len, 1)
+            .expect("the groups' rings");
 
         let (script, transport) = transport();
         let mut links = AppLinks::new(session(&transport, 64)).woken();
-        links.lend_groups(Some(groups));
+        links.lend_groups(Some((groups, rings)));
         let group = group_of(GROUP);
         let mut first = links
             .open_group(

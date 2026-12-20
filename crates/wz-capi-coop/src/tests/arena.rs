@@ -1106,10 +1106,11 @@ const PORT_PARTS: [&str; 4] = [
 ];
 
 /// A session that joins groups is lent a receive buffer for each group it may join, of a burst
-/// (`GROUP_RX_SLOTS`) of the largest batch a group it names sends, after the links' tables: the
-/// stack claims one when a group is joined. Turned red by a buffer for each group asked past the
-/// groups the plan counts (`GROUP_FACES`), or one shorter than a burst of the largest group's
-/// batch.
+/// (`GROUP_RX_SLOTS`) of the largest batch a group it names sends, and a ring for its link of as
+/// much of that batch as one datagram holds, after the links' tables: the
+/// stack claims one of each when a group is joined. Turned red by a buffer for each group asked past
+/// the groups the plan counts (`GROUP_FACES`), one shorter than a burst of the largest group's
+/// batch, or a ring of another length (`arena::group_slot`).
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
@@ -1130,25 +1131,35 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         row(&plan, "link group receive record").count,
         usize::from(asked != 0)
     );
+    let ring = crate::arena::LINK_TX_SLOTS * crate::arena::GROUP_DATAGRAM;
+    // A link whose records are its pipeline's takes them of the heap.
+    let rings = if cfg!(wz_link_pipeline) { 0 } else { asked };
+    let laid_rings = plan
+        .rows()
+        .find(|row| row.part() == "link group transmit slots")
+        .map(|row| (row.count, row.entry_bytes));
+    assert_eq!(laid_rings.map_or(0, |(count, _)| count), rings);
+    assert!(laid_rings.is_none_or(|(_, bytes)| bytes == ring));
     let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
     // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
     let laid = unsafe { session.laid() };
-    let groups = plan.transport().group_rx_from(&laid);
-    let table = groups.expect("a table for the groups");
-    assert_eq!((table.capacity(), table.size()), (asked, bytes));
+    let groups = plan.transport().groups_from(&laid);
+    let (read, sent) = groups.expect("the tables of the groups");
+    assert_eq!((read.capacity(), read.size()), (asked, bytes));
+    assert_eq!((sent.capacity(), sent.size()), (rings, ring));
 
     let none = client_config()
         .plan(&SessionLimits::defaults())
         .expect("a plan");
     assert!(
         none.rows()
-            .all(|row| !row.part().starts_with("link group receive")),
+            .all(|row| !row.part().starts_with("link group ")),
         "a config that names no group plans no table of them: {none:?}"
     );
     let session = SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
     // SAFETY: the arena was reserved by `none`, whose tables are made of it once.
     let laid = unsafe { session.laid() };
-    let groups = none.transport().group_rx_from(&laid);
+    let groups = none.transport().groups_from(&laid);
     assert!(groups.is_none(), "and lends none");
 }
 
@@ -1197,12 +1208,14 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
         [
             ("link group receive record", 1, 32),
             ("link group receive buffers", 1, 2_048),
+            ("link group transmit record", 1, 32),
+            ("link group transmit slots", 1, 1_450),
             ("group rows", 1, 11_224),
         ],
         "the rows that hold the group"
     );
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
-    assert_eq!(bytes, 13_304, "the bytes of the group's rows");
+    assert_eq!(bytes, 14_786, "the bytes of the group's rows");
 }
 
 /// The bytes each holder of a group's state takes over the simulated world's links, in the form of
@@ -1269,8 +1282,8 @@ fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
 /// link beside it: no face beside the group's, whatever `max_faces` the config states, since the
 /// open refuses a link beside the group. Turned red by a plan that counts the config's `max_faces`
 /// beside a group (`crate::arena::faces_beside`), lays a link's place or receive buffer out for
-/// one, lays no ring for the group's link (`TransportRows::rings`), whose join would find none, or
-/// lays a row for each group the config names (`crate::arena::group_rows`).
+/// one, lays no ring for the group's link (`TransportRows::groups_from`), whose join would find
+/// none, or lays a row for each group the config names (`crate::arena::group_rows`).
 #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
 #[test]
 fn a_group_session_lays_one_group_and_the_ring_it_sends_through() {
@@ -1292,15 +1305,21 @@ fn a_group_session_lays_one_group_and_the_ring_it_sends_through() {
         let opened = sim_plan(&alone).expect("lays an arena out");
         assert_eq!(row(&opened, "group rows").count, 1);
         assert_eq!(row(&opened, "link group receive buffers").count, 1);
+        #[cfg(not(wz_link_pipeline))]
+        assert_eq!(row(&opened, "link group transmit slots").count, 1);
     }
+    const LINK_PARTS: [&str; 4] = [
+        "link receive buffers",
+        "link receive heads",
+        "link transmit record",
+        "link transmit slots",
+    ];
     assert!(
         plan.rows()
-            .filter(|laid| ["link receive buffers", "link receive heads"].contains(&laid.part()))
+            .filter(|laid| LINK_PARTS.contains(&laid.part()))
             .all(|laid| laid.count == 0),
-        "no link's receive buffer is laid out: {plan:?}"
+        "no link's buffer, slot or place is laid out: {plan:?}"
     );
-    #[cfg(wz_links_lent)]
-    assert_eq!(row(&plan, "link transmit slots").count, 1);
     // CONTROL: the same config with no group counts its faces.
     let linked = client_config().with(|config| CoopConfig {
         max_faces: 4,
@@ -1371,35 +1390,37 @@ fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_boun
     #[cfg(wz_on_use)]
     assert_eq!(
         plan.transport().groups_sized(),
-        wz_runtime_coop::group_transport::HeapGroups::sized(bytes)
+        wz_runtime_coop::group_transport::HeapGroups::sized(bytes, crate::arena::GROUP_DATAGRAM)
     );
 }
 
-/// The slots a session's links frame in hold a datagram of the batch a group it joins states,
-/// though the session advertises its links' peers a smaller one; a batch past a datagram is held
-/// to one. CONTROL: with no group the slots hold the session's batch alone. Turned red by slots
-/// sized by the session's batch whatever its groups send (`slot_capacity`), through which a group's
-/// message of its own batch leaves in fragments.
+/// The ring of a group's link holds a datagram of the batch the group states, though the session
+/// advertises its links' peers a smaller one; a batch past a datagram is held to one. The slots of
+/// the session's links stay the session's batch whatever its groups send, as zenoh-pico keeps a
+/// write buffer for each transport. Turned red by a group's ring sized by the session's batch,
+/// through which a group's message of its own batch leaves in fragments, or by links' slots widened
+/// to the group's (`slot_capacity`), which each link a session holds would pay.
 #[cfg(feature = "group")]
 #[test]
-fn a_links_slot_holds_a_datagram_of_the_groups_batch() {
-    let slot = |groups: Vec<wz_capi_port::group::GroupJoin>| {
-        client_config()
+fn a_groups_batch_sizes_its_own_links_ring_alone() {
+    let slots = |groups: Vec<wz_capi_port::group::GroupJoin>| {
+        let plan = client_config()
             .with(|config| CoopConfig {
                 batch_size: 1_024,
                 ..config
             })
             .joining(groups)
             .plan(&SessionLimits::defaults())
-            .expect("lays an arena out")
-            .slot_bytes()
+            .expect("lays an arena out");
+        (plan.slot_bytes(), plan.group_slot_bytes())
     };
-    let alone = slot(Vec::new());
+    let (alone, none) = slots(Vec::new());
     assert!(alone < 1_300, "CONTROL: {alone}");
-    assert_eq!(slot(vec![group_join(1_300)]), 1_300);
+    assert_eq!(none, 0, "a session that joins no group frames for none");
+    assert_eq!(slots(vec![group_join(1_300)]), (alone, 1_300));
     assert_eq!(
-        slot(vec![group_join(8_192)]),
-        crate::arena::GROUP_DATAGRAM,
+        slots(vec![group_join(8_192)]),
+        (alone, crate::arena::GROUP_DATAGRAM),
         "a batch past one datagram"
     );
 }
@@ -1419,11 +1440,15 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
         .expect("lays an arena out");
     assert!(
         plan.rows()
-            .all(|row| !row.part().starts_with("link group receive")),
+            .all(|row| !row.part().starts_with("link group ")),
         "an on-use plan lays out no buffer of a group: {plan:?}"
     );
     let bytes = 2_048 * crate::arena::GROUP_RX_SLOTS;
-    assert_eq!(plan.transport().groups_sized(), HeapGroups::sized(bytes));
+    let slot = crate::arena::GROUP_DATAGRAM;
+    assert_eq!(
+        plan.transport().groups_sized(),
+        HeapGroups::sized(bytes, slot)
+    );
 
     let none = client_config()
         .plan(&SessionLimits::defaults())
