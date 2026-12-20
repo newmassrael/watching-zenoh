@@ -5495,6 +5495,40 @@ mod tests {
         );
     }
 
+    /// A datagram the socket has no room for, on a place that keeps none, is given up where its
+    /// message may not wait for the socket (a droppable one, which waits nothing here), and the push
+    /// that handed it answers congested: what the link let go of is not answered sent, as
+    /// zenoh-pico's send answers the write its socket refused
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). Turned red by a
+    /// given-up datagram answered pushed (`PlaceState::pushed`).
+    #[test]
+    fn a_datagram_given_up_for_room_answers_its_push_congested() {
+        let socket = Socket::with_room(1);
+        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"a"),
+            PushOutcome::Pushed,
+            "CONTROL: the socket had room"
+        );
+        assert_eq!(
+            push(&mut place, &socket, message(true, true), b"b"),
+            PushOutcome::Congested
+        );
+        assert_eq!(
+            socket.given_up.get(),
+            1,
+            "CONTROL: the socket refused it and it was given up"
+        );
+        socket.room.set(1);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"c"),
+            PushOutcome::Pushed,
+            "the next message leaves"
+        );
+        assert_eq!(socket.seen().len(), 2, "the first and the third left");
+    }
+
     /// A new frame asks its link for room before it is numbered: a link with no room leaves the
     /// message congested and one whose writer went refuses it, nothing written or numbered either
     /// way; a sender that holds the room asks none. The CONTROL: a link with room takes the frame
