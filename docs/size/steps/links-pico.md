@@ -276,19 +276,65 @@ images: 0 -> 38. A test whose promise differs between the two links states both
 - A build with `reader-never-waits` on does not have the spin of a read beside a stalled link.
 - A peer that states a shorter lease than the session's own is not in the wait's bound.
 
-### A reply its link let go is answered `Ok`: the next step
+### A reply its link let go is answered as failed
 
-In the images' link too, and on main since the link is kept (`e2f6c23d4c`; before it the link ended and
-the program was told that). Where `tx-expiry-keeps-session` is on and the stream takes no byte for the
-whole wait, the reply is dropped and `reply_query` answers `Ok`. zenoh-pico's client answers
-`_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src/net/primitives.c` @
+On main since the link is kept (`e2f6c23d4c`) a reply the stream took nothing of was dropped and answered
+`Ok`, in the images' link too, and the Final still went: a get ended as whole with a reply missing.
+zenoh-pico's client answers `_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src/net/primitives.c` @
 `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
-Seen by a probe on two forms, a client with a read task and one of one thread: one reply of 64 B, `Ok`
-once, none heard. `Session::send_reply` (`crates/wz-capi-coop/src/engine.rs`) reads no answer of
-`send_reply_or_err`, and `dispatch_reply_parts` (`crates/wz-session-core/src/session_actions.rs`)
-answers `Ok` for each refusal that is not the codec's. A reply waits for its Final in one frame, so the
-call that makes a small one cannot know yet that it is lost. Corrected before any other step of this
-note.
+
+- Every form whose sends end in their call: a reply, and an Err, its link let go of is refused to its
+  caller in that call (`ReplyError::NoRoom`). The Final goes.
+- A reply under zenoh-pico's queue is sent in the blocking class, as zenoh-pico sends each reply. Before,
+  a query of the droppable class had its replies dropped for congestion and answered `Ok`: of 200 of
+  1,024 B, 199 answered `Ok` and 70 heard. Such a reply now waits for room up to the send's limit. Under
+  zenoh's queue a droppable reply is still dropped and answered `Ok`, which is zenoh's contract.
+- A message that pushes out a batch its link then lets go of is not written behind it, as zenoh-pico's
+  overflow returns first.
+- `query-replies-with-final` on, no `reader-never-waits`: replies wait in one frame, so one answered
+  `Ok` can be lost later. Then no Final is sent and each later reply of the query is refused: the
+  requester learns of it by its own timeout. Letting a query go has no answer to give
+  (`z_query_drop` returns nothing). Forms with `reader-never-waits`, and the one-lock form, are as they
+  were. No image and no CI leg has this form; its test is run by hand
+  (`ends_in_the_call::no_final_follows_a_held_reply_that_was_lost`).
+
+A lost reply's sequence number is spent, as a put's is. Of a fragmented reply whose first fragment alone
+left, the stand-in hands on nothing, and it hears the replies after it.
+
+What each send answers where the stream takes nothing for the whole wait, then takes bytes again. Seen by
+a probe on `connectivity,push,query,queryable,std,threads`, the same at `46e13fafc7` for every row but
+the reply's. "Kept" is `tx-expiry-keeps-session` on:
+
+| send | client, kept | client, not kept | peer, kept | peer, not kept |
+|---|---|---|---|---|
+| put, blocking or droppable | `Expired` | `LinkLost` | `Expired` | `Ok(0)` |
+| get | `Unavailable` | `Unavailable` | `Unavailable` | `Ok(1)` |
+| declare a subscriber | `ExceedsCapacity`, the session closes | the same | `Ok`, not heard by the stand-in | the same |
+| undeclare it | `Retracted`, the session closes | the same | `Retracted` | the same |
+| reply, reply_err | `NoRoom` | not probed | not probed | not probed |
+| Final | no caller | no caller | no caller | no caller |
+
+Not looked into: a client's lost declaration named `ExceedsCapacity`, and whether the peer's link is taken
+down, its declaration then told by the next link's replay.
+
+Where an answer of a send is thrown away on the send path (`let _ =`, read in the code):
+
+| site | what is lost |
+|---|---|
+| `send_response_final` (`session_actions.rs`) | a Final not sent; no caller, as zenoh-pico |
+| `send_written_reply` (same) | a reply kept above the link and sent later; its program heard `Ok` as it was kept. `reader-never-waits` and one-lock forms only |
+| `send_response`, `ResponseSink::send_reply_parts` (same) | a reply by a sink with no error to give; the engine's C reply does not use it |
+| `end_burst` (same) | a drain of a burst's window; each message was answered as it joined |
+| `run_block_first_job`, `send_deferred` (same) | a message queued and answered before its send |
+| `advertise` (`transport_tx.rs`) | a group's open batch, before a JOIN |
+| `send_declare_*_reply` (`pubsub.rs`, `query.rs`, `local_token.rs`, `replay.rs`) | an answer to a peer's Interest; no caller |
+| `GroupPush::reply`, `final_taken` (`engine/group.rs`) | a reply on a group; its program hears `Ok` |
+| `write_owed`, `send_owed_at`, `write_leg` (`direct.rs`) | nothing: what did not go stays owed or is read again |
+| `write_lane` in `own_after_take` (`engine.rs`) | nothing: the get reads each face's answer |
+
+One case is open in the images as in zenoh-pico: inside a window the program opened (`zp_batch_start`) a
+reply joins the batch, is answered `Ok`, and the batch may be lost after it. The loss is answered to the
+message that pushed the batch out, or to the program's flush, and the Final still goes.
 
 ### Debt: one lock and a stream that keeps no rest
 
@@ -301,8 +347,8 @@ Run from `crates/`, at `d999d1e444`:
     WZ_COOP_VALUE_LOCKS=off cargo test -p wz-capi-coop --no-default-features \
       --features connectivity,push,query,queryable,std,threads --lib tests::
 
-725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. Counted again once the reply's answer is
-corrected. The 13, of both:
+725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. The same at `03c4f74667`, by name, so the
+reply's correction changes none of them. The 13, of both:
 
 - `close_drain::a_close_writes_the_puts_it_accepted_in_either_dialect`
 - `queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
