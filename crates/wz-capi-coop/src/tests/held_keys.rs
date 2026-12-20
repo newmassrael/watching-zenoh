@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    DeclareRefusal, EntityRow, FilterId, FilterPlane, HeldDeclaration, HeldKey, KeyAsk, KeyHold,
-    KeyNotHeld, OwnPrefix, Refusal, SessionApi, SessionDrive, SessionKeys, SubscriberSink, WireKey,
+    DeclareRefusal, EntityRow, FilterId, HeldDeclaration, HeldKey, KeyAsk, KeyHold, KeyNotHeld,
+    OwnPrefix, Refusal, SessionApi, SessionDrive, SessionKeys, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;

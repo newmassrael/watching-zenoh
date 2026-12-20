@@ -250,8 +250,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// a kind the engine keeps no row of in this build.
     ///
     /// Declared, it answers its row ([`EntityRow`]); the record lends the entity's key from its
-    /// making on ([`Self::entity_key_loan`]). The record holds the declarations `wire` and `retraction`
-    /// name until the entity is retracted, so the entity keeps none of its own. A callback the
+    /// making on ([`Self::entity_key_loan`]). The record holds the declaration `wire` names until the
+    /// entity is retracted, so the entity keeps none of its own; an engine that names the
+    /// retraction by the declaration `retraction` states holds that one too, and one that names it
+    /// as the entity was announced reads its own row. A callback the
     /// order hands is let go of by the engine once it is done with it, after its last call has
     /// returned; a queryable's is called with the holder of the face each query came in on, and
     /// a liveliness subscriber with `history` is handed the tokens already alive first.
