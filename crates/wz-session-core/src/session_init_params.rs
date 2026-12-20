@@ -929,7 +929,12 @@ impl TxQueueConf {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
                 close_wait_us: keep_alive_us,
-                write_wait_us: self.wait_before_close_us,
+                // A write waits again whole at each byte its stream takes, which is what the
+                // no-progress window measures.
+                write_wait_us: match self.no_progress_us {
+                    Some(window_us) => window_us,
+                    None => self.wait_before_close_us,
+                },
             },
         }
     }
@@ -1124,6 +1129,15 @@ mod shape_tests {
         assert_eq!(
             shaped.write_wait_us, 4_321,
             "a frame written whole waits as a message that may not be dropped does"
+        );
+        let windowed = TxQueueConf {
+            no_progress_us: Some(321),
+            ..configured
+        };
+        let windowed = windowed.shape(true, 65535, 65535, 1_234).pipeline;
+        assert_eq!(
+            windowed.write_wait_us, 321,
+            "and no longer than the window of a message no byte of which goes out"
         );
     }
 }
