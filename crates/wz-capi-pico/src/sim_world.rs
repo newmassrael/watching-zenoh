@@ -221,7 +221,8 @@ struct State {
     #[cfg(any(
         feature = "config-limits",
         feature = "config-policy",
-        feature = "entropy-source"
+        feature = "entropy-source",
+        feature = "link-tasks"
     ))]
     statements: Vec<Configure>,
 }
@@ -233,7 +234,8 @@ struct State {
 #[cfg(any(
     feature = "config-limits",
     feature = "config-policy",
-    feature = "entropy-source"
+    feature = "entropy-source",
+    feature = "link-tasks"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
 
@@ -701,7 +703,8 @@ impl World {
     #[cfg(any(
         feature = "config-limits",
         feature = "config-policy",
-        feature = "entropy-source"
+        feature = "entropy-source",
+        feature = "link-tasks"
     ))]
     pub(crate) fn configure_next_open(
         &self,
@@ -1038,7 +1041,8 @@ impl World {
             #[cfg(any(
                 feature = "config-limits",
                 feature = "config-policy",
-                feature = "entropy-source"
+                feature = "entropy-source",
+                feature = "link-tasks"
             ))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
