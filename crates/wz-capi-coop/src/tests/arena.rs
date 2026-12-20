@@ -259,7 +259,7 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
             runtime,
         )
     };
-    let shape = PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
+    let shape = crate::arena::PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
     let limits = SessionLimits::defaults();
     let mut plan = ArenaPlan::vacant();
     crate::engine::lay_out_open(&mut plan, &holds, shape, &limits).expect("the holds lay out");
@@ -1116,7 +1116,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = vec![group_join(1_024), group_join(2_048)];
     let asked = crate::arena::group_rows(groups.len());
     let plan = client_config()
-        .with(|config| CoopConfig { groups, ..config })
+        .joining(groups)
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
     let bytes = 2_048 * crate::arena::GROUP_RX_SLOTS;
@@ -1163,8 +1163,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
 fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     let groups = vec![group_join(1_024), group_join(2_048)];
     let asked = crate::arena::group_rows(groups.len());
-    let plan = sim_plan(&client_config().with(|config| CoopConfig { groups, ..config }))
-        .expect("lays an arena out");
+    let plan = sim_plan(&client_config().joining(groups)).expect("lays an arena out");
     let rows = row(&plan, "group rows");
     assert_eq!(rows.count, asked);
     assert_eq!(
@@ -1186,12 +1185,8 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_rows_of_a_sessions_group_take_these_bytes() {
-    let plan = sim_plan(
-        &client_config()
-            .with(|config| CoopConfig { ..config })
-            .joining(vec![group_join(2_048)]),
-    )
-    .expect("lays an arena out");
+    let plan =
+        sim_plan(&client_config().joining(vec![group_join(2_048)])).expect("lays an arena out");
     let rows: Vec<(&str, usize, usize)> = plan
         .rows()
         .filter(|row| row.part().contains("group"))
@@ -1372,7 +1367,6 @@ fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_boun
     let stated = caps::PICO_MULTICAST_BATCH_BYTES + 1;
     let batch = u16::try_from(stated).expect("the bound is under a Join's widest batch");
     let plan = client_config()
-        .with(|config| CoopConfig { ..config })
         .joining(vec![group_join(batch)])
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
@@ -1396,7 +1390,6 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
     use wz_runtime_coop::group_transport::HeapGroups;
 
     let plan = client_config()
-        .with(|config| CoopConfig { ..config })
         .joining(vec![group_join(1_024), group_join(2_048)])
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
@@ -2026,9 +2019,7 @@ fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
 #[cfg(all(feature = "group", not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
 fn a_group_sessions_pool_holds_what_its_member_rows_claim() {
-    let config = client_config()
-        .with(|config| CoopConfig { ..config })
-        .joining(vec![group_join(1_024)]);
+    let config = client_config().joining(vec![group_join(1_024)]);
     let links = config.shape().links().expect("the links are counted");
     let claimed = crate::engine::LINK_CHAINS
         .and_then(|each| links.checked_mul(each))
@@ -3377,7 +3368,6 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         loopback: None,
     };
     let mut plan = client_config()
-        .with(|config| CoopConfig { ..config })
         .joining(vec![join(7447), join(7448)])
         .plan(&SessionLimits::defaults())
         .expect("the build's limits lay an arena out");

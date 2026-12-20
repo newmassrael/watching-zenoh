@@ -290,18 +290,10 @@ impl<'a> OpenInput<'a> {
     }
 
     /// This input, joining `groups`, which its config counts.
-    pub fn joining(self, groups: &'a [GroupJoin<&'a str>]) -> Self {
-        Self {
-            config: CoopConfig {
-                groups: groups.len(),
-                ..self.config
-            },
-            endpoints: OpenEndpoints {
-                groups,
-                ..self.endpoints
-            },
-            ..self
-        }
+    pub fn joining(mut self, groups: &'a [GroupJoin<&'a str>]) -> Self {
+        self.config.groups = groups.len();
+        self.endpoints.groups = groups;
+        self
     }
 }
 

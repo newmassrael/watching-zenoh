@@ -11,11 +11,10 @@ use wz_session_core::bounded::Arena;
 
 use super::client_config;
 use crate::arena::{
-    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, PlanShape, SessionArena,
+    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, SessionArena,
 };
 use crate::image::{ImageHead, Taken};
 use crate::region::StateRegion;
-use crate::CoopConfig;
 
 /// A region of an engine that keeps no record of a face beside the face's row: what a test of the
 /// reservation alone opens, whose shape no engine's record changes.

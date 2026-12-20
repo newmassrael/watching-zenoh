@@ -35,7 +35,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
 
     use super::client_config;
     use super::sim::{SimUdpSocket, SESSION_HOST, STAND_IN_AT};
-    use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
+    use crate::arena::{AllocatorMemory, SessionArena};
 
     let config = client_config().with(|config| CoopConfig {
         max_faces: 0,
