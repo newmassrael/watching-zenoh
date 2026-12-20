@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An entity and a write filter are admitted by one body, and an entity states its key one way.
+'''
+changes = '''
+KeyStated::Given, plane_room, the seven functions of WireKey for a caller's own declaration, KeyHold::handed_over, NamedRows and declaration_handed are deleted. A declaration whose own key covers none is the value that said given before.
+'''
+verification = '''
+Against main 1ff2802d48: nostd -684, pdef -832, api -688 and ship -544 bytes, RAM unchanged. The 30 forms of gate 1l pass. The full feature set of wz-capi-coop, merged with the group and link steps, has no red that main does not have: 2,196 tests and 21 schedule searches pass.
+'''
+carry = '''
+declare_publisher_part grew by 461 bytes in an earlier step and is paid back by step 3.
+'''
