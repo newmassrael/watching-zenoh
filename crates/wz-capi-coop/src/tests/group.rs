@@ -2756,8 +2756,11 @@ mod asked {
 
     /// [`ask_with`], what the get's legs see kept in `seen`, which the test may hand on before
     /// the call.
-    fn ask_into<C: ClockSource + Clone + 'static>(
-        engine: &Session<AppLinks, C>,
+    fn ask_into<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
