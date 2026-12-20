@@ -4385,6 +4385,125 @@ mod tests {
             .is_some_and(|link| on_lent_storage(&table, link)));
     }
 
+    /// A row a link left is taken by the next, whose handle is new: the handle of the link that
+    /// left names nothing, though it names the same place, and the new one is the row's. Turned red
+    /// by a reach that takes the row at a handle's place without asking that it holds the handle,
+    /// and by a handle named twice.
+    #[test]
+    fn a_vacated_row_is_the_next_links_and_the_old_handle_names_nothing() {
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = lent_storage(1, 0, queue);
+        let mut table = AppLinkTable::new();
+        let lender = table.lend_rows(queues);
+        let old = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .unwrap();
+        let _ = table.opened(old, ProgramOpen::Up);
+        let effects = table.release(old);
+        let _ = perform(&mut table, effects);
+        let _ = table.close_done(old);
+        let new = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .unwrap();
+        assert!(
+            on_lent_storage(&table, new),
+            "the vacated row is taken again"
+        );
+        assert_ne!(new, old, "no handle is named twice");
+        let _ = table.opened(new, ProgramOpen::Up);
+        assert_eq!(
+            table.received(old, b"x", None),
+            Err(InboundRefusal::NoSuchLink),
+            "the old handle names nothing at the place it shares"
+        );
+        assert!(table.received(new, b"x", None).is_ok());
+    }
+
+    /// Two runs linked at once whose lenders' counts name one tag take two: each link is reached
+    /// in its own run. The lends between are withdrawn at once, so the second's count is the
+    /// first's past every tag. Turned red by a tag taken from the count alone, whose second run
+    /// hides the first's rows from a reach by place.
+    #[test]
+    fn two_runs_whose_counts_name_one_tag_are_reached_apart() {
+        let queue = Quota::at_most(64);
+        let (between, queues): (Vec<_>, Vec<_>) =
+            (0..253).map(|_| lent_storage(1, 0, queue)).unzip();
+        let (_first_storage, first) = lent_storage(1, 0, queue);
+        let (_second_storage, second) = lent_storage(1, 0, queue);
+        let mut table = AppLinkTable::new();
+        let first = table.lend_rows(first);
+        for queues in queues {
+            let lender = table.lend_rows(queues);
+            table.withdraw(lender);
+        }
+        drop(between);
+        let second = table.lend_rows(second);
+        let open = |table: &mut AppLinkTable, lender| {
+            let link = table
+                .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+                .expect("a row of its own");
+            let _ = table.opened(link, ProgramOpen::Up);
+            link
+        };
+        let (a, b) = (open(&mut table, first), open(&mut table, second));
+        let _ = table.received(a, b"first", None).unwrap();
+        let _ = table.received(b, b"second", None).unwrap();
+        assert_eq!(table.queued_bytes(a), 5);
+        assert_eq!(table.queued_bytes(b), 6);
+    }
+
+    /// Every tag a linked run's, the next lend lays no rows and its links are refused as the links
+    /// of a lender whose rows are taken; a withdraw frees a tag for the lend after. Turned red by a
+    /// run linked under a tag another linked run has, which then reaches that run's rows.
+    #[test]
+    fn a_lend_past_every_tag_is_refused_until_a_run_is_withdrawn() {
+        let queue = Quota::at_most(64);
+        let (_storages, queues): (Vec<_>, Vec<_>) =
+            (0..256).map(|_| lent_storage(1, 0, queue)).unzip();
+        let mut table = AppLinkTable::new();
+        let mut queues = queues.into_iter();
+        let lenders: Vec<_> = queues
+            .by_ref()
+            .take(254)
+            .map(|queues| table.lend_rows(queues))
+            .collect();
+        for &lender in &lenders {
+            assert!(
+                table
+                    .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+                    .is_some(),
+                "CONTROL: each of the first lenders has its row"
+            );
+        }
+        let past = table.lend_rows(queues.next().expect("a storage"));
+        assert_eq!(
+            table.reserve_open_lent(AppLinkKind::StreamDial, queue, past),
+            None,
+            "no tag left: no rows laid"
+        );
+        table.withdraw(lenders.first().copied().expect("a lender"));
+        let after = table.lend_rows(queues.next().expect("a storage"));
+        assert!(
+            table
+                .reserve_open_lent(AppLinkKind::StreamDial, queue, after)
+                .is_some_and(|link| on_lent_storage(&table, link)),
+            "the withdrawn run's tag is the next lend's"
+        );
+    }
+
+    /// A run's head keeps its tag in the room its length leaves, so a session's storage is no
+    /// larger for it. Turned red by a tag laid beside a length of a word.
+    #[test]
+    fn a_run_head_is_no_larger_for_its_tag() {
+        type Untagged = (
+            Lender,
+            usize,
+            Option<NonNull<rows::Run>>,
+            Option<&'static dyn LinkQueueMemory>,
+        );
+        assert!(core::mem::size_of::<rows::Run>() <= core::mem::size_of::<Untagged>());
+    }
+
     /// A lender's withdraw takes its rows out of the table: a free one goes, and a link still in
     /// one moves to a row of the heap with no storage, refusing what the program hands in after;
     /// the other rows stay as they were. Turned red by a withdraw that leaves a row over storage

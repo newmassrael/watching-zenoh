@@ -13,7 +13,8 @@
 //!
 //! A handle names its row's place ([`Place`]) below the count of links ever named, so the table
 //! reaches a row by its handle at once, as zenoh-pico's transport holds its peer, rather than by a
-//! walk of every row; a row a withdraw moved to the heap is the one found by the walk.
+//! walk of every row. Each linked run has a tag no other linked run has, so a place names one row;
+//! a row a withdraw moved to the heap is the one found by a search, of the heap's rows alone.
 
 use alloc::vec::Vec;
 use core::mem::{align_of, size_of};
@@ -25,16 +26,13 @@ use super::{Lender, Link, LinkHandle, LinkQueueMemory, Row};
 const PLACE_BITS: u32 = 24;
 /// The bits of a place that hold the row's index in its storage, below the storage's tag.
 const INDEX_BITS: u32 = 16;
-/// The tag of the heap's rows; a lent run's is 1 to 254 ([`tag_of`]).
+/// The tag of the heap's rows; a linked run's is one of 1 to [`RUN_TAGS`] no other linked run has
+/// ([`Rows::free_tag`]).
 const HEAP_TAG: u32 = 0;
+/// The tags a run may take: as many runs are linked at once at most.
+const RUN_TAGS: u64 = 254;
 /// The place no row is reached at: a tag no storage has. A row past the index's bits has it.
 const NO_PLACE: u32 = (1 << PLACE_BITS) - 1;
-
-/// The tag of `lender`'s run in a place. Two runs may share one: the row reached is checked to
-/// hold the handle, and one that does not is looked for by the walk.
-fn tag_of(lender: Lender) -> u32 {
-    u32::try_from(lender.0.get() % 254).map_or(NO_PLACE >> INDEX_BITS, |tag| tag.saturating_add(1))
-}
 
 /// Where a row lies: its storage's tag (the heap's, or a lent run's) and its index there, as the
 /// low bits of the handle of the link that takes it.
@@ -67,7 +65,10 @@ impl Place {
 /// The head of a run of rows a session lent, at the start of the storage, its rows after it.
 pub(super) struct Run {
     lender: Lender,
-    len: usize,
+    /// Its rows, each of an index a place holds ([`INDEX_BITS`]).
+    len: u16,
+    /// The tag of its rows' places, no other linked run's.
+    tag: u8,
     /// The run lent before this one, which the table reaches through this one.
     next: Option<NonNull<Run>>,
     /// The memory the run's links take their queues of as each takes its row, and give them back
@@ -94,7 +95,7 @@ impl Run {
     /// `run` is the head of a run linked into a table, every row of it written.
     unsafe fn slice(run: NonNull<Run>) -> *mut [Row] {
         // SAFETY: as this function states.
-        let len = unsafe { run.as_ref() }.len;
+        let len = usize::from(unsafe { run.as_ref() }.len);
         // SAFETY: as this function states.
         core::ptr::slice_from_raw_parts_mut(unsafe { Self::rows(run) }.as_ptr(), len)
     }
@@ -112,8 +113,9 @@ struct Walk {
 }
 
 impl Walk {
-    #[inline]
-    fn next_row(&mut self) -> Option<NonNull<Row>> {
+    /// The next row, out of line: one body for every walk of the rows.
+    #[inline(never)]
+    fn step(&mut self) -> Option<NonNull<Row>> {
         while self.left == 0 {
             let run = self.next?;
             // SAFETY: a run linked into the table (`Rows::walk` begins at its first) is a head
@@ -121,19 +123,13 @@ impl Walk {
             // withdraw unlinks it.
             let (rows, head) = unsafe { (Run::rows(run), run.as_ref()) };
             self.at = rows.as_ptr();
-            self.left = head.len;
+            self.left = usize::from(head.len);
             self.next = head.next;
         }
         let row = NonNull::new(self.at);
         self.at = self.at.wrapping_add(1);
         self.left = self.left.saturating_sub(1);
         row
-    }
-
-    /// [`Self::next_row`] out of line, which every walk but the one to a handle's row takes.
-    #[inline(never)]
-    fn step(&mut self) -> Option<NonNull<Row>> {
-        self.next_row()
     }
 }
 
@@ -210,39 +206,27 @@ impl Rows {
         Some(unsafe { row.as_mut() })
     }
 
-    /// The row of `handle`, the heap's rows from `heap`: at the place the handle names where the
-    /// row there holds it, else by the walk (a row a withdraw moved to the heap, or two runs of one
-    /// tag); none for 0.
+    /// The row of `handle`, the heap's rows from `heap`: the row at the place the handle names
+    /// where it holds the handle; else, for a place of a lent run, a row of the heap that holds it,
+    /// which a withdraw moved there. A row of the heap never moves, and a run's tag is no other
+    /// linked run's, so nothing else is looked at. None for 0.
     fn reach(&self, heap: *mut Row, handle: LinkHandle) -> Option<NonNull<Row>> {
         if handle == 0 {
             return None;
         }
-        if let Some(row) = self.at_place(heap, handle) {
-            return Some(row);
-        }
-        let mut walk = self.walk(heap);
-        loop {
-            let row = walk.next_row()?;
-            // SAFETY: as `Self::iter` states.
-            if unsafe { row.as_ref() }.handle == handle {
-                return Some(row);
-            }
-        }
-    }
-
-    /// The row at the place `handle` names, where it holds `handle`.
-    fn at_place(&self, heap: *mut Row, handle: LinkHandle) -> Option<NonNull<Row>> {
         let (tag, index) = Place::of(handle);
         let (rows, len) = if tag == HEAP_TAG {
             (heap, self.heap.len())
         } else {
-            let run = Self::runs(self.lent).find(|run| {
+            match Self::runs(self.lent).find(|run| {
                 // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until its
                 // withdraw unlinks it.
-                tag_of(unsafe { run.as_ref() }.lender) == tag
-            })?;
-            // SAFETY: as above; the run's storage reaches its rows.
-            unsafe { (Run::rows(run).as_ptr(), run.as_ref().len) }
+                u32::from(unsafe { run.as_ref() }.tag) == tag
+            }) {
+                // SAFETY: as above; the run's storage reaches its rows.
+                Some(run) => unsafe { (Run::rows(run).as_ptr(), usize::from(run.as_ref().len)) },
+                None => return self.moved(heap, handle),
+            }
         };
         if index >= len {
             return None;
@@ -250,7 +234,21 @@ impl Rows {
         // SAFETY: `index` is below the rows of the storage, which lie from `rows` on.
         let row = NonNull::new(unsafe { rows.add(index) })?;
         // SAFETY: as `Self::iter` states: the row is written.
-        (unsafe { row.as_ref() }.handle == handle).then_some(row)
+        if unsafe { row.as_ref() }.handle == handle {
+            return Some(row);
+        }
+        if tag == HEAP_TAG {
+            return None;
+        }
+        self.moved(heap, handle)
+    }
+
+    /// The row of the heap, from `heap`, that holds `handle` of a withdrawn run's place.
+    #[cold]
+    fn moved(&self, heap: *mut Row, handle: LinkHandle) -> Option<NonNull<Row>> {
+        let index = self.heap.iter().position(|row| row.handle == handle)?;
+        // SAFETY: `index` is below the heap's rows, which lie from `heap` on.
+        NonNull::new(unsafe { heap.add(index) })
     }
 
     /// The rows `lender` lent (the heap's for `None`) and the tag that names their place in a
@@ -267,9 +265,13 @@ impl Rows {
         })?;
         // SAFETY: as above; the run's storage reaches its `len` written rows, and `&mut self` is
         // the one reach of them for as long as the slice is borrowed.
-        let rows =
-            unsafe { core::slice::from_raw_parts_mut(Run::rows(run).as_ptr(), run.as_ref().len) };
-        Some((tag_of(lender), rows))
+        let (rows, len, tag) = unsafe {
+            let head = run.as_ref();
+            (Run::rows(run).as_ptr(), usize::from(head.len), head.tag)
+        };
+        // SAFETY: as above.
+        let rows = unsafe { core::slice::from_raw_parts_mut(rows, len) };
+        Some((u32::from(tag), rows))
     }
 
     /// The free rows of the heap: no link holds them, and any link of no lender may take one.
@@ -302,7 +304,7 @@ impl Rows {
         Self::runs(self.lent)
             // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until its
             // withdraw unlinks it.
-            .map(|run| unsafe { run.as_ref() }.len)
+            .map(|run| usize::from(unsafe { run.as_ref() }.len))
             .sum()
     }
 
@@ -318,7 +320,9 @@ impl Rows {
 
     /// Lay `len` rows of `lender`'s in the storage at `base`, the link of row `at` made by
     /// `link(at)`, after a head that links them into the table, whose links take their queues of
-    /// `memory` where it is one. No row is laid for a `len` of 0.
+    /// `memory` where it is one. No row is laid for a `len` of 0, nor while every tag is a linked
+    /// run's ([`RUN_TAGS`]): the lender then has no rows, and each link it opens is refused as
+    /// one opened with every row taken. Rows past what a place's index holds are not laid.
     ///
     /// # Safety
     /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches `Run::ROWS_AT` bytes and
@@ -332,13 +336,14 @@ impl Rows {
         memory: Option<&'static dyn LinkQueueMemory>,
         mut link: impl FnMut(usize) -> Link,
     ) {
-        if len == 0 {
+        let len = u16::try_from(len).unwrap_or(u16::MAX);
+        let Some(tag) = self.free_tag(lender).filter(|_| len != 0) else {
             return;
-        }
+        };
         let run = base.cast::<Run>();
         // SAFETY: as this function states, the storage reaches the run's rows.
         let rows = unsafe { Run::rows(run) };
-        for at in 0..len {
+        for at in 0..usize::from(len) {
             // SAFETY: row `at` is below `len`, inside the storage, aligned as `base` is past a
             // head rounded to a row's alignment.
             unsafe {
@@ -353,6 +358,7 @@ impl Rows {
             run.write(Run {
                 lender,
                 len,
+                tag,
                 next: self.lent,
                 memory,
             });
@@ -360,10 +366,27 @@ impl Rows {
         self.lent = Some(run);
     }
 
+    /// The tag of a run `lender` lends now: the first from the one its count names on that no
+    /// linked run has, so a place names one run's row. None while every tag is taken.
+    fn free_tag(&self, lender: Lender) -> Option<u8> {
+        let from = lender.0.get() % RUN_TAGS;
+        (0..RUN_TAGS)
+            .filter_map(|step| u8::try_from(from.wrapping_add(step) % RUN_TAGS).ok())
+            .map(|tag| tag.saturating_add(1))
+            .find(|&tag| {
+                Self::runs(self.lent).all(|run| {
+                    // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until
+                    // its withdraw unlinks it.
+                    unsafe { run.as_ref() }.tag != tag
+                })
+            })
+    }
+
     /// Unlink `lender`'s run, after which the table reaches nothing of its storage: a free row of
     /// it goes, and a row still holding a link moves to the heap, its link holding no storage
-    /// (`Link::let_go_of_storage`), found by its handle through the walk from then on. Nothing for
-    /// a lender with no run.
+    /// (`Link::let_go_of_storage`), found by its handle in the heap from then on: the link
+    /// outlives the storage, and the program still names it until it closes it. Nothing for a
+    /// lender with no run.
     pub(super) fn withdraw(&mut self, lender: Lender) {
         let mut slot = &mut self.lent;
         let run = loop {
@@ -381,7 +404,7 @@ impl Rows {
         // SAFETY: the run was linked until now, its head and rows written by `Rows::lend`.
         let (rows, len, memory) = unsafe {
             let head = run.as_ref();
-            (Run::rows(run), head.len, head.memory)
+            (Run::rows(run), usize::from(head.len), head.memory)
         };
         for at in 0..len {
             // SAFETY: row `at` is below the run's length; each is read or dropped once, here,
