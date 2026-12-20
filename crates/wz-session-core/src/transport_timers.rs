@@ -236,8 +236,9 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     }
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
     // once would spin on a link whose room has not come back. One that another send's hold kept
-    // out is read anew at once: the take that refused it waited its turn in the lock's line first,
-    // so the next one waits likewise, and a turn that only tried would miss every gap between two
+    // out is due at once, in the due a waiter reads, which a reading of the deadlines alone would
+    // put at the next tick: the take that refused it waited its turn in the lock's line first, so
+    // the next one waits likewise, and a turn that only tried would miss every gap between two
     // sends.
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
@@ -245,7 +246,9 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             Some(Ok(())) => sink.event(IterationEvent::KeepAlive(
                 crate::lease::KeepAliveCheckOutcome::Emitted,
             )),
-            Some(Err(crate::send_wire_error::SendWireError::HeldConduit)) => reached = true,
+            Some(Err(crate::send_wire_error::SendWireError::HeldConduit)) => {
+                due_ms = due_ms.min(now_ms);
+            }
             _ => {}
         }
     }
