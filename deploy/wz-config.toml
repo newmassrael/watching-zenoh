@@ -11861,7 +11861,7 @@ since = 2
 help = '''
 Whether reads of the session from several threads lead and follow each other. Off,
 as zenoh-pico runs one read task a session, the session has one reader: the read
-task, its threads all, for its whole run, or one read of the program's at a time;
+task's one thread, for its whole run, or one read of the program's at a time;
 a read of the program's beside it reads nothing and answers at once, and the read
 task begins its run once a read of the program's under way has returned. On, each
 read waits for the reader's seat, leads a pass, claims the faces with input and
