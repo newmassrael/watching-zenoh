@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A schedule search sees a lock a thread outside its run holds, and a failed run lets go of every lock its threads were counted in.
+'''
+changes = '''
+In the model build alone, a lock word belongs to the run or to the outside; a run thread at a lock held outside reads it again on the host clock, outside threads wait at a run's lock with no mark, and a failed run's threads leave the lock before they rest.
+'''
+verification = '''
+Three tests of the model hold the two failures: red before, green after. Three full runs of wz-capi-coop with every feature pass with no stall: 2,226 tests each, the same 15 known reds. The product build does not change.
+'''
+carry = '''
+A run that truly deadlocks while it holds a lock keeps holding it; try_lock waits at a lock held outside, so each run reads the same.
+'''
