@@ -154,10 +154,11 @@ impl<T> ReaderSeat<T> {
     #[cfg(all(
         test,
         feature = "std",
-        wz_leaders,
+        feature = "push",
         feature = "listen",
         feature = "query",
-        feature = "queryable"
+        feature = "queryable",
+        feature = "threads"
     ))]
     pub(super) fn sits_made(&self) -> usize {
         self.sits_made.load(Ordering::SeqCst)

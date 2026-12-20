@@ -3092,7 +3092,7 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
 /// time and the takes of the session's lock by each site that takes it on the read's side.
 struct Flood {
     took: Duration,
-    /// The reader's seat (`Session::seat_holds`).
+    /// The sits in the reader's seat, which take no lock (`Session::sits_in_the_seat`).
     seat: usize,
     /// The session's own turn at the end of a read's pass (`Takes::session_turns`).
     turns: usize,
@@ -3122,7 +3122,7 @@ impl Flood {
     fn sites(engine: &Engine) -> [usize; 4] {
         let takes = &engine.takes;
         [
-            engine.seat_holds(),
+            engine.sits_in_the_seat(),
             takes.session_turns.load(Ordering::SeqCst),
             takes.polls.load(Ordering::SeqCst),
             takes.core.load(Ordering::SeqCst),
@@ -3230,7 +3230,7 @@ fn two_peers_puts_heard_a_second() {
     let flood = two_peers_flood(PUTS);
     let rate = f64::from(PUTS) * 2.0 / flood.took.as_secs_f64();
     println!(
-        "two peers: {} puts heard in {:?}, {rate:.0} msgs/s; session lock takes: seat {}, \
+        "two peers: {} puts heard in {:?}, {rate:.0} msgs/s; sits in the seat {}, session lock takes: \
          session turns {}, gathered waits {}, live {} ({} of them dispatches)",
         PUTS * 2,
         flood.took,
@@ -3260,10 +3260,10 @@ fn two_peers_puts_heard_a_second() {
 /// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
 /// its wait is its own set's, gathered by no read of the session's, and the takes through `live`
 /// other than the dispatches are not one a put. Each of those sites, and every take through
-/// `live` but the dispatches together, takes the lock at most once in `PER` puts, a bound a site
-/// that takes it once a put, or once a pass of a face that read one put, passes by far. CONTROL:
-/// every put heard once and each handed once, under a take of its own or apart, and the seat's takes and
-/// the takes through `live` counted as the listener took its two faces before the flood. Turned
+/// `live` but the dispatches together, takes the lock at most once in `PER` puts, and nobody sits in
+/// the reader's seat more often, a bound a site that does so once a put, or once a pass of a face
+/// that read one put, passes by far. CONTROL: every put heard once and each handed once, under a
+/// take of its own or apart, and the sits and the takes through `live` counted as the listener took its two faces before the flood. Turned
 /// red by an owner's pass that tells the seat what it read or serves the session's own entry once
 /// a put (`Session::own_pass`), or by a face the pool never takes, so the seat's reads step it.
 #[cfg(wz_owners)]
@@ -3275,7 +3275,7 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
     let puts = usize::try_from(PUTS).expect("a count") * 2;
     let most = puts / PER;
     let [seat, _, _, live] = flood.opened;
-    assert!(seat > 0, "CONTROL: the seat's takes are counted");
+    assert!(seat > 0, "CONTROL: the seat's sits are counted");
     assert!(live > 0, "CONTROL: the takes through live are counted");
     assert_eq!(flood.handed, puts, "CONTROL: each put handed once");
     assert!(
@@ -3295,7 +3295,7 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
     let over: Vec<_> = sites.iter().filter(|&&(_, takes)| takes > most).collect();
     assert!(
         over.is_empty(),
-        "for {puts} puts, sites took the session's lock more than {most} times: {over:?} \
+        "for {puts} puts, sites took the session more than {most} times: {over:?} \
          (the takes through live by their call: {:?})",
         flood.live
     );

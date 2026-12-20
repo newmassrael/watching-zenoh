@@ -3000,11 +3000,6 @@ pub struct Session<
     /// go and the read task reads with nothing of the session held.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due: direct::SessionDue<L, C, Abi>,
-    /// The takes of the lock for the reader's seat (`seat::SeatMonitor::hold`), by a reader that
-    /// waits for it or one that tells such a reader, which no take through [`Session::live`]
-    /// counts: read by a test of what a message costs the session.
-    #[cfg(all(test, feature = "threads"))]
-    seat_holds: core::sync::atomic::AtomicUsize,
     /// Where the lock was taken from, while a test asks ([`Session::note_lock_sites`]).
     #[cfg(all(test, feature = "std"))]
     sites: LockSites,
@@ -4438,8 +4433,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
-            #[cfg(all(test, feature = "threads"))]
-            addr_of_mut!((*at.as_ptr()).seat_holds).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
             #[cfg(all(test, feature = "std"))]
@@ -4615,8 +4608,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "threads")]
     fn hold(&self) -> CoreGuard<'_, L, C, Abi> {
-        #[cfg(test)]
-        self.seat_holds.fetch_add(1, Ordering::Relaxed);
         self.lock_called()
     }
 
@@ -16058,8 +16049,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     prepared_lock: _,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                     due: _,
-                #[cfg(all(test, feature = "threads"))]
-                    seat_holds: _,
                 #[cfg(all(test, feature = "std"))]
                     sites: _,
                 rooms: _,
@@ -24505,21 +24494,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(feature = "threads"))]
     pub fn read_task_is_running(&self) -> bool {
         false
-    }
-
-    /// The takes of the session's lock by the reader's seat, which no take through [`Self::live`]
-    /// counts.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
-    ))]
-    pub(crate) fn seat_holds(&self) -> usize {
-        self.seat_holds.load(Ordering::SeqCst)
     }
 
     /// The system's number of the first thread of the session's read task, where the library's

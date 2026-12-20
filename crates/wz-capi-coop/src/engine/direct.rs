@@ -16879,6 +16879,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         words
     }
 
+    /// Leave the due word of each established link to be read anew, as a send that moves one of
+    /// its timers leaves it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "connectivity",
+        not(wz_owners)
+    ))]
+    pub(crate) fn leave_due_words_stale(&self) {
+        for face in self.direct.walked() {
+            if face.site.facts().read().established {
+                wz_session_core::due_word::hold_own(
+                    &face.words.due_word.0,
+                    wz_session_core::due_word::DUE_READ_ANEW,
+                );
+            }
+        }
+    }
+
     /// When the rows are next due as a wait reads them (`Self::unlent_due_us`), the due each row's
     /// link word holds and the earliest of the rows' entries, on the session's clock in
     /// microseconds (`u64::MAX` for a row whose link is not established, and for none), read
@@ -17060,10 +17083,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
-        wz_leaders,
+        feature = "push",
         feature = "listen",
         feature = "query",
-        feature = "queryable"
+        feature = "queryable",
+        feature = "threads"
     ))]
     pub(crate) fn sits_in_the_seat(&self) -> usize {
         self.seat.sits_made()

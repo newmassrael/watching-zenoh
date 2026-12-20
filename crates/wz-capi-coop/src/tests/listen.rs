@@ -4921,6 +4921,29 @@ fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     });
 }
 
+/// A link's due word left to be read anew is read off the link by whoever sits in the reader's
+/// seat alone: asked while a reader sits there, the rows are due at once and the word stays, and
+/// asked with the seat free the word is read and the rows are due when the link is. CONTROL: the
+/// link is due later. Turned red by an asker that reads the word beside the reader
+/// (`Session::unlent_due_us` without its sit), whose hold of the row's slot the reader's turn
+/// meets. Run under each seed of `SEEDS`.
+#[cfg(all(feature = "connectivity", not(wz_owners)))]
+#[test]
+fn a_stale_due_word_is_read_off_its_link_in_the_readers_seat_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let now_us = sim.clock().now_us();
+        let (due_us, ..) = listener.rows_wait_and_link_dues_us();
+        assert!(due_us > now_us, "CONTROL: the link is due later");
+        listener.leave_due_words_stale();
+        let (beside_us, ..) = listener.sit_as_reader(|| listener.rows_wait_and_link_dues_us());
+        assert!(beside_us <= now_us, "due at once beside the reader");
+        let (read_us, ..) = listener.rows_wait_and_link_dues_us();
+        assert_eq!(read_us, due_us, "read off the link with the seat free");
+    });
+}
+
 /// An established link's own work is done at the instant its row's word names, which the word alone
 /// holds: the wait sleeps until then and no longer, and the turn it ends serves the link, whose
 /// word then names a later one. The clock is moved off the instants the listener's 10 s wait bound
