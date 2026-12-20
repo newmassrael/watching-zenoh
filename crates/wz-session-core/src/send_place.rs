@@ -224,21 +224,24 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
     /// [`Self::claim`] made with the ask of `wire`'s link for the room of the batch's frame,
-    /// waited for within `deadline`, which the wait spends: the bytes are claimed only where the
-    /// link has the room. A lender whose link lends its bytes with its room takes both in one ask;
-    /// every other asks the wire ([`PlaceWire::frame_room`]) and then claims.
+    /// waited for within `room`, which the wait spends, or not asked at all where it is `None`: the
+    /// bytes are claimed only where the link has the room. A lender whose link lends its bytes
+    /// with its room takes both in one ask; every other asks the wire ([`PlaceWire::frame_room`])
+    /// and then claims.
     #[cfg(wz_data_send)]
     fn reserve(
         &mut self,
         wire: &W,
         want: usize,
         what: BatchFor,
-        deadline: &mut PushDeadline,
+        room: Option<&mut PushDeadline>,
     ) -> Reserved {
-        let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
-        deadline.spend(answer.waited_us);
-        if answer.room != LinkRoom::Free {
-            return Reserved::NoRoom(answer.room);
+        if let Some(deadline) = room {
+            let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
+            deadline.spend(answer.waited_us);
+            if answer.room != LinkRoom::Free {
+                return Reserved::NoRoom(answer.room);
+            }
         }
         if self.claim(wire, want, what) {
             Reserved::Claimed
@@ -925,8 +928,7 @@ trait PushIo: PlaceIo {
     ))]
     fn reopened(&mut self, what: BatchFor);
     fn keeps_open(&self) -> bool;
-    /// The lender's `BatchLend::reserve` within `room`, or its `BatchLend::claim` where no room
-    /// is asked with the bytes.
+    /// The lender's `BatchLend::reserve`.
     fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved;
     #[cfg(wz_whole_frames)]
     fn send_whole(
@@ -1088,11 +1090,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
     }
 
     fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved {
-        match room {
-            Some(deadline) => self.lend.reserve(self.wire, want, what, deadline),
-            None if self.lend.claim(self.wire, want, what) => Reserved::Claimed,
-            None => Reserved::Unlent,
-        }
+        self.lend.reserve(self.wire, want, what, room)
     }
 
     #[cfg(wz_whole_frames)]

@@ -2315,9 +2315,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// conduit's send place over the wire of this route ([`LinkWire`]). The sender is marked
     /// inside the conduit for the whole of it, a wait for room included. One load of the windows
     /// decides whether the message joins the conduit's open frame (`held`: a reply under the hold
-    /// of the replies joins it as a message of a window does) and whether a frame it does not join
-    /// may be open; such a frame leaves first, so the message's SN follows it on the wire (an
-    /// earlier SN sent after it would read as stale to the peer's reliable channel).
+    /// of the replies joins it as a message of a window does). A frame it does not join leaves
+    /// first, sent by the place, so the message's SN follows it on the wire (an earlier SN sent
+    /// after it would read as stale to the peer's reliable channel).
     ///
     /// The place asks the conduit's link for room before a frame opens (none when the sender
     /// holds it, `reserved`), writes the frame where the link lends a slot for it and numbers it
@@ -2328,8 +2328,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
     /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
     #[cfg(wz_data_send)]
-    #[inline(never)]
-    pub(crate) fn write(
+    fn write(
         &self,
         batch: &mut BatchTx,
         on: PushOn,
@@ -2347,18 +2346,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let _sender = (!R::SENDS_END_IN_CALL)
             .then(|| SenderInside::mark(self.tx.conduits.sender_flag(priority)));
         #[cfg(feature = "transport-batching")]
-        let windows = self.tx.conduits.windows();
-        #[cfg(feature = "transport-batching")]
-        let in_window = window_joins(windows, held);
-        // A frame the link fails ahead of the message is told with the message, as a batch the
-        // message itself sends ahead is (`PushOutcome::Lost`).
-        #[cfg(feature = "transport-batching")]
-        let ahead_lost = !in_window
-            && window_may_hold_open(windows)
-            && batch.place.open_frame().is_some()
-            && self.flush_conduit(priority, batch);
-        #[cfg(not(feature = "transport-batching"))]
-        let ahead_lost = false;
+        let in_window = window_joins(self.tx.conduits.windows(), held);
         // A build without batching opens no window and holds no reply.
         #[cfg(not(feature = "transport-batching"))]
         let in_window = {
@@ -2404,9 +2392,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 if !R::SENDS_END_IN_CALL && wire.put_chain_down() =>
             {
                 Pushed::ChainPutDown
-            }
-            Ok(crate::tx_deadline::PushOutcome::Pushed) if ahead_lost => {
-                Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Lost))
             }
             pushed => Pushed::Written(pushed),
         }
@@ -3637,14 +3622,6 @@ const WINDOW_DRAINING: u64 = 1 << 3;
 #[cfg(all(feature = "transport-batching", wz_data_send))]
 fn window_joins(windows: u64, reply: bool) -> bool {
     windows & (WINDOW_CALLER | WINDOW_LINK) != 0 || (reply && windows & WINDOW_REPLIES != 0)
-}
-
-/// Whether a conduit may hold a frame open under `windows` that a message joining none sends
-/// before itself: a window is open, or the drain of one just closed is under way. With none, no
-/// conduit holds a frame open, so such a message reads no conduit's frame for it.
-#[cfg(all(feature = "transport-batching", wz_data_send))]
-fn window_may_hold_open(windows: u64) -> bool {
-    windows != 0
 }
 
 /// Open (`open`) or close the window `bit` of `word`, leaving the others as they are: whether
@@ -4964,10 +4941,7 @@ mod window_word_tests {
 
 #[cfg(all(test, feature = "transport-batching", wz_data_send))]
 mod window_join_tests {
-    use super::{
-        window_joins, window_may_hold_open, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_LINK,
-        WINDOW_REPLIES,
-    };
+    use super::{window_joins, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_LINK, WINDOW_REPLIES};
 
     /// Every message joins the caller's and the link's window; the hold of the replies is joined
     /// by a reply alone; with nothing open nothing joins. Turned red by a hold that a message which
@@ -4988,17 +4962,6 @@ mod window_join_tests {
             !window_joins(WINDOW_DRAINING, true),
             "a drain is no window to join"
         );
-    }
-
-    /// A frame may be open while any window is or a drain is under way, and only then: with the
-    /// word clear a message reads no conduit's frame. Turned red by a word that reads clear with a
-    /// drain under way.
-    #[test]
-    fn a_frame_may_be_open_only_while_a_window_or_a_drain_is() {
-        assert!(!window_may_hold_open(0), "nothing open");
-        for word in [WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES, WINDOW_DRAINING] {
-            assert!(window_may_hold_open(word), "{word} may leave a frame open");
-        }
     }
 }
 
