@@ -1174,10 +1174,10 @@ impl z_get_options_t {
 }
 
 /// A payload or an attachment a get's options moved in, read for the call as a put reads it
-/// (`crate::pubsub::take_moved_bytes`): where it lies, a borrow of a callback's sample
+/// (`crate::bytes::take_moved_bytes`): where it lies, a borrow of a callback's sample
 /// included, as the get is asked within the call; a chain joined in one piece, and with no room
 /// for the join refused once the get's closure is adopted ([`adopted`]).
-type MovedBytes = Result<Option<crate::pubsub::SentBytes>, crate::bytes::NoRoom>;
+type MovedBytes = Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>;
 
 /// Write into `query` what a get's options holding these pico values state of it: its target,
 /// the consolidation it names (`None` for AUTO, which [`write_query`] resolves on the get's
@@ -1335,7 +1335,7 @@ fn lend_value<'a>(
     source_info: &'a Option<wz_session_core::sample::SourceInfo>,
 ) {
     let lent = |slot: &'a MovedBytes| match slot {
-        Ok(Some(bytes)) => &***bytes,
+        Ok(Some(bytes)) => bytes.flat().unwrap_or_default(),
         _ => &[],
     };
     let encoding = encoding
@@ -1551,8 +1551,8 @@ pub(crate) unsafe fn order_get(
     // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
     let (payload, attachment, encoding) = unsafe {
         (
-            crate::pubsub::take_moved_bytes(at.payload),
-            crate::pubsub::take_moved_bytes(at.attachment),
+            crate::bytes::take_moved_bytes(at.payload),
+            crate::bytes::take_moved_bytes(at.attachment),
             crate::encoding::take_moved_encoding(at.encoding),
         )
     };
@@ -3067,15 +3067,8 @@ mod tests {
             schema: Some(&schema),
         };
         let params_in = b"a=1".as_slice();
-        let owned = |bytes: &[u8]| -> MovedBytes {
-            crate::bytes::ByteBuf::copy_of(bytes)
-                .and_then(crate::bytes::Flat::of)
-                .map(|flat| {
-                    Some(crate::pubsub::Moved::Owned(core::mem::ManuallyDrop::new(
-                        flat,
-                    )))
-                })
-        };
+        let owned =
+            |bytes: &[u8]| -> MovedBytes { crate::bytes::ByteBuf::copy_of(bytes).map(Some) };
         let held = owned(b"value");
         let attachment = owned(b"attached");
         let own = Some(crate::encoding::hold(encoding).expect("room for the encoding"));
@@ -3085,7 +3078,7 @@ mod tests {
         let parts = query.parts;
         let (carried, payload) = parts.value.expect("a get states its value");
         let bytes_of = |slot: &MovedBytes| match slot {
-            Ok(Some(bytes)) => bytes.as_ptr(),
+            Ok(Some(bytes)) => bytes.as_slice().as_ptr(),
             _ => core::ptr::null(),
         };
         assert_eq!(payload, b"value");
@@ -3801,14 +3794,20 @@ mod tests {
         // As the get's body takes a moved payload or attachment.
         let take = |moved: *mut crate::abi::z_moved_bytes_t| {
             // SAFETY: `moved` is null or a moved value this test made.
-            unsafe { crate::pubsub::take_moved_bytes(moved) }
+            unsafe { crate::bytes::take_moved_bytes(moved) }
         };
         // SAFETY: each pointer is null or a moved value this test made, taken as the get's body
         // takes it.
         let read = |at: MovedAt| unsafe {
             (
-                take(at.payload).ok().flatten().map(|b| b.to_vec()),
-                take(at.attachment).ok().flatten().map(|b| b.to_vec()),
+                take(at.payload)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.as_slice().to_vec()),
+                take(at.attachment)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.as_slice().to_vec()),
                 crate::encoding::take_moved_encoding(at.encoding).is_some(),
             )
         };
@@ -3828,7 +3827,7 @@ mod tests {
             .expect("a borrow asks no room")
             .expect("a borrow is read");
         assert_eq!(
-            borrowed.as_ptr(),
+            borrowed.as_slice().as_ptr(),
             lent_bytes.as_ptr(),
             "a borrow is not copied"
         );
