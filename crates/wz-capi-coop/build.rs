@@ -140,7 +140,9 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS, WALK_REPEATS};
+use dep_statements::{
+    Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS, WALK_REPEATS,
+};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -206,6 +208,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_blocking_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_window_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_lends)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_reads)");
     println!("cargo:rustc-check-cfg=cfg(wz_room_asks)");
@@ -535,6 +538,12 @@ fn main() {
     // with nothing held, the one link's wait in place, and the reply a queryable owes.
     if send_waits || one_link || in_place || owes_answers {
         println!("cargo:rustc-cfg=wz_blocking_waits");
+    }
+    // A flush or a stop of a client waits after its step for what its link still owes its stack
+    // (`Session::written_or_wait`), where a link of the runtime may be left owing
+    // (`wz_runtime_link_owes`). Where each write ends in its call, the step answers it.
+    if (send_waits || one_link || in_place || owes_answers) && stated(LINK_OWES) == Some(true) {
+        println!("cargo:rustc-cfg=wz_window_waits");
     }
     // A droppable publish that finds the session, or its face's place, held by another send asks
     // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no

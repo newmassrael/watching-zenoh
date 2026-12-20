@@ -3856,6 +3856,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Whether the link's stream failed a write and the link stands: its receive has yet to hand
     /// over what the stream holds and end it (`Self::end_for_failed_write`). A failed read ends
     /// the link where it fails, so this is a write's failure.
+    #[cfg(feature = "keeps-rest")]
     fn owes_its_end(&self) -> bool {
         self.stream()
             .is_some_and(|state| self.error.held() && !state.lost.gone())
@@ -4856,6 +4857,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A stream that failed a write, at this one or before, answers its failure: what the link
     // owes leaves no more, though the link stands until its receive ends it
     // (`Self::owes_its_end`).
+    #[cfg(feature = "keeps-rest")]
     pub(crate) fn write_owed_now(&self) -> Result<(), LostCause> {
         self.write_rest();
         match self.error.get() {

@@ -3269,7 +3269,7 @@ pub struct Session<
     /// Whether the session is a client, whose flush and stop return once its link wrote what they
     /// handed it (`Self::batch_written`): its config's, fixed at the open, and read with no take
     /// of the session's lock, so a session of another kind takes none for it.
-    #[cfg(wz_blocking_waits)]
+    #[cfg(wz_window_waits)]
     waits_written: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
@@ -6009,7 +6009,11 @@ impl<W: LinkWaits> LinkRooms<W> {
 /// for each such wait: a flush's (`Session::batch_written`, `Session::written_or_wait`), a change told as it is made
 /// (`replay::at_once`), and the looks of a send that waits for its links' room
 /// (`Session::look_for_room`, `Session::passes_until_room`).
-#[cfg(wz_blocking_waits)]
+#[cfg(any(
+    wz_window_waits,
+    all(wz_send_waits, not(wz_one_link)),
+    all(wz_told_at_once, not(wz_in_place))
+))]
 fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64) {
     match on.filter(|&on| waits.waits_for_room(on)) {
         Some(on) => {
@@ -9682,13 +9686,13 @@ struct WindowStepped {
     seen: bool,
     /// What the links owed their stacks once the step's holds wrote their debts, where it read
     /// that (`Session::step_face_windows`); `None` where the step read nothing of it.
-    #[cfg(wz_blocking_waits)]
+    #[cfg(wz_window_waits)]
     owes: Option<WindowOwes>,
 }
 
 /// What the faces' links owed their stacks after a step of the window wrote what each owed under
 /// the hold it stepped it under (`Session::step_face_windows`).
-#[cfg(wz_blocking_waits)]
+#[cfg(wz_window_waits)]
 #[derive(Clone, Copy, Default)]
 struct WindowOwes {
     /// A link's stack failed the write.
@@ -15868,7 +15872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(feature = "group")]
         let joins_groups = !core.engine.config.groups.is_empty();
-        #[cfg(wz_blocking_waits)]
+        #[cfg(wz_window_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.holds.arena.bytes();
@@ -15902,7 +15906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
-            #[cfg(wz_blocking_waits)]
+            #[cfg(wz_window_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
@@ -16074,7 +16078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     transmit_holder: _,
                 #[cfg(feature = "group")]
                     joins_groups: _,
-                #[cfg(wz_blocking_waits)]
+                #[cfg(wz_window_waits)]
                     waits_written: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
@@ -16880,7 +16884,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
     /// each keeping it in its own ring. Compiled where its readers are (`tests::tx_pool`).
-    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
+    #[cfg(all(
+        test,
+        wz_runtime_link_owes,
+        feature = "std",
+        feature = "listen",
+        feature = "push"
+    ))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {
             core.0
@@ -23308,7 +23318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "joins_groups",
             self.joins_groups == !state.config.groups.is_empty(),
         )]);
-        #[cfg(wz_blocking_waits)]
+        #[cfg(wz_window_waits)]
         let copies = copies.chain([(
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
@@ -23884,7 +23894,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). A link whose stack failed the write is not waited
     /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write.
-    #[cfg(all(wz_blocking_waits, any(wz_face_places, wz_send_lock)))]
+    #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
     fn written_or_wait(&self, stepped: &WindowStepped, until_us: &mut Option<u64>) -> Option<bool> {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
         // state for it, and so takes no lock a group's or a listener's step would not.
@@ -23921,8 +23931,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         None
     }
 
-    /// A build in which no message waits for room waits for no write either.
-    #[cfg(all(not(wz_blocking_waits), any(wz_face_places, wz_send_lock)))]
+    /// A build whose links owe nothing waits for no write: each wrote what the step handed it in
+    /// the step, or failed it, which the step answers.
+    #[cfg(all(not(wz_window_waits), any(wz_face_places, wz_send_lock)))]
     fn written_or_wait(
         &self,
         _stepped: &WindowStepped,
@@ -23969,7 +23980,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A link whose stack failed the write is not waited on. A step that wrote each link's debt
     /// under the hold it stepped the link under (`WindowStepped::owes`) is answered from what
     /// that hold read, and only a link left owing is waited for.
-    #[cfg(all(wz_blocking_waits, not(any(wz_face_places, wz_send_lock))))]
+    #[cfg(all(wz_window_waits, not(any(wz_face_places, wz_send_lock))))]
     fn batch_written(&self, stepped: &WindowStepped) -> bool {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
         // state for it, and so takes no lock a group's or a listener's step would not.
@@ -24016,8 +24027,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A build in which no message waits for room waits for no write either.
-    #[cfg(not(any(wz_blocking_waits, wz_face_places, wz_send_lock)))]
+    /// See the form where the links share a place.
+    #[cfg(not(any(wz_window_waits, wz_face_places, wz_send_lock)))]
     fn batch_written(&self, _stepped: &WindowStepped) -> bool {
         true
     }
@@ -24041,15 +24052,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         crate::atomic::fence(Ordering::SeqCst);
         let steps = BatchSteps::default();
         // Only a client's flush and stop wait for its link's write (`Self::written_or_wait`).
-        #[cfg(wz_blocking_waits)]
+        #[cfg(wz_window_waits)]
         let mut owes =
             (step != Some(BatchStep::Start) && self.waits_written).then(WindowOwes::default);
         if !self.closed.load(Ordering::Acquire) {
             #[cfg(wz_send_lock)]
             let send = self.send_held();
-            #[cfg(wz_blocking_waits)]
+            #[cfg(wz_window_waits)]
             self.step_face_windows(step, &steps, owes.as_mut());
-            #[cfg(not(wz_blocking_waits))]
+            #[cfg(not(wz_window_waits))]
             self.step_face_windows(step, &steps);
             #[cfg(wz_send_lock)]
             drop(send);
@@ -24061,7 +24072,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         WindowStepped {
             took: steps.answer(groups),
             seen: steps.seen(groups),
-            #[cfg(wz_blocking_waits)]
+            #[cfg(wz_window_waits)]
             owes,
         }
     }
@@ -24092,7 +24103,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         WindowStepped {
             took: steps.answer(groups),
             seen: steps.seen(groups),
-            #[cfg(wz_blocking_waits)]
+            #[cfg(wz_window_waits)]
             owes: None,
         }
     }

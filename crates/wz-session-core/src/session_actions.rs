@@ -18152,16 +18152,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,
     ) -> Result<(), SendWireError> {
-        let mut sent = Ok(());
         #[cfg(feature = "transport-keepalive")]
-        sink.sends(&mut || {
-            #[cfg(feature = "transport-batching")]
-            self.flush_open_batch();
-            sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
-        });
+        {
+            let mut sent = Ok(());
+            sink.sends(&mut || {
+                #[cfg(feature = "transport-batching")]
+                self.flush_open_batch();
+                sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
+            });
+            sent
+        }
         #[cfg(not(feature = "transport-keepalive"))]
-        let _ = sink;
-        sent
+        {
+            let _ = sink;
+            Ok(())
+        }
     }
 
     /// Whether a KeepAlive whose tick ended while the link had no room for it is still owed

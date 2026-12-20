@@ -196,16 +196,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         false
     }
 
-    // A link whose stream failed a write owes its session the step that ends it
-    // (`Self::owes_its_end`), and nothing else: no frame is left for another step.
-    pub(crate) fn owes_write(&self) -> bool {
-        self.owes_its_end()
-    }
-
-    pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
-        Some(self.owes_its_end())
-    }
-
     /// Room for a frame in `lane`, lent with `lend`. The stream is asked only where the last frame
     /// found it full (`TxHalf::met_full`), and for its writes' word where they say nothing of the
     /// room left (`StreamSocket::WRITES_NOW`): a message that may be dropped is then dropped before

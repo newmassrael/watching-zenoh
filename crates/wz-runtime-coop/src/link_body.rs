@@ -580,14 +580,17 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.waits_for_buffer())
     }
 
+    #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         on_flow!(self, flow => flow.owes_write())
     }
 
+    #[cfg(feature = "keeps-rest")]
     fn owes_write_if_free(&self) -> Option<bool> {
         on_flow!(self, flow => flow.owes_write_if_free())
     }
 
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
     }

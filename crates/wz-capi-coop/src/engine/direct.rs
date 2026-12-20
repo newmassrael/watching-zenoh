@@ -87,9 +87,10 @@ use wz_runtime_coop::faces::SitePlacing;
     not(feature = "listen")
 ))]
 use wz_runtime_coop::faces::SiteSend;
+#[cfg(wz_runtime_link_owes)]
+use wz_runtime_coop::faces::WriteMark;
 use wz_runtime_coop::faces::{
     FaceSite, LentLink, LinkEnd, PeerSite, PlacedLink, ReadFacts, SendParts, SiteWire, WireParts,
-    WriteMark,
 };
 use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -5231,8 +5232,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         let site = &self.site;
         site.lend(|parts| {
+            #[cfg(wz_runtime_link_owes)]
             let mark = site.facts().write_mark();
             let lent = parts.tx.wire().map(|wire| f(&wire.actions));
+            #[cfg(wz_runtime_link_owes)]
             site.tell_written(mark, parts);
             lent
         })
@@ -5264,8 +5267,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn try_lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Lend<U> {
         let site = &self.site;
         let lent = site.try_lend(|parts| {
+            #[cfg(wz_runtime_link_owes)]
             let mark = site.facts().write_mark();
             let lent = parts.tx.wire().map(|wire| f(&wire.actions));
+            #[cfg(wz_runtime_link_owes)]
             site.tell_written(mark, parts);
             lent
         });
@@ -5350,7 +5355,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     fn tell_facts(
         &self,
         read: &RowRead<L, C, Abi>,
-        mark: WriteMark,
+        #[cfg(wz_runtime_link_owes)] mark: WriteMark,
         took: bool,
         owes: bool,
         stopped: bool,
@@ -5438,7 +5443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn tell_facts(
         &self,
         read: &RowRead<L, C, Abi>,
-        mark: WriteMark,
+        #[cfg(wz_runtime_link_owes)] mark: WriteMark,
         took: bool,
         owes: bool,
         stopped: bool,
@@ -5496,6 +5501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         {
             told.waits_for_buffer = true;
         }
+        #[cfg(wz_runtime_link_owes)]
         self.site.read_wrote(mark, link, &mut told);
         if owes {
             told.waits_for_room = true;
@@ -9345,7 +9351,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let entry = facts.wait().is_some();
             #[cfg(not(any(feature = "listen", feature = "group")))]
             let entry = facts.read().established;
-            back.brings |= entry || facts.read().holds_input || facts.owes_write();
+            #[cfg(wz_runtime_link_owes)]
+            let entry = entry || facts.owes_write();
+            back.brings |= entry || facts.read().holds_input;
             back.due_us = back.due_us.min(self.row_due_us(face));
         }
         // Each face's slot is let go of before its row is given back.
@@ -9842,11 +9850,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let facts = face.site.facts();
-            if !(came
-                || facts.read().holds_input
-                || facts.owes_write()
-                || now_us >= self.row_due_us(face))
-            {
+            #[cfg(wz_runtime_link_owes)]
+            let owes = facts.owes_write();
+            #[cfg(not(wz_runtime_link_owes))]
+            let owes = false;
+            if !(came || facts.read().holds_input || owes || now_us >= self.row_due_us(face)) {
                 continue;
             }
             #[cfg(test)]
@@ -9890,7 +9898,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owners.owns(owned.at, member, run) {
                 if claims.iter().any(|claim| self.keeps_owned(claim, owned.on)) {
+                    #[cfg(wz_runtime_link_owes)]
                     let owes = face.site.facts().owes_write();
+                    #[cfg(wz_runtime_link_owes)]
                     if owes != owned.room && set.hold(owned.on, base.wrapping_add(owned.at), owes) {
                         owned.room = owes;
                     }
@@ -12323,12 +12333,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>, due: bool) -> bool {
         let facts = face.site.facts();
         let read = facts.read();
+        #[cfg(wz_runtime_link_owes)]
+        let due = due || facts.owes_write();
         pass.every
             || pass.ready.contains(face.words.row)
             || facts.wait().is_none()
             || read.holds_input
             || read.waits_for_buffer
-            || facts.owes_write()
             || due
     }
 
@@ -12909,7 +12920,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn owes_write(&self) -> bool {
         let owes = |face: &DirectFace<L, C, Abi>| {
             let facts = face.site.facts();
-            facts.owes_write() || facts.read().waits_for_room
+            #[cfg(wz_runtime_link_owes)]
+            if facts.owes_write() {
+                return true;
+            }
+            facts.read().waits_for_room
         };
         #[cfg(any(feature = "listen", feature = "group"))]
         {
@@ -13042,8 +13057,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let now_ms = pass.now_ms;
         // Read before the step, which writes what the link owes its stack beside the sends.
+        #[cfg(wz_runtime_link_owes)]
         let mark = face.site.facts().write_mark();
-        #[cfg(feature = "router")]
+        #[cfg(all(feature = "router", wz_runtime_link_owes))]
         let owed_write = face.site.facts().owes_write();
         let Some(pump) = pump_of(slot) else {
             return false;
@@ -13277,10 +13293,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (owes, stopped) = (owes || answer_owed, stopped || answer_stops);
         // A step that ended the pump or moved the link's session tells the life an event, which the
         // turn looks at after the step (`Self::row_turn`).
-        let moved = face.tell_facts(read, mark, taken != 0, owes, stopped);
+        let moved = face.tell_facts(
+            read,
+            #[cfg(wz_runtime_link_owes)]
+            mark,
+            taken != 0,
+            owes,
+            stopped,
+        );
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
-        #[cfg(feature = "router")]
+        #[cfg(all(feature = "router", wz_runtime_link_owes))]
         if router.is_some() && owed_write && !face.site.facts().owes_write() {
             self.owe_router_room();
         }
@@ -15522,7 +15545,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         step: Option<BatchStep>,
         steps: &BatchSteps,
-        #[cfg(wz_blocking_waits)] mut owes: Option<&mut WindowOwes>,
+        #[cfg(wz_window_waits)] mut owes: Option<&mut WindowOwes>,
     ) {
         for (_, face) in self.direct.walked_at() {
             if face.words.read.marks.kind() != RowKind::Face {
@@ -15532,6 +15555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let site = &face.site;
             let stepped = site.lend(|parts| {
+                #[cfg(wz_runtime_link_owes)]
                 let mark = site.facts().write_mark();
                 let stepped = parts
                     .tx
@@ -15542,7 +15566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             batch_link(&wire.actions, step, steps);
                         }
                     });
-                #[cfg(wz_blocking_waits)]
+                #[cfg(wz_window_waits)]
                 if let (Some(()), Some(owes)) = (stepped, owes.as_deref_mut()) {
                     if parts
                         .link()
@@ -15551,10 +15575,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         owes.failed = true;
                     }
                 }
+                #[cfg(wz_runtime_link_owes)]
                 site.tell_written(mark, parts);
                 stepped
             });
-            #[cfg(wz_blocking_waits)]
+            #[cfg(wz_window_waits)]
             if let (Some(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
                 let facts = site.facts();
                 if !owes.owing && facts.owes_write() {
@@ -15562,7 +15587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     owes.on = facts.wait();
                 }
             }
-            #[cfg(not(wz_blocking_waits))]
+            #[cfg(not(wz_window_waits))]
             let _ = stepped;
         }
     }
