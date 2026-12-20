@@ -231,7 +231,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// group.
 /// A group whose session ended is joined again at its row's due: once the turn of the group's row
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
-/// every face's (`Session::timers_due_us`). CONTROL: the end was read, and the group waits to be
+/// every face's (`Session::unlent_due_us`). CONTROL: the end was read, and the group waits to be
 /// joined again. Turned red by a join again whose time lies in the row's life alone, the row due
 /// at no time (`Session::group_after` not arming the life's wake).
 #[test]

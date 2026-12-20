@@ -4647,6 +4647,46 @@ mod put_options_tests {
         }
     }
 
+    /// A payload a writer was handed whole, its table of one piece, is sent as that piece's bytes,
+    /// the caller's and a borrow alike. Turned red by a send that reads a table as a piece: a
+    /// table starts at no bytes.
+    #[test]
+    fn a_table_of_one_piece_is_sent_as_its_piece() {
+        use super::read_moved_bytes;
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+        use crate::bytes::{ByteBuf, ChainWriter};
+        let table = || {
+            let mut writer = ChainWriter::new();
+            writer
+                .append(&ByteBuf::copy_of(b"whole").expect("room"))
+                .expect("room for its table");
+            writer.finish()
+        };
+        // SAFETY: every pointer handed over points at a live value of its type that outlives the
+        // call, and `held` outlives the borrow read of it.
+        unsafe {
+            let mut owned = z_owned_bytes_t::null_value();
+            let stored = crate::bytes::store_owned_bytes(&mut owned, Ok(table()));
+            assert_eq!(stored, crate::result::Z_OK);
+            let mut moved = z_moved_bytes_t { _this: owned };
+            let sent = read_moved_bytes(&mut moved)
+                .expect("an owned payload is taken")
+                .joined_for_send()
+                .expect("room");
+            assert_eq!(sent.to_vec(), b"whole");
+
+            let held = table();
+            let mut lent = z_moved_bytes_t {
+                _this: z_owned_bytes_t::borrowed(&held),
+            };
+            let sent = read_moved_bytes(&mut lent)
+                .expect("a borrow is read")
+                .joined_for_send()
+                .expect("room");
+            assert_eq!(sent.to_vec(), b"whole");
+        }
+    }
+
     /// A moved payload of the caller's own is let go when what read it is dropped, and not
     /// before: the release its constructor was handed runs then, once. A borrow is its marshal's
     /// and is let go with it. Turned red by a drop that leaves an owned payload's storage held, or

@@ -360,6 +360,19 @@ for sha in "${push_shas[@]}"; do
     fi
 done
 
+# ─── what this hook passed before is not judged again ──────────────
+# The integrator's landing push is made again when the queue's log moves under it, and each try runs
+# this hook: the gates below would judge the same line, from the same commit to the same commit,
+# again, for as long as items keep coming. The queue names the lines its hook passed
+# (`_prepush_passed_before`), and a push whose one branch line is main's and is named ends here.
+# Gate 0p let that line by, so this clone is the integrator's: in any other the names are not read.
+# The public gates above ran whatever is named: what they refuse cannot be taken back.
+if [[ $pushes_main -eq 1 && ${#push_shas[@]} -eq 1 ]] \
+    && _prepush_passed_before "$main_sha" refs/heads/main "$main_base"; then
+    echo "pre-push: this hook passed main ${main_base:0:12} -> ${main_sha:0:12} before; the public gates ran again."
+    exit 0
+fi
+
 # ─── gate 0m — a merge keeps what each of its parents brought ────────
 # grades: pushed-range
 # A merge is a tree and its parents, and nothing in git says the tree holds what the
@@ -688,7 +701,7 @@ if [[ $pushes_main -eq 1 ]]; then
         echo "pre-push: [gate 1i] the checkout is not the commit for main ($main_sha), clean;" >&2
         echo "          the scripts ported gates keep were NOT read against their rows." >&2
         _prepush_refuse
-    elif ! bash scripts/wz-verify.sh retired_script_gate --check; then
+    elif ! _prepush_judged bash scripts/wz-verify.sh retired_script_gate --check; then
         echo "pre-push: [gate 1i] a script a ported gate keeps changed without its port (above)." >&2
         _prepush_refuse
     fi

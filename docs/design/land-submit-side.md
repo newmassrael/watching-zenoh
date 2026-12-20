@@ -226,6 +226,10 @@ an hour. It ends in 1 whatever the number; 2 is for a tool the machine lacks or 
 not be read. The derive actions and the merge drivers need no such care: any status but 0 is the
 action's or the merge's failure there.
 
+**A gate's program holds none of the hook's pipe** (`_prepush_judged`, the same file and gate). git
+reads the pipe until every process that holds it is gone, so a process a gate left running would hold
+the push after the hook had ended. What a gate prints goes to a file and is said when it ends.
+
 ## 9. Relation to other designs
 
 - docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,
