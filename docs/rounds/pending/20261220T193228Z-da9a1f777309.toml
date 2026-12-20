@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test that reads a refused matching listener reads the refusal and the callback where the declaration leaves them now.
+'''
+changes = '''
+The arm of the test for a build without key-matching-listener reads RegisterError::TableFull and the callback in its place, as the arm with the feature does. The type lost its fields in 68756cdd94.
+'''
+verification = '''
+clippy of wz-session-core over all targets passes in the default set and the full set, each without key-matching-listener, where both failed before. 277 session_tables tests pass in the default set without it.
+'''
+carry = '''
+None.
+'''
