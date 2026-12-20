@@ -462,9 +462,6 @@ mod counted_when_lost {
             _options: GroupOptions,
             _rx: GroupBuffer<L>,
         ) -> Result<GroupHalves<Sender>, LinkOpenError> {
-            if self.1.load(Ordering::SeqCst) {
-                return Err(LinkOpenError::Refused);
-            }
             let carrier = Arc::new(AtomicBool::new(true));
             self.0.lock().unwrap().push(Arc::clone(&carrier));
             Ok(GroupHalves {
