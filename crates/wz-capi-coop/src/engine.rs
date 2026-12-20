@@ -24335,7 +24335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
-            Ok(unsafe { KeyHold::taken(declared.handle, declared.count()) })
+            Ok(unsafe { KeyHold::taken(declared.handle, declared.at) })
         });
         let Some((held, refused_at_write)) = held else {
             return Err(Declined::Closed);
@@ -25396,29 +25396,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The key of the declaration `count` counts, read at its row with no lock of the session
-    /// ([`SessionTables::key_held`](wz_session_core::session_tables::SessionTables::key_held)):
+    /// The key of the declaration whose row lies at `at`, read there with no lock of the session
+    /// ([`SessionTables::row_held`](wz_session_core::session_tables::SessionTables::row_held)):
     /// the text a key its declaration covers whole names, which the row keeps while it is held.
     ///
     /// # Safety
-    /// `count` is the count of a row of a session of this engine's type, whose tables are of its
-    /// policy, and a hold counted there is not given back, nor the session let go of, while the
-    /// key is read.
-    pub unsafe fn key_held<'c>(count: &wz_session_core::session_tables::KeyexprCount) -> &'c str {
+    /// `at` is where a row of a session of this engine's type lies
+    /// ([`KeyHold::row_address`]), whose tables are of its policy, and a hold counted there is
+    /// not given back, nor the session let go of, while the key is read.
+    pub unsafe fn key_held<'c>(
+        at: core::ptr::NonNull<wz_session_core::session_tables::KeyexprFacts>,
+    ) -> &'c str {
         // SAFETY: the caller's.
-        unsafe { CoopTables::<Abi>::key_held(count) }
+        unsafe { CoopTables::<Abi>::row_held(at) }.key()
     }
 
-    /// How many bytes of a key the declaration `count` counts covers: its row's key's length,
-    /// read at the row's head with no lock of the session
-    /// ([`KeyexprCount::covers`](wz_session_core::session_tables::KeyexprCount::covers)).
+    /// How many bytes of a key the declaration whose row lies at `at` covers: its row's key's
+    /// length, read at the row's head with no lock of the session, as [`Self::key_held`] reads its
+    /// key.
     ///
     /// # Safety
-    /// `count` is the count of a row of a session of this engine's type, whose tables are of its
-    /// policy, and the memory the row lies in stands while it is read.
-    pub unsafe fn key_covers(count: &wz_session_core::session_tables::KeyexprCount) -> usize {
-        // SAFETY: the caller's; a row of this policy keeps its key's length as its `KeyLen`.
-        unsafe { count.covers::<<RowPolicy as wz_session_core::bounded::Storage>::KeyLen>() }
+    /// As [`Self::key_held`].
+    pub unsafe fn key_covers(
+        at: core::ptr::NonNull<wz_session_core::session_tables::KeyexprFacts>,
+    ) -> usize {
+        // SAFETY: the caller's.
+        unsafe { CoopTables::<Abi>::row_held(at) }.head().key_len()
     }
 
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
