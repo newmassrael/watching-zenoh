@@ -376,7 +376,7 @@ pub(crate) struct MadeCache {
 #[derive(Default)]
 pub(crate) struct AdvPubKept {
     cache: Option<CacheIn>,
-    /// The memory over the program's bytes, whose chunks are let go of as the publisher is
+    /// The memory over the program's bytes, which are let go of as the publisher is
     /// retracted, before the bytes are given back; a query still on its way then finds the cache
     /// empty.
     #[cfg(feature = "advanced-lent-storage")]
@@ -456,7 +456,7 @@ impl PendingCache {
 }
 
 /// A cache of `config` in the memory `engine`'s session keeps for its caches, declared there before
-/// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no chunk
+/// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no block
 /// free for the cache's queue), or over the bytes `storage` lends ([`cache_over_lent`]).
 ///
 /// # Safety
@@ -514,7 +514,7 @@ unsafe fn cache_over_lent(
     })
 }
 
-/// Let the samples of `cache` go, so their chunks and its queue's come back to the session's other
+/// Let the samples of `cache` go, so their blocks and its queue's come back to the session's other
 /// caches, or, for a cache over the program's bytes, which `back` gives back, let the bytes go and
 /// give them back: a query in flight then finds no sample, and an answer under way has finished.
 // Out of line: a refused declaration and the publisher's retraction let a cache go through this
@@ -693,7 +693,7 @@ fn write_own_key(
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
     /// refused first (an `@adv` key no peer could take, `Z_EINVAL` where the session's outbound key
-    /// gate judges keys, as it judges the publisher's own key; cache memory with no chunk for a cache's queue,
+    /// gate judges keys, as it judges the publisher's own key; cache memory with no block for a cache's queue,
     /// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its plain
     /// publisher is declared with `declared`, whose refusal is answered as it is, as zenoh-pico's
     /// is (`vendor/zenoh-pico/src/api/advanced_publisher.c` @

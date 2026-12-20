@@ -63,9 +63,7 @@ impl Written {
     /// `f` handed the message as it was written: its bytes as they are, bounded by their length,
     /// counted and framed as the message they were written from.
     fn lend<R>(&self, f: impl FnOnce(OutboundMessage<'_>) -> R) -> R {
-        let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
-            sce_forge_runtime::codec::SceSink::write_bytes(sink, &self.body)
-        };
+        let body = crate::tx_buf::kept_body(&self.body);
         f(OutboundMessage {
             outbound: crate::transport_tx::Outbound {
                 size: size_hint(|| self.body.len()),
@@ -147,11 +145,7 @@ impl OwnedSend {
         #[cfg(feature = "tx-lend-only")]
         let room = usize::from(u16::MAX);
         let mut body = alloc::vec::Vec::with_capacity(room);
-        crate::tx_buf::over_vec(&mut body, |buf| {
-            message
-                .body
-                .write_body(&mut crate::tx_buf::TxSink::new(buf))
-        })?;
+        crate::tx_buf::over_vec(&mut body, |out| message.body.write_body(out))?;
         body.shrink_to_fit();
         let crate::transport_tx::Conduit {
             priority, reliable, ..
@@ -264,9 +258,7 @@ pub fn relayed<R>(
     reliable: bool,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
-        sce_forge_runtime::codec::SceSink::write_bytes(sink, push.as_bytes())
-    };
+    let body = crate::tx_buf::kept_body(push.as_bytes());
     #[cfg(feature = "transport-stats")]
     let class = push.stats_class();
     #[cfg(not(feature = "transport-stats"))]
@@ -291,7 +283,10 @@ pub fn request<R>(
     class: crate::stats::NetworkStatsClass,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| request.encode(sink);
+    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+        let Ok(()) = request.encode(out);
+        Ok(())
+    };
     // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
     #[cfg(feature = "tx-lend-only")]
     let size = size_hint(|| crate::tx_buf::encoded_len(&body));
@@ -316,7 +311,10 @@ pub fn response<R>(
     class: crate::stats::NetworkStatsClass,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| response.encode(sink);
+    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+        let Ok(()) = response.encode(out);
+        Ok(())
+    };
     #[cfg(feature = "tx-lend-only")]
     let size = size_hint(|| crate::tx_buf::encoded_len(&body));
     #[cfg(not(feature = "tx-lend-only"))]
@@ -338,7 +336,10 @@ pub fn response_final<R>(
     reliable: bool,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| response_final.encode(sink);
+    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+        let Ok(()) = response_final.encode(out);
+        Ok(())
+    };
     #[cfg(feature = "tx-lend-only")]
     let size = size_hint(|| crate::tx_buf::encoded_len(&body));
     #[cfg(not(feature = "tx-lend-only"))]
@@ -362,7 +363,10 @@ pub fn declare<R>(
     reliable: bool,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| declare.encode(sink);
+    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+        let Ok(()) = declare.encode(out);
+        Ok(())
+    };
     #[cfg(feature = "tx-lend-only")]
     let size = size_hint(|| crate::tx_buf::encoded_len(&body));
     #[cfg(not(feature = "tx-lend-only"))]
@@ -382,7 +386,10 @@ pub fn interest<R>(
     reliable: bool,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
+    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+        let Ok(()) = interest.encode(out);
+        Ok(())
+    };
     #[cfg(feature = "tx-lend-only")]
     let size = size_hint(|| crate::tx_buf::encoded_len(&body));
     #[cfg(not(feature = "tx-lend-only"))]
@@ -535,12 +542,9 @@ mod tests {
     #[cfg(feature = "declare-final")]
     #[test]
     fn a_written_message_is_sent_as_written_and_read_back_whole() {
-        use crate::tx_buf::TxSink;
         let read = |message: OutboundMessage<'_>| {
             let mut bytes = alloc::vec::Vec::new();
-            message
-                .body
-                .write_body(&mut TxSink::new(&mut bytes))
+            crate::tx_buf::over_vec(&mut bytes, |out| message.body.write_body(out))
                 .expect("the message encodes");
             (message.outbound, bytes)
         };

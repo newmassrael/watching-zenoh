@@ -1,6 +1,10 @@
 # Advanced cache in chained chunks (design C2)
 
-Status: design, fixed before code. Nothing below is built yet. Figures marked [measured] are
+Status: superseded, 2026-12-20, by `docs/size/steps/adv-kept-sample.md`: a kept sample is one block
+of an arena, and no sample lies in a chain of chunks. What this note read of upstream (section 1)
+stands.
+
+The note as it was before code. Figures marked [measured] are
 read from the size ledger's explain of `pico-api-coop-nostd` at origin/main `8e0b3c7fac`
 (the advanced job, `deploy/size_ledger.json`). Figures marked [estimate] are this note's, read
 from the bodies they name. They are what the finished step is measured against, not results.

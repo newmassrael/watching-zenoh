@@ -267,9 +267,54 @@ Each step lands as soon as its tests are green, its measured deltas written in i
 - **OP-S1** the session's links made once, in their place in the engine (the supervisor's field),
   by the door's maker writing there: no value of them in the door's frame, the open's, or a
   `Result` (section 1.3: -5.5 K of the door's frame, -2.8 K of the open's, read from the IR).
-- **OP-S2** the engine's half made through its field's pointer (`EngineHalf::init_at`), not
-  returned by a call and written.
+- **OP-S2** the tasks of the session's paths made in the box they stay in. Section 1.3 gave the
+  frame of `engine_of` to the engine's half; the linked code gives it to `PathTasks::of`, inlined
+  there (section 5.1), so the step is that body's.
 - **OP-S3** the config handed by reference into the open and moved once, into the state's place.
+
+### 5.1 OP-S2 as written
+
+The frame of `engine_of` read in a linked library of the package's form: 9,288 B, of which two
+values of one task (`AskedTask`, 3,000 each) and one lane (`DispatchHeld`, 2,808) are 8,808.
+`assemble` had a second chain of the same kind: `DispatchLanes::of` 5,752 over
+`CopiedLane::try_with_bounds`, 2,792 in that library.
+
+Each task and each lane is now written field by field at its place, the task in the boxed slice the
+session keeps, the lane in the block its task keeps. They are made once, in `assemble`, where the
+heap may still refuse them.
+
+Deleted: `AskedTask`, `DispatchLanes` with `into_lanes`, `EngineParts.dispatch_lanes`, the three
+vectors the tasks were gathered in and their `append`s, `CopiedLane::try_with_bounds`, `over` and
+`over_area`.
+
+Measured on one build before (`8b63f26613`) and after, a test program linked whole (fat LTO, one
+code unit) with the package's features but `window-joins`, whose crate feature is of another name:
+
+| | before | after |
+|---|---:|---:|
+| `engine_of`, its frame | 9,400 | 328 |
+| `engine_of`, its frame and the deepest of its callees | 11,552 | 2,584 |
+| the body that makes the lanes (after: the tasks and the lanes), the same | 6,752 | 2,160 |
+| `assemble`, its frame | 5,128 | 5,176 |
+| `place_session`, its frame | 10,616 | 10,616 |
+| `place_session` to the end of its deepest chain through `assemble` | 27,312 | 20,320 |
+| `.text` of the program | 1,495,888 | 1,492,697 |
+| heap of an open of three paths, each with its three tasks | 437,797 in 66 blocks | 420,973 in 55 |
+| heap of an open of no path | 361,141 in 20 | 361,141 in 20 |
+
+A path with three tasks takes 5,608 B less (two lanes' room in the two tasks that have none). The
+chains are read off the code, so they hold the path of a refusal too, and the deepest one through
+`assemble` is now the reading of a group's endpoint (`GroupRows::over`, 4,512).
+
+A refusal gives back what was taken before it: the slice drops its tasks first to last, each its
+name and its lane. The tasks are made after every refusal of the config that costs nothing.
+
+zenoh-pico's own open, read the same way in its library: 6,560 at its deepest (`z_open` 120,
+`_z_session_init` 120, `_z_background_executor_init_deferred` 56, its inner one 24,
+`_z_executor_null` 6,200, an executor returned by value), and 2,904 through `_z_open_locators`.
+
+What is left after it, estimated: OP-S1 takes the supervisor's value (about 2,840) out of
+`assemble`.
 
 ## 6. Completion
 

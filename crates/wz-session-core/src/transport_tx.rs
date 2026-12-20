@@ -3519,8 +3519,7 @@ pub(crate) trait LentWrite {
     fn write_lent(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>;
 }
 
-/// A message written through the buffer the send places write their batches with, so a build has
-/// one writer of it.
+/// A closure that writes its message into the bytes lent.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "session-unicast",
@@ -3529,12 +3528,10 @@ pub(crate) trait LentWrite {
 ))]
 impl<F> LentWrite for F
 where
-    F: Fn(&mut crate::tx_buf::EncodeBuf<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
+    F: Fn(&mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>,
 {
     fn write_lent(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError> {
-        let mut message = crate::tx_buf::SliceTxBuf::new(room);
-        self(&mut crate::tx_buf::EncodeBuf::from(&mut message))?;
-        Ok(crate::tx_buf::TxBuf::len(&message))
+        self(room)
     }
 }
 
@@ -3548,7 +3545,7 @@ where
 ))]
 pub(crate) fn lent_write<F>(write: F) -> F
 where
-    F: Fn(&mut crate::tx_buf::EncodeBuf<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
+    F: Fn(&mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>,
 {
     write
 }
@@ -5014,7 +5011,7 @@ mod outbound_message_tests {
     /// a constructor that rewrites the framing or drops the class (`OutboundMessage::new`).
     #[test]
     fn a_message_keeps_its_framing_and_its_class() {
-        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+        let body = |_: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
             Ok(())
         };
         let class = NetworkStatsClass::control(MessageLabel::Interest);
@@ -5040,7 +5037,7 @@ mod outbound_message_tests {
     #[test]
     fn each_kind_is_framed_and_labelled_by_its_one_constructor() {
         use crate::qos::CongestionControl;
-        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+        let body = |_: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
             Ok(())
         };
         let qos = QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, false);

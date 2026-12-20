@@ -18235,7 +18235,6 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     opened: &PlacedBody<B, N>,
 ) {
     use wz_session_core::link::BoxedLinkDriver as _;
-    use wz_session_core::tx_buf::TxBuf as _;
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
     // A peer that dials writes its first message and waits: a few reads take what it sent.
@@ -18246,18 +18245,19 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
         }
     }
     let mut storage = [0u8; 4];
-    let mut close = wz_session_core::tx_buf::SliceTxBuf::new(&mut storage);
-    if wz_session_core::handshake_encode::encode_close_into(
-        &mut wz_session_core::tx_buf::EncodeBuf::from(&mut close),
-        wz_session_core::close_reason::CloseReason::MaxLinks as u8,
-        false,
-    )
-    .is_err()
-    {
+    let written = wz_session_core::tx_buf::over_slice(&mut storage, |out| {
+        wz_session_core::handshake_encode::write_close(
+            out,
+            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+            false,
+        );
+        Ok(())
+    });
+    let Some(close) = written.ok().and_then(|len| storage.get(..len)) else {
         return;
-    }
+    };
     let _ = opened.sink().tx_last(
-        close.as_slice(),
+        close,
         wz_session_core::reliability::Reliability::Reliable,
         true,
     );

@@ -9,7 +9,7 @@
 //! refused at the open with pico's invalid-value code. A `tls/` endpoint whose transport is `dtls`
 //! is that `dtls/` link, beside a `tls/` link of a key in the same session.
 //!
-//! RED reproduction: with `crate::coop_host::with_dtls` left out of the session's links, a
+//! RED reproduction: with the `dtls/` links left out of the session's links, a
 //! `dtls/` endpoint is the host stack's `Unsupported` and the listener's `z_open` fails.
 
 use std::collections::BTreeSet;

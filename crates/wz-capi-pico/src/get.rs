@@ -134,7 +134,6 @@ use core::ffi::c_void;
 use wz_capi_port::cancellation::TokenRef;
 use wz_session_core::byte_run::ReplyRun;
 
-use crate::bytes::ByteBuf;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
@@ -313,21 +312,11 @@ impl Holders {
 }
 
 impl ReplyMarshal {
-    /// The sample `view` carries, read with its payload, attachment and schema as they are lent
-    /// (`lent_marshal`): a Put's value, a Del's with no payload, and an error's payload and
-    /// encoding. A part lent in pieces is viewed here as no byte: the marshal lends it whole
-    /// (`Self::write_lent`).
-    fn sample_of<'a, 'v: 'a>(
-        view: &ReplyRef<'v>,
-        payload: &'a ByteBuf,
-        attachment: &'a ByteBuf,
-        schema: &'a ByteBuf,
-    ) -> SampleRef<'a> {
-        let payload = payload.lent_flat().unwrap_or_default();
-        let (attachment, schema) = (
-            attachment.lent_flat().unwrap_or_default(),
-            schema.lent_flat().unwrap_or_default(),
-        );
+    /// The sample `view` carries, each part where its answerer lends it: a Put's value, a Del's with
+    /// no payload, and an error's payload and encoding.
+    fn sample_of<'v>(view: &ReplyRef<'v>) -> SampleRef<'v> {
+        let slice = |run: ReplyRun<'v>| run.flat().unwrap_or_default();
+        let payload = slice(view.payload);
         let (payload, kind) = match view.kind {
             ReplyKind::Del => (&[][..], wz_session_core::sample::SampleKind::Del),
             // Only Put and Del reach `z_reply_ok`; an error's sample is read for its payload and
@@ -346,10 +335,10 @@ impl ReplyMarshal {
         // error's encoding is the error's, which the record holds for an Err, as pico's
         // `z_reply_err_encoding` answers what the error carried (`vendor/zenoh-pico/src/api/api.c`
         // @ `z_reply_err_encoding`).
-        sample.attachment = view.attachment.map(|_| attachment);
+        sample.attachment = view.attachment.map(slice);
         sample.encoding = view
             .encoding
-            .map(|(packed_id, held)| (packed_id, held.map(|_| schema)));
+            .map(|(packed_id, schema)| (packed_id, schema.map(slice)));
         sample.timestamp = view.timestamp.map(|stamp| (stamp.time, stamp.zid));
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
@@ -364,22 +353,18 @@ impl ReplyMarshal {
 
     /// Write at `at` the marshal a get's callback is lent for `view`: a view of its `sample`
     /// ([`Self::sample_of`]), with nothing copied, as a subscriber's sample is lent
-    /// ([`SampleMarshal::lent`]), its payload, attachment and schema viewed as `lent` in that
-    /// order, chains of pieces among them, and its cells bound there. What is kept past the call is
-    /// copied when it is kept ([`KeptReply::write_at`]).
+    /// ([`SampleMarshal::lent`]), and its cells bound there. What is kept past the call is copied
+    /// when it is kept ([`KeptReply::write_at`]).
     ///
     /// # Safety
     /// `at` is valid for writes of a marshal and aligned for one, and stays where it is while the
-    /// marshal is read; the marshal is let go before `sample`, `lent` and the borrows they hold
-    /// end, and each of `lent` holds no block.
+    /// marshal is read; the marshal is let go before `sample` and the borrows it holds end.
     unsafe fn write_lent(
         at: *mut Self,
         view: &ReplyRef<'_>,
         sample: &SampleRef<'_>,
-        lent: [&ByteBuf; 3],
         shows_timestamp: bool,
     ) {
-        let [payload, attachment, schema] = lent;
         // SAFETY: the caller's; each field is written once through a pointer to it, the cells by
         // `Self::bind_cells`.
         unsafe {
@@ -389,38 +374,27 @@ impl ReplyMarshal {
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*at).replier).write(replier_of(view.responder));
             core::ptr::addr_of_mut!((*at).holders).write(Holders::of(0));
-            let lends = payload.lent_flat().is_none() && !matches!(view.kind, ReplyKind::Del);
-            Self::bind_cells(at, lends.then_some(payload));
-            // Only a cache of the session lends a reply's attachment or schema in pieces, which
-            // the sample views as no byte.
-            if crate::bytes::LENDS_PIECES {
-                (*at).sample.bind_lent(attachment, schema);
-            }
+            Self::bind_cells(at);
         }
     }
 
     /// Write the cells of the marshal at `at`, which lies where it is read from now on: its
-    /// sample's, over `payload` or the sample's own payload, and its error's, each naming its part
-    /// of the marshal, which a reply's owners hold with it.
+    /// sample's, over the sample's payload, and its error's, each naming its part of the marshal, which a reply's owners hold with it.
     ///
     /// Out of line: the lent marshal of every get's callback and every kept reply write their
     /// cells through this one body.
     ///
     /// # Safety
-    /// `at` holds a marshal, its cells not yet written, that stays where it is while it is read,
-    /// and `payload` outlives it.
+    /// `at` holds a marshal, its cells not yet written, that stays where it is while it is read.
     #[inline(never)]
-    unsafe fn bind_cells(at: *mut Self, payload: Option<&ByteBuf>) {
+    unsafe fn bind_cells(at: *mut Self) {
         // SAFETY: the caller's; the sample is written, and each cell is written through a pointer to
         // it, as nothing was there to read.
         unsafe {
             (*at).sample.held = crate::pubsub::Held::OfReply;
-            let sample = &(*at).sample;
-            let cell = UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell));
-            match payload {
-                Some(payload) => sample.write_cell_over(cell, payload),
-                None => sample.write_cell(cell),
-            }
+            (*at)
+                .sample
+                .write_cell(UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell)));
             UnsafeCell::raw_get(core::ptr::addr_of!((*at).err_cell))
                 .write(crate::abi::Cell::lending(at.cast_const()));
         }
@@ -470,7 +444,7 @@ impl KeptReply {
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*marshal).replier).write(src.replier);
             core::ptr::addr_of_mut!((*marshal).holders).write(Holders::of(1));
-            ReplyMarshal::bind_cells(marshal, None);
+            ReplyMarshal::bind_cells(marshal);
             if (*src.sample_cell.get()).handle.is_null() {
                 SampleCell::write_empty((*marshal).sample_cell.get());
             }
@@ -788,39 +762,19 @@ unsafe fn hand_reply(
 }
 
 /// `then` of the marshal a get's callback is lent for `view`: its payload, attachment and schema
-/// each lent where its answerer lends it, as the chain of the pieces it lies in where it lies in
-/// several (a cache of this session answering the session's own get out of its chunks), and
-/// nothing copied, as zenoh-pico hands the reply its receive decoded. A reader that needs one of
-/// them in one slice joins it in its own call, and a reply kept past the call copies them
-/// ([`KeptReply::write_at`]).
+/// each lent where its answerer lends it, and nothing copied, as zenoh-pico hands the reply its
+/// receive decoded. A reply kept past the call copies them ([`KeptReply::write_at`]).
 fn lent_marshal<R>(
     view: &ReplyRef<'_>,
     shows_timestamp: bool,
     then: impl FnOnce(&ReplyMarshal) -> R,
 ) -> R {
-    let attachment = view.attachment.unwrap_or(ReplyRun::EMPTY);
-    let schema = view
-        .encoding
-        .and_then(|(_, schema)| schema)
-        .unwrap_or(ReplyRun::EMPTY);
-    // SAFETY: each run is `view`'s or this frame's, which outlive the payloads lent over them, let
-    // go as this returns.
-    let lent = [&view.payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
-    let [payload, attachment, schema] = &lent;
-    let sample = ReplyMarshal::sample_of(view, payload, attachment, schema);
+    let sample = ReplyMarshal::sample_of(view);
     // Never dropped: every part of a lent marshal is lent, so its drop would let go of nothing.
     let mut marshal = core::mem::MaybeUninit::<ReplyMarshal>::uninit();
     // SAFETY: the place is this frame's and stays where it is for `then`; the marshal is read no
-    // later than this call's end, before `sample` and `lent` and inside the borrow of `view`.
-    unsafe {
-        ReplyMarshal::write_lent(
-            marshal.as_mut_ptr(),
-            view,
-            &sample,
-            [payload, attachment, schema],
-            shows_timestamp,
-        )
-    };
+    // later than this call's end, before `sample` and inside the borrow of `view`.
+    unsafe { ReplyMarshal::write_lent(marshal.as_mut_ptr(), view, &sample, shows_timestamp) };
     // SAFETY: written just above.
     then(unsafe { &*marshal.as_ptr() })
 }
@@ -1877,6 +1831,7 @@ pub unsafe extern "C" fn z_reply_replier_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bytes::ByteBuf;
 
     /// A Put reply of `"demo/stamped"` whose timestamp, when it has one, is held as parts, as every
     /// record states it.
@@ -2068,173 +2023,47 @@ mod tests {
         drop(callback);
     }
 
-    /// The pieces a payload lends and its bytes read across them.
-    fn pieces_of(bytes: &ByteBuf) -> (usize, Vec<u8>) {
-        (
-            bytes.pieces(),
-            bytes.copied().expect("room").as_slice().to_vec(),
-        )
-    }
-
-    /// A reply whose payload, attachment and schema its answerer lends along chains of its chunks,
-    /// as a cache of the session answers its own get, is lent each as the chain of its pieces, no
-    /// byte copied for the call: the payload and the attachment walk in their pieces; the
-    /// encoding's schema is read copied, compared, cloned and rendered; a reply kept
-    /// past the call holds each whole; an error lent along a chain is lent the same; and a payload
-    /// too long for any block is lent all the same, as nothing copies it. Turned red by a part laid
-    /// whole for the call (`lent_marshal`), a marshal that views the sample's slice in place of a
-    /// chain (`ReplyMarshal::write_lent`), a reader of the schema that takes it as none, or a kept
-    /// copy that reads that slice (`SampleParts::write_kept`).
+    /// A reply's payload, attachment and schema are lent the program each in one piece where its
+    /// answerer lends them, nothing copied for the call, and a reply kept past it holds each whole
+    /// in its own. Turned red by a part laid elsewhere for the call (`lent_marshal`), one read in
+    /// another's place, or a kept copy that reads its answerer's bytes (`SampleParts::write_kept`).
     #[test]
-    fn a_reply_lent_walked_lends_its_parts_as_their_pieces() {
-        use crate::encoding::{
-            encoding_held, read_encoding, z_encoding_clone, z_encoding_drop, z_encoding_equals,
-            z_encoding_loan, z_encoding_move, z_encoding_text_plain, z_encoding_to_string,
-            z_owned_encoding_t,
-        };
-        use wz_heap::chunks::{ChunkId, ChunkSpan};
-        use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
-        let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
-        let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
-        let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");
-        let attachment = laid_in_chunks(&mut attachment, 3, b"ATTACHED").expect("a chain");
+    fn a_reply_lends_each_part_where_it_lies_and_keeps_it_whole() {
         let view = ReplyRef {
-            payload: payload.run(),
-            encoding: Some((0x0B, Some(schema.run()))),
-            attachment: Some(attachment.run()),
+            encoding: Some((0x0B, Some(ReplyRun::of(b"text")))),
+            attachment: Some(ReplyRun::of(b"ATTACHED")),
             ..stamped(Some(42))
         };
-        let (read, schema_read, kept) = lent_reply(&view, |marshal| {
+        let parts = |marshal: &ReplyMarshal| {
             let sample = marshal.sample_loan();
-            // SAFETY: the sample is the marshal's, alive and bound while it is read; the owned
-            // values are this frame's, each dropped once.
-            unsafe {
-                let bytes = |bytes| crate::bytes::bytes_ref(bytes).expect("bytes");
-                let encoding = crate::pubsub::z_sample_encoding(sample);
-                let lent = encoding_held(encoding)
-                    .and_then(crate::encoding::HandleWord::schema)
-                    .expect("a schema");
-                let mut room = crate::encoding::SchemaRoom::uninit();
-                let joined = read_encoding(encoding, &mut room)
-                    .expect("an encoding")
-                    .schema
-                    .map(<[u8]>::to_vec);
-                let mut cloned = z_owned_encoding_t::null_value();
-                assert_eq!(z_encoding_clone(&mut cloned, encoding), Z_OK);
-                let same = z_encoding_equals(z_encoding_loan(&cloned), encoding);
-                let other = z_encoding_equals(z_encoding_text_plain(), encoding);
-                z_encoding_drop(z_encoding_move(&mut cloned));
-                let mut text = crate::abi::z_owned_string_t::null_value();
-                assert_eq!(z_encoding_to_string(encoding, &mut text), Z_OK);
-                let rendered = crate::bytes::bytes_ref(core::ptr::from_ref(&text).cast())
-                    .map(|text| text.as_slice().to_vec());
-                crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
-                let kept = kept_reply(marshal, |kept| {
-                    let sample = kept.sample_loan();
-                    let flat = |bytes: *const crate::abi::z_loaned_bytes_t| {
-                        crate::bytes::bytes_ref(bytes)
-                            .and_then(ByteBuf::flat)
-                            .map(<[u8]>::to_vec)
-                    };
-                    (
-                        flat(crate::pubsub::z_sample_payload(sample)),
-                        flat(crate::pubsub::z_sample_attachment(sample)),
-                        crate::encoding::encoding_view(crate::pubsub::z_sample_encoding(sample))
-                            .and_then(|view| view.schema.map(<[u8]>::to_vec)),
-                    )
-                });
-                (
-                    (
-                        pieces_of(bytes(crate::pubsub::z_sample_payload(sample))),
-                        pieces_of(bytes(crate::pubsub::z_sample_attachment(sample))),
-                        (*crate::pubsub::z_sample_timestamp(sample)).time,
-                    ),
-                    (pieces_of(lent), joined, same, other, rendered),
-                    kept,
-                )
-            }
-        });
-        let ((payload_pieces, _), (attachment_pieces, _), _) = read;
-        assert!(
-            payload_pieces > 1 && attachment_pieces > 1,
-            "CONTROL: lent in pieces"
-        );
-        assert_eq!(
-            read,
-            (
-                (payload_pieces, b"PAYLOAD".to_vec()),
-                (attachment_pieces, b"ATTACHED".to_vec()),
-                42
-            )
-        );
-        let ((schema_pieces, schema_bytes), joined, same, other, rendered) = schema_read;
-        assert!(schema_pieces > 1, "the schema lent in its pieces");
-        assert_eq!(schema_bytes, b"text");
-        assert_eq!(joined.as_deref(), Some(&b"text"[..]), "read joined");
-        assert!(same && !other, "compared across its pieces");
-        let rendered = rendered.expect("a string");
-        assert!(rendered.ends_with(b";text"), "rendered with its schema");
-        assert_eq!(
-            kept,
-            (
-                Some(b"PAYLOAD".to_vec()),
-                Some(b"ATTACHED".to_vec()),
-                Some(b"text".to_vec())
-            ),
-            "kept whole"
-        );
-
-        let error = ReplyRef {
-            payload: payload.run(),
-            ..ReplyRef::new(1, "demo/err", ReplyKind::Err, &[])
-        };
-        let error_read = lent_reply(&error, |marshal| {
-            let cell = crate::abi::Cell::lending(marshal);
-            // SAFETY: the error of a marshal alive while it is read.
-            unsafe { crate::bytes::bytes_ref(z_reply_err_payload(z_reply_err(cell.as_loaned()))) }
-                .map(pieces_of)
-        });
-        assert_eq!(
-            error_read,
-            Some((payload_pieces, b"PAYLOAD".to_vec())),
-            "an error, in its pieces"
-        );
-
-        let flat = stamped(Some(42));
-        let at = lent_reply(&flat, |marshal| {
             // SAFETY: the sample is the marshal's, alive and bound while it is read.
             unsafe {
-                crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(marshal.sample_loan()))
+                [
+                    crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
+                        .and_then(ByteBuf::flat),
+                    crate::bytes::bytes_ref(crate::pubsub::z_sample_attachment(sample))
+                        .and_then(ByteBuf::flat),
+                    crate::encoding::encoding_view(crate::pubsub::z_sample_encoding(sample))
+                        .and_then(|view| view.schema),
+                ]
+                .map(|part| part.map(|part| (part.as_ptr(), part.to_vec())))
             }
-            .and_then(ByteBuf::flat)
-            .map(<[u8]>::as_ptr)
+        };
+        let schema = view.encoding.and_then(|(_, schema)| schema);
+        let lent_at =
+            [Some(view.payload), view.attachment, schema].map(|run| run.and_then(|run| run.flat()));
+        let (lent, kept) = lent_reply(&view, |marshal| {
+            (parts(marshal), kept_reply(marshal, parts))
         });
         assert_eq!(
-            at,
-            flat.payload.flat().map(<[u8]>::as_ptr),
-            "a reply that lies whole is lent where it lies"
+            lent,
+            lent_at.map(|part| part.map(|part| (part.as_ptr(), part.to_vec())))
         );
-
-        let mut one = [0u8; 8];
-        laid_in_chunks(&mut one, 4, b"huge").expect("a chunk");
-        let huge = ChainRun::of(
-            ChunkSpan::over_bytes(&mut one, 8),
-            ChunkId::FIRST,
-            0,
-            1 << 40,
-        );
-        let too_long = ReplyRef {
-            payload: huge.run(),
-            ..stamped(None)
-        };
-        let len = lent_reply(&too_long, |marshal| {
-            // SAFETY: the sample is the marshal's, alive and bound while it is read.
-            unsafe {
-                crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(marshal.sample_loan()))
-            }
-            .map(ByteBuf::len)
-        });
-        assert_eq!(len, Some(1 << 40), "lent where it lies, not copied");
+        for (kept, lent) in kept.into_iter().zip(lent_at) {
+            let (kept, lent) = (kept.expect("kept"), lent.expect("lent"));
+            assert_eq!(kept.1, lent);
+            assert_ne!(kept.0, lent.as_ptr(), "a copy");
+        }
     }
 
     /// A reply and a reply error are cloned through one body: each owned copy holds a kept reply

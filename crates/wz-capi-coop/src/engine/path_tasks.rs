@@ -32,9 +32,14 @@ use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::CStr;
+use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
+#[cfg(feature = "link-dispatch")]
+use wz_heap::Block;
 use wz_platform::os::{self, JoinHandle};
+#[cfg(feature = "link-dispatch")]
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
@@ -64,8 +69,6 @@ mod dispatch;
 #[cfg(all(feature = "link-dispatch", feature = "push"))]
 pub(super) use dispatch::Came;
 #[cfg(feature = "link-dispatch")]
-pub(super) use dispatch::DispatchLanes;
-#[cfg(feature = "link-dispatch")]
 use dispatch::{DispatchHeld, DISPATCH_TASK};
 
 /// The most paths of one session that ask tasks of their own: a row names its path in a byte, and
@@ -78,6 +81,27 @@ const NO_PATH: u8 = u8::MAX;
 
 /// The name of a path's lease task below the path's own.
 const LEASE_TASK: &str = "lease";
+
+/// The kinds of tasks a path may ask, in the order a session's lie in ([`PathTasks::tasks`]): the
+/// name of each below its path's own, none for the receive task, whose name is the path's.
+const KINDS: &[Option<&str>] = &[
+    None,
+    Some(LEASE_TASK),
+    #[cfg(feature = "link-dispatch")]
+    Some(DISPATCH_TASK),
+];
+
+/// Whether `path` asks the task of each of [`KINDS`] of this build, whose threads own the faces
+/// a receive task reads or own none.
+fn asks(path: &LinkPath) -> [bool; KINDS.len()] {
+    let tasks = path.tasks();
+    [
+        tasks.receive && cfg!(wz_owners),
+        tasks.lease_apart,
+        #[cfg(feature = "link-dispatch")]
+        tasks.dispatch_bytes.is_some(),
+    ]
+}
 
 /// The paths of `statements` that ask tasks of their own, of which a session runs the first
 /// [`MOST_PATH_TASKS`], in the order the statements bundle them.
@@ -130,51 +154,34 @@ pub(super) struct PathTask {
 }
 
 impl PathTask {
-    /// The task `asked`, run by nobody yet, made in `at`, its lock and condition variables made
-    /// where they stay: a kernel's objects are not moved once made, so none is built by value.
+    /// The task of the path `path`, whose own name is `path_name`: `below` it, or the path's own
+    /// with `None`. Run by nobody yet, made in `at`, its lock and condition variables made where
+    /// they stay: a kernel's objects are not moved once made, so none is built by value.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The task is not moved from `at` until it is dropped there.
-    unsafe fn init_at(at: NonNull<Self>, asked: AskedTask) {
-        let at = at.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
-        // so each field is too, and each is written once.
-        unsafe {
-            addr_of_mut!((*at).name).write(asked.name);
-            addr_of_mut!((*at).path).write(asked.path);
-            addr_of_mut!((*at).on).write(AtomicUsize::new(0));
-            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).held)), |held| {
-                held.write(asked.held)
-            });
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).ended)));
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).woken)));
-            #[cfg(feature = "link-dispatch")]
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).drained)));
-        }
-    }
-}
-
-/// A task a path asks, before it is made where it stays ([`PathTask::init_at`]).
-struct AskedTask {
-    name: CString,
-    path: u8,
-    held: PathHeld,
-}
-
-impl AskedTask {
-    /// The task `below` the path `path_name`, the path's own with `None`, of the path `path`.
-    fn new(path_name: &str, below: Option<&str>, path: u8) -> Self {
+    unsafe fn init_at(at: NonNull<Self>, path: u8, path_name: &str, below: Option<&str>) {
         // A path's name holds no NUL (`LinkStatements::state_path`), nor does a name below it.
         let name = match below {
             Some(below) => CString::new(alloc::format!("{path_name}/{below}")),
             None => CString::new(path_name),
         }
         .unwrap_or_default();
-        Self {
-            name,
-            path,
-            held: PathHeld::default(),
+        let at = at.as_ptr();
+        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
+        // so each field is too, and each is written once.
+        unsafe {
+            addr_of_mut!((*at).name).write(name);
+            addr_of_mut!((*at).path).write(path);
+            addr_of_mut!((*at).on).write(AtomicUsize::new(0));
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).held)), |held| {
+                held.write(PathHeld::default())
+            });
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).ended)));
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).woken)));
+            #[cfg(feature = "link-dispatch")]
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).drained)));
         }
     }
 }
@@ -189,9 +196,10 @@ struct PathHeld {
     /// What a receive task holds of the faces it reads.
     #[cfg(wz_owners)]
     read: ReadHeld,
-    /// A dispatch task's lane.
+    /// A dispatch task's lane, in a block of its own: it is most of what a task holds, and only a
+    /// dispatch task has one.
     #[cfg(feature = "link-dispatch")]
-    dispatch: Option<DispatchHeld>,
+    dispatch: Option<Block<DispatchHeld>>,
     /// What the program stated of the thread the library starts the task on
     /// (`Session::set_path_task_attributes`), read at each start of it.
     #[cfg(feature = "task-attributes")]
@@ -222,59 +230,67 @@ impl PathTasks {
     /// The tasks the paths of `statements` ask, of at most [`MOST_PATH_TASKS`] paths, which the
     /// open judged (`admit_path_tasks`): a receive task for each that asks its links read apart
     /// (`receive`) where the build's threads own faces, a lease task for each that asks its
-    /// keep-alives sent apart (`lease_apart`), and a dispatch task over its lane of `lanes` for
-    /// each that asks its callbacks run apart (`dispatch_bytes`).
+    /// keep-alives sent apart (`lease_apart`), and a dispatch task over a lane held to `limits` for
+    /// each that asks its callbacks run apart (`dispatch_bytes`). Each is made where it stays, in
+    /// one block. A lane's area is as long as its path's statement names, which no build bounds:
+    /// `None`, every task and lane made before it let go of, when the heap has no room for the
+    /// block or for a lane.
     pub(super) fn of(
         statements: &LinkStatements,
-        #[cfg(feature = "link-dispatch")] lanes: DispatchLanes,
-    ) -> Self {
-        let mut reads = Vec::new();
-        let mut leases = Vec::new();
-        #[cfg(feature = "link-dispatch")]
-        let (mut dispatches, mut lanes) = (Vec::new(), lanes.into_lanes());
-        let mut members = Vec::new();
+        #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
+    ) -> Option<Self> {
+        let mut counts = [0; KINDS.len()];
         for path in asking(statements) {
-            let Ok(at) = u8::try_from(members.len()) else {
-                break;
-            };
-            let tasks = path.tasks();
-            if tasks.receive && cfg!(wz_owners) {
-                reads.push(AskedTask::new(path.name(), None, at));
+            for (count, asked) in counts.iter_mut().zip(asks(path)) {
+                *count = usize::from(asked).saturating_add(*count);
             }
-            if tasks.lease_apart {
-                leases.push(AskedTask::new(path.name(), Some(LEASE_TASK), at));
-            }
-            // The open made a lane for each path that asks the task, in this order.
-            #[cfg(feature = "link-dispatch")]
-            if let Some(lane) = tasks.dispatch_bytes.and_then(|_| lanes.next()) {
-                let mut task = AskedTask::new(path.name(), Some(DISPATCH_TASK), at);
-                task.held.dispatch = Some(lane);
-                dispatches.push(task);
-            }
-            members.push(path.members().map(String::from).collect());
         }
-        let read_count = reads.len();
-        reads.append(&mut leases);
-        #[cfg(feature = "link-dispatch")]
-        let dispatch_count = dispatches.len();
-        #[cfg(feature = "link-dispatch")]
-        reads.append(&mut dispatches);
-        let mut tasks = Box::<[PathTask]>::new_uninit_slice(reads.len());
-        for (place, asked) in tasks.iter_mut().zip(reads) {
-            // SAFETY: the place is the slice's own, valid and aligned for a task, and the slice
-            // stays where the box holds it until it drops.
-            unsafe { PathTask::init_at(NonNull::from(place).cast(), asked) };
+        let mut places = Vec::new();
+        let count = counts.iter().sum();
+        places.try_reserve_exact(count).ok()?;
+        places.resize_with(count, MaybeUninit::<PathTask>::uninit);
+        let mut tasks = places.into_boxed_slice();
+        let mut places = tasks.iter_mut();
+        for (kind, below) in KINDS.iter().enumerate() {
+            for (at, path) in (0..).zip(asking(statements)) {
+                if asks(path).get(kind) != Some(&true) {
+                    continue;
+                }
+                if let Some(place) = places.next() {
+                    // SAFETY: the place is the slice's own, valid and aligned for a task, and the
+                    // slice stays where the box holds it until it drops.
+                    unsafe {
+                        PathTask::init_at(NonNull::from(place).cast(), at, path.name(), *below)
+                    };
+                }
+            }
         }
-        // SAFETY: the loop made a task in every place, the slice being as long as the list.
+        // SAFETY: the loop made a task in every place: there are as many as the paths ask, which it
+        // walked as the count did.
         let tasks = unsafe { tasks.assume_init() };
-        Self {
+        let [reads, ..] = counts;
+        #[cfg(feature = "link-dispatch")]
+        let [.., dispatches] = counts;
+        let this = Self {
             tasks,
-            reads: read_count,
+            reads,
             #[cfg(feature = "link-dispatch")]
-            dispatches: dispatch_count,
-            members,
+            dispatches,
+            members: asking(statements)
+                .map(|path| path.members().map(String::from).collect())
+                .collect(),
             of_row: core::array::from_fn(|_| AtomicU8::new(NO_PATH)),
+        };
+        #[cfg(feature = "link-dispatch")]
+        for (task, path) in this
+            .tasks
+            .iter()
+            .skip(this.leases_end())
+            .zip(asking(statements).filter(|path| path.tasks().dispatch_bytes.is_some()))
+        {
+            lock(&task.held).dispatch = Some(DispatchHeld::of(path, limits)?);
         }
+        Some(this)
     }
 
     /// The path that bundles `endpoint`, as the config writes it, where it asks a task.
@@ -741,8 +757,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Read by the tests of the paths' lease tasks (`tests::path_lease`).
-#[cfg(test)]
+// Read by the tests of the paths' lease tasks (`tests::path_lease`), built where they are.
+#[cfg(all(test, feature = "std"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -769,6 +785,105 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.task_at(door)
             .and_then(|index| self.paths.tasks.get(index))
             .map_or(0, |task| task.on.load(Ordering::Acquire))
+    }
+}
+
+/// The tasks of the paths are made where they stay, whole or not at all.
+#[cfg(all(test, feature = "std", feature = "link-dispatch", wz_owners))]
+mod tests {
+    use super::*;
+    use crate::tests::redial_heap::{held_after, refusal_owed, refuse_after};
+    use core::alloc::Layout;
+    use core::num::NonZeroUsize;
+    use std::format;
+    use wz_session_core::link_settings::{LinkSettings, PathTasks as Asked};
+
+    /// The bytes of the first path's lane, the next one's one more.
+    const LANE: usize = 4_099;
+
+    /// Two paths, each asking every task.
+    fn two_paths() -> LinkStatements {
+        let mut statements = LinkStatements::new();
+        for n in 0..2 {
+            let tasks = Asked {
+                receive: true,
+                lease_apart: true,
+                dispatch_bytes: NonZeroUsize::new(LANE + n),
+                ..Asked::NONE
+            };
+            let member = format!("tcp/127.0.0.1:{}", 7_000 + n);
+            statements
+                .state_path(
+                    &format!("p{n}"),
+                    &[member.as_str()],
+                    LinkSettings::default(),
+                    tasks,
+                )
+                .expect("a path of one endpoint");
+        }
+        statements
+    }
+
+    /// The tasks lie by their kind and then by their path, each named after its path, and a lane
+    /// lies in a dispatch task alone. Turned red by a kind left out of `PathTasks::of`'s count or
+    /// put in another order, or by a lane made for a task that dispatches nothing.
+    #[test]
+    fn the_tasks_lie_by_kind_and_a_dispatch_task_alone_has_a_lane() {
+        let made = PathTasks::of(&two_paths(), &SessionLimits::defaults()).expect("room");
+        assert_eq!((made.reads, made.leases_end(), made.dispatches), (2, 4, 2));
+        let lies: Vec<_> = made
+            .tasks
+            .iter()
+            .map(|task| {
+                let lane = lock(&task.held).dispatch.is_some();
+                (task.name.to_str().expect("a name"), task.path, lane)
+            })
+            .collect();
+        assert_eq!(
+            lies,
+            [
+                ("p0", 0, false),
+                ("p1", 1, false),
+                ("p0/lease", 0, false),
+                ("p1/lease", 1, false),
+                ("p0/dispatch", 0, true),
+                ("p1/dispatch", 1, true),
+            ]
+        );
+        assert_eq!(made.path_of("tcp/127.0.0.1:7001"), Some(1));
+    }
+
+    /// The heap refusing the tasks' block, or the block or the area of either lane, refuses the
+    /// tasks with every block taken before it given back. The CONTROL is the tasks made and let go
+    /// of. Turned red by a refusal of `PathTasks::of` that leaves the tasks or the lanes made
+    /// before it taken, or by an allocation there the heap is not let refuse.
+    #[test]
+    fn a_refusal_at_any_of_the_tasks_blocks_leaves_nothing_taken() {
+        let statements = two_paths();
+        let limits = SessionLimits::defaults();
+        assert_eq!(
+            held_after(|| drop(PathTasks::of(&statements, &limits).expect("room"))),
+            0,
+            "CONTROL: the tasks give back what they took"
+        );
+        let area = |bytes| Layout::array::<u8>(bytes).expect("a lane's area");
+        let places = [
+            (Layout::array::<PathTask>(6).expect("the tasks"), 0),
+            (Layout::new::<DispatchHeld>(), 0),
+            (area(LANE), 0),
+            (Layout::new::<DispatchHeld>(), 1),
+            (area(LANE + 1), 0),
+        ];
+        for (at, (layout, first)) in places.into_iter().enumerate() {
+            let mut refused = false;
+            let held = held_after(|| {
+                refuse_after(layout, first);
+                refused = PathTasks::of(&statements, &limits).is_none();
+            });
+            assert!(!refusal_owed(), "place {at}: the heap was never asked");
+            assert!(refused, "place {at}: the tasks are refused");
+            assert_eq!(held, 0, "place {at}: something stayed taken");
+        }
     }
 }
 

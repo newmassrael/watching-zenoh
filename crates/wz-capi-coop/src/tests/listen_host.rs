@@ -6039,7 +6039,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
 /// counted, the path's read never waits for the task, and once the callback returns the lane takes
 /// the next put again. Turned red by a lane admitted under `block` whatever the path states
 /// (`Session::dispatch_sample`), a lane bounded by the session's events rather than the path's
-/// (`DispatchLanes::of`), or a refusal left uncounted (`Session::dispatch_lost`).
+/// (`DispatchHeld::of`), or a refusal left uncounted (`Session::dispatch_lost`).
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
 fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_the_read() {
