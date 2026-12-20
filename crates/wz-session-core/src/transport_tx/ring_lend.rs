@@ -128,7 +128,7 @@ impl RingLend {
         };
         let wait = room
             .as_deref()
-            .map(|deadline| deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM));
+            .map(|deadline| deadline.ask().for_links(route.links_wait()));
         // A batch whose sender holds a promise of its room is lent that room, asking for none.
         #[cfg(feature = "room-promises")]
         let (answer, record) = if what.promised {

@@ -2593,6 +2593,15 @@ enum DispatchStage {
     /// which the reservation does not cover.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     Reserved,
+    /// A message of the group this link sends to. Its sender holds the group's send place and no
+    /// other lock, so a message that may wait (`waits`) has its link wait for the room in place
+    /// whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
+    /// zenoh-pico's multicast put blocks on its socket, and one that may not is sent as one whose
+    /// wait was spent. A message that finds no room is told its sender and closes nothing, blocking
+    /// or not, as a multicast transport deletes nothing for one
+    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
+    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+    OfGroup { waits: bool },
     /// [`Self::Reserved`] for a sender that holds the room of EVERY frame the message leaves in
     /// (`SessionLinkActions::try_reserve_wire_frames`): no fragment of the chain asks for room
     /// either, so none waits for room the sender's own promise occupies, and none is a
@@ -4667,10 +4676,15 @@ impl Receipt for TurnTime {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
-    /// Whether `stage` is a send whose wait was spent with nothing held
-    /// (`DispatchStage::Spent`); none is in a build without the heap, which has no probe stage.
+    /// Whether `stage` is a send whose wait was spent with nothing held (`DispatchStage::Spent`)
+    /// or a group's (`DispatchStage::OfGroup`), each made once for its message; none is in a build
+    /// without the heap, which has no probe stage.
     #[cfg(all(feature = "transport-stats", wz_data_send))]
     const fn spent_stage(stage: DispatchStage) -> bool {
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if matches!(stage, DispatchStage::OfGroup { .. }) {
+            return true;
+        }
         #[cfg(feature = "alloc")]
         {
             matches!(stage, DispatchStage::Spent)
@@ -5631,6 +5645,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             own: &self.link.tx,
             #[cfg(feature = "transport-multilink")]
             links: &self.links,
+            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+            waits_in_place: false,
             #[cfg(feature = "fragment-pacing")]
             pacing: self
                 .link
@@ -11557,6 +11573,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline
         };
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        let (of_group, deadline) = match stage {
+            DispatchStage::OfGroup { waits: false } => {
+                (true, PushDeadline::spent(droppable, &self.params.tx_queue))
+            }
+            DispatchStage::OfGroup { waits: true } => (true, deadline),
+            _ => (false, deadline),
+        };
         #[cfg(wz_chain_to_end)]
         let deadline = match to_end {
             Some(held) => {
@@ -11680,7 +11704,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        let pushed = self.route().push(
+        let route = self.route();
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        let route = crate::transport_tx::TxRoute {
+            waits_in_place: of_group,
+            ..route
+        };
+        let pushed = route.push(
             take,
             crate::transport_tx::PushOn {
                 priority,
@@ -11767,11 +11797,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if to_end.is_some() {
                     return Ok(Dispatched::NoRoom);
                 }
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                if stage == (DispatchStage::OfGroup { waits: false }) {
+                    return Ok(Dispatched::NoRoom);
+                }
                 #[cfg(feature = "transport-stats")]
                 self.count_congestion_drop(wire_reliability, priority, _count.class());
                 #[cfg(feature = "alloc")]
                 if held_dropped {
                     return Err(SendWireError::HeldConduit);
+                }
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                if of_group {
+                    return Ok(Dispatched::NoRoom);
                 }
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(self.kept_expiry());
@@ -11785,8 +11823,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
             // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
             Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                if stage == (DispatchStage::OfGroup { waits: false }) {
+                    return Ok(Dispatched::NoRoom);
+                }
                 #[cfg(feature = "transport-stats")]
                 self.count_congestion_drop(wire_reliability, priority, _count.class());
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                if of_group {
+                    return Ok(Dispatched::NoRoom);
+                }
                 if self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(self.kept_expiry());
                 }
@@ -12047,33 +12093,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Send `message`, written from its parts and lent for the call, to the group this binding's
-    /// link sends to, waiting for room as the message's class does, or not at all where `at_once`:
-    /// the outcome, for a holder that counts its own drops. A message that found no room is
-    /// [`PushOutcome::Congested`], the caller's to offer again where `at_once`.
-    #[cfg(all(wz_data_send, feature = "alloc"))]
+    /// link sends to, waiting for room as the message's class does, or not at all where `at_once`
+    /// (`DispatchStage::OfGroup`). A message that found no room is [`PushOutcome::Congested`]:
+    /// counted on the link where it waited, and its sender's to count or to offer again where
+    /// `at_once`. An express message takes what its conduit and the more urgent ones hold open
+    /// with it.
+    ///
+    /// [`PushOutcome::Congested`]: crate::tx_deadline::PushOutcome::Congested
+    #[cfg(all(wz_data_send, feature = "alloc", feature = "session-multicast"))]
     pub fn send_message(
         &self,
         message: &crate::transport_tx::OutboundMessage<'_>,
         at_once: bool,
     ) -> crate::tx_deadline::PushOutcome {
         use crate::tx_deadline::PushOutcome;
-        let pass = |stage| DispatchPass { stage, own: false };
-        let sent = if at_once {
-            match self.dispatch_network_message_in(pass(DispatchStage::Probe), message) {
-                // A probe sends no chain: the message goes as one whose wait was spent.
-                #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => {
-                    self.dispatch_network_message_in(pass(DispatchStage::Spent), message)
-                }
-                sent => sent,
-            }
-        } else {
-            self.dispatch_network_message_in(pass(DispatchStage::Fresh), message)
+        let pass = DispatchPass {
+            stage: DispatchStage::OfGroup { waits: !at_once },
+            own: false,
+        };
+        let sent = self.dispatch_network_message_in(pass, message);
+        #[cfg(all(feature = "transport-batching", feature = "codec-push"))]
+        let sent = match sent {
+            Ok(Dispatched::Sent) if message.outbound.qos.is_express() => self
+                .flush_express(message.outbound.conduit.priority)
+                .map(|()| Dispatched::Sent),
+            sent => sent,
         };
         match sent {
             Ok(Dispatched::Sent) => PushOutcome::Pushed,
             Err(SendWireError::Codec(refused)) => PushOutcome::Refused(refused),
             Err(SendWireError::TransportUnavailable) => PushOutcome::Lost,
+            Err(SendWireError::HeldConduit) => PushOutcome::Held,
             Ok(_) | Err(_) => PushOutcome::Congested,
         }
     }

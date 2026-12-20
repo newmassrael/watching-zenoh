@@ -1315,6 +1315,10 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// (`TxRoute::select_link`); empty while the session drives one link.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub links: &'a crate::session_actions::LinkSet<R>,
+    /// Whether the link waits for a frame's room in place whatever the runtime's links do: a
+    /// group's send, made under its own place alone (`DispatchStage::OfGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+    pub waits_in_place: bool,
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
     /// paces; `None` for every other route.
@@ -2149,6 +2153,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         self.tx.told(link, len, outcome, reliability, priority)
     }
 
+    /// Whether the link a frame of this route leaves by waits for its room in place: as the
+    /// runtime's links do, or as its one send does (`waits_in_place`).
+    #[cfg(wz_data_send)]
+    #[inline(always)]
+    pub(crate) fn links_wait(&self) -> bool {
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if self.waits_in_place {
+            return true;
+        }
+        R::LINKS_WAIT_FOR_ROOM
+    }
+
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
     /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
     /// retired under the half. A sender that holds the room (`reserved`, see
@@ -2184,7 +2200,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     &*driver,
                     reliability,
                     priority,
-                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                    deadline.ask().for_links(self.links_wait()),
                 ),
                 // A retired link has no room to wait for: the send answers that its writer went.
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
@@ -2960,6 +2976,8 @@ impl<R: SessionRuntime> GroupTx<R> {
             own: &self.link,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             links: &self.no_links,
+            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+            waits_in_place: false,
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]
             pacing: None,

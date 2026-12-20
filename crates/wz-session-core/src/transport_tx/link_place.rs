@@ -167,7 +167,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
                         &*driver,
                         reliability,
                         priority,
-                        wait.for_links(R::LINKS_WAIT_FOR_ROOM),
+                        wait.for_links(self.route.links_wait()),
                     ),
                     None => RoomAnswer::at_once(LinkRoom::Gone),
                 });
@@ -859,13 +859,14 @@ enum SlotAnswer {
 #[cfg(feature = "transport-tx-lend")]
 #[inline(never)]
 #[cfg(not(wz_ring_place))]
-fn room_lent<R: SessionRuntime, D: BoxedLinkDriver + ?Sized>(
+fn room_lent<D: BoxedLinkDriver + ?Sized>(
     driver: &D,
+    links_wait: bool,
     reliability: Reliability,
     priority: Priority,
     deadline: &mut PushDeadline,
 ) -> Result<Option<crate::link::TxLent>, LinkRoom> {
-    let wait = deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM);
+    let wait = deadline.ask().for_links(links_wait);
     let (answer, lent) = driver.wait_for_room_lent(reliability, priority, wait);
     deadline.spend(answer.waited_us);
     if answer.room == LinkRoom::Free {
@@ -921,7 +922,13 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         self.route.tell_time(link, &*driver);
         let lent = match room {
             Some(deadline) => {
-                match room_lent::<R, _>(&*driver, reliability, what.priority, deadline) {
+                match room_lent(
+                    &*driver,
+                    self.route.links_wait(),
+                    reliability,
+                    what.priority,
+                    deadline,
+                ) {
                     Ok(lent) => lent,
                     Err(room) => {
                         drop(driver);
@@ -1093,7 +1100,13 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         };
         #[cfg(feature = "fragment-pacing")]
         self.route.tell_time(link, &*driver);
-        let lent = match room_lent::<R, _>(&*driver, reliability, priority, deadline) {
+        let lent = match room_lent(
+            &*driver,
+            self.route.links_wait(),
+            reliability,
+            priority,
+            deadline,
+        ) {
             Ok(lent) => lent,
             Err(room) => {
                 drop(driver);
