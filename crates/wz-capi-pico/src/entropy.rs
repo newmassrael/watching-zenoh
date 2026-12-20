@@ -25,7 +25,7 @@
 use alloc::sync::Arc;
 use core::ffi::c_void;
 
-use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable, SharedDraw};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
@@ -117,6 +117,14 @@ pub(crate) struct EntropyHold(Arc<ProgramEntropy>);
 
 impl EntropySource for EntropyHold {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        self.fill(buf)
+    }
+}
+
+impl EntropyHold {
+    /// Fill `buf` from the program's calls, through a shared reference: the header's threading
+    /// contract lets several threads fill at once.
+    fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
         if buf.is_empty() {
             return Ok(());
         }
@@ -140,7 +148,7 @@ pub(crate) enum SessionEntropy {
 impl EntropySource for SessionEntropy {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
         match self {
-            Self::Program(hold) => hold.try_fill_bytes(buf),
+            Self::Program(hold) => hold.fill(buf),
             Self::Host(host) => {
                 // A test of a world with no randomness of the system's refuses it on its thread.
                 #[cfg(test)]
@@ -148,6 +156,38 @@ impl EntropySource for SessionEntropy {
                     return Err(EntropyUnavailable);
                 }
                 host.try_fill_bytes(buf)
+            }
+        }
+    }
+}
+
+/// The program's source is filled through a shared reference, so the session's draws need no lock
+/// for it where the host's need none either: the source then holds as the host's alone would.
+impl EntropyHolding for SessionEntropy {
+    const SHARED: Option<SharedDraw<Self>> = if HOST_SHARED.is_some() {
+        Some(SharedDraw::new(Self::fill_shared))
+    } else {
+        None
+    };
+}
+
+/// The host's draw through a shared reference, `None` where the host's source needs an exclusive
+/// one.
+const HOST_SHARED: Option<SharedDraw<crate::coop_host::Entropy>> =
+    <crate::coop_host::Entropy as EntropyHolding>::SHARED;
+
+impl SessionEntropy {
+    /// Fill `buf` through a shared reference: the draw [`EntropyHolding::SHARED`] states, and
+    /// only where the host's source states one of its own.
+    fn fill_shared(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        match self {
+            Self::Program(hold) => hold.fill(buf),
+            Self::Host(host) => {
+                #[cfg(test)]
+                if tests::system_refused() {
+                    return Err(EntropyUnavailable);
+                }
+                HOST_SHARED.ok_or(EntropyUnavailable)?.draw(host, buf)
             }
         }
     }
@@ -536,6 +576,46 @@ mod tests {
             assert_eq!(held.try_fill_bytes(&mut [0u8; 8]), Err(EntropyUnavailable));
             drop(held);
             zext_entropy_drop(zext_entropy_move(&mut entropy));
+        }
+    }
+
+    /// A session's source states a draw through a shared reference exactly where the host's source
+    /// states one, and that draw reaches the program's fill, as the exclusive draw does, with the
+    /// stream the program gives. Turned red by a shared draw stated where the host's needs an
+    /// exclusive one, by none where the host's has one, or by a shared draw that misses the
+    /// program's fill.
+    #[test]
+    fn a_sessions_source_shares_its_draw_where_the_hosts_does() {
+        assert_eq!(
+            SessionEntropy::SHARED.is_some(),
+            <crate::coop_host::Entropy as EntropyHolding>::SHARED.is_some()
+        );
+        let Some(shared) = SessionEntropy::SHARED else {
+            return;
+        };
+        let (first, second) = (Program::seeded(9), Program::seeded(9));
+        unsafe {
+            let (mut one, mut two) = (null_entropy(), null_entropy());
+            assert_eq!(zext_entropy_new(&mut one, &calls(&first)), Z_OK);
+            assert_eq!(zext_entropy_new(&mut two, &calls(&second)), Z_OK);
+            let by_shared = SessionEntropy::Program(
+                hold_of(zext_entropy_loan(&one))
+                    .expect("a live source")
+                    .clone(),
+            );
+            let mut by_own = SessionEntropy::Program(
+                hold_of(zext_entropy_loan(&two))
+                    .expect("a live source")
+                    .clone(),
+            );
+            let (mut drawn, mut owned) = ([0u8; 6], [0u8; 6]);
+            assert_eq!(shared.draw(&by_shared, &mut drawn), Ok(()));
+            assert_eq!(by_own.try_fill_bytes(&mut owned), Ok(()));
+            assert_eq!(drawn, owned, "one stream, whichever draw reads it");
+            assert_eq!(first.asked.load(Ordering::SeqCst), 6);
+            drop((by_shared, by_own));
+            zext_entropy_drop(zext_entropy_move(&mut one));
+            zext_entropy_drop(zext_entropy_move(&mut two));
         }
     }
 

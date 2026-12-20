@@ -111,7 +111,7 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
         "the generated sibling of `walk_request`'s `rid`: `Zenoh080Bounded::<RequestId>` upstream.",
     ),
     (
-        "out/wz-codecs/request.rs::read_with::",
+        "out/wz-codecs/request.rs::read_into_with::",
         "REFUSE",
         "the same field as `read_into` above, read where a chain hook drives the decode.",
     ),
@@ -121,7 +121,7 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
         "the generated sibling of `walk_response`'s `request_id`.",
     ),
     (
-        "out/wz-codecs/response.rs::read_with::",
+        "out/wz-codecs/response.rs::read_into_with::",
         "REFUSE",
         "the same field as `read_into` above, read where a chain hook drives the decode.",
     ),
@@ -183,7 +183,7 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
         "the generated sibling of `walk_msg_put`'s `slice_count`, correct for the same reason: the count is `Zenoh080Bounded::<u32>` upstream.",
     ),
     (
-        "out/wz-codecs/msg_put.rs::read_with::",
+        "out/wz-codecs/msg_put.rs::read_into_with::",
         "REFUSE",
         "the same field as `read_into` above, read where a chain hook drives the decode.",
     ),
@@ -218,6 +218,11 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
         "crates/wz-session-core/src/ext_admit.rs::read_wire_expr::",
         "REFUSE",
         "an undeclaration's scope, `Zenoh080Bounded::<ExprId>` upstream, as `walk_wireexpr`'s (`commons/zenoh-codec/src/core/wire_expr.rs` @ `let scope: ExprId = zodec.read(&mut *reader)?;`).",
+    ),
+    (
+        "out/wz-codecs/wire_expr_ext_body.rs::read_into::",
+        "TRUNCATE",
+        "an undeclaration's wire expression extension scope, read by upstream's `Zenoh080Header` through its plain `Zenoh080` as an `ExprLen` (`commons/zenoh-codec/src/network/declare.rs` @ `let scope: ExprLen = self.codec.read(&mut zeader)?;`), whose u16 read is `x as u16`: upstream cuts a varint past u16 where this read refuses it, a divergence open as a debt, not a faithful read.",
     ),
     (
         "crates/wz-session-core/src/ext_admit.rs::read_encoding::",
@@ -825,7 +830,7 @@ mod tests {
     fn narrow_vle_read_census_adjudicates_each_site_once() {
         let keys: BTreeSet<&str> = ADJUDICATED.iter().map(|(k, _, _)| *k).collect();
         assert_eq!(keys.len(), ADJUDICATED.len());
-        assert_eq!(ADJUDICATED.len(), 27);
+        assert_eq!(ADJUDICATED.len(), 28);
         let unreasoned: Vec<&str> = ADJUDICATED
             .iter()
             .filter(|(_, _, why)| why.trim().is_empty())

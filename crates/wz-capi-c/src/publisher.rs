@@ -956,7 +956,6 @@ pub(crate) unsafe fn declare_publisher_stated(
             links,
             node: None,
             plain,
-            canon: None,
         }) else {
             // The session has no entity id left, no room for the row, or is closed: a publisher
             // that cannot ask could never be told it matches.

@@ -102,8 +102,8 @@ use pipe_pair::GroupPair;
 use pipe_pair::put;
 use pipe_pair::{
     close_window, count_panics, get, mark_calling_thread, open_window, payload, put_delivered,
-    reply_closure, view, wait_for, Injecting, Pair, Seen, CONGESTION_BLOCK, DATA_KEY,
-    LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
+    reply_closure, view, wait_for, Injecting, Pair, Seen, ANSWERED_GET_TIMEOUT_MS,
+    CONGESTION_BLOCK, DATA_KEY, LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
 };
 
 #[global_allocator]
@@ -2925,7 +2925,7 @@ impl Bench {
         let over = counts.gets_over.load(Ordering::SeqCst);
         let mut closure = reply_closure(counts);
         assert_eq!(
-            get(self.pair.dialler(), &mut closure),
+            get(self.pair.dialler(), &mut closure, ANSWERED_GET_TIMEOUT_MS),
             Z_OK,
             "a get is taken"
         );
@@ -2995,7 +2995,7 @@ impl Bench {
         assert_eq!(z_liveliness_get_options_default(&mut options), Z_OK);
         let answers = listener_answers();
         options.timeout_ms = if answers {
-            pipe_pair::GET_TIMEOUT_MS
+            ANSWERED_GET_TIMEOUT_MS
         } else {
             UNANSWERED_GET_TIMEOUT_MS
         };
@@ -3861,7 +3861,7 @@ impl Doors {
             Z_OK
         );
         assert_eq!(
-            get(self.pair.dialler(), &mut closure),
+            get(self.pair.dialler(), &mut closure, ANSWERED_GET_TIMEOUT_MS),
             Z_OK,
             "a get is taken"
         );
@@ -3976,7 +3976,7 @@ impl Doors {
             "a reply channel is placed"
         );
         assert_eq!(
-            get(self.pair.dialler(), &mut callback),
+            get(self.pair.dialler(), &mut callback, ANSWERED_GET_TIMEOUT_MS),
             Z_OK,
             "a get is taken"
         );
@@ -4082,7 +4082,7 @@ impl Doors {
         let mut closure = reply_closure(counts);
         let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
         wz_capi_pico::z_get_options_default(&mut options);
-        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        options.timeout_ms = ANSWERED_GET_TIMEOUT_MS;
         assert_eq!(
             wz_capi_pico::z_get(
                 z_session_loan(self.pair.dialler()),
@@ -4117,7 +4117,7 @@ impl Doors {
         let mut closure = reply_closure(counts);
         let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
         wz_capi_pico::z_get_options_default(&mut options);
-        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        options.timeout_ms = ANSWERED_GET_TIMEOUT_MS;
         let ext = zext_get_options_t {
             ended: Some(on_get_end),
             ..Default::default()
@@ -4160,7 +4160,7 @@ impl Doors {
         let mut closure = reply_closure(counts);
         let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
         wz_capi_pico::z_get_options_default(&mut options);
-        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        options.timeout_ms = ANSWERED_GET_TIMEOUT_MS;
         let mut entries: [zext_link_outcome_t; 2] = std::mem::zeroed();
         let mut report: zext_link_report_t = std::mem::zeroed();
         report.struct_size = std::mem::size_of::<zext_link_report_t>();
@@ -4228,7 +4228,7 @@ impl Doors {
         let mut closure = reply_closure(counts);
         let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
         wz_capi_pico::z_get_options_default(&mut options);
-        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        options.timeout_ms = ANSWERED_GET_TIMEOUT_MS;
         assert_eq!(
             wz_capi_pico::z_get(
                 z_session_loan(self.pair.dialler()),
@@ -7851,7 +7851,7 @@ impl Stated {
         let mut closure = reply_closure(counts);
         let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
         wz_capi_pico::z_get_options_default(&mut options);
-        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        options.timeout_ms = ANSWERED_GET_TIMEOUT_MS;
         let ext = zext_get_options_t {
             destination: &self.listener_id,
             ..Default::default()

@@ -110,10 +110,9 @@ pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, 
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link, and read as the one type the engine composes of them
-/// (`ComposedLinks::Closed`).
-pub(crate) type HostLinks =
-    <wz_runtime_posix::host::Links<crate::LinkCount> as crate::ComposedLinks>::Closed;
+/// form holds a link, read as the one type the engine composes of them
+/// (`ComposedLinks::Closed`), and drawing from the host's source.
+pub(crate) type HostLinks = <<wz_runtime_posix::host::Links<crate::LinkCount> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<host::Entropy>;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
@@ -121,6 +120,7 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
     wz_runtime_posix::host::Links::new(local, dial)
         .counted_by::<crate::LinkCount>()
         .closed()
+        .drawing()
 }
 
 /// The common name of the subject of the server certificate of [`tls_material`].
@@ -205,14 +205,20 @@ pub(crate) fn tls_material_ending(
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
 /// held as its form holds them. Used by the group's tests and the listener's over the program's
 /// transport, so built only with one of them.
+/// They draw from a source of `E`: the host's, or the seed's of a simulation.
 #[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
-pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
+pub(crate) type AppLinks<E = host::Entropy> =
+    crate::app_link::AppLinks<crate::LinkCount, crate::app_link::AppSockets, E>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
-/// its form holds them.
+/// its form holds them, drawing from a source of `E`.
 #[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
-pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
-    crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
+pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+    transport: wz_session_core::app_transport::SessionTransport,
+) -> AppLinks<E> {
+    crate::app_link::AppLinks::new(transport)
+        .counted_by::<crate::LinkCount>()
+        .drawing::<E>()
 }
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -6193,20 +6199,21 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     }
 
     /// The host's links over the watched datagram socket, as the engine reads them.
-    type WatchedLinks = <IpLinks<
+    type WatchedLinks = <<IpLinks<
         WatchedUdp,
         host::TcpDial,
         wz_runtime_coop::stream_link::NoDial,
         wz_runtime_coop::group_transport::NoGroups,
         crate::LinkCount,
-    > as crate::ComposedLinks>::Closed;
+    > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<host::Entropy>;
 
     let router = Router::start(CatchAll::None);
     let engine = Session::<WatchedLinks, _>::open_stated(
         IpLinks::<WatchedUdp, host::TcpDial>::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
-            .closed(),
+            .closed()
+            .drawing(),
         StoppedClock,
         host::Entropy,
         config(&router).with(|config| CoopConfig {
@@ -7304,9 +7311,13 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     let router = Router::start(CatchAll::None);
-    let refused = Engine::open_stated(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+    let refused = Session::<_, host::Clock>::open_stated(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .drawing::<Dry>(),
         host::Clock,
         Dry,
         config(&router),
@@ -7336,9 +7347,13 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     let router = Router::start(CatchAll::None);
-    let opened = Engine::open_stated(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+    let opened = Session::<_, host::Clock>::open_stated(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .drawing::<Dry>(),
         host::Clock,
         Dry,
         config(&router),

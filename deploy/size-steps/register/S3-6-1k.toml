@@ -1,0 +1,15 @@
+title = "whether a bare put may be dropped asked once"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-one-decide-1220"
+change = "I283f9007697be38931417fdaea8b56e90afced84"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# No body of a name of its own goes: the second question, and the answer to a send lock found held,
+# were inlined in put_on_links.
+deletes = []
+after = ["S3-6-1j"]
+# api alone was read at this step; the other images were read at the branch's end, with S3-6-1l's.
+measured = ["api=-144"]

@@ -180,8 +180,9 @@ pub enum DriverLoopOutcome {
     InitAckPeerMismatch,
     /// The node refused the link while its handshake was running
     /// ([`crate::link_admission::LinkAdmission`]): it holds, or prefers, another link to the node
-    /// on the other end. The peer has been sent `Close(MAX_LINKS)`, the reason zenoh gives, and the
-    /// FSM stays where it was: nothing was sent or taken over the link that the application, or
+    /// on the other end. The peer has been told as the session's `link-refusal` policy says
+    /// (`Close(MAX_LINKS)`, the reason zenoh gives, or the link's end alone), and the FSM stays
+    /// where it was: nothing was sent or taken over the link that the application, or
     /// the peer's, could have seen, which is what a refusal after the handshake cannot say.
     ///
     /// Its own variant because nothing was wrong with the peer or the link: the open ends, as
@@ -1730,16 +1731,17 @@ pub trait EventSink {
 
     /// Whether the host takes another record now. A host whose delivery has no room left for
     /// what one more record can hand it answers `false`, and the walk of a datagram the link
-    /// keeps ([`Self::holds_datagram`]) stops before the next record, to go on from it on a later
-    /// step. Asked only of what follows a record it was handed, before that is read, so it alone
-    /// never keeps a step from moving on ([`Self::leaves_request`] may). Defaults to `true`.
+    /// keeps ([`crate::drive::LentDatagram::kept`]) stops before the next record, to go on from it
+    /// on a later step. Asked only of what follows a record it was handed, before that is read, so
+    /// it alone never keeps a step from moving on ([`Self::leaves_request`] may). Defaults to
+    /// `true`.
     fn takes_another(&mut self) -> bool {
         true
     }
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
-    /// a datagram the link keeps ([`Self::holds_datagram`]): of each Request the walk comes to,
-    /// before it is read, counted or admitted; and before the last fragment of a message is taken, whatever the message is, its kind being known only once it is rejoined.
+    /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]): of each Request the walk
+    /// comes to, before it is read, counted or admitted; and before the last fragment of a message is taken, whatever the message is, its kind being known only once it is rejoined.
     /// The walk of one left stops before it, so a host that leaves one says so of
     /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
     fn leaves_request(&mut self) -> bool {
@@ -1751,13 +1753,6 @@ pub trait EventSink {
     /// frame, after its last record and before what the frame's walk answers is acted on. Defaults
     /// to nothing.
     fn end_records(&mut self) {}
-
-    /// Whether the datagram being dispatched stays where the link holds it when its dispatch
-    /// stops before its end, to be lent again whole on a later step. Defaults to `false`: what
-    /// follows the first message is then parked as a copy, or, with no allocator, read at once.
-    fn holds_datagram(&self) -> bool {
-        false
-    }
 
     /// Whether a walk of a face's read reads another unit of the link's input
     /// (`face_read::FaceRead::walk`): a sink whose session closed reads none past the unit it was
@@ -1881,107 +1876,6 @@ impl EventSink for Unread {
     }
 
     fn takes_units(&mut self, _begun: bool) {}
-}
-
-/// The sink of one datagram's read, the one type every face's receive hands its walk: what is
-/// read goes to the session's sink `sink`, and whether another record is taken is the session's
-/// to say, whichever face the datagram came by. Whether the datagram stays where it lies when the
-/// read stops (`holds`) is the receive half's, read once for the datagram, since only the
-/// receive knows whether it lends the same bytes again.
-pub struct ReadSink<'a, F: ?Sized> {
-    holds: bool,
-    sink: &'a mut F,
-}
-
-impl<'a, F: EventSink + ?Sized> ReadSink<'a, F> {
-    /// The read of a datagram its receive keeps (`holds`) or not, into `sink`.
-    pub fn new(holds: bool, sink: &'a mut F) -> Self {
-        Self { holds, sink }
-    }
-}
-
-impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        self.sink.event(event)
-    }
-
-    fn hold(&mut self) {
-        self.sink.hold()
-    }
-
-    fn room_for_member(&self) -> bool {
-        self.sink.room_for_member()
-    }
-
-    #[cfg(feature = "alloc")]
-    fn judges(&self) -> bool {
-        self.sink.judges()
-    }
-
-    #[cfg(feature = "alloc")]
-    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> Admission {
-        self.sink.admit(facts)
-    }
-
-    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-        self.sink.record(record)
-    }
-
-    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
-        self.sink.fragment(fragment)
-    }
-
-    fn takes_another(&mut self) -> bool {
-        self.sink.takes_another()
-    }
-
-    fn leaves_request(&mut self) -> bool {
-        self.sink.leaves_request()
-    }
-
-    fn end_records(&mut self) {
-        self.sink.end_records()
-    }
-
-    fn holds_datagram(&self) -> bool {
-        self.holds
-    }
-
-    // The session's sink walks the records: a read's sink adds nothing the walk reads, so every
-    // face's read reaches the one walk of the session's sink.
-    #[cfg(any(
-        all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                feature = "alloc"
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "storage-profile"
-        )
-    ))]
-    #[inline]
-    fn walk_lent(
-        &mut self,
-        walk: LentWalk<'_>,
-    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-        self.sink.walk_lent(walk)
-    }
-
-    fn runs_on(&mut self) -> bool {
-        self.sink.runs_on()
-    }
-
-    fn takes_units(&mut self, begun: bool) {
-        self.sink.takes_units(begun);
-    }
 }
 
 /// Where a lent record lies and whose it is: what a walk hands each record with besides the
@@ -3322,11 +3216,74 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
 #[inline(always)]
 pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFlag>(
     chain: crate::reassembly_dispatch::ChainBytes<'_, K>,
-    (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+    channel: (bool, u64, crate::qos::Priority),
     face: ChainFace<'_>,
     sink: &mut F,
 ) -> Option<crate::parse_error::InboundParseError> {
     use crate::reassembly_dispatch::ChainBytes;
+    // A chain lent as shared storage is the frame its records lie in, so a keeper of what one
+    // carries takes a range of it rather than a copy.
+    #[cfg(feature = "rx-shared-bytes")]
+    let frame = match &chain {
+        ChainBytes::Lent(bytes) => Some(bytes),
+        _ => None,
+    };
+    let dropped_by_decode = walk_rejoined_records(
+        chain.as_slice(),
+        channel,
+        face,
+        #[cfg(feature = "rx-shared-bytes")]
+        frame,
+        sink,
+    );
+    // The chain's buffer goes back to its stage, which the sink's lock keeps, as it is let go of;
+    // a borrowed chain holds none.
+    if let ChainBytes::Kept(kept) = chain {
+        drop(kept);
+    }
+    dropped_by_decode
+}
+
+/// The records of `bytes`, a rejoined message, walked into `sink`, whose lock is held again after
+/// the last ([`walk_rejoined`]).
+#[cfg(all(
+    feature = "reassembly",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+        )
+    )
+))]
+// Out of line where a link and a member both rejoin, so both reach the one body; inlined where
+// only one face does.
+#[cfg_attr(
+    all(
+        feature = "session-unicast",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+    ),
+    inline(never)
+)]
+#[cfg_attr(
+    not(all(
+        feature = "session-unicast",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+    )),
+    inline(always)
+)]
+fn walk_rejoined_records<F: EventSink + ?Sized>(
+    bytes: &[u8],
+    (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+    face: ChainFace<'_>,
+    #[cfg(feature = "rx-shared-bytes")] frame: Option<&crate::link::RxBytes>,
+    sink: &mut F,
+) -> Option<crate::parse_error::InboundParseError> {
     let ChainFace {
         rules,
         source,
@@ -3358,13 +3315,6 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFla
     if let Some(sender) = source {
         sink.event(IterationEvent::MulticastSource(sender));
     }
-    // A chain lent as shared storage is the frame its records lie in, so a keeper of what one
-    // carries takes a range of it rather than a copy.
-    #[cfg(feature = "rx-shared-bytes")]
-    let frame = match &chain {
-        ChainBytes::Lent(bytes) => Some(bytes),
-        _ => None,
-    };
     // A chain the session names no namespace for is admitted by `()`, which keeps every
     // record: the one ingress either walk below is handed.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3396,7 +3346,7 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFla
     let walked = {
         let walk = LentWalk::new(
             rules,
-            chain.as_slice(),
+            bytes,
             reliable,
             sn,
             priority,
@@ -3449,7 +3399,7 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFla
     )))]
     let walked = crate::drive::walk_records_in_place(
         rules,
-        chain.as_slice(),
+        bytes,
         crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
         #[cfg(feature = "rx-shared-bytes")]
         frame,
@@ -3461,12 +3411,7 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFla
         admit,
         &mut *sink,
     );
-    // The chain's buffer goes back to its stage, which the sink's lock keeps, as it is let go of;
-    // a borrowed chain holds none.
     sink.hold();
-    if let ChainBytes::Kept(kept) = chain {
-        drop(kept);
-    }
     walked.err().filter(|_| reports_decode_error)
 }
 

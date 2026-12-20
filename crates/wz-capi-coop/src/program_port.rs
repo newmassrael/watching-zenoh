@@ -18,7 +18,7 @@ use core::ffi::{c_char, c_void};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableCall, TableLock};
+use wz_session_core::app_transport::{AppPort, AppTransport};
 
 /// The program's `open(context, link, kind, locator)`; `locator` is NUL-terminated and valid for
 /// the call.
@@ -88,10 +88,7 @@ pub fn transport_over(
 ) -> AppTransport {
     let mut table = AppLinkTable::new();
     table.state_datagram_facts(facts);
-    let transport = AppTransport::new(
-        Box::new(PortLock(wz_platform::sync::Lock::new(table))),
-        port,
-    );
+    let transport = AppTransport::new(table, port);
     match thread {
         Some(thread) => transport.with_thread_reader(thread),
         None => transport,
@@ -180,16 +177,6 @@ impl Drop for ProgramCalls {
             // SAFETY: the program's drop, once, after the last call of the others.
             unsafe { drop(self.context) }
         }
-    }
-}
-
-/// The lock a transport's table is held under: the platform's, a host's mutex or an image's
-/// critical section, whichever the build has, so the same transport serves either.
-struct PortLock(wz_platform::sync::Lock<AppLinkTable>);
-
-impl TableLock for PortLock {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        self.0.with(|table| call.run(table))
     }
 }
 

@@ -379,25 +379,6 @@ impl<'k> DeclareOrder<'k> {
         self.key
     }
 
-    /// This order on `key` in place of the key it was made on, cut again as [`Self::new`] cuts
-    /// it, the session holding keys up to `longest`: for a key the session keeps in another form
-    /// than the caller handed (its canon form, kept under the take that declares it), which every
-    /// reader of the order then reads.
-    pub fn keyed<'f>(&self, key: &'f str, longest: Quota) -> DeclareOrder<'f> {
-        DeclareOrder {
-            links: self.links,
-            ..DeclareOrder::new(
-                key,
-                self.stated,
-                longest,
-                self.given,
-                self.given_own,
-                self.given_hands,
-                self.restricted,
-            )
-        }
-    }
-
     /// `why`, a refusal before the key step, at the step the key step answers it at: a key the
     /// entity's own declaration names past the session's bound first, at the key; a kind this
     /// build keeps no row of at the entity; any other at the key where the step would declare

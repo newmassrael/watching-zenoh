@@ -55,7 +55,7 @@ struct Kept {
 /// zenoh-pico's reading of `text`, `None` when it refuses it. Its `join` is one value a group's
 /// open splits at `|` into the addresses it joins
 /// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
-/// `while ((ip = strsep(&joins, "|")) != NULL) {`).
+/// `for (char *ip = strsep(&joins_cursor, "|"); ip != NULL; ip = strsep(&joins_cursor, "|")) {`).
 fn pico_reads(text: &str) -> Option<Kept> {
     let view = _z_string_t {
         _slice: _z_slice_t {

@@ -834,8 +834,10 @@ pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
 /// one declaration stamped with the interest's id for each queryable whose links admit `to` and
 /// whose key meets the Interest's, or for an AGGREGATE Interest one under the Interest's own key
 /// (the id of the first match, complete where any match is), then the `Final`, sent even when
-/// nothing matched so the peer's CURRENT Interest ends. Nothing is staged: the chain is read off
-/// the table as it stands when the face's drain sends it. How many declarations.
+/// nothing matched so the peer's CURRENT Interest ends. A chain whose link refuses a declaration
+/// ends there with no `Final`, which would tell the peer it was told every queryable. Nothing is
+/// staged: the chain is read off the table as it stands when the face's drain sends it. How many
+/// declarations.
 ///
 /// This is the queryable twin of the subscriber chain
 /// (`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`)
@@ -877,6 +879,7 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
     let interest_key = pattern.unwrap_or("**");
     let mut declared = 0usize;
     let mut merged: Option<(u64, bool)> = None;
+    let mut refused = false;
     rows.any_row(|queryable| {
         if !queryable.origin.allows_remote()
             || !queryable.links.admits(to)
@@ -890,22 +893,27 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
                 None => (queryable.id, queryable.complete),
             });
         } else {
-            let _ = sink.send_declare_queryable_reply(
-                queryable.id,
-                queryable.pattern,
-                queryable.complete,
-                interest_id,
-            );
-            declared = declared.saturating_add(1);
+            refused = sink
+                .send_declare_queryable_reply(
+                    queryable.id,
+                    queryable.pattern,
+                    queryable.complete,
+                    interest_id,
+                )
+                .is_err();
+            declared = declared.saturating_add(usize::from(!refused));
         }
-        false
+        refused
     });
     if let Some((queryable_id, complete)) = merged {
-        let _ =
-            sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
-        declared = declared.saturating_add(1);
+        refused = sink
+            .send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id)
+            .is_err();
+        declared = declared.saturating_add(usize::from(!refused));
     }
-    let _ = sink.send_declare_final_reply(interest_id);
+    if !refused {
+        let _ = sink.send_declare_final_reply(interest_id);
+    }
     declared
 }
 
@@ -8725,6 +8733,39 @@ mod request_decode_isolation_tests {
 mod local_matching_tests {
     use super::*;
     use crate::locality::Locality;
+
+    /// A queryable Interest's answer whose link refuses a declaration ends there, with no `Final`,
+    /// which would tell the peer that it was told every queryable that matches: one by queryable
+    /// at the refused one, an AGGREGATE one at its declaration. The CONTROL is each answer on a
+    /// link that takes it. Turned red by `answer_queryable_interest` writing past a refusal.
+    #[cfg(all(
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    #[test]
+    fn a_queryable_answer_refused_a_declaration_ends_without_its_final() {
+        use crate::declare_reply_sink::Recorder;
+        let mut reg = QueryableRegistry::new();
+        for key in ["q/a", "q/b"] {
+            reg.register(key, |_q, _responder| {})
+                .expect("no quota is stated on this table");
+        }
+        let ask = |aggregate, link: &Recorder| {
+            let declared =
+                reg.answer_queryable_interest(1, None, aggregate, FaceLink::UNNAMED, link);
+            (declared, link.take())
+        };
+        let (declared, whole) = ask(false, &Recorder::default());
+        assert_eq!((declared, whole.len()), (2, 3), "CONTROL: {whole:?}");
+        let (declared, gathered) = ask(true, &Recorder::default());
+        assert_eq!((declared, gathered.len()), (1, 2), "CONTROL: {gathered:?}");
+
+        let why = crate::send_wire_error::SendWireError::Expired;
+        let (declared, told) = ask(false, &Recorder::refusing(&whole[1], why));
+        assert_eq!((declared, &told[..]), (1, &whole[..1]));
+        let (declared, told) = ask(true, &Recorder::refusing("queryable ", why));
+        assert_eq!((declared, told.len()), (0, 0), "{told:?}");
+    }
 
     /// The session-local half sees a queryable declared on THIS session.
     /// This is the fact `Querier::get_matching_status` was missing: the

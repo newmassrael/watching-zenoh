@@ -40,6 +40,7 @@ mod tests {
     use std::net::{TcpListener, UdpSocket};
 
     use wz_runtime_coop::session_drive::{Locator, SessionLinks};
+    use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -93,6 +94,12 @@ mod tests {
             .link_endpoints()
             .expect("a dialled link knows both ends");
         assert_eq!(ends.dst.as_str(), std::format!("udp/[::1]:{udp_port}"));
-        assert!(ends.src.as_str().starts_with("udp/[::]:"), "{}", ends.src);
+        // The address its datagrams leave from, where a dialled socket is connected; the
+        // unspecified one it was bound to elsewhere.
+        let own = match <PosixUdpSocket as DatagramSocket>::CONNECTS {
+            true => "udp/[::1]:",
+            false => "udp/[::]:",
+        };
+        assert!(ends.src.as_str().starts_with(own), "{}", ends.src);
     }
 }

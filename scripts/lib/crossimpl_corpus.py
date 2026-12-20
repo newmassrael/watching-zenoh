@@ -710,6 +710,10 @@ def local_fn_bodies(code: str) -> dict[str, str]:
     return bodies
 
 
+# The crate imported under another name, which a body then calls the library through.
+FFI_ALIAS_RE = re.compile(r"\buse\s+" + PICO_FFI_CRATE + r"\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+
+
 def pico_ffi_imports(code: str) -> set[str]:
     """Names a file pulls in from `zenoh_pico_sys`, so a test that CALLS one is
     reaching the linked C library even though it never names the crate.
@@ -726,6 +730,10 @@ def pico_ffi_imports(code: str) -> set[str]:
                          code):
         names |= set(re.findall(r"[A-Za-z0-9_]+", m.group(1)))
     for m in re.finditer(PICO_FFI_CRATE + r"\s*::\s*([A-Za-z0-9_]+)", code):
+        names.add(m.group(1))
+    # `use zenoh_pico_sys as pico;` names the crate itself, so a body that says `pico::_z_..`
+    # calls the library as surely as one that names the crate (`endpoint_link_table.rs`).
+    for m in FFI_ALIAS_RE.finditer(code):
         names.add(m.group(1))
     names.discard("self")
     return names
@@ -1101,21 +1109,25 @@ def scan_file(path: Path, by_helper: dict[str, set[str]],
 # start zenohd. The resolver read only `common::*` and a file's own functions, so the two
 # importing files read as reaching nothing, and the nine tests in them that say
 # `wz-proves: none -- ..` were refused as wz<->wz tests claiming foreign proof (Layer A4-3,
-# 2026-11-29). `use super::<module>::{..}` is the shape the corpus uses for it.
+# 2026-11-29). `use super::<module>::{..}` is the shape the corpus uses for it, and
+# `use crate::<module>::{..}` names a module of the test target's root the same way: the
+# files of `it_wz_capi_pico` reach wz's pico library through `crate::drop_in::PicoLib`.
 SIBLING_USE_RE = re.compile(
-    r"\buse\s+super\s*::\s*([A-Za-z0-9_]+)\s*::\s*(\{[^{}]*\}|[A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)")
+    r"\buse\s+(super|crate)\s*::\s*([A-Za-z0-9_]+)\s*::\s*"
+    r"(\{[^{}]*\}|[A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)")
 
 
-def sibling_imports(code: str) -> dict[str, dict[str, str]]:
-    """`use super::<module>::{..}` in one file: module -> {name here: item there}.
+def sibling_imports(code: str) -> dict[tuple[str, str], dict[str, str]]:
+    """`use super::<module>::{..}` and `use crate::<module>::{..}` in one file:
+    (`super` or `crate`, module) -> {name here: item there}.
 
     Read from the STRIPPED text, like every other resolver input here. An `a as b`
     item is named `b` in the importing file and `a` in the module it comes from.
     """
-    out: dict[str, dict[str, str]] = {}
+    out: dict[tuple[str, str], dict[str, str]] = {}
     for m in SIBLING_USE_RE.finditer(code):
-        module, items = m.group(1), m.group(2).strip("{} \n")
-        names = out.setdefault(module, {})
+        anchor, module, items = m.group(1), m.group(2), m.group(3).strip("{} \n")
+        names = out.setdefault((anchor, module), {})
         for item in items.split(","):
             words = item.split()
             if not words or words == ["self"]:
@@ -1151,13 +1163,28 @@ def impl_methods(code: str, type_name: str) -> set[str]:
     return names
 
 
-def _sibling_path(path: Path, module: str) -> Path:
-    """The file `use super::<module>` names from `path`, which a module of its own is.
+def _sibling_path(path: Path, anchor: str, module: str) -> Path:
+    """The file `use super::<module>` names from `path`, which a module of its own is, or
+    the file `use crate::<module>` names: a module of the test target's root, the nearest
+    directory above `path` that holds a `main.rs`, below the `tests` directory.
 
     Unresolved is a FAILURE, not an empty answer: an import this cannot follow is a
     route to a foreign implementation it cannot see, which is the defect this exists
     to close.
     """
+    if anchor == "crate":
+        for root in path.parents:
+            if (root / "main.rs").is_file():
+                for candidate in (root / (module + ".rs"), root / module / "mod.rs"):
+                    if candidate.is_file():
+                        return candidate.resolve()
+                break
+            if root.name == "tests":
+                break
+        raise RuntimeError(
+            "crossimpl_corpus: %s imports `crate::%s`, which is neither %s.rs nor %s/mod.rs"
+            " beside the main.rs of its test target. Teach _sibling_path the module layout"
+            " it uses -- do not let the import go unread." % (path, module, module, module))
     for candidate in (path.parent / (module + ".rs"), path.parent / module / "mod.rs"):
         if candidate.is_file():
             return candidate.resolve()
@@ -1194,8 +1221,8 @@ def scan_files(paths: list[Path], by_helper: dict[str, set[str]],
         _raw, code = source(path)
         classes = {k: set(v) for k, v in by_helper.items()}
         pkgs = {k: set(v) for k, v in pkgs_by_helper.items()}
-        for module, names in sorted(sibling_imports(code).items()):
-            sib = _sibling_path(path, module)
+        for (anchor, module), names in sorted(sibling_imports(code).items()):
+            sib = _sibling_path(path, anchor, module)
             if sib in seen or sib == path:
                 continue
             sib_classes, sib_pkgs = helpers_of(sib, seen | {path})
@@ -1362,6 +1389,39 @@ fn through_a_method() { let r = Rig; r.start(); }
 #[test]
 fn through_nothing() { quiet(); let _ = BUDGET; }
 '''
+# The linked library imported under another name: only the test whose call graph says
+# `pico::` reaches it, and a local of the alias's name reaches nothing.
+_SELFTEST_ALIAS = '''\
+use zenoh_pico_sys as pico;
+
+fn ask() -> i8 { unsafe { pico::_z_probe() } }
+
+#[test]
+fn through_the_alias() { ask(); }
+
+#[test]
+fn a_local_named_like_the_alias() { let pico = 1; let _ = pico; }
+'''
+# A module of a test target's root, `use crate::drop::..` from a file below it: the type it
+# exports opens the wz binary its method resolves.
+_SELFTEST_TARGET_MAIN = '''\
+mod drop;
+mod files;
+'''
+_SELFTEST_TARGET_MODULE = '''\
+pub struct Lib;
+impl Lib { pub fn open() -> Lib { let _ = wz_capi_pico_cdylib(); Lib } }
+pub fn quiet() {}
+'''
+_SELFTEST_TARGET_USER = '''\
+use crate::drop::{quiet, Lib};
+
+#[test]
+fn through_the_root() { let _ = Lib::open(); }
+
+#[test]
+fn through_nothing_there() { quiet(); }
+'''
 
 def selftest() -> bool:
     import tempfile
@@ -1421,6 +1481,44 @@ def selftest() -> bool:
             print("SELFTEST CONTROL sibling imports: the importing file reaches %s by "
                   "itself, so the fixture no longer covers the defect"
                   % sorted(alone.classes), file=sys.stderr)
+
+    # Red if the crate imported under another name is not read as the crate, or if a local of
+    # that name is read as a call of it.
+    with tempfile.TemporaryDirectory() as td:
+        alias = Path(td) / "alias.rs"
+        alias.write_text(_SELFTEST_ALIAS)
+        got_alias = {t.name: sorted(t.classes)
+                     for t in scan_file(alias, by_helper, pkgs_by_helper).tests}
+        want_alias = {"through_the_alias": ["codec"], "a_local_named_like_the_alias": []}
+        if got_alias != want_alias or PICO_FFI_CRATE + "::" in _SELFTEST_ALIAS:
+            ok = False
+            print("SELFTEST an aliased import of the linked library: %s; expected %s"
+                  % (got_alias, want_alias), file=sys.stderr)
+
+    # Red if `use crate::<module>` is not followed to the module beside its test target's
+    # main.rs. The CONTROL is the importing file read alone, which must drive no wz binary.
+    with tempfile.TemporaryDirectory() as td:
+        target = Path(td) / "tests" / "it_fixture"
+        (target / "files").mkdir(parents=True)
+        (target / "main.rs").write_text(_SELFTEST_TARGET_MAIN)
+        module = target / "drop.rs"
+        module.write_text(_SELFTEST_TARGET_MODULE)
+        user = target / "files" / "user.rs"
+        user.write_text(_SELFTEST_TARGET_USER)
+        cf = {c.path.name: c
+              for c in scan_files([module, user], by_helper, pkgs_by_helper)}["user.rs"]
+        got_target = {t.name: t.spawns_external for t in cf.tests}
+        want_target = {"through_the_root": True, "through_nothing_there": False}
+        if cf.binaries != ["wz-capi-pico"] or got_target != want_target:
+            ok = False
+            print("SELFTEST a module of the test target's root: binaries %s, tests %s; "
+                  "expected ['wz-capi-pico'], %s" % (cf.binaries, got_target, want_target),
+                  file=sys.stderr)
+        if scan_file(user, by_helper, pkgs_by_helper).binaries != [IN_PROCESS_PKG]:
+            ok = False
+            print("SELFTEST CONTROL a module of the test target's root: the importing file "
+                  "drives a wz binary by itself, so the fixture no longer covers the defect",
+                  file=sys.stderr)
 
     # Red if a resolver a constant holds is reached by nothing that names the constant, or is
     # credited to the function written before it: the runs of the demo's two engines hold theirs so.

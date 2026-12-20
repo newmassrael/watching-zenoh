@@ -47,6 +47,10 @@ struct Told {
     heard: Arc<Mutex<Heard>>,
 }
 
+impl crate::LinksEntropy for Told {
+    type Source = <HostLinks as crate::LinksEntropy>::Source;
+}
+
 impl SessionLinks<LinkCount> for Told {
     type Body = <HostLinks as SessionLinks<LinkCount>>::Body;
 

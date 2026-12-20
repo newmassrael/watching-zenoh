@@ -947,6 +947,63 @@ fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one(
     );
 }
 
+/// An open lays out the cell its entropy source lies in, of the bytes that cell of its links'
+/// source takes (`engine::entropy_cell_bytes`), so the open asks the heap nothing for it; a build
+/// whose tables take their memory on use lays none out. Turned red by a plan that leaves the cell
+/// out (`lay_out_open`), lays it out twice, or of other bytes than the source's cell.
+#[test]
+fn an_open_lays_out_the_cell_of_its_entropy_source() {
+    let plan = sim_plan(&client_config()).expect("the build's limits lay an arena out");
+    let cells: Vec<Option<usize>> = plan
+        .rows()
+        .filter(|row| row.part() == "entropy cell")
+        .map(|row| row.bytes())
+        .collect();
+    #[cfg(not(wz_on_use))]
+    assert_eq!(
+        cells,
+        [Some(crate::engine::entropy_cell_bytes::<SimLinks>())],
+        "one cell, of the source's bytes"
+    );
+    #[cfg(wz_on_use)]
+    assert!(
+        cells.is_empty(),
+        "no cell where the tables take their memory on use"
+    );
+}
+
+/// A session over the host's links, whose source has no bytes, drops nothing and draws through a
+/// shared reference (`EntropyHolding::SHARED`), as zenoh-pico's kernel generator: in every form
+/// its source lies in no cell and the open lays out no row for it, where reads lead and follow
+/// each other too, since a source that keeps no state of the caller's takes no lock. Turned red
+/// by a cell laid out for it (`SessionEntropy::cell_bytes_by`,
+/// `SessionEntropy::drawn_beside_cell_bytes`, `ArenaPlan::lay_entropy`), or by the host's
+/// source stating no shared draw.
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_source_drawn_through_a_shared_reference_lies_in_no_cell() {
+    use wz_session_core::entropy::EntropyHolding;
+
+    type Links = crate::tests::HostLinks;
+    type Source = <Links as crate::LinksEntropy>::Source;
+    assert!(
+        core::mem::size_of::<Source>() == 0 && Source::SHARED.is_some(),
+        "CONTROL: the host's source has no bytes and draws through a shared reference"
+    );
+    let plan = plan_over::<Links, wz_runtime_posix::host::Clock>(&client_config())
+        .expect("the build's limits lay an arena out");
+    let cells: Vec<Option<usize>> = plan
+        .rows()
+        .filter(|row| row.part() == "entropy cell")
+        .map(|row| row.bytes())
+        .collect();
+    assert_eq!(
+        (crate::engine::entropy_cell_bytes::<Links>(), cells),
+        (0, Vec::new()),
+        "no cell, no row"
+    );
+}
+
 /// A build whose links take their buffers of their pipeline lays out no row of the links'
 /// buffers: each link takes its own of the heap as it opens, shaped as its session's config states
 /// once the session is established, and the plan still sizes them by the batch. Turned red by a
@@ -3262,6 +3319,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the runtime's span out");
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
+    #[cfg(not(wz_on_use))]
+    plan.lay_entropy(64);
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     plan.lay_claims(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
@@ -3494,6 +3553,8 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let recorded = Recorded::leaked();
@@ -3538,6 +3599,8 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
             Err(EntropyUnavailable)
         }
     }
+
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
 
     /// A memory that holds nothing: every reserve refused.
     struct NoRoom;
@@ -3606,6 +3669,10 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
 
     /// The world's links, whose book of udp ports the heap refuses.
     struct BookRefused(SimLinks);
+
+    impl crate::LinksEntropy for BookRefused {
+        type Source = <SimLinks as crate::LinksEntropy>::Source;
+    }
 
     impl SessionLinks<LinkCount> for BookRefused {
         type Body = <SimLinks as SessionLinks<LinkCount>>::Body;

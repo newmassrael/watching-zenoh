@@ -1,0 +1,14 @@
+title = "a put that goes to no peer decided in the one take"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-one-decide-1220"
+change = "Id64696b504048391830beeab394ef4728fe5a4ec"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+deletes = ["Session::decide_alone"]
+after = ["S3-6-1i"]
+# Against S3-6-1i's branch. The body goes from pdef and api, whose faces share a send lock; nostd
+# never had it, and ship keeps it for a put its one take decides nothing of.
+measured = ["nostd=+0", "pdef=-140", "api=-156", "ship=+0"]

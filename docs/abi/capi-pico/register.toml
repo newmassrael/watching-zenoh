@@ -2213,6 +2213,48 @@ when it is made moves that refusal to the constructor, where the program can act
 path that delivers data never asks the memory.
 '''
 
+[[revision]]
+revision = 126
+major = 1
+records = ["payload-arena-bytes", "session-pieces-lent-unflattened"]
+summary = '''
+The payload memory is one arena stated in bytes. zext_object_pool_counts_t reads payload_bytes as
+the arena's bytes, its allocator's control among them, 0 for none, and no longer refuses a value
+that is not 0; its three counts of payload blocks, small_payload_blocks, medium_payload_blocks and
+large_payload_blocks, are gone, so writers and cancellation_tokens follow link_events_listeners.
+The kinds ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK and
+ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK are replaced by ZEXT_OBJECT_POOL_KIND_PAYLOAD, 24, the
+last number, and ZEXT_OBJECT_POOL_KINDS is 25: its report is in bytes (slot_bytes 1, slots and
+bytes the arena's, in_use and high_water the bytes its blocks hold now and at most, refused the
+payloads it refused), and zext_object_pool_kind_t takes largest_free_bytes at its end, the arena's
+largest free block, 0 for every other kind. The size classes report the kinds' slots alone. A
+config's limits key states the payload memory as HELD_PAYLOAD_BYTES; HELD_SMALL_PAYLOAD_BLOCKS,
+HELD_MEDIUM_PAYLOAD_BLOCKS and HELD_LARGE_PAYLOAD_BLOCKS are refused as names no limit has, and a
+build that states one of them, or PAYLOAD_SMALL_BLOCK_BYTES or PAYLOAD_MEDIUM_BLOCK_BYTES, is
+refused by name.
+A break, approved by the owner, 2026-12-19: The arena hands each payload a block of its own bytes, so counts of blocks of three sizes stated
+nothing the arena reads but their sum: one count of bytes states it whole, and the report of the
+memory payloads take is its bytes and its largest free block rather than three pools of blocks it
+no longer keeps.
+
+A sample an advanced subscriber held back or recovered, and a reply the session's own cache
+answers a get with, are lent to the callback where they lie in the session's chunks: the payload,
+the attachment and the encoding's schema each as the pieces it lies in, whatever the build. A
+program that needs one in one slice copies it in its own call: z_bytes_to_slice, a clone or a
+take of the sample or reply, z_encoding_to_string, z_encoding_clone and
+zext_publisher_set_metadata each copy it there (a schema into the call's own frame, which holds
+the longest a message carries) and return -78 where what they keep has no room; z_encoding_equals
+copies each schema into a room of its own the same way; z_bytes_get_contiguous_view and zext_encoding_get_parts return -75 for a
+part in several pieces. The key is lent in one slice. The advanced subscriber holds back no sample
+whose key is longer than the longest key a session stores, as it holds back none too long for its
+chunks. The build policy held-payload-pieces is gone, and a build that states it is refused by
+name. No signature, type or layout changes.
+A change of meaning, approved by the owner, 2026-12-19: Laying a part whole for the call took a block of the payload memory on the session's thread for
+every held sample and cached reply, so a hand could fail for room the program never asked for; a
+copy made in the program's own call is made only when the program needs it and its failure is
+that call's return.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

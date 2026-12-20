@@ -758,6 +758,10 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
     // and a datagram the stack failed is counted lost here (`Self::offer`).
     const TELLS_LOSS: bool = false;
 
+    // No sender of a group comes back for a chain; said as the session's links say it, so the
+    // group's frames and the links' are written by one body.
+    const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
+
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
         let offered = self.wire.offer(datagram, priority, reliable);
         #[cfg(feature = "transport-stats")]

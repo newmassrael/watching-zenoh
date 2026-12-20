@@ -1,0 +1,15 @@
+title = "a key's form judged where the key is made: the doors send the text a key holds"
+design = "docs/size/steps/key-form.md"
+section = "3"
+status = "branch"
+branch = "key-form-1219"
+change = "Id75a5cdca7025edcd96d9bb461c492e8badcfaf6"
+families = ["doors", "keyexpr"]
+cases = ["pico-api-coop-nostd"]
+owner = "key-form-1219"
+# The zenoh-pico bodies of what the replacement deletes are 0 bytes: its doors send the text a key
+# holds. The images measured here build without the key gate, where the rewriting was already left
+# out, so the step's own bytes are the kept text of keyexpr-canonical-only off.
+estimate = [0, 200]
+deletes = ["declared_form", "form_within_bound", "with_sent_key", "canonized_then", "SENDS_CANON_FORM", "PartsForm::Verbatim", "verbatim_parts"]
+measured = ["nostd=-176", "pdef=-176", "api=-176", "ship=-2608"]

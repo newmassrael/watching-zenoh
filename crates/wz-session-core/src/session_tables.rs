@@ -363,7 +363,7 @@ impl DeclaredRow {
     /// tables' to say ([`SessionTables::row_of_entity_word`]).
     pub fn in_word(word: u64) -> Option<(Self, u32)> {
         let table = DeclaredTable::of_code(word >> ENTITY_WORD_TABLE_SHIFT)?;
-        let generation = (word >> ENTITY_WORD_GENERATION_SHIFT) as u32;
+        let generation = word_generation(word);
         // A handle names the low half of the generation above its index.
         let bits = (u32::from(generation as u16) << 16) | u32::from(word as u16);
         let row = core::num::NonZeroU32::new(bits)?;
@@ -388,6 +388,11 @@ pub const ENTITY_WORD_TABLE_SHIFT: u32 = 48;
 /// Where an entity's word holds the whole generation of its row: above its 16-bit index.
 const ENTITY_WORD_GENERATION_SHIFT: u32 = 16;
 const _: () = assert!(ENTITY_WORD_TABLE_SHIFT + u8::BITS <= 62);
+
+/// The whole generation an entity's word holds of its row.
+const fn word_generation(word: u64) -> u32 {
+    (word >> ENTITY_WORD_GENERATION_SHIFT) as u32
+}
 
 /// Why an entity's word names no row standing ([`SessionTables::row_of_entity_word`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2159,12 +2164,46 @@ impl FilterFacts {
 /// The words a write filter's row keeps for the ABI that declared its entity, the loan of the
 /// entity's key first and its facts beside it: the address the ABI keeps of the loan reaches the
 /// facts ([`FilterFacts::beside_loan`]), so the ABI keeps one address of the row and no copy of
-/// what the row holds.
+/// what the row holds. An engine that keeps its write filters' records apart from a table of rows
+/// keeps the same words for each filter's entity, in a place of their own that does not move while
+/// the record stands, and the facts are reached beside its loan the same way.
 #[repr(C)]
 #[derive(Debug)]
-struct FilterWords {
+pub struct FilterWords {
     loan: KeyLoan,
     facts: FilterFacts,
+}
+
+impl FilterWords {
+    /// The zero words of a write filter, which its ABI writes once the filter is declared.
+    pub const fn new() -> Self {
+        Self {
+            loan: KeyLoan::zero(),
+            facts: FilterFacts::zero(),
+        }
+    }
+
+    /// The loan, which the engine lends the filter's key in as it makes the record
+    /// ([`KeyLoan::lend`]).
+    pub fn key_loan(&self) -> &KeyLoan {
+        &self.loan
+    }
+
+    /// The words of the loan, where they lie: at this value's own address.
+    pub fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// The words of the facts, where they lie.
+    pub fn facts(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
+        self.facts.words()
+    }
+}
+
+impl Default for FilterWords {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl core::fmt::Debug for FilterFacts {
@@ -3053,13 +3092,43 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if named.text() != self.key.as_str() {
             return false;
         }
-        let holds = self
-            .plain
-            .get()
-            .and_then(|way| way.head)
-            .is_some_and(|head| head.names(named.wire()));
+        let holds = self.head_named(named).is_some();
         self.planned.set(holds);
         holds
+    }
+
+    /// The head and the facts of the plain way where `named` is the filter's key named by that
+    /// head's declaration alone, what a put of the way is written from: `None` for a key named
+    /// otherwise and for a way that keeps no head.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn way_named(
+        &self,
+        named: crate::named_key::NamedKey<'_>,
+    ) -> Option<(
+        crate::lent_push::PutHead,
+        crate::publish_options::PlainPutParams,
+    )> {
+        if named.text() != self.key.as_str() {
+            return None;
+        }
+        Some((
+            self.head_named(named)?,
+            self.words.facts.levels().plain_params()?,
+        ))
+    }
+
+    /// The plain way's head, where the declaration it is written for alone is what `named` names
+    /// its key by.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    #[inline(always)]
+    fn head_named(
+        &self,
+        named: crate::named_key::NamedKey<'_>,
+    ) -> Option<crate::lent_push::PutHead> {
+        self.plain
+            .get()?
+            .head
+            .filter(|head| head.names(named.wire()))
     }
 
     /// Forget the plan, if one stands: what it was made for moved, and the next put plans again.
@@ -4807,19 +4876,6 @@ fn unkept(why: KeyUnkept) -> RegisterError {
     }
 }
 
-impl RegisterError {
-    /// A key whose canon form was not kept, refused as a key: a text with no form is held as no
-    /// key of any length, so it is refused as one past the bound, and a form is refused as its key
-    /// is. A named conversion, not a `From`: a `?` that converts into `RegisterError` infers
-    /// its source from the one conversion there is, and a second would leave it unread.
-    pub fn of_canon_unkept(why: crate::bounded::CanonUnkept) -> Self {
-        match why {
-            crate::bounded::CanonUnkept::Refused(_) => RegisterError::KeyexprTooLong,
-            crate::bounded::CanonUnkept::Unkept(why) => unkept(why),
-        }
-    }
-}
-
 /// What the row of a declaration says of its key: what the one insert of every kind reads off the
 /// row it wrote ([`EntityPlace::put`]), a write filter's as an entity's.
 trait KeyedRow {
@@ -6480,35 +6536,35 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         word: u64,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        let (_, found) = self.kept_row(word)?;
+        let (row, _) = DeclaredRow::in_word(word)?;
+        let found = self.kept_row(row, word)?;
         found.callback.closed().then(|| found.loan.words())
     }
 
-    /// Let go of the row the session's close kept for its key ([`Going::Closed`]) whose entity's
-    /// word is `word`, at its handle's undeclaration: the row leaves its slot, its key let go of
+    /// Let go of the row the session's close kept for its key ([`Going::Closed`]), `row`, whose
+    /// entity's word is `word`, at its handle's undeclaration: the row leaves its slot, its key let go of
     /// here, under the lock the tables are held by, and what is left of its callback handed back
     /// to drop where no lock is held. A call of it that still runs keeps it until that call ends.
     /// `None` for a word of no row the close kept.
     #[cfg(feature = "carries-zenoh-session-rules")]
-    pub fn release_closed(&mut self, word: u64) -> Option<TakenRow<F>> {
-        let (row, _) = self.kept_row(word)?;
+    pub fn release_closed(&mut self, row: DeclaredRow, word: u64) -> Option<TakenRow<F>> {
+        self.kept_row(row, word)?;
         self.release_entity(row)
     }
 
-    /// The row the session's close kept ([`Going::Closed`]) whose entity's word is `word`, at the
-    /// word's whole generation, with what it keeps: retired, held in its slot, named by the table
+    /// What the session's close kept ([`Going::Closed`]) of `row`, whose entity's word is `word`,
+    /// at the word's whole generation: retired, held in its slot, named by the table
     /// of a kind the close keeps. Its callback is taken by the close, or by the last of its calls
     /// that still ran at the close as that call ends.
     #[cfg(feature = "carries-zenoh-session-rules")]
-    fn kept_row(&self, word: u64) -> Option<(DeclaredRow, &Subscriber<F, P>)> {
-        let (row, generation) = DeclaredRow::in_word(word)?;
+    fn kept_row(&self, row: DeclaredRow, word: u64) -> Option<&Subscriber<F, P>> {
         row.table.listener().filter(|kind| kept_at_close(*kind))?;
         let handle = SubscriberHandle::from_bits(row.row)?;
         let entities = self.subscribers();
-        if entities.slots().retired_generation(handle.place()) != Some(generation) {
+        if entities.slots().retired_generation(handle.place()) != Some(word_generation(word)) {
             return None;
         }
-        entities.retired(handle).map(|found| (row, found))
+        entities.retired(handle)
     }
 
     /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
@@ -6825,9 +6881,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the table of `row` still holds it in a slot, live or retired while a call of it
     /// runs ([`SlotsRef::holds_slot`]): the wait of an undeclaration of any kind, read through the
-    /// slots of its table alone.
-    pub fn holds_row(&self, row: DeclaredRow) -> bool {
-        self.slots_of(row.table).holds(row.row)
+    /// slots of its table alone. Named by an entity's `word` too, the row is the one of the word's
+    /// whole generation ([`Self::entity_word`]), not another its handle's bits name.
+    pub fn holds_row(&self, row: DeclaredRow, word: Option<u64>) -> bool {
+        let slots = self.slots_of(row.table);
+        slots.holds(row.row)
+            && word.is_none_or(|word| {
+                Handle::<()>::from_bits(row.row)
+                    .map(Handle::place)
+                    .and_then(|at| {
+                        slots
+                            .live_generation(at)
+                            .or_else(|| slots.retired_generation(at))
+                    })
+                    == Some(word_generation(word))
+            })
     }
 
     // ---- write filters, the Interests they hold, and matching listeners --------------------

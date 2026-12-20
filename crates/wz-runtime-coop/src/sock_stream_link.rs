@@ -318,6 +318,13 @@ where
     }
 }
 
+/// The source of the stack these links wrap, whose platform they run on.
+impl<S: crate::session_runtime::LinksEntropy, F, N: CountKind> crate::session_runtime::LinksEntropy
+    for SockStreamLinks<S, F, N>
+{
+    type Source = S::Source;
+}
+
 impl<S, F, N: CountKind> SessionLinks<N> for SockStreamLinks<S, F, N>
 where
     S: PlacesStream<N> + 'static,

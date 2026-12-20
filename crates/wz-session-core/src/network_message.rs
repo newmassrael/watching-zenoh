@@ -3952,16 +3952,16 @@ pub fn named_put_stats_class(keyexpr: &str, pl_bytes: usize) -> crate::stats::Ne
 }
 
 /// [`push_stats_class`] for a Put or a Del a sender writes from its parts (the key's mapping `id`
-/// and `suffix`, the payload's length and the attachment's), with no owned message to read: the
-/// class [`push_stats_class`] gives the owned Push of the same parts, whose Del is sized by its
-/// attachment alone.
+/// and `suffix`, the payload's length and the metadata), with no owned message to read: the class
+/// [`push_stats_class`] gives the owned Push of the same parts, whose Del is sized by its
+/// attachment alone. The attachment is counted as far as the build writes it.
 #[cfg(all(feature = "transport-stats", feature = "codec-push"))]
 pub fn publication_stats_class<F>(
     id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     kind: crate::sample::SampleKind,
     payload: usize,
-    attachment: usize,
+    meta: &crate::metadata::PushMetadata<'_>,
     resolve_alias: F,
 ) -> crate::stats::NetworkStatsClass
 where
@@ -3969,6 +3969,11 @@ where
 {
     use crate::sample::SampleKind;
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage};
+    let attachment = if cfg!(feature = "pubsub-attachment") {
+        meta.attachment.map_or(0, <[u8]>::len)
+    } else {
+        0
+    };
     let space = stats_space_of_key(id, suffix, &resolve_alias);
     match kind {
         SampleKind::Put => NetworkStatsClass::net(
@@ -6833,11 +6838,17 @@ mod shared_decode_tests {
     test,
     feature = "transport-stats",
     feature = "alloc",
+    feature = "codec-frame",
     feature = "attachment-bytes",
     any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response"
+        all(feature = "codec-push", feature = "rx-push"),
+        all(
+            any(
+                feature = "codec-request",
+                all(feature = "codec-response", feature = "rx-response")
+            ),
+            any(feature = "rx-control", feature = "session-unicast", wz_group_frames)
+        )
     )
 ))]
 mod attachment_identity_tests {

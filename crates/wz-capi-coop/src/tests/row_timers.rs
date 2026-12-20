@@ -100,7 +100,7 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
 /// A link that speaks in every tick of its keep-alive sends no KeepAlive, and the same link quiet
 /// sends one each tick: the line's speech, not the clock alone, decides a tick's KeepAlive, as
 /// zenoh-pico's task does (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-/// `if (ztu->_common._transmitted == false) {`). The CONTROL is the quiet leases after, in which
+/// `if (!ztu->_common._transmitted) {`). The CONTROL is the quiet leases after, in which
 /// they leave. Turned red by a keep-alive sent at its due whatever the line said, or one whose
 /// timer is not re-armed once a put spoke in its tick.
 #[test]
