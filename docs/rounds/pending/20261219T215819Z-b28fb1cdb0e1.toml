@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A subscriber is undeclared in one hold of the session: its name is judged and its row is taken in the same hold.
+'''
+changes = '''
+wz-capi-coop and wz-session-core: the hold taken first to see whether the row stands is gone; the generation check and the search moved into the hold that takes the row. A build with a router still reads first.
+'''
+verification = '''
+a_subscriber_is_undeclared_in_one_hold_of_the_session is red on main since ae07c48b50 and green here. Undeclare tests pass in three forms, the router's closure drops and a row closed pass, and clippy passes in the coop, session-core and capi-pico forms.
+'''
+carry = '''
+The fix costs bytes against main at f02d751022: nostd -92, pdef +4, api +84, ship +132, RAM +0. What stays is the check that keeps a late undeclare from taking a new row. The undeclare's instruction count was not measured.
+'''
