@@ -506,7 +506,7 @@ raw profile's. A lane is the one that holds the work today; **none** is work no 
 | the queryable matched, the query made, called and let go | `_z_trigger_queryables`, `_z_queryable_cache_data_clear`, `_z_rc_decrease_strong` | 2,044 | `DirectSink::request`, `pin_request`, `pin_walk`, `run_peer_queryable`, `call_pinned` | 1,573 | -471 | **none** |
 | program | `on_query` | 35 | the same | 40 | +5 | none: the probe |
 | the reply's payload made | `z_bytes_copy_from_buf` | 497 | `Block::with_room`, `slice_from` | 368 | -129 | **none** |
-| the reply's door and its bookkeeping | `z_query_reply`, `_z_send_reply` | 752 | `send_reply` 579, `reply_query` with `write_at_query_place` 556 | 1,135 | +383 | **none** |
+| the reply's door and its bookkeeping (776 with the key's alias and the options' defaults, section 11) | `z_query_reply`, `_z_send_reply` | 752 | `send_reply` 579, `reply_query` with `write_at_query_place` 556 | 1,135 | +383 | **none** |
 | the reply and the Final sent | `_z_send_n_msg`, twice | 3,147 | `Answer::send_to`, twice: `dispatch_reply_parts`, `push_within` | 3,842 | +695 | send |
 | the Final's bookkeeping, the query dropped | `_z_query_clear` without its send | 395 | `end_answer` with `write_at_query_place` | 327 | -68 | **none** |
 | unknown | | -5 | | 0 | +5 | |
@@ -598,3 +598,91 @@ pin; wz then deletes its 698 B. Two things the first try showed must hold:
 Until then no wz step here takes the chain's share. What is left of the messages read once the chain is taken
 out (+256 asking, +329 answering) is the view filled, lent and checked: `lend_view` and `read_response` or
 `read_request`, which `docs/size/steps/codec-one-form.md` section 3 (R1) already deletes.
+
+## 11. The reply's door, line by line
+
+One reply, host-peer-admin, several threads, main at `86d4150f2f`, instructions a query, the send left out.
+zenoh-pico's side is 776, not the 752 of section 10.2: the alias of the key (16) and the options' defaults (8)
+were not counted there. wz's is 1,135, so the door is **+359**.
+
+| work | zenoh-pico | Ir | wz | Ir | diff |
+|---|---|---:|---|---:|---:|
+| the arguments read, the reply described | `z_query_reply` 63, `_z_send_reply` 90, `_z_n_msg_make_reply_ok_put` 63, the key's alias 16, options 8 | 240 | `send_reply` 212, `Session::reply_query` 178, `SendParts::of` 36, `take_moved_bytes` 30, three small ones 21 | 477 | +237 |
+| the link's place, its locks | none here: 152 in `_z_send_n_msg` | 0 | `write_at_query_place` 270 | 270 | +270 |
+| the key admitted | `_z_keyexpr_intersects` | 47 | `admit_reply` 53, `KeyFacts::of` 45 | 98 | +51 |
+| the query's row found | a pointer | 0 | the plane's lock and unlock | 10 | +10 |
+| the session reached | `_z_session_weak_upgrade_if_open` 72, the count given back 17 | 89 | `ReachEngine::reach` 54, given back 12 | 66 | -23 |
+| what was moved in, freed | `z_bytes_drop`, two | 400 | `Block::drop` | 214 | -186 |
+| **together** | | **776** | | **1,135** | **+359** |
+
+zenoh-pico takes its two locks inside the send, 152 for one message. Set beside wz's place and locks, the door
+is +207 and the send of section 10 is 152 the more.
+
+### 11.1 Why wz does what zenoh-pico does not
+
+| work only wz does | why |
+|---|---|
+| the session's lock under the send lock | policy: the place is checked under the session's lock, the link's room waited for without it, so a full link holds no reader of another |
+| `answer_wire`, the link's generation compared | a place is used again by another link; a reply to the link that left is dropped and counted (`note_stale`) |
+| the query's row found by generation and id, then marked by `raise` | a query kept past its callback is answered from any thread, with no pointer into the session |
+| `raised`, the hold on the link's replies | the replies of a call and its Final leave in one send |
+| `fits` | the bound `MAX_REPLY_PAYLOAD_BYTES`; zenoh-pico has none |
+| `group_at` and the group's closure | a query that came over a group is answered on it; zenoh-pico has one transport |
+| `SendingOn` | a droppable put reads which send holds the lock |
+| the branch to the session's own get | local delivery; zenoh-pico has the same branch |
+
+### 11.2 The same thing done in two layers
+
+- **The key's facts**, read at the match and again at each reply. They serve one question, whether a key
+  intersects itself. zenoh-pico does not ask it: two equal texts intersect
+  (`vendor/zenoh-pico/src/session/keyexpr.c` @ `bool _z_keyexpr_intersects(`).
+- **The reply's record**, written four times: `QueryAnswer`, then `AnswerOf` beside `query::Answer`, then
+  `ReplyParts`, then the writer. zenoh-pico writes one `_z_zenoh_message_t`.
+- **The session closed**, asked four times: the handle's mark, `reply_query`, and `live_held` before and
+  after the lock. They are not one check: an ended session is still reached by its handle, and only the mark
+  gives `_Z_ERR_SESSION_CLOSED`. Together they are a few instructions.
+
+### 11.3 The body that stays and the bodies that go
+
+`Session::reply_query` stays. It has three callers in the api image: the C door, the admin space, and the
+responder a handler writes into. `send_reply` stays as the C door of the three kinds.
+
+Bytes are main at `c83f2b1a01`, nostd / pdef / api. Nostd links no query. A body with no symbol is compiled into its
+caller, and its bytes are inside that one's.
+
+| body that goes | nostd | pdef | api |
+|---|---:|---:|---:|
+| `KeyFacts::intersects_itself`, the facts each responder kept | - | in `admit_reply` 148 | in `admit_reply` 148 |
+| `query::Answer`, `ReplyTo` and its `StagesReplies` | - | in `send_reply` 3,136 | in `reply_query` 1,386 |
+| `Route::reply`, `QueryMarshal::reply`, `QueryMarshal::session_closed` | - | in `send_reply` 3,136 | in `send_reply` 1,591 |
+| `QueryResponder::over`, `of_facts`: `borrowing` is their one body | - | no symbol | no symbol |
+
+### 11.4 The probe: the whole list gone at once
+
+Branch `probe-reply-door-1220`, `816bf76c20`: 77 lines added, 218 gone. Measured against `c83f2b1a01`:
+
+| image | flash | RAM | symbols |
+|---|---:|---:|---|
+| nostd | 0 | 0 | |
+| pdef | -288 | 0 | `send_reply` -245, `admit_reply` -48 |
+| api | -96 | 0 | `admit_reply` -48, `reply_query` -43, `send_reply` +5 |
+
+Instructions were not measured, and the verdict does not wait for them. What the list can give back is at most
+`KeyFacts::of` 45 and the 34 of `admit_reply` beside its comparison, 79 together; half of the +359 is 180,
+and half of the +207 is 104. **The probe stops here**, below half.
+
+The four records are three now, and the compiler had already folded the one that went, which is why its lines are gone
+and the image hardly moves. Compiling `reply_query` into its callers, to fold the next one, made three copies
+of it: +1,240 B on api.
+
+### 11.5 What holds the rest
+
+- **The place and its locks, 270 beside 152.** Of it 58 is letting the session's lock go (`LiveCore::drop`,
+  a `CoreGuard::drop` of 43 in it) and 38 is taking the two. It is the hold every send takes, not the reply's.
+- **The record between the door and the writer, about 60 in `reply_query`** (its lines that read
+  `QueryAnswer` and write `ReplyParts`; an estimate). One record from the door to the writer deletes
+  `QueryAnswer`, `ReplyFrom` and `AnswerOf`, and changes `SessionApi::reply_query` for its three
+  engines. `ReplyParts` cannot say two things the answer says: the query's own QoS is wanted, and the
+  responder's clock is to stamp it. Both have to be settled before the door writes it.
+
+Both with the probe are at most some 140 of the 359 before anything is taken from the locks.
