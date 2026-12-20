@@ -978,12 +978,11 @@ impl AppWaits {
         }
     }
 
-    /// What every wait over `on` makes first, what the drive thread owes the program (a wait is
-    /// made by a step, on the drive thread), and then the bound of the wait in the transport's
-    /// milliseconds: `None` for an empty `on`, which waits for nothing. An entry another stack
-    /// names bounds it at a look ([`LOOK_US`]).
-    fn settled_bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
-        self.transport.settle();
+    /// The bound of a wait over `on` in the transport's milliseconds: `None` for an empty `on`,
+    /// which waits for nothing. An entry another stack names bounds it at a look ([`LOOK_US`]).
+    /// What the drive thread owes the program is made by the step the wait is made in, which
+    /// begins by making it.
+    fn bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
         if on.is_empty() {
             return None;
         }
@@ -1064,7 +1063,7 @@ impl LinkWaits for AppWaits {
     // A wait is made by a step, which begins by making what a thread that may not call the
     // program left due (the drive thread's step), so the wait owes the program nothing first.
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        if let Some(timeout_ms) = self.settled_bound(on, timeout_us) {
+        if let Some(timeout_ms) = self.bound(on, timeout_us) {
             self.wake
                 .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
         }
@@ -1075,7 +1074,7 @@ impl LinkWaits for AppWaits {
     // connection. A socket or an event is not this transport's, so the wait cannot tell it ready,
     // and it is answered ready, as a stack that cannot tell answers every entry.
     fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
-        let Some(timeout_ms) = self.settled_bound(on, timeout_us) else {
+        let Some(timeout_ms) = self.bound(on, timeout_us) else {
             return 0;
         };
         let mut found = Found {
