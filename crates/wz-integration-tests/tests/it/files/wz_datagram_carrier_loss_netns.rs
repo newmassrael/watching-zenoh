@@ -40,8 +40,10 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{netns_privileged, NetnsPair};
-use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_runtime_coop::group_transport::{
+    GroupHalves, GroupReceive, GroupRx, GroupSend, GroupTransport,
+};
+use wz_runtime_coop::udp_link::{DatagramSocket, UDP_RX_CAPACITY};
 use wz_runtime_posix::host::UdpSocket;
 use wz_runtime_posix::multicast::{bind_link, HostGroupTransport, Loopback, SocketConfig};
 
@@ -66,7 +68,7 @@ const ARRIVES_WITHIN: Duration = Duration::from_secs(5);
 /// A member of [`GROUP`] on the veth host end, as a session's group face holds one. The
 /// datagram one member sends loops back to the other, wherever the operating system's own
 /// setting would not.
-fn member() -> HostGroupTransport<UdpSocket> {
+fn member() -> GroupHalves<HostGroupTransport<UdpSocket>> {
     let link = bind_link::<UdpSocket>(
         IpAddr::V4(GROUP),
         GROUP_PORT,
@@ -77,15 +79,16 @@ fn member() -> HostGroupTransport<UdpSocket> {
         },
     )
     .expect("join the group on the veth host end");
-    HostGroupTransport::new(link.read, link.write, link.group, None)
+    let rx = GroupRx::lent_or_own(None, || vec![0; UDP_RX_CAPACITY]);
+    HostGroupTransport::halves(link.read, link.write, link.group, rx, 1, link.destinations)
 }
 
-/// The next datagram `group` reads within `within`, or `None`.
-fn read(group: &mut HostGroupTransport<UdpSocket>, within: Duration) -> Option<Vec<u8>> {
+/// The next datagram `joined` reads within `within`, or `None`.
+fn read(joined: &mut impl GroupReceive, within: Duration) -> Option<Vec<u8>> {
     let deadline = Instant::now() + within;
     let mut got = None;
     while Instant::now() < deadline {
-        if group.recv_with(&mut |bytes, _| got = Some(bytes.to_vec())) {
+        if joined.recv_with(&mut |bytes, _| got = Some(bytes.to_vec())) {
             return got;
         }
         thread::sleep(Duration::from_millis(10));
@@ -123,8 +126,11 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
         return;
     }
     let ns = NetnsPair::up("grplost", GROUP_HOST_CIDR, GROUP_PEER_CIDR);
-    let mut watched = member();
-    let mut other = member();
+    let GroupHalves {
+        transport: mut watched,
+        receive: mut joined,
+    } = member();
+    let mut other = member().transport;
     assert!(
         watched.open() && other.open(),
         "both members hold their sockets"
@@ -134,7 +140,7 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
     // carries data before anything is removed.
     assert_eq!(other.try_send_to_group(b"before"), GroupSend::Sent);
     assert_eq!(
-        read(&mut watched, ARRIVES_WITHIN).as_deref(),
+        read(&mut joined, ARRIVES_WITHIN).as_deref(),
         Some(&b"before"[..]),
         "the link carries a member's group datagram while up"
     );
@@ -144,7 +150,7 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
     // The premise: the read half has nothing to say about a removed interface,
     // and the carrier is still up for it.
     assert_eq!(
-        read(&mut watched, SILENT_FOR),
+        read(&mut joined, SILENT_FOR),
         None,
         "removal must leave the read half silent (that is why the writer is the \
          source of this loss)"

@@ -1,0 +1,13 @@
+title = "a member's reply sent straight through the face"
+design = "docs/size/steps/group-one-face.md"
+section = "2.14"
+status = "branch"
+branch = "group-reply-direct-1220"
+change = "I394990835d5bcbd9381d9192a23acf8362ee8303"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-join-open-1219"
+# Read against the tip of G0-u.
+measured = ["pico-api-coop-nostd=-833"]
+deletes = ["GroupPush::answer", "MulticastReplySink::send_response_final, as a group's", "GroupTx::offer_final"]
+after = ["G0-u"]

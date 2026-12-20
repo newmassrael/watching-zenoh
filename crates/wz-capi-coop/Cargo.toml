@@ -213,6 +213,7 @@ default = [
     "group-rx-burst",
     "group-own-source-filter",
     "group-port-kept",
+    "group-answer-resume",
     "multicast-loopback",
     "accept-cookie",
     "handshake-sieve",
@@ -1065,6 +1066,12 @@ group-port-kept = []
 # that comes to nothing before any was up goes to the session at once. A group lost once up is
 # joined again past its reopen wait either way, as zenoh-pico's reopen task rejoins it.
 group-join-retry = []
+# `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused,
+# its Final not sent, kept in the group's row and gone on with from that reply by the row's walks
+# until it is written whole. Off, as zenoh-pico's answer on its multicast transport, the answer
+# stops at the refused reply: what was written stays written, no Final follows and nothing of it
+# is kept. It changes nothing in a build that joins no group.
+group-answer-resume = []
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-runtime-posix`'s feature of the same name), which this feature puts in the policy's domain
 # (`wz-session-core`'s `carries-multicast-loopback`). Off, the policy holds os-default alone and
@@ -1244,7 +1251,11 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # `multicast-declarations` policy is on. Off, which is pico's default build, whose members declare
 # no keyexpr on a group, and on a group of a session that keeps them not, the face holds one peer's
 # aliases.
-multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
+multicast-declarations = [
+    "group",
+    "wz-capi-port/group-dialects",
+    "wz-session-core/carries-multicast-declarations",
+]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned
 # submodules (`vendored`), and every call into it is under one lock (its `host-lock`), because the
@@ -2015,7 +2026,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # built without a kind an order of it, as another crate of a build may, and reads the refusal.
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push"] }
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push", "group-dialects"] }
 
 [lints]
 workspace = true

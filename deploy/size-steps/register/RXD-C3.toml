@@ -1,0 +1,9 @@
+title = "the faces' rows read by one body: the ask read from the session's state"
+design = "docs/size/steps/conn-one-reader.md"
+section = "4"
+status = "withdrawn"
+families = ["connectivity"]
+cases = ["pico-api-coop-nostd"]
+owner = "fold-group-1218"
+measured = ["api=+0", "ship=+64"]
+reason = "the reader is one body on main already (read_row 3,940 B in the api image of 1a9cb90e33), so no copy is left to fold: cherry-picked onto it (cae2d86cf2) the step read api +0, ship +64, nostd and pdef +0, RAM +0, read_asked_row taking read_row's 3,934 B and the entry 29 B more"

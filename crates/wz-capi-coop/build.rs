@@ -145,6 +145,18 @@ use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS, WALK
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 
+/// The form the bytes of a group's holders are written down in, whole: `std,group-host,connectivity`
+/// and what they turn on. Any feature beside them may size a holder anew, so a build of one more
+/// is another form (`wz_group_bytes`, `src/tests/arena.rs`).
+const GROUP_BYTES_FORM: [&str; 6] = [
+    "CARGO_FEATURE_CONNECTIVITY",
+    "CARGO_FEATURE_ENGINE_ROWS",
+    "CARGO_FEATURE_GROUP",
+    "CARGO_FEATURE_GROUP_HOST",
+    "CARGO_FEATURE_PUSH",
+    "CARGO_FEATURE_STD",
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=src/dep_statements.rs");
     let vars: Vec<String> = std::env::vars_os()
@@ -162,6 +174,15 @@ fn main() {
              feature of this crate that asks for it, or that none does"
         ),
         None => {}
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_group_bytes)");
+    if GROUP_BYTES_FORM.into_iter().all(set)
+        && vars
+            .iter()
+            .filter(|var| var.starts_with("CARGO_FEATURE_"))
+            .all(|var| GROUP_BYTES_FORM.contains(&var.as_str()))
+    {
+        println!("cargo:rustc-cfg=wz_group_bytes");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
