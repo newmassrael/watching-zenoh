@@ -936,6 +936,16 @@ impl ByteBuf {
         }
     }
 
+    /// An empty string's payload: no bytes, its start at the library's terminator, which the
+    /// pointer reaches whole, as a C reader of the view reads it.
+    fn empty_text() -> Self {
+        Self {
+            start: NonNull::from(&EMPTY_C_STRING).cast::<u8>(),
+            extent: 0,
+            block: None,
+        }
+    }
+
     /// A payload that READS `run` where it lies and allocates nothing: a lent payload of one piece
     /// for a run in one slice ([`Self::lent`]), else a lent chain of its slices along its lender's
     /// chunks, which a reader walks piece by piece and a clone or a holder copies, joined.
@@ -1144,8 +1154,7 @@ impl ByteBuf {
     fn copy_range(&self, at: usize, len: usize, terminated: bool) -> Result<Self, NoRoom> {
         if len == 0 {
             return Ok(if terminated {
-                // SAFETY: a static's bytes stand for as long as any holder reads them.
-                unsafe { Self::lent(&EMPTY_C_STRING[..0]) }
+                Self::empty_text()
             } else {
                 Self::new()
             });
@@ -1666,8 +1675,7 @@ impl ByteBuf {
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
             .ok_or(NoRoom)?;
         if len == 0 {
-            // SAFETY: a static's bytes stand for as long as any holder reads them.
-            return Ok(unsafe { Self::lent(&EMPTY_C_STRING[..0]) });
+            return Ok(Self::empty_text());
         }
         let block = Block::copy_of_parts(parts, true).ok_or(NoRoom)?;
         Ok(Self::over(block, len))
