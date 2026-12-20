@@ -766,6 +766,51 @@ fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no
     });
 }
 
+/// A read that ended the session closes the rows before any close drained the links: it lets go of
+/// what each row holds and tells no other life anything, and the close after it ends the life of
+/// the link that did not bring the end, a loss of no peer's. The client ends at the loss of the
+/// link it dialled, with the link of an attached face still up beside it. CONTROL: both faces
+/// were up, and the read's own loss is noted. Turned red by a row closed ahead of the drain that
+/// tells its life of the close (`Session::close_row` without its reading of `EngineHalf::released`),
+/// which ends the attached face's link in the read and notes it as lost.
+#[cfg(feature = "listen")]
+#[test]
+fn a_read_that_ends_the_session_leaves_the_other_links_life_to_the_close() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(sim.config());
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("a free face is dialled");
+        sim.reads_until(&engine, "the attached face to come up", || {
+            engine.faces_up() == 2
+        });
+        let lost = engine.takes.links_lost_by_lives.load(SeqCst);
+        let noted = engine.takes.losses_noted.load(SeqCst);
+        first.send(Command::Close);
+        sim.reads_until(&engine, "the dialled link's end to end the session", || {
+            wz_capi_port::SessionDrive::is_closed(&*engine)
+        });
+        let counts = || {
+            (
+                engine.takes.links_lost_by_lives.load(SeqCst) - lost,
+                engine.takes.losses_noted.load(SeqCst) - noted,
+            )
+        };
+        assert_eq!(counts(), (1, 1), "seed {seed:#x}: the read's own loss");
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert_eq!(
+            counts(),
+            (2, 1),
+            "seed {seed:#x}: the close ended the other, no loss"
+        );
+        assert_eq!(engine.links_held(), 0, "seed {seed:#x}: no link is held");
+    });
+}
+
 /// A close made while a reader sits in the reader's seat cannot close the rows there: the reader
 /// closes them as it stands up (`Session::hand_over_close`), before anything drops the session,
 /// by the one body the close's own pass runs. The reader's sitting is one turn of the test's own
@@ -822,4 +867,39 @@ fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_
             "seed {seed:#x}: nothing written past the close"
         );
     });
+}
+
+/// What the checker searches of a close (`wz_host_sync::model`), every schedule of its threads.
+#[cfg(all(feature = "listen", feature = "threads", feature = "model"))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::CatchAll;
+    use wz_host_sync::{model::scope, Parker};
+
+    /// A close beside the stand-up of the reader in the seat lets the links go by one of the two,
+    /// whatever their order: the close finds the seat free, or the reader finds the session closed
+    /// (`Session::hand_over_close`). The reader is let go on by a thread the close does not order, so
+    /// every stale read the memory model allows it is searched. CONTROL: the session held its link
+    /// before. Turned red by either fence of the two left out (`Session::let_go_link`,
+    /// `seat::Seated`'s stand-up).
+    #[test]
+    fn a_close_beside_a_stand_up_lets_the_links_go_by_one_of_them() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            assert_eq!(engine.links_held(), 1, "CONTROL: the session's link");
+            let let_on = Parker::new();
+            scope(|threads| {
+                let closing = engine.sit_as_reader(|| {
+                    let closing = threads.spawn(|| wz_capi_port::SessionDrive::close(&*engine));
+                    let letting = threads.spawn(|| let_on.unpark());
+                    let_on.park();
+                    letting.join();
+                    closing
+                });
+                closing.join();
+            });
+            assert_eq!(engine.links_held(), 0, "the links went with the close");
+        });
+    }
 }

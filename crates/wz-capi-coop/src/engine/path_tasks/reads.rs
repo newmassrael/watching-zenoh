@@ -104,9 +104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PathRun::Running { run: ran }) => *ran == run,
             _ => false,
         };
-        if !(runs && held.read.live)
-            || self.reader_run.load(Ordering::Acquire) != run
-            || self.closed.load(Ordering::Acquire)
+        if !(runs && held.read.live) || self.run_now() != run || self.closed.load(Ordering::Acquire)
         {
             return Some(false);
         }
@@ -180,7 +178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let member = member_of(index);
         let set = {
             let mut held = lock(&path.held);
-            if self.reader_run.load(Ordering::Acquire) != run {
+            if self.run_now() != run {
                 return;
             }
             held.read.live = true;
