@@ -1,0 +1,7 @@
+value = "8b63f2661396cc1d8b2f2ec4124c072adf17b923"
+at = 1797777724
+
+[[prefixes]]
+items = [3240, 3238, 3239, 3241]
+verdict = "fail"
+said = "form:wz-session-core.51244621: first error: error: unused import: `crate::lent_control::LentDeclaration` --> crates/wz-session-core/src/session_actions.rs:2645:5"
