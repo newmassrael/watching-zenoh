@@ -13884,10 +13884,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // What went to the link is held: the reply, or the Err in the place of a reply whose own
-        // bytes cannot be written. One neither of which could be written was counted, and nothing
-        // of it is held.
+        // bytes cannot be written. One neither of which could be written was counted, nothing of it is
+        // held, and its caller is told it did not go.
         let Some(sent) = actions.send_reply_or_err(parts) else {
-            return true;
+            return false;
         };
         // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
         // none to write again; a writer that waits for room comes back with it.

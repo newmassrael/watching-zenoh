@@ -11999,9 +11999,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// is ended as answered. A build that holds none answers `false`.
     pub fn replies_lost(&self) -> bool {
         #[cfg(feature = "transport-batching")]
-        return crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_lost();
+        {
+            crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_lost()
+        }
         #[cfg(not(feature = "transport-batching"))]
-        false
+        {
+            false
+        }
     }
 
     /// Settle a drain of the conduits that `lost` what they held, for want of room where it was
