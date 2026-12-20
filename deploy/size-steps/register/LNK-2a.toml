@@ -1,0 +1,19 @@
+title = "one writer of a link at a time: the read's own frames under the send lock, its wait within the lease"
+design = "docs/size/steps/links-pico.md"
+section = "7"
+status = "branch"
+branch = "links-turn-1220"
+change = "If9819700878717b89a3e91fe70f4e990860c1934"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# What LNK-2 stands on: with the read's KeepAlive, Close and handshake steps under the lock the
+# session's sends take, the link's own flag guards nothing. This step deletes no body and grows the
+# images that have a send lock; LNK-2 takes it back, and the replacement is judged whole.
+# Measured with scripts/size-verdict.sh at 26624360eb against c83f2b1a01: nostd -32, pdef +848,
+# api +832, ship +828, RAM 0 in each. At the same change over 86d4150f2f the api's +816 is
+# TransportTimers::read_due +313, RowRx::take_held +168, RowRx::serve +89, the sink's `sends` +89 and
+# the three ends of a read (end_by, fragment_in_face, control_unit) +183: each step of the read that
+# may write takes the lock by itself, so a tick that sends nothing waits for no send.
+deletes = []
+after = ["LNK-1"]

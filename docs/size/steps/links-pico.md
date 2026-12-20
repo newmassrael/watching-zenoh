@@ -197,15 +197,21 @@ after the socket of `lopen-2` (`links-open-e1-1218`), both built and not landed.
 | step | row | files | waits for |
 |---|---|---|---|
 | 1 a frame written whole in its call | `LNK-1` | `stream_link.rs`, `stream_link/in_call.rs`, `stream_link/rest.rs` | |
-| 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 1 |
+| 2a one writer of a link at a time | `LNK-2a` | `drive.rs`, `transport_timers.rs`, `session_init_params.rs` of the session core, `direct.rs` | step 1 |
+| 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 2a |
 | 3 close | `LNK-3` | `stream_link.rs`, `faces.rs` | step 2 |
 | 4 open | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
 | 5 receive | `LNK-5` | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
 
 What step 1 leaves, all of it step 2's: the wait stands in the link (`StreamFlow::write_whole`) and not in
-the turn; `TxHalf` keeps its flag, since the read's KeepAlive is sent under no transmit lock (zenoh-pico
-takes it, `_zp_unicast_send_keep_alive`), and that KeepAlive waits behind a send that waits; the faces
-count writes nothing owes.
+the turn; `TxHalf` keeps its flag; the faces count writes nothing owes. Step 2a makes the flag
+guard nothing: what a read sends (the KeepAlive, a Close, a step of the handshake) it sends under
+the lock the session's sends take (`EventSink::sends`), as `_zp_unicast_send_keep_alive` does, so it
+waits behind a send that waits. Where several links wait behind one lock that wait is
+`min(wait_before_close, lease, lease - 2 keep-alive intervals)` (`blocking_wait_us`), 3.334 s at the
+defaults, so a stalled link leaves another its KeepAlive within the lease. Not held by it: two
+stalled links wait one after the other and their sum may pass the lease, and a peer that takes a byte
+now and then gives its link the whole wait again, as zenoh-pico's `SO_SNDTIMEO` does.
 
 `app_link.rs` implements the same traits and is another lane's: step 1 leaves the trait's calls as
 they are and changes what the IP link does in them. The stacks for Windows, Zephyr and lwIP write
