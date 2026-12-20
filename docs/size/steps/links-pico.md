@@ -1,7 +1,7 @@
 # The link as zenoh-pico's: each call of a link ends in the call
 
-Status: design, 2026-12-20, lane `one-owner-1218`, structural replacement `LNK`. Nothing of it is
-built. It waits for the coordinator's answers to section 6.
+Status: 2026-12-20, lane `one-owner-1218`, structural replacement `LNK`. Step 1 is built
+(`links-send-1220`); the rest is design.
 
 Cell: the job `links` of `deploy/size_ledger.json`. The line tables are the explain reports of main
 `88695c4b12` for `pico-client-coop-nostd` (nostd) and `pico-api-coop-nostd` (api), zenoh-pico pin
@@ -92,7 +92,7 @@ where no file is named):
 |---|---|---|
 | a clock read | `PosixTcpSocket::wait_writable` (`wz-runtime-posix/src/stream.rs`) reads it before and after its poll, for `room_for`'s sum of time waited | the turn's deadline (`PushDeadline`), the one that bounds the send already |
 | a clock counted | `close`'s `CloseClock`, `close_turn`'s due | deleted with the drain |
-| a lock taken, waiting | `TxHalf::hold` in `room_now`, `lend_in`, `hand_over`, `tx_slot_abort`, `tx_last`, `close`, `close_turn`, `write_kept_close`, `shape_tx_queue`, `lend_datagram`, `send_datagram_frame` | deleted: a send has the face's transmit lock already, and with no tail the read never writes. Step 1 shows it for every sender with the lockset check before the lock goes |
+| a lock taken, waiting | `TxHalf::hold` in `room_now`, `lend_in`, `hand_over`, `tx_slot_abort`, `tx_last`, `close`, `close_turn`, `write_kept_close`, `shape_tx_queue`, `lend_datagram`, `send_datagram_frame` | deleted: a send has the face's transmit lock already, and with no tail the read never writes. Step 2 shows it for every sender with the lockset check before the lock goes |
 | a lock tried | `TxHalf::try_hold` in `receive` (twice), `owes`, `service` (twice), `owes_write_if_free`, `write_owed_now` | deleted: each asks about the tail |
 | a wait for room | `room_for`, `service`, `close`, `may_write` (a poll of no time), `write_all` | the turn: `LinkWaits::wait_room`, which exists |
 | a wait for input | `service`, `close`, `wait_for_datagram` (three), `serve_datagram` | the turn's one wait over its links, which exists; the link's step only reads |
@@ -128,7 +128,7 @@ the kernel bounds it with no clock of wz's. Each operation has one body.
 
 Whole bodies, B of nostd / api. A body with no figure is inlined in the one before it.
 
-- **Send** (step 1): `TxHalf` with `hold` 31 / 31 and `try_hold` 19 / 19,
+- **Send** (steps 1 and 2): `TxHalf` with `hold` 31 / 31 and `try_hold` 19 / 19,
   `StreamFlow::write_owed` 515 / 552,
   `wait_for_room_lent` 601 / 115, `room_for` 0 / 817, `room_now`,
   `owes_held` 26 / 32, `discard`, `tx_slot_abort` 86 / 118, `end_for_failed_write` 73 / 73;
@@ -136,17 +136,17 @@ Whole bodies, B of nostd / api. A body with no figure is inlined in the one befo
   `fact_owes_write_if_free`; `TxRegion::lend` 130 / 142, `lend_clear` 140 / 152, `slotted` 70 / 70,
   `discard` 89 / 138; `net::poll_writable` 179 / 179 and `wait_writable` into the one poll; the
   stream arm of `tx_slot_send` 463 / 477; `faces::told_owes` 81 / 81.
-- **Send, in other jobs** (step 1): the face's `wrote`, `read_wrote`, `owes_write`, `first_owed`,
+- **Send, in other jobs** (step 2): the face's `wrote`, `read_wrote`, `owes_write`, `first_owed`,
   `write_owed_now` with the counts `written` and `drained` and `WriteMark` (`faces.rs`), and
   `Session::batch_written` with `WindowOwes` (`engine.rs`). About 420 / 700 B by source function.
-- **Close** (step 2): `close_turn` 512 / 518, `read_to_peer_end`, the loop and the clock of `close`
+- **Close** (step 3): `close_turn` 512 / 518, `read_to_peer_end`, the loop and the clock of `close`
   (`CloseClock`, `CloseTurn`, `CloseWait`), `LinkSupervisor::drain_closes` 0 / 205.
-- **Open** (step 3): `HostWalk` with its array, `LinkPlan`, `Begun`, `DialStart`, `dial_step`
+- **Open** (step 4): `HostWalk` with its array, `LinkPlan`, `Begun`, `DialStart`, `dial_step`
   310 / 310, `dial::held` 72 / 72, `LinkPlace::link` 0 / 890, `LinkShape::claim` 0 / 166,
   `made_now`, `begin_by`, `connect_started_with`, `connect_error`, `RawAddr` (`of` 152, `empty` 45),
   `socket_addr_at` 111, `call_at` 76, `learn_ends`, the stored `local` and `peer`,
   `bind_on_interface` 659 / 0 as a body beside `open`, `set_nonblocking` 81 / 97.
-- **Receive** (step 4): the arms of `receive` that write what is owed, `waits_for_buffer` 0 / 94,
+- **Receive** (step 5): the arms of `receive` that write what is owed, `waits_for_buffer` 0 / 94,
   `admit` and the second path of `RowRx`, as far as the lent view leaves them; `service`'s waits,
   `wait_for_datagram` and `owner_waits` with its setters, so the link's step only reads
   (`owner-waits-1220`, `1be985d605`, deletes the last of these).
@@ -166,38 +166,46 @@ Whole bodies, B of nostd / api. A body with no figure is inlined in the one befo
 RAM: the record loses its bounds and its owner's word, the face two counts, the stream its close's
 due and wait. Nothing is added.
 
-## 6. What the coordinator decides before code
+## 6. What was decided
 
-1. **A begun frame is written whole in its call, by its sender's loop and not by the link.** Leaving
-   the rest to a later turn instead would bring the tail back with every body section 4 deletes. The wait is
-   the one the contract has
+1. **A begun frame is written whole in its call.** The wait is the one the contract has
    (`wait_before_close`, within the lease) and a link whose peer takes nothing for that long ends, as
    clause 2 of `reader-stops-for-room.md` section 7 says. zenoh-pico waits without end. A droppable
    message still asks for room first and is dropped without it. In the one-lock form the wait of a
-   begun frame is made under the session's lock, as zenoh-pico's is under its executor's.
-2. **The ring stays for builds that name `reader-never-waits`**, whose read may not wait: there a
-   link has to owe. No image holds both. The profiles that name it
-   (`host-peer-ext-admin` and the zenoh-c builds) gain nothing from step 1. The alternative is one
-   body for both, which keeps the tail and so the bytes of section 2.
-3. **The close is zenoh-pico's.** The peer's unread bytes are not waited for, and a close with input
-   unread may reset the stream. The policy `close-drain` of `close-P1` (`close-p1-1218`, built, not
-   landed) keeps today's close where a profile names it.
+   begun frame is made under the session's lock, where the images wait for their room today, as
+   zenoh-pico's is under its executor's.
+2. **The link has one body.** Its write answers how much the socket took, and what is done with the rest
+   is decided in one place of the sending side. By default the send waits and gives the rest again
+   (`stream_link/in_call.rs`). A build whose reader never waits keeps it in a module of its own
+   (`stream_link/rest.rs`, the feature `keeps-rest`, which `reader-never-waits` names): no code of the
+   ring stands in the link's other bodies, and the images, which do not name it, hold none of it. The
+   rest is written on from the record it lies in, uncopied, over any stream whose write answers how
+   much it took, by the turn that the stream's room wakes; past the bound it is refused as a full queue
+   is. The application's transport (`app_link.rs`, another lane's) gives up its own remainder for it.
+3. **The close is zenoh-pico's**: `shutdown`, `close`, and the same `SO_LINGER`. The peer's unread bytes
+   are not waited for, and a close with input unread may reset the stream. No profile asks for the
+   close of today, so no policy keeps it.
 4. **The local end is read when asked.** `datagram_fits` and the link's facts read it from the
    kernel, as zenoh-pico does.
 
 ## 7. Steps
 
-Each step deletes what section 4 lists under it. The register row is `LNK-1`; `ltx-T1` and `ltx-T2` are
-replaced by step 1 and are withdrawn with it, `close-P1` is step 2's policy,
-and step 3 takes the connect of `lopen-1` (`links-open-e2-1218`) and the claim after the socket of
-`lopen-2` (`links-open-e1-1218`), both built and not landed.
+Each step deletes what section 4 lists under it. `ltx-T1` and `ltx-T2` are replaced by steps 1 and 2 and
+are withdrawn with them, and step 4 takes the connect of `lopen-1` (`links-open-e2-1218`) and the claim
+after the socket of `lopen-2` (`links-open-e1-1218`), both built and not landed.
 
-| step | files | waits for |
-|---|---|---|
-| 1 send | `stream_link.rs`, `stream_link/datagram.rs`, `link_body.rs`, `faces.rs`, `link.rs`, `tx_lease.rs` and `transport_tx.rs` of the session core, the turn's wait in `engine.rs` | section 6; the drive lane, which owns the turn; the put lane's probe `8e5a71833f`, which stubs the same bodies out to measure them |
-| 2 close | `stream_link.rs`, `faces.rs` | step 1 |
-| 3 open | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for` |
-| 4 receive | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
+| step | row | files | waits for |
+|---|---|---|---|
+| 1 a frame written whole in its call | `LNK-1` | `stream_link.rs`, `stream_link/in_call.rs`, `stream_link/rest.rs` | |
+| 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 1 |
+| 3 close | `LNK-3` | `stream_link.rs`, `faces.rs` | step 2 |
+| 4 open | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
+| 5 receive | `LNK-5` | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
+
+What step 1 leaves, all of it step 2's: the wait stands in the link (`StreamFlow::write_whole`) and not in
+the turn; `TxHalf` keeps its flag, since the read's KeepAlive is sent under no transmit lock (zenoh-pico
+takes it, `_zp_unicast_send_keep_alive`), and that KeepAlive waits behind a send that waits; the faces
+count writes nothing owes.
 
 `app_link.rs` implements the same traits and is another lane's: step 1 leaves the trait's calls as
 they are and changes what the IP link does in them. The stacks for Windows, Zephyr and lwIP write

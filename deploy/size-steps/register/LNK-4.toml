@@ -1,0 +1,11 @@
+title = "a link opened in its call at the resolver's own address"
+design = "docs/size/steps/links-pico.md"
+section = "7"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Estimated from the line tables of main 88695c4b12.
+estimate = [1500, 3300]
+deletes = ["dial::dial_step", "dial::held", "HostWalk", "LinkPlace::link", "LinkShape::claim", "PosixTcpSocket::connect_started_with", "PosixTcpSocket::learn_ends", "RawAddr::of", "PosixUdpSocket::bind_on_interface"]
+after = ["LNK-1"]
