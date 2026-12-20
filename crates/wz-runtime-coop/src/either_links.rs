@@ -255,20 +255,90 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
         ))
     }
 
-    /// The system's entries of `on`, those past `split`, waited on for at most `timeout_us`: how
-    /// many it found ready, moved to their front. None, and no wait, where there are none.
+    /// Wait on the system's entries of `on`, those past `split`, for at most `timeout_us`, and lower
+    /// the mark of its wake, which that wait drained where it found it written: how many it found
+    /// ready, moved to their front. None, and no wait, where there are none.
     #[cfg(feature = "link-settings")]
-    fn wait_system(system: &V, on: &mut [LinkWait], split: usize, timeout_us: u64) -> usize {
-        on.get_mut(split..)
-            .filter(|entries| !entries.is_empty())
-            .map_or(0, |entries| system.wait_ready(entries, timeout_us))
+    fn wait_system(
+        system: &V,
+        program: &ProgramSide<W>,
+        on: &mut [LinkWait],
+        split: usize,
+        timeout_us: u64,
+    ) -> usize {
+        let Some(entries) = on.get_mut(split..).filter(|entries| !entries.is_empty()) else {
+            return 0;
+        };
+        let found = system.wait_ready(entries, timeout_us);
+        program.waited();
+        found
+    }
+
+    /// Park on the system's waits until one of `on`, whose first `split` entries name links of the
+    /// program's that keep the wake beside theirs, has what it waits for, or `timeout_us` passed:
+    /// how many of the system's entries were found ready, moved to their front.
+    #[cfg(feature = "link-settings")]
+    fn park(
+        system: &V,
+        program: &ProgramSide<W>,
+        on: &mut [LinkWait],
+        split: usize,
+        timeout_us: u64,
+    ) -> usize {
+        let Some(wake) = program.wake.as_ref() else {
+            // Nothing the program's links bring ends the park: a look, over the system's entries,
+            // or, where there are none, over the program's, which the system's waits cannot name
+            // and so bound at a look.
+            let look_us = timeout_us.min(LOOK_US);
+            if split == on.len() {
+                system.wait(on, look_us);
+            }
+            return Self::wait_system(system, program, on, split, look_us);
+        };
+        let named = LinkWait::input(wake.on);
+        if on
+            .get(split..)
+            .is_some_and(|entries| entries.contains(&named))
+        {
+            return Self::wait_system(system, program, on, split, timeout_us);
+        }
+        // The wake is lent the place of the last of the program's entries for the wait, and gives
+        // it back ahead of what the wait found.
+        let at = split.saturating_sub(1);
+        let Some(lent) = on.get_mut(at).map(|slot| core::mem::replace(slot, named)) else {
+            return 0;
+        };
+        let found = Self::wait_system(system, program, on, at, timeout_us);
+        let Some(parked) = on.get_mut(at..) else {
+            return 0;
+        };
+        // A wait moves the entries it is handed and drops none, so the wake's is there: among the
+        // found or past them. Moved to the end of the found and then to the front, it leaves the
+        // system's that were found behind the place it gives back.
+        let Some(place) = parked.iter().position(|wait| *wait == named) else {
+            return found;
+        };
+        let found = if place < found {
+            found.saturating_sub(1)
+        } else {
+            found
+        };
+        parked.swap(place, found);
+        parked.swap(0, found);
+        if let Some(slot) = parked.first_mut() {
+            *slot = lent;
+        }
+        found
     }
 
     /// [`LinkWaits::wait_ready`] over `on`, whose first `split` entries, one at least, name links
-    /// of the program's and the rest the system's handles: the program's are asked first, and the
-    /// wait parks only when none has what it waits for, in one wait of the system's. Found ready:
-    /// every entry of the program's, as the program's waits answer them, and those of the system's
-    /// the wait found, beside them.
+    /// of the program's and the rest the system's handles: the program's are looked at first, and
+    /// the wait parks only when none has what it waits for, in one wait of the system's, after
+    /// which they are looked at again. Found ready: the entries of each stack that its own waits
+    /// found, the program's first.
+    ///
+    /// The mark of the system's wake is lowered as the system's wait ends and before that second
+    /// look, so a wake left out between the two marked what the look finds.
     #[cfg(feature = "link-settings")]
     fn wait_sorted(
         system: &V,
@@ -277,60 +347,35 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
         split: usize,
         timeout_us: u64,
     ) -> usize {
-        if program.waits.any_ready(on.get(..split).unwrap_or_default()) {
-            return split.saturating_add(Self::wait_system(system, on, split, 0));
-        }
-        let Some(wake) = program.wake.as_ref() else {
-            // Nothing the program's links bring ends the park: a look, over the system's entries,
-            // or, where there are none, over the program's, which the system's waits cannot name
-            // and so bound at a look.
-            let look_us = timeout_us.min(LOOK_US);
-            if split < on.len() {
-                return split.saturating_add(Self::wait_system(system, on, split, look_us));
-            }
-            system.wait(on, look_us);
-            return split;
+        let look = |on: &mut [LinkWait]| {
+            on.get_mut(..split)
+                .map_or(0, |links| program.waits.wait_ready(links, 0))
         };
-        let named = LinkWait::input(wake.on);
-        if on
-            .get(split..)
-            .is_some_and(|entries| entries.contains(&named))
-        {
-            return split.saturating_add(Self::wait_system(system, on, split, timeout_us));
-        }
-        // The wake is lent the place of the last of the program's entries for the wait, which
-        // gives the place back among the found where it found the wake, and beside them where
-        // it did not: every entry of the program's is found.
-        let at = split.saturating_sub(1);
-        let Some(parked) = on.get_mut(at..) else {
-            return split;
+        let mut ready = look(on);
+        let found = if ready != 0 || timeout_us == 0 {
+            Self::wait_system(system, program, on, split, 0)
+        } else {
+            // Asked with the transport's waker kept, so what comes for them from here on wakes
+            // the system's wake.
+            let asked = on.get(..split).unwrap_or_default();
+            let found = if program.waits.any_ready(asked) {
+                Self::wait_system(system, program, on, split, 0)
+            } else {
+                Self::park(system, program, on, split, timeout_us)
+            };
+            ready = look(on);
+            found
         };
-        let Some(lent) = parked
-            .first_mut()
-            .map(|slot| core::mem::replace(slot, named))
-        else {
-            return split;
-        };
-        let found = system.wait_ready(parked, timeout_us);
-        // A wait moves the entries it is handed and drops none, so the wake's is there.
-        let Some(place) = parked.iter().position(|wait| *wait == named) else {
-            return at.saturating_add(found);
-        };
-        if let Some(slot) = parked.get_mut(place) {
-            *slot = lent;
+        for at in 0..found {
+            on.swap(ready.saturating_add(at), split.saturating_add(at));
         }
-        if place < found {
-            return at.saturating_add(found);
-        }
-        // `found` is at most `place`, a place of `parked`.
-        parked.swap(place, found);
-        at.saturating_add(found).saturating_add(1)
+        ready.saturating_add(found)
     }
 }
 
 impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
     // One stack alone waits on its waits as they are. Both lower the system's wake's mark as each
-    // wait ends (`LinkWaits::beside_waited`).
+    // wait of the system's ends (`LinkWaits::beside_waited`).
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         match &self.0 {
             Sides::System(system) => system.wait(on, timeout_us),
@@ -339,16 +384,19 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             Sides::Both(system, program) => {
                 let joined = on.iter().any(is_program);
                 let mut set = [LinkWait::input(WaitOn::Wake(0)); JOINED_WAIT_SET];
-                match set.get_mut(..on.len()).filter(|_| joined) {
-                    Some(copy) => {
-                        copy.copy_from_slice(on);
-                        let split = program_first(copy);
-                        let _ = Self::wait_sorted(system, program, copy, split, timeout_us);
-                    }
-                    // More of the program's entries than the copy holds: a look.
-                    None if joined => system.wait(on, timeout_us.min(LOOK_US)),
-                    None => system.wait(on, timeout_us),
+                if let Some(copy) = set.get_mut(..on.len()).filter(|_| joined) {
+                    copy.copy_from_slice(on);
+                    let split = program_first(copy);
+                    let _ = Self::wait_sorted(system, program, copy, split, timeout_us);
+                    return;
                 }
+                // More of the program's entries than the copy holds: a look.
+                let bound_us = if joined {
+                    timeout_us.min(LOOK_US)
+                } else {
+                    timeout_us
+                };
+                system.wait(on, bound_us);
                 program.waited();
             }
         }
@@ -359,16 +407,10 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             Sides::System(system) => system.wait_ready(on, timeout_us),
             Sides::Program(program) => program.wait_ready(on, timeout_us),
             #[cfg(feature = "link-settings")]
-            Sides::Both(system, program) => {
-                let split = program_first(on);
-                let found = if split == 0 {
-                    system.wait_ready(on, timeout_us)
-                } else {
-                    Self::wait_sorted(system, program, on, split, timeout_us)
-                };
-                program.waited();
-                found
-            }
+            Sides::Both(system, program) => match program_first(on) {
+                0 => Self::wait_system(system, program, on, 0, timeout_us),
+                split => Self::wait_sorted(system, program, on, split, timeout_us),
+            },
         }
     }
 
@@ -2109,6 +2151,14 @@ mod tests {
             fn beside_waited(&self) {
                 self.waited.fetch_add(1, SeqCst);
             }
+            // A look at the program's links is asked, not waited on, so it is not told.
+            fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+                if timeout_us == 0 && on.iter().all(is_program) {
+                    return if self.ready { on.len() } else { 0 };
+                }
+                self.wait(on, timeout_us);
+                on.len()
+            }
             fn any_ready(&self, _on: &[LinkWait]) -> bool {
                 self.ready
             }
@@ -2130,8 +2180,9 @@ mod tests {
 
         /// A wait over both parks on the system's entries with the system's wake, which the
         /// program's links wake, lent the place of a program's entry and given it back, in one
-        /// wait of the system's; the program's are answered found. Turned red by a park that leaves
-        /// the wake out, waits on the program's waits, or leaves the lent place.
+        /// wait of the system's; the program's, which brought nothing, is not among the found.
+        /// Turned red by a park that leaves the wake out, waits on the program's waits, or leaves
+        /// the lent place.
         #[test]
         fn a_wait_over_both_parks_on_the_systems_wake_in_a_lent_place() {
             let (system, program) = (system(), program());
@@ -2146,11 +2197,11 @@ mod tests {
                 "the program's links wake the system's wake"
             );
             let mut on = [LinkWait::input(SOCKET), LinkWait::input(PROGRAM)];
-            assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
+            assert_eq!(waits.wait_ready(&mut on, 500_000), 1);
             assert_eq!(
                 on,
-                [LinkWait::input(PROGRAM), LinkWait::input(SOCKET)],
-                "the program's first, its place given back"
+                [LinkWait::input(SOCKET), LinkWait::input(PROGRAM)],
+                "the system's found, the lent place given back"
             );
             assert_eq!(
                 system.told(),
@@ -2236,7 +2287,7 @@ mod tests {
             );
             assert_eq!(system.woken.0.load(SeqCst), 0, "not past it");
             let lowered = || program.waited.load(SeqCst);
-            assert_eq!(waits.wait_ready(&mut [LinkWait::input(PROGRAM)], 1_000), 1);
+            assert_eq!(waits.wait_ready(&mut [LinkWait::input(PROGRAM)], 1_000), 0);
             assert_eq!(lowered(), 1, "after a wait over both");
             assert_eq!(waits.wait_ready(&mut [LinkWait::input(SOCKET)], 1_000), 1);
             assert_eq!(lowered(), 2, "after a wait over the system's alone");
@@ -2286,7 +2337,7 @@ mod tests {
                 LinkWait::input(SOCKET),
                 LinkWait::input(WAKE),
             ];
-            assert_eq!(waits.wait_ready(&mut on, 500_000), 3);
+            assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
             let system_set = vec![LinkWait::input(SOCKET), LinkWait::input(WAKE)];
             assert_eq!(system.told(), vec![(system_set, 500_000)]);
         }
@@ -2301,9 +2352,9 @@ mod tests {
             for (system, program) in [(system(), Kept::default()), (Kept::default(), program())] {
                 let waits = JoinedWaits::joined(system.clone(), program);
                 let mut on = [LinkWait::input(PROGRAM), LinkWait::input(SOCKET)];
-                assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
+                assert_eq!(waits.wait_ready(&mut on, 500_000), 1);
                 let mut alone = [LinkWait::input(PROGRAM)];
-                assert_eq!(waits.wait_ready(&mut alone, 500_000), 1);
+                assert_eq!(waits.wait_ready(&mut alone, 500_000), 0);
                 assert_eq!(
                     system.told(),
                     vec![
@@ -2374,19 +2425,19 @@ mod tests {
             }
         }
 
-        /// The lent place goes back among the found where the wait found the wake, and next to
-        /// them where it did not, whatever the wait moved: the program's entry is found and the
-        /// system's that the wait found are, and no entry is lost. Turned red by a place left with
-        /// the wake's entry, or given back past the found.
+        /// The lent place goes back whether the wait found the wake or not, whatever the wait
+        /// moved: the entries of the system's that the wait found are found, the wake and the
+        /// program's entry are not, and no entry is lost. Turned red by a place left with the
+        /// wake's entry, or given back among the found.
         #[test]
         fn a_lent_place_goes_back_beside_what_the_wait_found() {
             const OTHER: WaitOn = WaitOn::Socket(4);
             let cases: [(&'static [WaitOn], &[WaitOn]); 5] = [
-                (&[], &[PROGRAM]),
-                (&[WAKE], &[PROGRAM]),
-                (&[SOCKET], &[PROGRAM, SOCKET]),
-                (&[SOCKET, WAKE], &[PROGRAM, SOCKET]),
-                (&[OTHER], &[PROGRAM, OTHER]),
+                (&[], &[]),
+                (&[WAKE], &[]),
+                (&[SOCKET], &[SOCKET]),
+                (&[SOCKET, WAKE], &[SOCKET]),
+                (&[OTHER], &[OTHER]),
             ];
             for (finds, found) in cases {
                 let waits = JoinedWaits::joined(Finds(finds), program());
@@ -2409,6 +2460,24 @@ mod tests {
             }
         }
 
+        /// Of two links of the program's and two sockets, the one of each that came is found, the
+        /// program's first, by a look and by a wait alike, and the other two are left behind.
+        /// Turned red by every entry of the program's answered found where one came, which steps
+        /// faces that have nothing to read, or by a socket found left behind one that was not.
+        #[test]
+        fn only_the_links_that_came_are_found_over_both() {
+            const QUIET: WaitOn = WaitOn::AppLink(6);
+            const OTHER: WaitOn = WaitOn::Socket(4);
+            for timeout_us in [0, 500_000] {
+                let waits = JoinedWaits::joined(Finds(&[SOCKET]), Finds(&[PROGRAM]));
+                let mut on = [QUIET, OTHER, PROGRAM, SOCKET].map(LinkWait::input);
+                assert_eq!(waits.wait_ready(&mut on, timeout_us), 2);
+                assert_eq!(on[..2], [PROGRAM, SOCKET].map(LinkWait::input));
+                assert!(on[2..].contains(&LinkWait::input(QUIET)));
+                assert!(on[2..].contains(&LinkWait::input(OTHER)));
+            }
+        }
+
         /// A race between a wait over a link of the program's and the program's call that brings
         /// it input, played at every point the wait reaches: the call's mark (its input set, and
         /// the waker the table kept for the link taken, under the table's lock) and its wake (that
@@ -2425,9 +2494,9 @@ mod tests {
             parked: Mutex<Option<bool>>,
         }
 
-        /// The points a wait reaches: before it, the program's asked, the program's waker kept,
-        /// the system's wait; past them, after the wait.
-        const AFTER_THE_WAIT: usize = 4;
+        /// The points a wait reaches: before it, the program's looked at, asked, the program's
+        /// waker kept, the system's wait, the program's looked at again; past them, after the wait.
+        const AFTER_THE_WAIT: usize = 6;
 
         impl Race {
             fn new(mark_at: usize, wake_at: usize) -> Arc<Self> {
@@ -2536,6 +2605,15 @@ mod tests {
                 *self.0.beside.lock().unwrap() = Some(waker.clone());
                 true
             }
+            fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+                assert_eq!(timeout_us, 0, "a look");
+                self.0.reach();
+                if self.0.marked.load(SeqCst) {
+                    on.len()
+                } else {
+                    0
+                }
+            }
             fn any_ready(&self, _on: &[LinkWait]) -> bool {
                 self.0.reach();
                 if self.0.marked.load(SeqCst) {
@@ -2548,8 +2626,8 @@ mod tests {
         }
 
         /// Whatever the order of the wait and the program's call that brings a link input, the
-        /// input is not lost: the wait finds the link ready, or finds the wake, or parks on the
-        /// wake, which the call wakes. Played for every point of the call's mark and of its wake,
+        /// input is not lost: the wait finds the link, or parks on the wake, which the call wakes,
+        /// and the next finds it. Played for every point of the call's mark and of its wake,
         /// over a set of the program's link alone, beside a socket, and beside the session's wake.
         /// Turned red by a park before the program's links are asked (a mark between them wakes
         /// no waiter), by waits that leave the system's wake out of the waker beside the
@@ -2572,28 +2650,32 @@ mod tests {
                         let found = waits.wait_ready(&mut on, 1_000_000);
                         race.finish();
                         let order = (set, mark_at, wake_at);
-                        assert!(
-                            on[..found].contains(&LinkWait::input(PROGRAM)),
-                            "the program's link is looked at: {order:?}"
-                        );
+                        let link = LinkWait::input(PROGRAM);
+                        let looked = on[..found].contains(&link);
                         for wait in set {
                             assert!(on.contains(&LinkWait::input(*wait)), "kept: {order:?}");
                         }
                         if let Some(named) = *race.parked.lock().unwrap() {
                             assert!(named, "the park names the wake: {order:?}");
                             assert!(race.woken.load(SeqCst), "the call woke the park: {order:?}");
+                        } else {
+                            assert!(looked, "no park, so the link was found: {order:?}");
                         }
+                        *race.parked.lock().unwrap() = None;
+                        let found = waits.wait_ready(&mut on, 1_000_000);
+                        assert!(on[..found].contains(&link), "found by the next: {order:?}");
+                        assert_eq!(*race.parked.lock().unwrap(), None, "at once: {order:?}");
                         played += 1;
                     }
                 }
             }
-            assert_eq!(played, 45, "every order of three sets");
+            assert_eq!(played, 84, "every order of three sets");
         }
 
         /// Calls of the program's, each bringing a link input and waking the waker beside its
-        /// links, made at the points two waits in a row reach: each wait's ask of the program's
-        /// link and its keep of the transport's waker, the system's wait before and after it takes
-        /// the wake, and the read of the link after each wait. A park lasts until a write of the
+        /// links, made at the points two waits in a row reach: each wait's look at the program's
+        /// link, its ask and its keep of the transport's waker, the system's wait before and after
+        /// it takes the wake, the second look, and the read of the link after each wait. A park lasts until a write of the
         /// wake, and takes the calls not yet made, one by one, while it lasts.
         struct Rounds {
             calls: [usize; 2],
@@ -2608,7 +2690,7 @@ mod tests {
         }
 
         /// The points two waits and their reads reach, the last of them after both.
-        const LAST_ROUND_POINT: usize = 9;
+        const LAST_ROUND_POINT: usize = 13;
 
         impl Rounds {
             fn new(calls: [usize; 2]) -> Arc<Self> {
@@ -2735,6 +2817,15 @@ mod tests {
             fn beside_waited(&self) {
                 self.0.beside_written.swap(false, SeqCst);
             }
+            fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+                assert_eq!(timeout_us, 0, "a look");
+                self.0.reach();
+                if self.0.input.load(SeqCst) > 0 {
+                    on.len()
+                } else {
+                    0
+                }
+            }
             fn any_ready(&self, _on: &[LinkWait]) -> bool {
                 self.0.reach();
                 if self.0.input.load(SeqCst) > 0 {
@@ -2779,7 +2870,7 @@ mod tests {
                     played += 1;
                 }
             }
-            assert_eq!(played, 55, "every pair of points");
+            assert_eq!(played, 105, "every pair of points");
             assert!(left_out > 0, "a call is left out while the wake is unread");
         }
 

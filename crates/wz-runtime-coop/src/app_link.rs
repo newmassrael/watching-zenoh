@@ -254,7 +254,13 @@ mod wait_parked {
 
         /// Wake every waiter, and the wake beside these unless it was written since the wait over
         /// it last ended: what that wake is for is looked at after the wait ends, so a second
-        /// write before then tells nothing new. With no waiter counted and the wake beside
+        /// write before then tells nothing new.
+        ///
+        /// A mark that stands says the wake beside holds a write no wait took, or is being given
+        /// one, so the next wait over it ends at once: the mark is raised ahead of the write by
+        /// the wake that makes both, and lowered by the wait that took the write alone
+        /// (`Waits::beside_waited`). A look that makes no wait over that wake leaves both.
+        /// With no waiter counted and the wake beside
         /// written or none named, no lock is taken.
         fn wake(&self) {
             // A swap, not a compare: one left out still publishes what its caller marked before
@@ -504,6 +510,13 @@ mod wait_parked {
             if let Some((_, wake)) = self.lent() {
                 wake.beside_written.swap(false, Ordering::AcqRel);
             }
+        }
+
+        /// Whether the wake beside these is marked written.
+        #[cfg(all(test, feature = "model", feature = "link-settings"))]
+        pub(super) fn beside_marked(&self) -> bool {
+            self.lent()
+                .is_some_and(|(_, wake)| wake.beside_written.load(Ordering::SeqCst))
         }
 
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
@@ -5415,6 +5428,19 @@ mod tests {
         struct ParkedWake {
             woken: wz_host_sync::Mutex<bool>,
             changed: wz_host_sync::Condvar,
+            /// Whether the next write of the wake is left out, as no wake leaves one out.
+            mute: AtomicBool,
+        }
+
+        #[cfg(feature = "link-settings")]
+        impl ParkedWake {
+            fn new(mute: bool) -> Arc<Self> {
+                Arc::new(Self {
+                    woken: wz_host_sync::Mutex::new(false),
+                    changed: wz_host_sync::Condvar::new(),
+                    mute: AtomicBool::new(mute),
+                })
+            }
         }
 
         #[cfg(feature = "link-settings")]
@@ -5424,6 +5450,9 @@ mod tests {
             }
 
             fn wake_by_ref(self: &Arc<Self>) {
+                if self.mute.swap(false, Ordering::SeqCst) {
+                    return;
+                }
                 *self.woken.lock() = true;
                 self.changed.notify_all();
             }
@@ -5481,10 +5510,7 @@ mod tests {
                 let waits = AppWaits::new(Arc::clone(&transport));
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-                let system = Parked(Arc::new(ParkedWake {
-                    woken: wz_host_sync::Mutex::new(false),
-                    changed: wz_host_sync::Condvar::new(),
-                }));
+                let system = Parked(ParkedWake::new(false));
                 let both = JoinedWaits::joined(system, waits.clone());
                 let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
                 let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
@@ -5526,6 +5552,71 @@ mod tests {
                     );
                 });
             });
+        }
+
+        /// Two links of the program's that come one after the other on another thread, taken by waits
+        /// over both stacks that answer only what came, in every schedule: no wait sleeps while one
+        /// of the two is untaken, and once both are taken a mark of the wake beside the program's
+        /// links that still stands has its write still there to end the next wait. `mute` leaves
+        /// out the first write of that wake, its mark raised.
+        #[cfg(feature = "link-settings")]
+        fn search_two_links_over_both(mute: bool) {
+            check(move || {
+                use crate::either_links::JoinedWaits;
+                let queue = wz_session_core::limit_binding::Quota::at_most(64);
+                let (_room, lent) = lent_rows(4, queue);
+                let (_script, transport) = transport();
+                let (links, waits, first) = listening(&transport, lent);
+                let second = links.open_listener(Locator::tcp(PEER)).expect("listening");
+                let wake = ParkedWake::new(mute);
+                let both = JoinedWaits::joined(Parked(Arc::clone(&wake)), waits.clone());
+                let ports = [first, second];
+                let handles = [0, 1].map(|at: usize| ports[at].port.held.handle);
+                scope(|threads| {
+                    threads.spawn(|| {
+                        for handle in handles {
+                            transport
+                                .accepted(handle, "tcp/198.51.100.3:50000")
+                                .expect("accepted");
+                        }
+                    });
+                    let mut taken = [false; 2];
+                    let take = || {
+                        while taken != [true; 2] {
+                            let mut on = handles.map(|at| LinkWait::input(WaitOn::AppLink(at)));
+                            let found = both.wait_ready(&mut on, 10_000_000);
+                            for (at, port) in ports.iter().enumerate() {
+                                let wait = LinkWait::input(WaitOn::AppLink(handles[at]));
+                                if on[..found].contains(&wait) {
+                                    taken[at] |= matches!(port.port.accept(), Ok(Some(_)));
+                                }
+                            }
+                        }
+                    };
+                    assert_eq!(spent_ms(take), 0, "a wait slept past a link that came");
+                });
+                assert!(
+                    !waits.wake.beside_marked() || *wake.woken.lock(),
+                    "a mark stands with nothing written"
+                );
+            });
+        }
+
+        /// Turned red by a wait over both that parks with no look at what came before its waker was
+        /// kept, by a mark lowered after the look that follows the park, or by one raised by a wake
+        /// that writes nothing.
+        #[cfg(feature = "link-settings")]
+        #[test]
+        fn no_schedule_of_two_links_over_both_sleeps_past_one() {
+            search_two_links_over_both(false);
+        }
+
+        /// CONTROL: a mark raised with its write left out is a wake lost.
+        #[cfg(feature = "link-settings")]
+        #[test]
+        #[should_panic(expected = "a wait slept past a link that came")]
+        fn a_mark_whose_write_is_left_out_loses_a_wake() {
+            search_two_links_over_both(true);
         }
 
         /// A handle of another stack's is not this transport's to wait on: the wait ends within a
