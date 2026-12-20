@@ -38,6 +38,12 @@ const PHASES: [&str; 5] = [
     "the second node's puts",
 ];
 
+/// Whether a face that comes up after the open takes none of the heap: where a session's storage is
+/// fixed at its open, and neither its tables (`tables-on-use`) nor its links' batches
+/// (`link-pipeline`) are taken of the allocator as the face comes up.
+const FACES_LIE_IN_THE_OPENS_MEMORY: bool =
+    SESSION_FIXED_STORAGE && cfg!(not(any(wz_on_use, feature = "link-pipeline")));
+
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
@@ -202,14 +208,17 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
 /// heap, the first face and the one after it alike, where the build fixes a session's storage at
 /// its open (`SESSION_FIXED_STORAGE`, as the C library's builds do): the link the port hands
 /// over, its buffers and the face lie in the memory the open reserved. A build whose sessions keep
-/// their growable storage holds a handshake's bytes on the heap by design, and is held to the
-/// CONTROL alone: [`faces_in_turn_counted`]'s, each face comes up within its counted reads.
+/// their growable storage holds a handshake's bytes on the heap by design, one whose tables take
+/// their memory on use (`tables-on-use`) makes the face's row and the link's record at the face,
+/// and one whose links hold their batches as zenoh's pipeline does (`link-pipeline`) takes them of
+/// the allocator as the link's handshake agrees them: each is held to the CONTROL alone,
+/// [`faces_in_turn_counted`]'s, each face comes up within its counted reads.
 /// Turned red by an accept, a link or a face made of the heap, which the message names by phase.
 #[test]
 fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
     each_seed(|seed| {
         let counts = faces_in_turn_counted(seed, WhatAmI::Client);
-        if SESSION_FIXED_STORAGE {
+        if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 [counts[0], counts[3]],
                 [0, 0],
@@ -223,8 +232,9 @@ fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
 /// A peer listening on a `udp/` port takes the face of a node that dials it after its open with
 /// nothing of the heap, where the build fixes a session's storage at its open
 /// (`SESSION_FIXED_STORAGE`): the link the port sorts out for the new source, its buffers and the
-/// face lie in the memory the open reserved. A build whose sessions keep their growable storage is
-/// held to the CONTROL alone: the port is bound and the face comes up within the counted reads.
+/// face lie in the memory the open reserved. A build whose faces take memory of their own
+/// ([`FACES_LIE_IN_THE_OPENS_MEMORY`]) is held to the CONTROL alone: the port is bound and the face
+/// comes up within the counted reads.
 /// Turned red by a link, a handshake or a face of the acceptor made of the heap.
 #[cfg(feature = "udp-listen")]
 #[test]
@@ -254,7 +264,7 @@ fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
             });
         });
         uncounted(|| drop(client));
-        if SESSION_FIXED_STORAGE {
+        if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 face, 0,
                 "a udp/ face accepted after the open allocated {face} block(s) of the heap (seed {seed:#x})"
