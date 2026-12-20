@@ -24368,6 +24368,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.ask_dial_at_step();
         self.read_within(most_ms, now_us).map_err(StepRefused::from)
     }
 

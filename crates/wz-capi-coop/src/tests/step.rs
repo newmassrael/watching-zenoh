@@ -520,9 +520,9 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
 
 /// A step with nothing to do, its report among it, takes the session not once and reads the clock
 /// once; one that waits reads it once more, after its wait. The CONTROL is the link up, and the
-/// waits each step made. Turned red by a step that takes the session to ask dials where no row
-/// may be under one (`Session::ask_dials_at_step`) or for its report (`Session::report_read`), and by a pass or a
-/// report that reads the clock again where the step did not wait (`Session::pump_wait`).
+/// waits each step made. Turned red by a step that takes the session for its report
+/// (`Session::report_read`), and by a pass or a report that reads the clock again where the step
+/// did not wait (`Session::pump_wait`).
 #[cfg(feature = "listen")]
 #[test]
 fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {

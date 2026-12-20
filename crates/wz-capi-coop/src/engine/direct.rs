@@ -10090,9 +10090,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.load(Ordering::Acquire) {
             return Err(SessionClosed);
         }
-        if most_us == 0 {
-            self.ask_dials_at_step();
-        }
         let rows = &mut own.room;
         rows.clear();
         let put = put_face_entries(rows, wz_runtime_coop::faces::row_wait(face, face.at()));
@@ -11237,12 +11234,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut dials,
         );
         let put = put_face_entries(&mut own.room, faces);
-        // A face under a dial gives no entry and does not rest, so the walk counts it owing.
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let owes = true;
-        if most_us == 0 && owes {
-            self.ask_dials_at_step();
-        }
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.input_held.load(Ordering::Relaxed));
         let Some((faces_look, faces_stack_us)) = put else {
@@ -12576,37 +12567,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.words.read.due.pump.set(at_us);
     }
 
-    /// Have each face whose dial is under way looked at by the read being made, which is bounded
-    /// at nothing: it waits for no dial's answer, so the dial's own look time would leave a
-    /// refusal or a link made unread by every such read its clock has not moved past. Where a
-    /// walk of the rows tells which are owed a turn, it is asked only where one is.
-    ///
-    /// The session is held for a row that may be dialling alone: one whose link is not up and that
-    /// does not rest, which a row under a dial never does (`Self::look`).
-    fn ask_dials_at_step(&self) {
-        let mut held = None;
-        for face in self.direct.walked() {
-            #[cfg(any(feature = "listen", feature = "group"))]
-            if face.words.read.marks.kind() != RowKind::Face || face.words.read.marks.rests() {
-                continue;
-            }
-            if face.site.facts().read().established {
-                continue;
-            }
-            if held.is_none() {
-                held = self.live();
-            }
-            let Some(held) = held.as_ref() else {
-                return;
-            };
-            if held
-                .0
+    /// Have the one face looked at by the step the program makes now (`SessionDrive::step_once`)
+    /// where its dial is under way. A program that drives the session hands in its answer to a
+    /// dial between its steps, and a step bounded at nothing makes no wait here that would find
+    /// that answer (`PendingDial::answer_wait`), so the dial's own look time would leave a refusal
+    /// or a link made unread by every step its clock has not moved past. A build that takes faces
+    /// makes that wait, whose answer has the face looked at (`Self::dial_answered`).
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    pub(super) fn ask_dial_at_step(&self) {
+        let face = self.direct.dial();
+        if face.site.facts().read().established {
+            return;
+        }
+        let dials = self.live().is_some_and(|held| {
+            held.0
                 .faces
                 .face(face.at())
                 .is_some_and(|record| matches!(record.link, Link::Dialing))
-            {
-                self.arm_life(face, 0);
-            }
+        });
+        if dials {
+            self.arm_life(face, 0);
         }
     }
 

@@ -6011,8 +6011,9 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
 /// A session whose link was lost dials again over a dial the program answers between two steps, each
 /// bounded at nothing, with the clock standing where it was when the dial began. The CONTROL is
 /// the steps before the answer, which leave the session down, and the one dial. Turned red by a
-/// read bounded at nothing that leaves a dial to its paced look (`Session::ask_dials_at_step`)
-/// where no wait finds its answer, as in a build of the dial role's face alone.
+/// step that leaves the dial to its paced look: one that makes no wait that finds the answer
+/// (`Session::dial_answered`), or, where a step bounded at nothing makes none, one that does not
+/// ask the dial (`Session::ask_dial_at_step`).
 #[cfg(feature = "dial-in-flight")]
 #[test]
 fn steps_bounded_at_nothing_read_a_dial_answered_between_them() {
