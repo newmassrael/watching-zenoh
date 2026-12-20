@@ -15,9 +15,10 @@
 #[cfg(wz_on_use)]
 use wz_runtime_coop::faces::EndpointTextRefused;
 use wz_runtime_coop::faces::EndpointTexts;
+use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::locator_directory::LocatorText;
 
-use crate::arena::ArenaRefused;
+use crate::arena::{ArenaLimit, ArenaRefused};
 use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
 
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
@@ -100,12 +101,18 @@ impl OpenEndpoints<'_> {
                 #[cfg(feature = "link-settings")]
                 batch,
             )?;
-            let room = match role {
-                EndpointRole::Dial => rows.0,
-                EndpointRole::Listen => rows.1,
+            let (limit, asked, room) = match role {
+                EndpointRole::Dial => (ArenaLimit::MaxStaticConnect, self.dial.len(), rows.0),
+                EndpointRole::Listen => (ArenaLimit::MaxAdminLocators, self.listen.len(), rows.1),
             };
             if row >= room {
-                return Err(OpenError::Arena(ArenaRefused::TooLarge));
+                return Err(OpenError::Arena(ArenaRefused::Limit {
+                    limit,
+                    why: UnlentRows::OverCeiling {
+                        value: asked,
+                        ceiling: room,
+                    },
+                }));
             }
             Ok(())
         })
@@ -357,7 +364,7 @@ pub trait OpenSource {
 #[cfg(test)]
 mod tests {
     use super::{EndpointRole, OpenEndpoints};
-    use crate::arena::ArenaRefused;
+    use crate::arena::{ArenaLimit, ArenaRefused};
     use crate::engine::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     #[cfg(not(wz_on_use))]
     use alloc::boxed::Box;
@@ -369,6 +376,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     use wz_session_core::bounded::Arena;
     use wz_session_core::caps::MAX_LOCATOR_LEN;
+    use wz_session_core::limit_binding::UnlentRows;
 
     /// The rows of a session lent `dials` rows to dial and `listens` to listen on, in a test's
     /// own memory, none written.
@@ -659,20 +667,29 @@ mod tests {
         );
     }
 
-    /// A text past the rows the plan counts for its role is refused as an arena that does not hold
-    /// what the input names, to dial and to listen on; the texts the rows hold are admitted.
-    /// Turned red by a text admitted past the rows, the rows of the other role counted, or a
-    /// refusal of another kind.
+    /// A text past the rows the plan counts for its role is refused under the limit of the role's
+    /// rows, by how many the input lists and how many rows there are, to dial and to listen on; the
+    /// texts the rows hold are admitted. Turned red by a text admitted past the rows, the rows of
+    /// the other role counted, or a refusal that names no limit.
     #[test]
-    fn a_text_past_the_last_row_is_refused_as_too_large() {
+    fn a_text_past_the_last_row_is_refused_under_the_limit_of_its_role() {
+        let past = |limit| {
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit,
+                why: UnlentRows::OverCeiling {
+                    value: 2,
+                    ceiling: 1,
+                },
+            }))
+        };
         let two = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"];
         assert_eq!(
             admitted(written(&two, &[]), (1, 2)).err(),
-            Some(OpenError::Arena(ArenaRefused::TooLarge))
+            past(ArenaLimit::MaxStaticConnect)
         );
         assert_eq!(
             admitted(written(&[], &two), (2, 1)).err(),
-            Some(OpenError::Arena(ArenaRefused::TooLarge))
+            past(ArenaLimit::MaxAdminLocators)
         );
         let rows = admitted(written(&two[..1], &two[1..]), (1, 1)).expect("CONTROL: a row each");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");

@@ -93,6 +93,11 @@ fn queue() -> TxQueueConf {
     }
 }
 
+/// Whether a link keeps what its stream did not take of a frame and writes it at a later step. Where
+/// none does, the call that sends a frame waits for the room of all of it, as zenoh-pico's send
+/// waits in its socket's write (`wz_runtime_coop`'s `keeps-rest`).
+const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
+
 /// A put that reaches the session's peers alone, under `congestion`.
 fn put(congestion: CongestionControl) -> PublishOptions<'static> {
     PublishOptions::put()
@@ -186,6 +191,36 @@ fn assert_one_write_cut(sim: &Sim, cut: usize) {
     );
 }
 
+/// That the link of `client`, which gave up on a frame its stream took in part, ends, and its
+/// session with it, within one interval of its KeepAlives, as nothing wakes its reader sooner; and
+/// `router`, which heard `whole`, is handed nothing of that frame though its stream takes bytes
+/// again.
+fn assert_the_cut_link_ends(
+    sim: &Sim,
+    client: &EngineHold<IpEngine>,
+    router: &StandIn,
+    whole: &[Vec<u8>],
+) {
+    const STEP_MS: u32 = 100;
+    let from = sim.clock().now_us();
+    while SessionDrive::step_once(&**client, STEP_MS).is_ok() {
+        sim.advance_ms(u64::from(STEP_MS));
+        let stood_us = sim.clock().now_us() - from;
+        assert!(
+            stood_us <= super::client_config().lease_ms * 1_000 / 3,
+            "the link of the cut frame stands after {stood_us} us"
+        );
+    }
+    assert_eq!(client.faces_up(), 0, "the link of the cut frame ended");
+    room_again(STAND_IN_AT);
+    sim.turns_to_rest();
+    assert_heard(
+        &heard(router),
+        whole,
+        "the router is handed nothing of the cut frame",
+    );
+}
+
 /// A blocking put of `payload` on `publisher`'s link with room, rested until the peer heard it.
 fn put_with_room(sim: &Sim, publisher: &EngineHold<IpEngine>, payload: &[u8]) {
     publisher
@@ -235,7 +270,8 @@ impl Cut {
 /// Cut the next write of `publisher`'s stream to `at` at `cut` bytes and put through it: a
 /// blocking put the cut write takes part of, droppable puts until one finds no room (at most
 /// [`FILL_AT_MOST`]), and a blocking put inside whose wait the room to `at` is given back. The
-/// session is rested after.
+/// session is rested after. Where the link keeps no rest the first put's own wait is given the room
+/// for it, and the stream takes nothing again from there.
 fn put_through_a_cut(
     sim: &Sim,
     publisher: &EngineHold<IpEngine>,
@@ -244,6 +280,10 @@ fn put_through_a_cut(
 ) -> Cut {
     let clock = sim.clock();
     sim.cut_the_next_write(at, cut);
+    let started = clock.now_us();
+    if !KEEPS_REST {
+        sim.room_again_at(at, started + READS_AGAIN_US);
+    }
     let first = payload(1, 0, PAYLOAD);
     publisher
         .publish_on_wire_all(
@@ -253,6 +293,14 @@ fn put_through_a_cut(
             &put(CongestionControl::Block),
         )
         .expect("a blocking put whose frame the stream took in part is sent");
+    if !KEEPS_REST {
+        assert_eq!(
+            clock.now_us() - started,
+            READS_AGAIN_US,
+            "the put writes the rest of its frame in its own call"
+        );
+        sim.withhold_room(at);
+    }
     let mut droppable = Vec::new();
     for n in 0..FILL_AT_MOST {
         let payload = payload(2, n, PAYLOAD);
@@ -399,7 +447,8 @@ fn told_behind(peer: &StandIn, named: &str) -> Vec<usize> {
 /// waits for nothing, and its peer reads the put whole and then the declaration, once, when the
 /// stream takes bytes again; both sessions stand. The call waits for the room where the session
 /// keeps nothing of what its peers were told (`wz_told_at_once`), the link's ring having no place
-/// for what it owes. An Interest is not a row: its peer answers it, and it is not owed as these
+/// for what it owes; where a link keeps no rest the put itself waited for that room, and the call
+/// finds it. An Interest is not a row: its peer answers it, and it is not owed as these
 /// are. CONTROLS: an entity retracted was told on a link with room; the cut took part of a frame
 /// longer than it; and the peer of a call that did not wait had heard neither the put nor the
 /// declaration before the room came back. Turned red by a declaration written into the rest of
@@ -434,6 +483,15 @@ fn a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put() {
                         entity
                     });
                     sim.cut_the_next_write(STAND_IN_AT, cut);
+                    let reads_again = sim.clock().now_us()
+                        + if cfg!(wz_told_at_once) {
+                            READS_AGAIN_US
+                        } else {
+                            0
+                        };
+                    if !KEEPS_REST {
+                        sim.room_again_at(STAND_IN_AT, reads_again);
+                    }
                     let torn = payload(4, 0, PAYLOAD);
                     publisher
                         .publish_on_wire_all(
@@ -443,13 +501,7 @@ fn a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put() {
                             &put(CongestionControl::Block),
                         )
                         .expect("a blocking put whose frame the stream took in part is sent");
-                    let reads_again = sim.clock().now_us()
-                        + if cfg!(wz_told_at_once) {
-                            READS_AGAIN_US
-                        } else {
-                            0
-                        };
-                    if cfg!(wz_told_at_once) {
+                    if KEEPS_REST && cfg!(wz_told_at_once) {
                         sim.room_again_at(STAND_IN_AT, reads_again);
                     }
                     match standing {
@@ -634,6 +686,9 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
             assert_eq!(publisher.batch_all(BatchStep::Start), 1);
             let mut expected: Vec<_> = (0..3).map(windowed).collect();
             sim.cut_the_next_write(STAND_IN_AT, cut);
+            if !KEEPS_REST {
+                sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            }
             publisher.batch_all(BatchStep::Flush);
             assert_one_write_cut(&sim, cut);
             sim.beside_withheld_room(|| room_again(STAND_IN_AT));
@@ -649,6 +704,56 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
             );
             assert!(!peer.ended(), "(cut {cut}) the peer's session ended");
         }
+    });
+}
+
+/// An express put made into a batch window leaves at once in the frame the window holds open, with
+/// the puts before it, and the window stays open for the puts after it: the peer hears the three
+/// before any flush, and the one after them only once the window stops. CONTROL: the two puts
+/// before the express one were held. Turned red by a build of one conduit whose place keeps an
+/// express message for a drain its sender does not make (`TxRoute::write`,
+/// `SessionLinkActions::flush_express`).
+#[test]
+fn an_express_put_takes_its_windows_frame_with_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let publisher = publisher(&sim);
+        sim.rest(&publisher);
+        let windowed = |n: u8, express: bool| {
+            let payload = payload(9, n, WINDOWED / 2);
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &payload,
+                    &put(CongestionControl::Block).with_express(express),
+                )
+                .expect("a put into the window is taken");
+            payload
+        };
+        assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+        let mut expected = vec![windowed(0, false), windowed(1, false)];
+        sim.rest(&publisher);
+        assert_heard(&heard(&peer), &[], "CONTROL: the window holds its puts");
+        expected.push(windowed(2, true));
+        sim.rest(&publisher);
+        assert_heard(
+            &heard(&peer),
+            &expected,
+            "the express put took the window's frame with it",
+        );
+        let after = windowed(3, false);
+        sim.rest(&publisher);
+        assert_heard(&heard(&peer), &expected, "the window is still open");
+        publisher.batch_all(BatchStep::Stop);
+        sim.rest(&publisher);
+        expected.push(after);
+        assert_heard(
+            &heard(&peer),
+            &expected,
+            "the stop let the window's rest go",
+        );
     });
 }
 
@@ -767,9 +872,11 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
 /// after the wait, and the router hears every put whole. CONTROL: one write was cut. Turned red
 /// by a wait that writes the link's debt over the face table under the session's lock
 /// (`LinkSupervisor::write_owed_now`), which tries the face's place no second time. Run under
-/// each seed of `SEEDS`.
+/// each seed of `SEEDS`. A link that keeps no rest has none for a walk to write: its flush wrote it
+/// in the step (`a_clients_flush_returns_once_its_link_wrote_the_batch_whole`).
 #[cfg(all(
     wz_blocking_waits,
+    wz_runtime_link_owes,
     any(wz_face_places, wz_send_lock),
     any(feature = "push", all(feature = "listen", wz_face_places))
 ))]
@@ -839,7 +946,9 @@ fn a_clients_flush_left_owing_writes_the_rest_through_the_faces_place_again() {
 /// the flushed puts after the flush, and the late one after the stop. CONTROL: one write was cut,
 /// and the late put was made once, inside the wait. Turned red by a wait that flushes the window
 /// again (`Session::step_written`), which hands the link the late put too. Run under each seed of
-/// `SEEDS`.
+/// `SEEDS`. Where a link keeps no rest the flush waits in its write, under the transmit lock the
+/// late put would take, as zenoh-pico's does, so no put comes between.
+#[cfg(wz_runtime_link_owes)]
 #[test]
 fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
     each_seed(|seed| {
@@ -909,8 +1018,10 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
 /// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
 /// answers that its link did not write the batch, once that wait is spent, and the rest is
 /// written whole once the peer reads again: the router hears every put of the window and keeps
-/// the session. CONTROL: one write was cut. Turned red by a flush that answers written before its
-/// link wrote all (`Session::batch_written`), or waits past the bound.
+/// the session. A link that keeps no rest ends instead, as what follows the part it wrote would be
+/// read as its rest, and the router is handed nothing of the batch. CONTROL: one write was cut.
+/// Turned red by a flush that answers written before its link wrote all (`Session::batch_written`),
+/// or waits past the bound, or by a link kept past a frame it cut.
 #[test]
 fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking_wait() {
     each_seed(|seed| {
@@ -943,13 +1054,18 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking
         let took_us = clock.now_us() - started;
         assert_one_write_cut(&sim, 2);
         assert!(
-            !stepped.written && client.owes_write(),
-            "the flush answered {stepped:?} though its link owes the rest of the batch"
+            !stepped.written && (client.owes_write() || !KEEPS_REST),
+            "the flush answered {stepped:?} though its link did not write the batch"
         );
         assert!(
             (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
             "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
         );
+        if !KEEPS_REST {
+            // The batch the flush wrote is the last put's alone: each before it left as it filled.
+            assert_the_cut_link_ends(&sim, &client, &router, &expected[..2]);
+            return;
+        }
         room_again(STAND_IN_AT);
         sim.rest(&client);
         assert_heard(
@@ -1058,52 +1174,62 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
             "the flush asked a wait for room that ends at once"
         );
         assert!(
-            !stepped.written && client.owes_write(),
-            "the flush answered {stepped:?} though its link owes the rest of the batch"
+            !stepped.written && (client.owes_write() || !KEEPS_REST),
+            "the flush answered {stepped:?} though its link did not write the batch"
         );
         assert!(
             (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
             "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
         );
+        if !KEEPS_REST {
+            assert_the_cut_link_ends(&sim, &client, &router, &[]);
+            return;
+        }
         room_again(STAND_IN_AT);
         sim.rest(&client);
         assert!(!router.ended(), "the router's session ended");
     });
 }
 
-/// A peer's flush returns at once with the rest of a cut batch owed, as zenoh-pico's peer writes
-/// to sockets that do not block: it spends none of the session's clock and answers written. The
-/// rest is written whole later (`a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch`).
-/// CONTROL: one write was cut. Turned red by a flush that waits for a peer's link, or by a place
+/// A peer's flush is held by a cut batch no longer than its rest has no room, and answers written: a
+/// link that keeps the rest owes it and the flush spends none of the session's clock, as
+/// zenoh-pico's peer writes to sockets that do not block; one that keeps none writes it in the
+/// flush, which returns as the peer reads again, and the peer hears the put. The rest kept is
+/// written whole later (`a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch`).
+/// CONTROL: one write was cut. Turned red by a flush that waits past the room, or by a place
 /// that reads what its link owes off another link than the one its row holds (`RowLink::facts`).
 #[test]
-fn a_peers_flush_returns_at_once_with_the_rest_of_a_cut_batch_owed() {
+fn a_peers_flush_waits_for_a_cut_batchs_rest_only_where_its_link_keeps_none() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
         let publisher = publisher(&sim);
         sim.rest(&publisher);
         assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+        let only = payload(10, 0, PAYLOAD);
         publisher
             .publish_on_wire_all(
                 KEY,
                 &WireKey::literal(),
-                &payload(10, 0, PAYLOAD),
+                &only,
                 &put(CongestionControl::Block),
             )
             .expect("a put into the window is taken");
         sim.cut_the_next_write(STAND_IN_AT, 2);
         let clock = sim.clock();
         let started = clock.now_us();
+        let held_us = if KEEPS_REST { 0 } else { READS_AGAIN_US };
+        sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
         let stepped = publisher.batch_step(BatchStep::Flush);
         let took_us = clock.now_us() - started;
         assert_one_write_cut(&sim, 2);
         assert!(
-            stepped.written && took_us == 0 && publisher.owes_write(),
+            stepped.written && took_us == held_us && publisher.owes_write() == KEEPS_REST,
             "the peer's flush answered {stepped:?} after {took_us} us"
         );
         room_again(STAND_IN_AT);
         sim.rest(&publisher);
+        assert_heard(&heard(&peer), &[only], "the peer hears the put whole");
     });
 }
 
@@ -1120,6 +1246,9 @@ fn a_keep_alive_the_stream_takes_in_part_is_finished_before_the_put_behind_it() 
             let publisher = publisher(&sim);
             sim.rest(&publisher);
             sim.cut_the_next_write(STAND_IN_AT, cut);
+            if !KEEPS_REST {
+                sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            }
             assert_eq!(SessionDrive::send_keep_alive(&*publisher), Ok(()));
             assert_eq!(
                 sim.cut_writes(),
@@ -1178,6 +1307,9 @@ fn a_close_finishes_the_frame_the_stream_took_in_part() {
                 sim.rest(&publisher);
                 if cuts_put {
                     sim.cut_the_next_write(STAND_IN_AT, cut);
+                    if !KEEPS_REST {
+                        sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+                    }
                 }
                 let last = payload(8, 0, PAYLOAD);
                 publisher
@@ -1207,7 +1339,8 @@ fn a_close_finishes_the_frame_the_stream_took_in_part() {
                     peer.ended(),
                     "({dialect:?}, cut {cut}) the peer's session goes on"
                 );
-                let has_place = RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
+                let has_place =
+                    !KEEPS_REST || RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
                 assert_eq!(
                     peer.read_a_close(),
                     tells && (has_place || !cuts_put),

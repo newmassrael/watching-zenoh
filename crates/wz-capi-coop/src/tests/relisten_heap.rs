@@ -251,7 +251,9 @@ mod app {
             let sim = Sim::new(seed);
             let at = SocketAddr::new(SESSION_HOST, PORT);
             let (config, policy) = listening_again_config("tcp", at);
-            let most = crate::arena::links_of(&config).expect("the links are counted");
+            let most = crate::arena::PlanShape::of(&config)
+                .links()
+                .expect("the links are counted");
             let listener = Arc::new(Mutex::new(None));
             let transport = Arc::new(AppTransport::new(
                 AppLinkTable::new(),

@@ -11221,6 +11221,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         let DispatchPass { stage, own } = pass;
+        // A send that ends in its call waits for its room there, so it asks one way.
+        let stage = if R::SENDS_END_IN_CALL {
+            DispatchStage::Fresh
+        } else {
+            stage
+        };
         let crate::transport_tx::OutboundMessage {
             outbound:
                 crate::transport_tx::Outbound {
@@ -11674,6 +11680,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 held,
                 reserved,
+                #[cfg(not(feature = "transport-qos"))]
+                express: qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
                 control: message_priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
@@ -11791,6 +11799,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
+            // A frame its link's stream took nothing of for the whole wait is a message that found no
+            // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
+            // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
+            // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            Pushed::Written(Ok(PushOutcome::Lost))
+                if self.lost_for_room() && self.settle_blocking_expiry() == TxExpiry::Kept =>
+            {
+                Err(self.kept_expiry())
+            }
             // Counted as pushed, as the link's own counts take the loss: what is answered is the
             // failure, to a sender that waits for the answer.
             Pushed::Written(Ok(PushOutcome::Lost)) => {
@@ -11842,7 +11859,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // ascending band: a conduit is still emitted whole under one hold, so
         // its frames keep their SN order, and the order across conduits is the
         // walk's.
-        self.route().drain_conduits(&|_| true, true).lost
+        self.settle_drained(self.route().drain_conduits(&|_| true, true).lost)
     }
 
     /// The drain an express message asks for, once it is staged on `priority`'s conduit: that
@@ -11870,12 +11887,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     // Out of line: each sender of an express message inlined the walk and the answer whole.
-    #[inline(never)]
+    #[cfg_attr(feature = "transport-qos", inline(never))]
+    #[cfg_attr(not(feature = "transport-qos"), inline(always))]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
-        let band =
-            crate::transport_tx::TxConduits::<R>::conduit_index(self.conduit_priority(priority));
-        let drained = self.route().drain_conduits(&|idx| idx <= band, true);
-        self.answer_loss(drained.lost)
+        // One conduit: the place sent the message's frame as it wrote it (`TxRoute::write`).
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            let _ = priority;
+            Ok(())
+        }
+        #[cfg(feature = "transport-qos")]
+        {
+            let band = crate::transport_tx::TxConduits::<R>::conduit_index(
+                self.conduit_priority(priority),
+            );
+            let drained = self.route().drain_conduits(&|idx| idx <= band, true);
+            self.answer_loss(self.settle_drained(drained.lost))
+        }
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's
@@ -11996,6 +12024,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(wz_data_send))]
         let _ = lost;
         Ok(())
+    }
+
+    /// Whether a frame the link lost was one its stream took nothing of for the whole wait
+    /// ([`crate::link::LinkDropCause::NoRoom`]), and no failure of the link: where each send ends in
+    /// its call, the link then still takes sends. It costs what a message refused for want of room
+    /// does ([`Self::settle_blocking_expiry`]).
+    #[cfg(wz_data_send)]
+    fn lost_for_room(&self) -> bool {
+        R::SENDS_END_IN_CALL && self.session_send_available()
+    }
+
+    /// Settle a drain of the conduits that `lost` what they held, for want of room where it was
+    /// ([`Self::lost_for_room`]): no message of it has a sender to settle it.
+    #[cfg(feature = "transport-batching")]
+    fn settle_drained(&self, lost: bool) -> bool {
+        #[cfg(wz_data_send)]
+        if lost && self.lost_for_room() {
+            self.settle_blocking_expiry();
+        }
+        lost
     }
 
     /// Hold the replies this face sends from now on in their conduits' open frames, until
@@ -14518,8 +14566,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             #[cfg(not(feature = "transport-batching"))]
             let _ = express;
-            let PutAsk::Asked(how) = ask else {
-                return Some(sent.map(Probed::of));
+            // A send that ends in its call asked the one way there is, and goes round once.
+            let how = match ask {
+                PutAsk::Asked(how) if !R::SENDS_END_IN_CALL => how,
+                _ => return Some(sent.map(Probed::of)),
             };
             let own = match sent {
                 #[cfg(feature = "transport-fragmentation")]

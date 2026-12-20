@@ -254,6 +254,73 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
     });
 }
 
+/// A peer that asks and then reads nothing costs the session's other peer no more than one wait:
+/// the answers behind the first find the stream that took nothing since and wait for none, so the
+/// session's KeepAlive reaches the other peer within the lease. CONTROL: an answer waited its whole
+/// wait, and a wait made for each answer would pass the lease; the link stands, as the expiry policy
+/// keeps it. Turned red by a wait made again on a stream that took nothing since.
+#[cfg(all(feature = "listen", not(wz_runtime_link_owes)))]
+#[test]
+fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
+    use super::sim::{Sim, SESSION_HOST};
+    use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
+    /// The peer beside the one at [`STAND_IN_AT`], which asks nothing.
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    const QUERIES: u8 = 2;
+    /// How far the clock moves at a step.
+    const STEP_MS: u32 = 100;
+    let lease_us = super::client_config().lease_ms * 1_000;
+    assert!(
+        2 * u64::from(QUERIES) * WAIT_BEFORE_CLOSE_US > lease_us,
+        "CONTROL"
+    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let asker = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let _beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
+        let answerer = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    dial_set: crate::DialSet::Every,
+                    ..config
+                })
+                .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&answerer, 0, "both links to be up", || {
+            answerer.faces_up() == 2
+        });
+        let asked = answering(&sim, &answerer, "demo/full/**");
+        let written_beside = || sim.recorded_writes()[1].len();
+        let (written, spoke_us) = (written_beside(), sim.clock().now_us());
+        sim.withhold_room(STAND_IN_AT);
+        asker.send(Command::QueryBatch(41, QUERIES, "demo/full/a"));
+        sim.steps_with_time(&answerer, STEP_MS, "the other peer to be spoken to", || {
+            written_beside() > written
+        });
+        let silent_us = sim.clock().now_us() - spoke_us;
+        assert_eq!(
+            *asked.lock().unwrap(),
+            QUERIES,
+            "CONTROL: every query is handed"
+        );
+        assert!(
+            silent_us >= WAIT_BEFORE_CLOSE_US,
+            "CONTROL: an answer waited"
+        );
+        assert!(
+            silent_us < lease_us,
+            "the other peer heard nothing for {silent_us} us (seed {seed:#x})"
+        );
+        assert_eq!(answerer.faces_up(), 2, "each link stands");
+    });
+}
+
 /// Two sessions, each handed to the world, whose gets fill the stream between them
 /// ([`fill_each_other`]).
 #[cfg(all(feature = "listen", feature = "query"))]
@@ -366,7 +433,8 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
 /// count names no face, stands past the loss until its deadline ends it. CONTROL: each callback
 /// answers, the link closes within one wait of each session and the close's drain, and a get
 /// stands once it closed. Turned red by a wait with no bound, by a loss that ends a counted get,
-/// or by a get that outlives its deadline.
+/// or by a get that outlives its deadline. A link that keeps no rest ends at a reply its stream
+/// took in part, which its session finds at its next keep-alive's tick where nothing wakes it.
 #[cfg(all(
     feature = "listen",
     feature = "query",
@@ -389,12 +457,18 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound_and_their_ge
         );
         let asked = sim.clock().now_us();
         let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
-        sim.turns_until("the link to close", || {
-            a.faces_up() == 0 && b.faces_up() == 0
-        });
+        let closed = || a.faces_up() == 0 && b.faces_up() == 0;
+        let mut unseen_us = 0;
+        if cfg!(wz_runtime_link_owes) {
+            sim.turns_until("the link to close", closed);
+        } else {
+            // A keep-alive's interval, which the drain's bound is as well.
+            unseen_us = drain_us();
+            sim.turns_with_time(10, "the link to close", closed);
+        }
         let spent = sim.clock().now_us() - asked;
         assert!(
-            (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
+            (WAIT_US..=2 * WAIT_US + drain_us() + unseen_us).contains(&spent),
             "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
              {seed:#x})"
         );
