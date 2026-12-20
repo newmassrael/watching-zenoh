@@ -7815,6 +7815,129 @@
       "carry_forward_bullets": [
         "The reading's Ir before and after is measured after landing; the program's own clock function bounds how low one reading can go."
       ]
+    },
+    "Round 6697": {
+      "decision_summary": "A peer whose stream takes nothing no longer ends the session's other links: its frame is let go and its link stands, as in zenoh-pico.",
+      "changes_bullets": [
+        "A write that took no byte is told from one that took some; only the second must be finished. The wait for the stream and the wait for room are one, wait_room, with one limit. A link that spent its wait is not waited for again until it takes something."
+      ],
+      "verification_bullets": [
+        "Against its parent: nostd +256, pdef, api and ship +192 bytes of flash, RAM unchanged. A put takes 2,052.0 instructions (2,060.9 on main) and a get 12,154.7 (12,161.1). Tests of both transports pass in their forms, among them a peer that reads nothing beside one that keeps its keep-alives. The forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "With two or more links blocked at once a put can still wait longer than a lease; the link step answers it."
+      ]
+    },
+    "Round 6698": {
+      "decision_summary": "A declaration states its key, finds its row and writes it in one body: SessionTables::declare works by its own arguments, as zenoh-pico does.",
+      "changes_bullets": [
+        "DeclareOrder, KeyTold, Step and the place of an admitted row are deleted. One write_listener puts the row of every kind of listener. An entity is written on the key row just found, which is not looked for a second time."
+      ],
+      "verification_bullets": [
+        "nostd -332, pdef -36, api -236 and ship -308 bytes of flash, RAM unchanged. A received declaration takes 3,460 instructions and a put 2,061, as before. The 30 forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step deletes 332 bytes of nostd where its estimate was 2,800. What is left are the finds of the engine's telling and of the undeclaration."
+      ]
+    },
+    "Round 6699": {
+      "decision_summary": "The landing queue judges each item alone beside the round again, so one that is red by itself is returned and holds no other.",
+      "changes_bullets": [
+        "bx.toml [land] alone goes from false to true. bx d9aae5f6, which the integrator runs, makes that judgement's commits with the round's own identity."
+      ],
+      "verification_bullets": [
+        "On 2026-12-20 gate 0c of the hook was the only refusal in the accounts of the four items returned by that judgement. The next item submitted after this one is read for it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "If an item is returned for the identity of a commit bx made, the setting goes back to false."
+      ]
+    },
+    "Round 6700": {
+      "decision_summary": "Structural replacement of the row layer's step, step 4: whether the program is inside one of its own calls is one atomic mark of the transport, read without the table's lock, so a call outside the program takes the lock only to ask whether it is bound. A look over several links answers every entry under one hold of the table instead of one hold per entry.",
+      "changes_bullets": [
+        "Deleted: AppLinkTable::calling, enter_call, leave_call and in_call, and the per-entry transport.with inside AppWaits::ready.",
+        "CallMark is an AtomicUsize of AppTransport; AppWaits::ready takes the table; Found, AnyReady and any_ready answer a whole look in one hold."
+      ],
+      "verification_bullets": [
+        "runtime-coop app-link,listen app_link 47 and session-core app_transport and accept 69 pass, one new test; four mutants red.",
+        "clippy rc 0 in four forms; static gates and wz-verify four rc 0; forms --judge rc 0.",
+        "size-verdict against 3d45ccc887: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The ready word's level-triggered meaning (the drive lane's step) stacks on this branch."
+      ]
+    },
+    "Round 6701": {
+      "decision_summary": "A get that ends is taken out under the lock that counted its Final, and a queryable's answer reads whether its session closed from a word and not under a lock, as zenoh-pico does neither twice.",
+      "changes_bullets": [
+        "The second lock and the second search of an ended get go. KeyFacts::intersects_itself, QueryResponder::of_facts and QueryResponder::over are deleted. A reply to the query's own key asks no facts of it again."
+      ],
+      "verification_bullets": [
+        "Asked with main 41c1b4726e: a get takes 12,005.5 instructions (12,161.1) and its answer 10,275.0 (10,511.0). nostd +0, pdef -176, api -128, ship +72 bytes, RAM unchanged. The answer misses its line of 250 by 14 and is taken as an exception. A new test closes the session in a queryable's callback."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Decoding a Request costs 578 instructions more than in zenoh-pico; most of it is the generated walk's."
+      ]
+    },
+    "Round 6702": {
+      "decision_summary": "The object pool of the C ABI holds one table, and a slot given back twice is refused in every build.",
+      "changes_bullets": [
+        "The table of slots that are out goes. A bit per slot between the slots and the arena says which are out; ChunkTable::give_place asks it before it changes anything."
+      ],
+      "verification_bullets": [
+        "nostd -112, pdef -128, api -128 and ship -152 bytes of flash, RAM unchanged. Miri finds no undefined behaviour in the 23 chunk tests and the 7 pool tests, with the object-pool feature on and off. The integration test of the C ABI passes, 37 of 37."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6703": {
+      "decision_summary": "An open short of memory for its read task answers that there is no room, and one the system gives no thread answers that, as zenoh-pico does.",
+      "changes_bullets": [
+        "A spawn answers ThreadRefused, NoRoom or NoThread, in place of None. The open carries the first to -78 and the second to -80."
+      ],
+      "verification_bullets": [
+        "z_open_meets_a_failed_allocation passes in the default and the smallest form. nostd +0, pdef +64, api +48 and ship +80 bytes of flash, RAM unchanged: the price of the second answer."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6704": {
+      "decision_summary": "A session that gossips rests once its gossip is carried: the debt that begin_carry clears is counted as a change of what the session owes.",
+      "changes_bullets": [
+        "begin_carry calls the ledger's moved() when it clears the debt. The test world's close of a session is not run while its thread panics, which had turned this failure into a hang."
+      ],
+      "verification_bullets": [
+        "Two peers on the loopback, 60 seconds at rest after the gossip: 119,959 ms of CPU before, 48 ms after. The 14 tests of gossip pass with threads and without. The forms of gate 1l compile. The default builds of the pico ABI have no gossip and do not change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None. Each input of the due was read for the same gap, and gossip was the only one."
+      ]
     }
   },
   "inventory_entries": {

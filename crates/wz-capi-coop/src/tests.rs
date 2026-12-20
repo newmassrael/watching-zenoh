@@ -1031,7 +1031,6 @@ enum CatchAll {
 /// The zid every router stand-in has unless a test gives it another: a session holds one face for
 /// each zid, so a test that holds two routers at once gives them two (`Router::start_as`).
 const ROUTER_ZID: u8 = 0xc3;
-
 struct Router {
     port: u16,
     commands: std::sync::mpsc::Sender<Command>,
@@ -3363,7 +3362,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
 /// `told`), a put that names a held-back declaration (the told filter of
 /// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
-/// (`EngineState::tell_named_key` in `name_key`).
+/// (`SessionTables::declare_own`).
 #[test]
 #[cfg(feature = "push")]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
@@ -6509,7 +6508,7 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
             body.run();
             ended.store(true, Ordering::SeqCst);
         })
-        .ok_or(ReadTaskStartRefused::NoThread)
+        .map_err(|_| ReadTaskStartRefused::NoThread)
     });
     assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
     assert_eq!(asked, 2, "CONTROL: the start asked a second thread");
@@ -8639,7 +8638,11 @@ mod host_dtls;
 #[cfg(feature = "push")]
 mod host_tls;
 // Two sessions over a `ws/` link of the host's loopback, the listener's read stepped by its task.
-#[cfg(all(feature = "push", all(unix, feature = "listen", feature = "threads")))]
+#[cfg(all(
+    feature = "push",
+    feature = "ws-link-tests",
+    all(unix, feature = "listen", feature = "threads")
+))]
 mod host_ws;
 // Two sessions over a `unixsock-stream/` link of the host, its links composed as an ABI's are.
 #[cfg(all(feature = "push", all(unix, feature = "listen", feature = "threads")))]
@@ -8977,7 +8980,7 @@ mod timestamps;
 mod transmit_hold;
 // A short pool's slow link holds no spare slot, and a blocking publish waits for its room with
 // nothing of the session held.
-#[cfg(all(feature = "push", feature = "listen"))]
+#[cfg(all(feature = "push", feature = "listen", wz_runtime_link_owes))]
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]

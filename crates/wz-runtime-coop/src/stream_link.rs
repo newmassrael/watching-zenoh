@@ -239,6 +239,12 @@ pub trait StreamSocket: Sized {
     /// that does not say is closed the careful way.
     const CLOSE_WITH_UNREAD_RESETS: bool = true;
 
+    /// Whether a write that answers none of its bytes taken may have given the stream below a part
+    /// of them, to be finished by the next write of the same bytes, as a secure channel's record
+    /// is: such a write has begun its frame. The provided answer is `false`, a stream that counts
+    /// every byte it takes.
+    const TAKES_UNCOUNTED: bool = false;
+
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
     /// it has none and fewer than all when it has some; one that does not returns once it has
@@ -2117,12 +2123,17 @@ const CLOSE_READS_PER_TURN: usize = 256;
 /// the turn's bound is in its reads (`CLOSE_READS_PER_TURN`).
 const CLOSE_SCRATCH_BYTES: usize = 16;
 
+/// Whether a frame is written whole in the call that sends it (`in_call`), so one its stream took
+/// no byte of is let go there, and no later step of the link writes it.
+const WRITES_IN_CALL: bool = cfg!(not(feature = "keeps-rest"));
+
 /// What a write of what a link owes its stream came to (`StreamFlow::write_owed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Wrote {
     /// Nothing is left to write now, or the link has ended, which drops what was published.
     done: bool,
-    /// The stream took bytes of it.
+    /// The stream took bytes of it; where each frame is written in its call, every frame of it
+    /// whole.
     took: bool,
 }
 
@@ -2641,6 +2652,8 @@ const NO_WAIT: u64 = u64::MAX;
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
+    #[cfg(not(feature = "keeps-rest"))]
+    use crate::atomic::AtomicU8;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
@@ -2659,10 +2672,10 @@ mod tx_half {
         held: AtomicBool,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
-        /// Whether the stream was found full by the last frame written to it, no room having been
-        /// found since ([`Self::met_full`]).
+        /// What the last frame written to the stream found of its room, and a question of room since:
+        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`].
         #[cfg(not(feature = "keeps-rest"))]
-        full: AtomicBool,
+        full: AtomicU8,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
         /// of the row that holds the link, lent as the link is placed, counted up under a hold and
         /// down by a permit's drop, which may be on any thread and after the link went
@@ -2670,6 +2683,18 @@ mod tx_half {
         #[cfg(wz_room_promises)]
         promises: wz_session_core::promise_word::PromiseSeat,
     }
+
+    /// The stream took the last frame, or said since that it has room (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const HAD_ROOM: u8 = 0;
+
+    /// The stream was found full by the last frame written to it (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const MET_FULL: u8 = 1;
+
+    /// The stream took nothing for a whole wait (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const WAIT_SPENT: u8 = 2;
 
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
@@ -2684,7 +2709,7 @@ mod tx_half {
                 held: AtomicBool::new(false),
                 region: tx,
                 #[cfg(not(feature = "keeps-rest"))]
-                full: AtomicBool::new(false),
+                full: AtomicU8::new(HAD_ROOM),
                 #[cfg(wz_room_promises)]
                 promises: wz_session_core::promise_word::PromiseSeat::empty(),
             }
@@ -2728,13 +2753,27 @@ mod tx_half {
         /// question of room asks the stream for, as a stream that took the last frame whole had room.
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn met_full(&self) -> bool {
-            self.full.load(Ordering::Relaxed)
+            self.full.load(Ordering::Relaxed) != HAD_ROOM
+        }
+
+        /// Whether the stream took nothing for the whole of a write's wait, and no byte since: no one
+        /// waits for it again until it takes one.
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn wait_spent(&self) -> bool {
+            self.full.load(Ordering::Relaxed) == WAIT_SPENT
+        }
+
+        /// Note a whole wait spent on the stream in vain ([`Self::wait_spent`]).
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn note_spent(&self) {
+            self.full.store(WAIT_SPENT, Ordering::Relaxed);
         }
 
         /// Note whether the stream was found full ([`Self::met_full`]).
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn note_full(&self, full: bool) {
-            self.full.store(full, Ordering::Relaxed);
+            let found = if full { MET_FULL } else { HAD_ROOM };
+            self.full.store(found, Ordering::Relaxed);
         }
 
         /// Whether there is storage to lend: a fact of the store, which no hold changes.
@@ -4161,11 +4200,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if parked == Some(true) {
             return LinkSendOutcome::Sent;
         }
-        self.write_owed(&tx);
+        let wrote = self.write_owed(&tx);
         if parked.is_none() {
             LinkSendOutcome::Dropped(LinkDropCause::Oversize)
         } else if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        } else if WRITES_IN_CALL && !wrote.took {
+            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
         } else {
             LinkSendOutcome::Sent
         }
@@ -4278,6 +4319,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.write_owed(&tx);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         };
+        if WRITES_IN_CALL && through.taken == Some(0) {
+            // What was published behind it would wait on the stream again.
+            self.discard(&tx);
+            return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+        }
         self.settle(&tx, &through);
         if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
@@ -5363,6 +5409,9 @@ mod tests {
         const WRITES_NOW: bool = TRIES;
 
         const CLOSE_WITH_UNREAD_RESETS: bool = RESETS;
+
+        // The stream whose write waits is a secure channel's to these tests.
+        const TAKES_UNCOUNTED: bool = !TRIES;
 
         fn ends(&self) -> StreamEnds<'_> {
             let (local, peer) = self.ends_at.unwrap_or((
@@ -9455,11 +9504,11 @@ mod tests {
 
         /// A stream that takes nothing for the link's whole wait ends the link: the send answers the
         /// writer gone, the link's reader is owed the step that ends it, and the link is lost for the
-        /// time. A link told a wait of nothing waits for nothing. Turned red by a wait with no
+        /// time. A link told a wait of nothing asks for the room once, for no wait. Turned red by a wait with no
         /// bound, by a failed write that leaves the link standing, or by a reader told nothing.
         #[test]
         fn a_stream_that_takes_nothing_ends_its_link_at_the_bound() {
-            for (wait_us, waits) in [(WAIT_US, &[WAIT_US][..]), (0, &[][..])] {
+            for (wait_us, waits) in [(WAIT_US, [WAIT_US]), (0, [0])] {
                 let link = shaped(wait_us);
                 assert_eq!(
                     send_lent(&link, b"first", Some(3)),
@@ -9478,6 +9527,33 @@ mod tests {
                 assert_eq!(link.lost(), Some(LostCause::Timeout));
                 assert!(!link.owes_write(), "an ended link owes nothing");
             }
+        }
+
+        /// A frame its stream takes no byte of for the link's whole wait is let go, its send answers
+        /// no room, and the link stands: a frame behind it asks the stream for no wait,
+        /// and the next the stream takes leaves whole and gives the wait back. CONTROL: the first
+        /// frame waited the whole wait. Turned red by a link that ends for a frame it never began, by
+        /// a frame let go that still lies in the ring, by a second wait on a stream that took nothing
+        /// since, or by a wait that stays spent.
+        #[test]
+        fn a_frame_its_stream_takes_nothing_of_is_let_go_and_its_link_stands() {
+            let link = shaped(WAIT_US);
+            assert_eq!(
+                send_lent(&link, b"first", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+            assert!(ring_is_free(&link), "the frame's bytes are free");
+            assert!(!link.unwritable(), "the link stands");
+            assert!(!link.owes_write(), "no step of the link's reader is owed");
+            let no_room = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+            assert_eq!(send_lent(&link, b"behind", Some(0)), no_room);
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US, 0], "no wait");
+            assert_eq!(send_lent(&link, b"next", None), LinkSendOutcome::Sent);
+            assert_eq!(link.pipe().writes.borrow().concat(), batch(b"next"));
+            assert_eq!(send_lent(&link, b"late", Some(0)), no_room);
+            let given_back = [WAIT_US, 0, WAIT_US];
+            assert_eq!(*link.pipe().room_waits.borrow(), given_back);
         }
 
         /// A failure of the stream ends the link with the stream's own cause. Turned red by a write
@@ -9529,8 +9605,37 @@ mod tests {
             assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "asked once more");
         }
 
+        /// A question of room waits no longer than a write would, and one that waited so long in vain
+        /// spends the wait: the question and the frame behind it ask for none. CONTROL: a question
+        /// made for a shorter wait spends nothing. Turned red by a question that waits its sender's whole
+        /// wait, or by one whose wait the write behind it makes again.
+        #[test]
+        fn a_question_that_waited_the_whole_wait_spends_it() {
+            let lane = TxLane::of(Priority::DEFAULT);
+            let link = shaped(WAIT_US);
+            let ask = |wait| link.room_for(false, lane, wait).0.room;
+            link.pipe().room_after_wait.set(Some(64));
+            assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+            link.pipe().room_waits.borrow_mut().clear();
+            link.pipe().takes.set(Some(0));
+            let shorter = RoomWait::Drop { wait_us: 1_000 };
+            let longer = RoomWait::Block {
+                wait_us: 2 * WAIT_US,
+            };
+            for wait in [shorter, longer, longer] {
+                assert_eq!(ask(wait), LinkRoom::Congested);
+            }
+            assert_eq!(
+                send_lent(&link, b"late", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [1_000, WAIT_US, 0, 0]);
+        }
+
         /// A stream whose write waits is asked for its room before each write, and written once it
-        /// says it has it. Turned red by a write made without asking.
+        /// says it has it. Where its channel may have begun a frame it counts no byte of, as a secure
+        /// one's, a frame it finds no room for ends its link. Turned red by a write made without
+        /// asking, or by a link kept past a record its channel may have begun.
         #[test]
         fn a_stream_whose_write_waits_is_asked_before_it_is_written() {
             let link = link();
@@ -9538,11 +9643,16 @@ mod tests {
             assert_eq!(link.pipe().room_waits.borrow().len(), 1);
             assert_eq!(link.pipe().waited_writes.get(), 1);
             link.pipe().full.set(true);
+            let begun = cfg!(feature = "secure-stream");
             assert_eq!(
                 send_lent(&link, b"late", None),
-                LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                LinkSendOutcome::Dropped(match begun {
+                    true => LinkDropCause::WriterGone,
+                    false => LinkDropCause::NoRoom,
+                }),
                 "no room within the wait"
             );
+            assert_eq!(link.unwritable(), begun, "what ends the link");
             assert_eq!(link.pipe().waited_writes.get(), 1, "nothing written");
         }
 

@@ -1,0 +1,11 @@
+title = "an ended get is taken out under the hold that ends it"
+design = "docs/size/steps/query-speed.md"
+section = "4"
+status = "branch"
+branch = "query-once-1221"
+change = "I5f926ad9f5ff5a26ec3a70ada60305297dbb9e6b"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# Deletes no symbol: the walk's first take of the session and its search of the rows, inside
+# retire_gets_by and take_get. Measured with QS-2, in that row.

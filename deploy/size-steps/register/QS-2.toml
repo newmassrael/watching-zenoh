@@ -1,0 +1,14 @@
+title = "a query's answer asks once whether the session closed and what its key is"
+design = "docs/size/steps/query-speed.md"
+section = "4"
+status = "branch"
+branch = "query-once-1221"
+change = "I72c8f2fd401ebc07889502f294bbd760744abae0"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# With QS-1, e928eddb7c over main 41c1b4726e: nostd 0, api -128, pdef -176, RAM 0; a get asked
+# 12161.1 to 12005.5 instructions, a query answered 10511.0 to 10275.0, taken 14 short of its line
+# of -250 as an exception (section 4).
+deletes = ["KeyFacts::intersects_itself", "QueryResponder::of_facts", "QueryResponder::over"]
+after = ["QS-1"]

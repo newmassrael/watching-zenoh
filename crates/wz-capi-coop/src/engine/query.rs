@@ -53,7 +53,6 @@ use wz_session_core::callbacks::QueryableCallback;
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::keyexpr_match::KeyFacts;
 use wz_session_core::query::{stage_answer, AnswerOf};
 use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
@@ -171,15 +170,13 @@ impl<Abi: EngineCallbacks> QueryableCall<Abi> {
 
 /// What each reply of one turn of an answer is built from, read off its query's row
 /// ([`FinalHolds::answer_of`]) by the thread that makes the reply: the query's link generation
-/// and request id, which name it, the replies it accepts, its QoS, its key's facts and the place
-/// it came by. Where the reply is written reads it by reference ([`ReplyTo`]) and writes `raised`
+/// and request id, which name it, the replies it accepts, its QoS and the place it came by. Where the reply is written reads it by reference ([`ReplyTo`]) and writes `raised`
 /// through it.
 pub(super) struct Answer {
     pub(super) generation: u64,
     pub(super) rid: wz_session_core::wire_id::RequestId,
     pub(super) accept: ReplyKeyExpr,
     pub(super) qos: wz_session_core::sample::QosLevel,
-    pub(super) facts: KeyFacts,
     /// The place of the engine the query's row came by, which its replies go to while that place
     /// holds the session of `generation`.
     pub(super) at: usize,
@@ -418,7 +415,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             rid: row.rid,
             accept: found.accept,
             qos: found.qos,
-            facts: KeyFacts::of(key),
             at: found.at,
             raised: Cell::new(found.in_call && found.raised),
         };
@@ -426,7 +422,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             responder: from.responder,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: from.ts_stack,
-            ..AnswerOf::new(record.rid, key, record.facts, record.accept, record.qos)
+            ..AnswerOf::new(record.rid, key, record.accept, record.qos)
         };
         let staged = stage_answer(
             &of,
