@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay the one_face/peer_dials spin of the coop model checker ("waited 100000 times"): since link-refusal defaults to fin (117cb9bf94), a refused link was neither written to nor ended, so it stood to its handshake deadline.
+'''
+changes = '''
+- refuse_link under fin closes the send gate, records LinkIntent::Close and carries the link intents, as end_link_beside_others does, without a Close message.
+'''
+verification = '''
+- Lane: tests::listen's link-refusal test steps a stopped clock under fin; red on a branch with the test alone (the listener did not end the refused link within 4096 turns), green after; one_face 4, peer_dials 7, tests::listen 55, runtime-tokio refused 12; clippy -D warnings; static gates rc 0.
+- size-verdict against 0d886102a7: nostd 0, pdef 0, api 0, ship +32, RAM 0.
+'''
+carry = '''
+- none
+'''
