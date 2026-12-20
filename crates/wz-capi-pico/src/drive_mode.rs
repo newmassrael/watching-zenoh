@@ -945,6 +945,10 @@ mod world_tests {
     /// never taken.
     #[cfg(feature = "config-limits")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter panics in its weak memory model (an empty store buffer after an atomic write) at the pool's free-list write of the sessions' threads"
+    )]
     fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
         /// The puts of the chain refused past which it never went on.
         const PUTS: usize = 16;
