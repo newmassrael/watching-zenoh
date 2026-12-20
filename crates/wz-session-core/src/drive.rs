@@ -924,19 +924,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     {
         read_for.actions.peer_deleted_transport();
     }
-    // A client's established session answers its peer's Close where its `loss-close` policy owes
-    // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
-    // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
-    // its read task's failure closes its transport with EXPIRED as every other failure does,
-    // letting the link go at once. The answer is written here and the machine is told the peer's
-    // Close: a session the peer closed waits for nothing more of its link.
-    #[cfg(feature = "codec-close")]
-    if matches!(facts, crate::inbound::ControlFacts::Close { .. })
-        && read_for.actions.is_established()
-        && failing_event(&read_for.actions.params, true, event) != event
-    {
-        read_for.actions.answer_peer_close();
-    }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm
 }
@@ -2084,11 +2071,24 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         }
     };
     if let Some(event) = decided {
-        step_session(
-            engine,
-            event,
-            &mut crate::face_read::walk::Around(&mut *on_event),
-        );
+        let mut sink = crate::face_read::walk::Around(&mut *on_event);
+        // A client's established session answers its peer's Close where its `loss-close` policy
+        // owes a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed
+        // read (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+        // `ret = _Z_ERR_CONNECTION_CLOSED;`), and its read task's failure closes its transport
+        // with EXPIRED as every other failure does, letting the link go at once. The answer is
+        // written here and the machine is told the peer's Close: a session the peer closed waits
+        // for nothing more of its link.
+        #[cfg(feature = "codec-close")]
+        if matches!(event, E::PeerClose)
+            && read_for.actions.is_established()
+            && failing_event(&read_for.actions.params, true, event) != event
+        {
+            crate::driver_loop::EventSink::sends(&mut sink, &mut || {
+                read_for.actions.answer_peer_close();
+            });
+        }
+        step_session(engine, event, &mut sink);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     // What the step left the link reading the build's key table by is told after it, once the
