@@ -759,19 +759,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
 
-    /// A write filter went, with `interest`, the Interest it held last, and `asked_groups`, the id
-    /// it asked the groups by, told through the faces `links` (its set, read while it stood)
-    /// admits: tell each group asked it its Final through `legs` ([`Self::retract`]); the faces are
-    /// owed it off the going of `row`, the filter's.
-    fn end_interest(
-        &mut self,
-        row: DeclaredRow,
-        interest: Option<EntityId>,
-        asked_groups: Option<EntityId>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-    );
-
     /// The declaration `row` named was removed: tell `gone`, its retraction when there is one, to
     /// each group `links` (the declaration's, read while it stood) reaches, through `legs`. The
     /// faces told it are owed its retraction off the row's going, written by the one writer of what
@@ -1110,32 +1097,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && links.admits(link_sets::face_link(&place.row))
             })
             .count()
-    }
-
-    // Out of line: the filter's and the listener's undeclarations end their Interest alike.
-    #[inline(never)]
-    fn end_interest(
-        &mut self,
-        row: DeclaredRow,
-        interest: Option<EntityId>,
-        asked_groups: Option<EntityId>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) {
-        // The groups were asked by the id the filter spent, the links' Interest's where it held
-        // one, so one id ends both.
-        #[cfg(feature = "group")]
-        let ends = interest.or(asked_groups).map(|id| Delta::InterestEnds {
-            id: u64::from(id),
-            links: interest.is_some(),
-            groups: asked_groups.map(|_| super::group::Asked::Filter),
-        });
-        #[cfg(not(feature = "group"))]
-        let ends = {
-            let _ = asked_groups;
-            interest.map(|id| Delta::InterestEnds { id: u64::from(id) })
-        };
-        self.retract(row, ends, links, legs);
     }
 
     fn retract(

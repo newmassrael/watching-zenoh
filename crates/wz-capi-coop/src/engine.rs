@@ -12763,12 +12763,11 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
-    /// Tell what the going of the row `row` named answered (`gone`) to each group its links
-    /// reach and, in a build that keeps nothing of what its faces were told, to each face: the
-    /// entity's retraction, the end of the Interest that went with it, then the retraction of each
-    /// key expression declaration let go of last, each at the place its rank gives it in the
-    /// replay's order. The faces the told sets mark are owed theirs off the rows' going.
-    fn tell_gone(&mut self, row: DeclaredRow, gone: &RowGone<Abi>, legs: &mut Legs<'_, C, L, Abi>)
+    /// Tell what the going of a row answered (`gone`) to each group its links reach and, in a
+    /// build that keeps nothing of what its faces were told, to each face: the entity's retraction
+    /// or the end of the write filter's Interest, then the retraction of the key expression
+    /// declaration let go of last, each at the place its rank gives it in the replay's order. The faces the told sets mark are owed theirs off the rows' going.
+    fn tell_gone(&mut self, gone: &RowGone<Abi>, legs: &mut Legs<'_, C, L, Abi>)
     where
         C: Clone;
 
@@ -13028,8 +13027,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         };
         // A gated publisher's gates go with its filter.
         #[cfg(feature = "link-history-gate")]
-        if let Some(ended) = gone.interest {
-            self.engine.history_gates.filter_gone(ended.filter);
+        if gone.row.table == DeclaredTable::Interests {
+            if let Some(filter) = WriteFilterHandle::from_bits(gone.row.row) {
+                self.engine.history_gates.filter_gone(filter);
+            }
         }
         // A row under an aggregate was told to no peer: the aggregate's declaration is retracted
         // with the last of them, after its own row went.
@@ -13039,8 +13040,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         {
             gone.tells &= left == aggregation::Left::Alone;
         }
-        self.tell_gone(row, &gone, legs);
-        let taken = tables_mut(&mut self.app).settle(row, gone);
+        self.tell_gone(&gone, legs);
+        let taken = tables_mut(&mut self.app).settle(gone);
         #[cfg(feature = "open-plan")]
         if let aggregation::Left::Last(aggregate) = left {
             // Its row calls nothing, so nothing of it is handed back.
@@ -13051,27 +13052,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     // Out of line: every going of a row and every key let go of is told by this one body.
     #[inline(never)]
-    fn tell_gone(&mut self, row: DeclaredRow, gone: &RowGone<Abi>, legs: &mut Legs<'_, C, L, Abi>)
+    fn tell_gone(&mut self, gone: &RowGone<Abi>, legs: &mut Legs<'_, C, L, Abi>)
     where
         C: Clone,
     {
-        // The retraction names the key as the row named it, from the facts the row handed as it
-        // went, which hold its key past the row.
-        if let Some(retraction) = gone
-            .tells
-            .then(|| retraction_of(row.table, gone.id, gone.facts.as_ref()))
-            .flatten()
-        {
-            self.retract(row, Some(retraction), gone.links, legs);
-        }
-        if let Some(ended) = gone.interest {
-            self.end_interest(
-                DeclaredRow::of(ended.filter),
-                ended.interest,
-                ended.asked_groups,
-                ended.links,
-                legs,
-            );
+        // The groups were asked by the id a write filter spent, the links' Interest's where it
+        // held one, so one id ends both. An entity's retraction names the key as the row named it,
+        // from the facts the row handed as it went, which hold its key past the row.
+        let retraction = if gone.row.table == DeclaredTable::Interests {
+            (gone.tells || (cfg!(feature = "group") && gone.asked_groups)).then(|| {
+                Delta::InterestEnds {
+                    id: u64::from(gone.id),
+                    #[cfg(feature = "group")]
+                    links: gone.tells,
+                    #[cfg(feature = "group")]
+                    groups: gone.asked_groups.then_some(group::Asked::Filter),
+                }
+            })
+        } else if gone.tells {
+            retraction_of(gone.row.table, gone.id, gone.facts.as_ref())
+        } else {
+            None
+        };
+        if retraction.is_some() {
+            self.retract(gone.row, retraction, gone.links, legs);
         }
         if let Some(key) = gone.key.as_ref() {
             self.tell_key_gone(key, legs);

@@ -12878,16 +12878,20 @@ fn one_undeclaration_takes_a_row_of_every_table() {
         panic!("the listener goes");
     };
     assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
-    assert_eq!(gone.interest, None, "an entity's filter stays");
+    assert_eq!(
+        gone.row,
+        DeclaredRow::of(listener),
+        "an entity's filter stays"
+    );
     let Some(Undone::Gone(gone)) = tables.undeclare(row, Going::Told) else {
         panic!("the filter goes");
     };
     assert_eq!(
-        gone.interest.map(|ended| (ended.filter, ended.interest)),
-        Some((filter.handle, Some(asked))),
+        (gone.row, gone.tells, gone.id),
+        (row, true, asked),
         "its Interest ends"
     );
-    assert!(gone.taken.is_none() && !gone.tells);
+    assert!(gone.taken.is_none() && gone.facts.is_none());
     assert!(tables.write_filters().get(filter.handle).is_none());
     assert!(
         tables.undeclare(row, Going::Told).is_none(),
@@ -12970,10 +12974,10 @@ fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
         matches!(gone.taken, Some(TakenRow::Matching(6))),
         "CONTROL: its callback"
     );
-    let ended = gone.interest.expect("its filter's Interest ends with it");
     assert_eq!(
-        (ended.filter, ended.interest, ended.asked_groups),
-        (own, Some(asked), None)
+        (gone.row, gone.tells, gone.id, gone.asked_groups),
+        (DeclaredRow::of(own), true, asked, false),
+        "its filter's Interest ends with it"
     );
     assert!(tables.write_filters().get(own).is_none(), "its filter went");
 }

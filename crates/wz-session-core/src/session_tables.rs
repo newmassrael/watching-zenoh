@@ -3854,47 +3854,39 @@ pub struct RowGone<T, K> {
     /// What the caller drops where it holds no lock: an entity's callback, or its row; `None` for
     /// a write filter, and while a call of the row runs, whose last unpin hands the row back.
     pub taken: Option<T>,
-    /// The id the entity's retraction names; `0` for a write filter, which is no entity.
+    /// The row whose going is told: the one undeclared, or the write filter a matching listener
+    /// declared on a key owned, which went with it, the listener being told to no one.
+    pub row: DeclaredRow,
+    /// The id the retraction names: the entity's, or the one the write filter spent, which its
+    /// Interest asked the links and the groups by; `0` for a row that has none.
     pub id: EntityId,
-    /// The links the entity was told to, which its retraction is told to.
+    /// The links the row was told to, which its retraction is told to.
     pub links: RowLinks,
     /// The facts the entity's retraction is told by, read off its row as it went.
     pub facts: Option<Retracting<K>>,
-    /// Whether the entity's retraction is told: not for a declaration taken back whole, which no
-    /// destination was told, nor for one that took the session's own traffic alone.
+    /// Whether the links are told the retraction: for a write filter, whether it held an Interest;
+    /// not for an entity's declaration taken back whole, which no destination was told, nor for an
+    /// entity that took the session's own traffic alone.
     pub tells: bool,
-    /// The Interest of the write filter that went with the row, the row's own or the one a
-    /// matching listener declared on a key owned.
-    pub interest: Option<InterestEnded>,
+    /// Whether the groups were asked by the id a write filter spent: an entity's filter, not one a
+    /// matching listener owns or an aggregate's, which asked no group of its own.
+    pub asked_groups: bool,
     /// The key expression declaration the row held last.
     pub key: Option<KeyexprGone>,
 }
 
-/// The Interest of a write filter that went ([`RowGone::interest`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InterestEnded {
-    /// The filter's row, which is gone.
-    pub filter: WriteFilterHandle,
-    /// The id of the Interest it held last, whose Final goes to the links.
-    pub interest: Option<EntityId>,
-    /// The id the groups were asked by: what an entity's filter spent; none for a filter a
-    /// matching listener owns or an aggregate's, which asked no group of its own.
-    pub asked_groups: Option<EntityId>,
-    /// The links its Interest was told through.
-    pub links: RowLinks,
-}
-
 impl<T, K> RowGone<T, K> {
-    /// The going of a row that answers nothing yet: each step of [`SessionTables::undeclare`]
-    /// writes what it found.
-    fn nothing() -> Self {
+    /// The going of `row`, which answers nothing yet: each step of
+    /// [`SessionTables::undeclare`] writes what it found.
+    fn of(row: DeclaredRow) -> Self {
         Self {
             taken: None,
+            row,
             id: 0,
             links: RowLinks::ANY,
             facts: None,
             tells: false,
-            interest: None,
+            asked_groups: false,
             key: None,
         }
     }
@@ -6467,10 +6459,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let keeps = going == Going::Closed;
         #[cfg(not(feature = "carries-zenoh-session-rules"))]
         let keeps = false;
-        let mut gone = RowGone::nothing();
+        let mut gone = RowGone::of(row);
         // The write filter that goes: the row's own, or the one a matching listener owns, which
         // holds no declaration of its key.
         let mut filter = None;
+        // The bound the slot of the row told counts under while its retraction is owed.
+        let mut owes = None;
         let holds = match row.table {
             DeclaredTable::Keyexprs => Some(KeyexprHandle::from_bits(row.row)?),
             DeclaredTable::Interests => {
@@ -6483,12 +6477,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             _ => {
                 let holds;
-                (holds, filter) = self.end_entity(row, tell, keeps, &mut gone)?;
+                (holds, filter, owes) = self.end_entity(row, tell, keeps, &mut gone)?;
                 holds
             }
         };
         if let Some(filter) = filter {
-            gone.interest = self.end_filter(filter);
+            owes = self.end_filter(filter, &mut gone);
+        }
+        // Owed before the retraction of the declaration the row's key was named by, let go of next.
+        if let Some(quota) = owes {
+            self.owe_retraction(gone.row, gone.id, quota);
         }
         if let Some(held) = holds {
             gone.key = self.let_go_of_keyexpr(held, KeyGoes::AsRuled);
@@ -6499,7 +6497,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The entity's step of [`Self::undeclare`]: its row, read in one look, retired and taken out
     /// of its slot, what the caller drops and what its retraction is told by written into `gone`,
     /// and its hold of its one declaration ([`EntityKey::holds`]) handed to the caller,
-    /// with the write filter a matching listener owns, which goes with it.
+    /// with the write filter a matching listener owns, which goes with it, and the bound its
+    /// retraction is owed under.
     /// The row's key goes to the retraction: moved out of a row that leaves its slot now, held once
     /// more for one a call of which runs, which keeps its key in its slot until that call ends.
     /// A row the close keeps (`keeps`, [`Going::Closed`]) is pinned once more, so it keeps its
@@ -6511,7 +6510,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         tell: bool,
         keeps: bool,
         gone: &mut RowGone<TakenRow<F>, P::Key>,
-    ) -> Option<(Option<KeyexprHandle>, Option<WriteFilterHandle>)> {
+    ) -> Option<(
+        Option<KeyexprHandle>,
+        Option<WriteFilterHandle>,
+        Option<Quota>,
+    )> {
         let kind = row.table.listener()?;
         let keeps = keeps && kept_at_close(kind);
         // A kind the tables keep no row of names none, read before the table is.
@@ -6579,9 +6582,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             names: names.filter(|_| kind != ListenerKind::Tokens),
             key,
         });
-        // Owed before the retractions of the declarations its key was named by, which the caller
-        // lets go of after.
-        self.owe_retraction(row, id, quota);
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         move_plans::<P>(&mut self.plan_epoch);
@@ -6591,53 +6591,44 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let owned = listens.and_then(|(filter, owned)| owned.then_some(filter));
         // A row the close keeps holds its declarations on, as its loan names them.
-        Some((holds.filter(|_| !keeps), owned))
+        Some((holds.filter(|_| !keeps), owned, Some(quota)))
     }
 
-    /// Settle what [`Self::undeclare`] answered of the row `row` named, once the caller told the
+    /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
     /// destinations the told sets keep no mark of: the entity's retraction owed to the faces it
     /// was told to, named by the facts its row handed as it went, and what the caller lets go of
     /// after the lock handed back. The facts hold one of the session's keys, let go of here,
     /// under the lock the tables are held by.
-    pub fn settle(
-        &mut self,
-        row: DeclaredRow,
-        gone: RowGone<TakenRow<F>, P::Key>,
-    ) -> Option<TakenRow<F>> {
+    pub fn settle(&mut self, gone: RowGone<TakenRow<F>, P::Key>) -> Option<TakenRow<F>> {
         // A write filter's retraction, its Interest's Final, was owed as its row went.
-        if Self::TOLD_KEPT && row.table != DeclaredTable::Interests {
-            self.name_retraction(row, gone.facts);
+        if Self::TOLD_KEPT && gone.row.table != DeclaredTable::Interests {
+            self.name_retraction(gone.row, gone.facts);
         }
         gone.taken
     }
 
     /// End the write filter `filter`, of which no matching listener is left: its row dropped
     /// where it lies, its hold of the declaration its key is named by the caller's to let go of,
-    /// and the retraction of its Interest owed.
-    fn end_filter(&mut self, filter: WriteFilterHandle) -> Option<InterestEnded> {
-        let (ended, quota) = {
-            let row = self.kept_write_filter(filter)?;
-            let interest = match row.named {
-                FilterName::Asks { id, .. } => Some(id),
-                FilterName::Names(_) | FilterName::Spent(_) | FilterName::Quiet => None,
-            };
-            let ended = InterestEnded {
-                filter,
-                interest,
-                asked_groups: row.group_ask_id(),
-                links: row.links(),
-            };
-            (ended, Quota::of_filter(row.plane, row.owner))
-        };
+    /// its going written into `gone` as the one told, and the bound the retraction of its Interest
+    /// is owed under; `None` for a filter that held none.
+    fn end_filter(
+        &mut self,
+        filter: WriteFilterHandle,
+        gone: &mut RowGone<TakenRow<F>, P::Key>,
+    ) -> Option<Quota> {
+        let row = self.kept_write_filter(filter)?;
+        gone.row = DeclaredRow::of(filter);
+        gone.id = row.named.spent().unwrap_or(0);
+        gone.tells = row.asks_peers();
+        gone.asked_groups = row.group_ask_id().is_some();
+        gone.links = row.links();
+        let owes = gone.tells.then(|| Quota::of_filter(row.plane, row.owner));
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(filter)?;
-        if let Some(interest) = ended.interest {
-            self.owe_retraction(DeclaredRow::of(filter), interest, quota);
-        }
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         self.filter_moves.moved();
-        Some(ended)
+        owes
     }
 
     /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a
@@ -7061,7 +7052,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 interest: filter.interest,
             }),
             Err(refused) => {
-                let _ = self.end_filter(filter.handle);
+                let _ = self.undeclare(DeclaredRow::of(filter.handle), Going::Untold(&[]));
                 Err(refused)
             }
         }

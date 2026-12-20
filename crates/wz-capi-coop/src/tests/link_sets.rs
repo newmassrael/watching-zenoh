@@ -460,7 +460,7 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
 /// sees only after what was sent before it on the one link. Turned red by a key step that declares
 /// on every link (`declare_request::declare_filtered`), a filter's row that keeps no set from its
 /// declaration (`SessionTables::declare_entity_on`), a `links_of` that answers every link for it
-/// (`Replays::announce`), or an Interest's end told to every face (`Replays::end_interest`).
+/// (`Replays::announce`), or an Interest's end told to every face (`Declarations::tell_gone`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
