@@ -16989,6 +16989,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reads
     }
 
+    /// A hold of the session that reaches its links as one that moves them does, with none moved:
+    /// the read's next pass then owes the session's own turn, after which the wait puts the
+    /// session's entries anew. Uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn reach_links(&self) {
+        let mut core = self.lock();
+        let core = &mut core.0;
+        core.engine.transport.links.places_mut(&mut core.faces);
+    }
+
     /// How often a put looked its write filter's row up since the open (`Self::filter_row`):
     /// what a test of the cost of a put through a filter counts. Read under the lock, uncounted as
     /// a take.
