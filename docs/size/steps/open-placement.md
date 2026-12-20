@@ -249,8 +249,13 @@ Each step lands as soon as its tests are green, its measured deltas written in i
   whose waker owns its target is held as it is (`SessionWake::into_owning`), so the session's
   wake of it takes no `Counted`. Links have no wake until the open lends one; a wake of the heap
   is its own call (`SessionLinks::lend_heap_wake`), made only by an open whose tables take their
-  memory on use, so an image that lays the place out carries no heap path. Left on the heap: the joined wake of a session over both stacks
-  (`ProgramSide`), and the counted wake of a system stack whose waker counts nothing.
+  memory on use, so an image that lays the place out carries no heap path. The waits hold the
+  wake by its waker alone, whose word names it. Over both stacks the program's links keep the
+  system's own waker beside theirs and write it once until a wait over both ends
+  (`LinkWaits::beside_waited`, a mark in the placed wake), and the session's wake is the
+  program's: the joined wake (`ProgramSide`) takes no `Counted` and no flag of its own. The
+  wake's alignment is the stack's, asserted when the build is made, and the plan lays its bytes.
+  Left on the heap: the counted wake of a system stack whose waker counts nothing.
 - **OP-5** the session's watches of its time base as nodes in its place: the time base's watch
   table and its growth go.
 - **OP-6** the session's last timestamp in the ABI's session place.
