@@ -904,7 +904,7 @@ unsafe fn free_query_marshal(handle: *mut c_void) {
 /// `dst` is a nulled owned query; `src` a query's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
 unsafe fn keep_query(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
-    match clone_query_marshal(&*src.cast::<*const QueryMarshal>().read(), into) {
+    match clone_query_marshal(src.cast::<*const QueryMarshal>().read(), into) {
         Ok(kept) => {
             dst.cast::<*mut c_void>().write(kept);
             crate::result::Z_OK
@@ -927,14 +927,21 @@ unsafe fn query_holding(cell: *const c_void) -> crate::abi::Holding {
 
 /// The kept query of the query `marshal`: one count more of a query kept already, the same object,
 /// and of a callback's query an escaped copy in a place of its own.
-fn clone_query_marshal(
-    marshal: &QueryMarshal,
+///
+/// # Safety
+/// `at` is a live `QueryMarshal`'s handle, as the cell that names it holds it.
+unsafe fn clone_query_marshal(
+    at: *const QueryMarshal,
     into: crate::bytes::LayIn<'_>,
 ) -> Result<*mut c_void, ZResult> {
+    // SAFETY: the caller's.
+    let marshal = unsafe { &*at };
     // A query kept already is the one object every clone of it holds: one count more of it.
     if let Some(deferred) = marshal.deferred.as_ref() {
         deferred.hold_once_more()?;
-        return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
+        // The handle as the cell holds it, not one made of the borrow above: the last owner drops
+        // the marshal through it.
+        return Ok(at.cast_mut().cast::<c_void>());
     }
     // Only a marshal the DISPATCH built is escaped by a copy: the session it must reply through,
     // held weakly by the copy, and the call the keep is taken through both come from there. A
