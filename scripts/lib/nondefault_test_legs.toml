@@ -7166,9 +7166,12 @@
 "wz-runtime-posix:*:5d6a678e scout-group-socket" = ""
 
 # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
-# bytes both ways without a blocking read, the queues discarded, and each refusal's kind.
+# bytes both ways without a blocking read, the queues discarded, and each refusal's kind. With
+# `ws`, whose stream links keep the rest of a frame their stream took in part: the host's wait for
+# a stream's room wakes the owner of one (`stream::tests::`).
 "wz-runtime-posix:*:a964664f" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:a964664f serial" = ""
+"wz-runtime-posix:*:a964664f ws" = ""
 
 # The host's named FIFOs (`unixpipe`): one listener holding a request FIFO and a dial finding
 # it, a dedicated read end reading its peer and the end of the stream, the suffix drawn.
