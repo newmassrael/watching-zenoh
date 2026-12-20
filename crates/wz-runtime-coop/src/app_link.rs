@@ -3747,12 +3747,12 @@ mod tests {
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 64));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
-        let elsewhere = std::thread::scope(|threads| {
-            threads
-                .spawn(|| transport.bind_drive().expect("the other thread binds"))
-                .join()
-                .expect("the other thread")
-        });
+        // The drive thread's word, which no thread's mark is (`this_thread`): the test's thread
+        // is another thread until it binds.
+        let elsewhere = usize::MAX;
+        transport
+            .with(|table| table.bind_drive(elsewhere))
+            .expect("the other thread binds");
         assert_eq!(
             link.pump().send_blocking(b"frame", Reliability::Reliable),
             LinkSendOutcome::Sent,
