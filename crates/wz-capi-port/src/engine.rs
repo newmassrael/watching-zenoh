@@ -820,10 +820,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
     /// own (`FilteredWrite::Options`) goes the general way. A bare one (`FilteredWrite::Bare`)
     /// goes as its filter's row keeps it: the plain way the row keeps
-    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else the general way
-    /// with the options the row's facts keep
-    /// ([`wz_session_core::session_tables::FilterFacts::options`]); it is never answered
-    /// `NotPlain`. The provided
+    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else it is answered
+    /// `NotPlain`, nothing sent, and its caller, which knows all its entity's writes carry, sends
+    /// it with options of its own. A write with options is never answered `NotPlain`. The provided
     /// answer is [`crate::FanoutError::NoPush`], nothing sent, as [`Self::publish_on_wire_all`]'s
     /// is.
     #[cfg(feature = "push")]

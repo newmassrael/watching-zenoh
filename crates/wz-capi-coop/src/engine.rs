@@ -72,10 +72,9 @@ use wz_session_core::filter_verdicts::FilterWays;
 /// puts' own lock where each face's send is apart (`Session::prepared_lock`).
 #[cfg(wz_prepared_puts)]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
-/// One of them, as a put reads it.
+/// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
-type PreparedPut<'k> =
-    wz_session_core::filter_verdicts::PreparedPut<'k, { crate::arena::FACE_SLOT_WORDS }>;
+type KeptPut = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
 use wz_session_core::filter_verdicts::FilterVerdicts;
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
@@ -3029,7 +3028,7 @@ pub struct Session<
     ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
     /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::prepared_of`).
+    /// the session held but the place it is sent under (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     prepared: PreparedPuts,
     /// The lock every keep and read of the prepared puts is made under where each face's send is
@@ -3630,7 +3629,7 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "push", feature = "std"))]
     pub(crate) plans: core::sync::atomic::AtomicUsize,
     /// Of those, the puts sent from the put their plan prepared, with nothing of the session taken
-    /// (`Session::prepared_of`).
+    /// (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     pub(crate) prepared: core::sync::atomic::AtomicUsize,
     /// The keys the session's tables named for a plain put through a write filter.
@@ -3640,10 +3639,6 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
-    /// The bare puts not plain on the session, sent the general way by their row's facts
-    /// (`Session::put_as_kept`).
-    #[cfg(feature = "push")]
-    pub(crate) kept: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
     /// (`direct`).
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
@@ -17188,9 +17183,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _puts = self.prepared_lock.lock();
         // SAFETY: the test holds the filter's entity across the reads, as a put of it does, and the
         // puts' lock is held: the send lock where the faces share one.
-        row_of(filter).is_some_and(|row| unsafe {
-            self.prepared.read(row).is_some() || self.prepared.read_group(row).is_some()
-        })
+        row_of(filter).is_some_and(|row| unsafe { self.prepared.read(row).is_some() })
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
@@ -24947,8 +24940,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The row of write filter `filter`: `None` for a put no publisher made, or a filter the
     /// tables hold no more. What a put's leg reads its plan, its filter's answer and its plain way
-    /// from (`Self::decide_put`), and what its first plain put with no plan standing plans
-    /// (`Self::keep_plan`): the one place a put looks the row up.
+    /// from (`Self::decide_put`), and, in a build that keeps no put itself, what its first plain put
+    /// with no plan standing plans (`Self::keep_plan`): the one place a put looks the row up.
     #[inline(always)]
     #[cfg(wz_program_writes)]
     fn filter_row(

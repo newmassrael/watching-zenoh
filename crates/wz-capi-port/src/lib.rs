@@ -1732,8 +1732,7 @@ pub enum FilteredWrite<'a> {
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
     /// Nothing of its own: a put sent as its filter's row keeps it, the plain way where the row
     /// keeps one ([`crate::SessionApi::keep_write_filter_plain`]) and the put is plain on the
-    /// node, the general way otherwise, with what the row's facts keep of the entity
-    /// ([`FilterFacts::options`]). The facts are the row's, which its caller reads where they lie
+    /// node, and answered [`FilteredPut::NotPlain`] otherwise. The facts are the row's, which its caller reads where they lie
     /// ([`FilterFacts::beside_loan`]); they say how the put rides, which the engine judges before
     /// it takes anything, so a write that may be dropped is never held behind a send that waits for
     /// room, as zenoh-pico's write is handed its publisher's congestion control and tries its
@@ -1753,9 +1752,9 @@ pub enum FilteredPut {
     /// The put was sent, with the answer a plain declared put gives.
     Sent(Result<usize, FanoutError>),
     /// The put is not plain on this node (a local subscriber wants it, or a face stamps what it
-    /// sends): nothing was sent, and the caller takes the general publish. Only a plain put whose
-    /// facts its caller gave is answered so ([`crate::SessionApi::put_plain_filtered`]): an
-    /// engine sends a bare write the general way itself ([`FilteredWrite::Bare`]).
+    /// sends): nothing was sent, and the caller takes the general publish, with options of its
+    /// own. A plain put whose facts its caller gave is answered so
+    /// ([`crate::SessionApi::put_plain_filtered`]), and a bare write ([`FilteredWrite::Bare`]).
     NotPlain,
 }
 
