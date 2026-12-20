@@ -65,6 +65,7 @@
 //! bases, so the last hold's going takes no memory, whichever hold that is.
 
 use core::cell::UnsafeCell;
+use core::ffi::c_void;
 use core::fmt;
 use core::future::Future;
 use core::mem::MaybeUninit;
@@ -89,6 +90,42 @@ pub trait ProgramTime: Send + Sync {
     /// thread reads a session's clock, possibly several at once; it must not let go of the time
     /// base it reads for.
     fn now_ns(&self) -> u64;
+}
+
+/// The program's read as a time base calls it: a door's call of the C ABI as the program handed it,
+/// or a Rust program's read ([`ProgramTime`]) made one. Its `-unwind` form lets a Rust program's
+/// panic unwind as out of a Rust call, and a call of the plain C ABI may be made through it.
+type ReadCall = unsafe extern "C-unwind" fn(context: *mut c_void) -> u64;
+
+/// The program's drop of its context, made at the last hold's drop.
+type DropCall = unsafe extern "C-unwind" fn(context: *mut c_void);
+
+/// The program a time base reads: its context and the calls it is read and let go of by. A Rust
+/// program is one too, its box the context, so a reading makes one call, the program's own.
+#[derive(Clone, Copy)]
+struct Program {
+    context: *mut c_void,
+    now_ns: ReadCall,
+    drop: Option<DropCall>,
+}
+
+impl Program {
+    /// A Rust program, its box the context of its read and its drop.
+    fn of<P: ProgramTime + 'static>(program: Box<P>) -> Self {
+        unsafe extern "C-unwind" fn read<T: ProgramTime>(context: *mut c_void) -> u64 {
+            // SAFETY: the context is the box `Program::of` let go of, which stands until its drop.
+            unsafe { (*context.cast::<T>()).now_ns() }
+        }
+        unsafe extern "C-unwind" fn let_go<T>(context: *mut c_void) {
+            // SAFETY: the box `Program::of` let go of, taken back once, after its last reading.
+            drop(unsafe { Box::from_raw(context.cast::<T>()) });
+        }
+        Self {
+            context: Box::into_raw(program).cast::<c_void>(),
+            now_ns: read::<P>,
+            drop: Some(let_go::<P>),
+        }
+    }
 }
 
 /// How many wakers a word takes from the tables at a time, to wake once it has let go of their
@@ -501,7 +538,7 @@ struct TimeBase {
     /// The program's read while the epoch is odd. `install` writes it before the first hold of
     /// its lease exists, and `retire` takes it at the last hold's drop; a reading made while a
     /// hold stands reads it.
-    program: UnsafeCell<MaybeUninit<Box<dyn ProgramTime>>>,
+    program: UnsafeCell<MaybeUninit<Program>>,
     /// The highest reading given under the current lease, which a lower one is raised to.
     last_ns: AtomicU64,
     holders: AtomicUsize,
@@ -514,8 +551,8 @@ struct TimeBase {
     next_free: AtomicPtr<TimeBase>,
 }
 
-// SAFETY: every field but `program` is `Sync`, and the program's read is `Send + Sync`
-// (`ProgramTime`). `program` is written by `install` before the first hold of its lease exists
+// SAFETY: every field but `program` is `Sync`, and the program's read may be made from any thread
+// (`ProgramTime` is `Send + Sync`; a door's calls carry its ABI's threading contract). `program` is written by `install` before the first hold of its lease exists
 // and taken by `retire` at the last hold's drop. Every reading of it is made while a hold stands,
 // before that drop began (`TimeBaseHold::time`), and a reading made after the drop returned finds
 // the epoch moved and reads nothing. Between the two, readings on any thread share it by `&`.
@@ -584,7 +621,7 @@ impl TimeBase {
 
     /// Install `program` under a new lease, for its first hold; the lease. The time base is new or
     /// retired: no hold of it stands, its epoch is even and its mark is zero.
-    fn install(&self, program: Box<dyn ProgramTime>) -> u64 {
+    fn install(&self, program: Program) -> u64 {
         locked(&self.sleepers).refused = 0;
         // SAFETY: no hold of the time base stands, so no reading reaches `program` (`TimeBase`'s
         // `Sync`), and its slot holds no read: a retirement took the last one.
@@ -597,14 +634,14 @@ impl TimeBase {
     }
 
     /// The time under `lease`: the program's reading held monotonic, or `u64::MAX` once the lease
-    /// is over. One body for every reader (a session's clock, the word, a wait's poll): inlined,
-    /// it is linked into each.
+    /// is over. Inlined into the clock a session reads at each step, so that reading is one frame
+    /// and one call, the program's; the doors' readings share `TimeBaseHold::now_ns`.
     ///
     /// # Safety
     ///
     /// A hold under `lease` stands for the whole reading, or the last one's drop returned before
     /// it began ([`TimeBaseHold::time`]).
-    #[inline(never)]
+    #[inline]
     unsafe fn now_ns(&self, lease: u64) -> u64 {
         // Acquire: the program the install published with the lease.
         if self.epoch.load(Ordering::Acquire) != lease {
@@ -612,7 +649,9 @@ impl TimeBase {
         }
         // SAFETY: the lease is current, so a hold of it stands for the whole reading (the
         // caller's), and the program its install wrote is taken only at the last hold's drop.
-        let now = unsafe { (*self.program.get()).assume_init_ref() }.now_ns();
+        let program = unsafe { (*self.program.get()).assume_init_ref() };
+        // SAFETY: the program's read, with its own context, while it stands (above).
+        let now = unsafe { (program.now_ns)(program.context) };
         // The mark only rises within a lease, so a reading at or below it gives it with no write,
         // and a reading ordered after another loads a mark at least as high (coherence).
         let last = self.last_ns.load(Ordering::Relaxed);
@@ -620,8 +659,16 @@ impl TimeBase {
             return last;
         }
         // Relaxed: the raise orders nothing else; the retirement that resets the mark follows the
-        // last hold's drop, which every reading of the lease comes before.
-        self.last_ns.fetch_max(now, Ordering::Relaxed).max(now)
+        // last hold's drop, which every reading of the lease comes before. The exchange from the
+        // mark loaded is the raise when no reading raised it since; one that lost to another's
+        // raise gives the higher of the two and leaves it as the mark.
+        match self
+            .last_ns
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => now,
+            Err(_) => self.last_ns.fetch_max(now, Ordering::Relaxed).max(now),
+        }
     }
 
     /// Wake every watch, and every wait whose time has come by `now`, which leaves its table, a
@@ -721,7 +768,10 @@ impl TimeBase {
         // SAFETY: no hold stands, so no reading reaches `program` (above), which holds the read the
         // install wrote: one retirement follows each install.
         let program = unsafe { (*self.program.get()).assume_init_read() };
-        drop(program);
+        if let Some(let_go) = program.drop {
+            // SAFETY: the program's drop of its context, once, after the last reading of its lease.
+            unsafe { let_go(program.context) };
+        }
         self.wake(u64::MAX);
         let watching = locked(&self.sleepers).let_go_of_watches();
         drop(watching);
@@ -737,7 +787,12 @@ pub struct TimeBaseHold {
 
 impl TimeBaseHold {
     /// A time base that reads `program`, and the first hold of it.
-    pub fn new(program: Box<dyn ProgramTime>) -> Self {
+    pub fn new<P: ProgramTime + 'static>(program: Box<P>) -> Self {
+        Self::over(Program::of(program))
+    }
+
+    /// A time base that reads `program`, a Rust program's or a door's calls, and its first hold.
+    fn over(program: Program) -> Self {
         let base = locked(&POOL).take();
         let lease = base.install(program);
         Self { base, lease }
@@ -775,8 +830,7 @@ impl TimeBaseHold {
     /// The program's time has moved on: every wait whose time has come by its reading now is
     /// woken, and every watch ([`Self::watch`]).
     pub fn advanced(&self) {
-        // SAFETY: this hold stands for the whole reading: it is borrowed for it.
-        self.base.wake(unsafe { self.base.now_ns(self.lease) });
+        self.base.wake(self.now_ns());
     }
 
     /// Wake `waker` at each word that the program's time moved on ([`Self::advanced`]), and once
@@ -945,6 +999,7 @@ pub struct TimeBaseRef {
 impl TimeBaseRef {
     /// The program's time, held monotonic, in nanoseconds; `u64::MAX` once no hold of the time
     /// base it was taken from remains.
+    #[inline]
     pub fn now_ns(&self) -> u64 {
         // SAFETY: the contract the reference was taken under (`TimeBaseHold::time`).
         unsafe { self.base.now_ns(self.lease) }
@@ -1305,7 +1360,7 @@ mod tests {
     #[test]
     fn the_end_of_a_lease_lets_go_of_its_watches_and_their_slots() {
         let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
-        let first = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(0)))));
+        let first = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(0))))));
         let (woken, waker) = wakes();
         {
             let mut sleepers = locked(&base.sleepers);
@@ -1319,7 +1374,7 @@ mod tests {
         assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the end woke the watch");
         assert_eq!(Arc::strong_count(&woken), 2, "the end let go of the watch");
 
-        let second = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(0)))));
+        let second = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(0))))));
         assert_ne!(first, second);
         let mut sleepers = locked(&base.sleepers);
         sleepers.set_aside(0, 1).expect("the heap gives the slot");
@@ -1555,13 +1610,50 @@ mod tests {
         // A base of the test's own, so no other test's hold takes it from the pool between the
         // two leases.
         let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
-        let first = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(3)))));
+        let first = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(3))))));
         assert_eq!(read(base, first), 3);
         assert!(base.let_go(), "the install's hold was the last");
-        let second = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(40)))));
+        let second = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(40))))));
         assert_ne!(first, second);
         assert_eq!(read(base, second), 40);
         assert_eq!(read(base, first), u64::MAX);
+    }
+
+    /// A Rust program's panic in its read unwinds out of the reading, as out of a Rust call, and the
+    /// time base reads after it and lets the program go once. Turned red by a read call of the
+    /// plain C ABI (`ReadCall`), out of which a panic aborts.
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn a_rust_programs_panic_unwinds_out_of_its_reading() {
+        /// A program whose read panics at zero, and that counts how often it was let go of.
+        struct PanicsAtZero(Arc<AtomicU64>, Arc<AtomicUsize>);
+
+        impl ProgramTime for PanicsAtZero {
+            fn now_ns(&self) -> u64 {
+                let now = self.0.load(Ordering::SeqCst);
+                assert_ne!(now, 0, "the program's read panics at zero");
+                now
+            }
+        }
+
+        impl Drop for PanicsAtZero {
+            fn drop(&mut self) {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let now = Arc::new(AtomicU64::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let hold = TimeBaseHold::new(Box::new(PanicsAtZero(now.clone(), drops.clone())));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.now_ns()));
+        assert!(
+            unwound.is_err(),
+            "the program's panic came out of the reading"
+        );
+        now.store(6, Ordering::SeqCst);
+        assert_eq!(hold.now_ns(), 6, "the time base reads after the panic");
+        drop(hold);
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "the program went once");
     }
 
     /// A reading with no hold standing, made after the last hold's drop returned, reads past every
@@ -1580,7 +1672,7 @@ mod tests {
         }
         // A base of the test's own, as above.
         let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
-        let lease = base.install(Box::new(Counted));
+        let lease = base.install(Program::of(Box::new(Counted)));
         assert_eq!(read(base, lease), 5, "CONTROL: the program is read");
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
         assert!(base.let_go(), "the install's hold was the last");
@@ -1598,10 +1690,14 @@ mod tests {
     fn a_retirement_starts_the_next_leases_mark_from_zero() {
         // A base of the test's own, as above.
         let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
-        let first = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(9_000)))));
+        let first = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(
+            9_000,
+        ))))));
         assert_eq!(read(base, first), 9_000);
         assert!(base.let_go(), "the install's hold was the last");
-        let second = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(100)))));
+        let second = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(
+            100,
+        ))))));
         assert_eq!(
             read(base, second),
             100,
@@ -1704,7 +1800,7 @@ mod tests {
             FIRST_GONE.store(false, Ordering::SeqCst);
             FIRST_NOW.store(9_000, Ordering::SeqCst);
             let base = Arc::new(TimeBase::new());
-            let lease = base.install(Box::new(First));
+            let lease = base.install(Program::of(Box::new(First)));
             (base, lease)
         }
 
@@ -1774,7 +1870,7 @@ mod tests {
                 let reading = reader(&base, first, 1);
                 base.let_go();
                 reading.join();
-                let second = base.install(Box::new(Second));
+                let second = base.install(Program::of(Box::new(Second)));
                 // SAFETY: the install's hold stands; the first lease's last drop returned (joined).
                 let (next, earlier) = unsafe { (base.now_ns(second), base.now_ns(first)) };
                 assert_eq!(next, 100, "the next lease read the mark of the one before");
