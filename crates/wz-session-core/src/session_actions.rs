@@ -10574,11 +10574,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wait_before_close`, R2924). A sender that holds such messages itself, in place of
     /// waiting inside the send, owes the same deadline.
     pub fn wait_before_close(&self) -> core::time::Duration {
+        core::time::Duration::from_micros(self.blocking_wait_us())
+    }
+
+    /// [`Self::wait_before_close`] in microseconds: the wait this link's statement states where it
+    /// states one, else the session's, and never past what the lease the peer holds the link for
+    /// leaves its KeepAlive ([`Self::lease_left_us`]).
+    pub fn blocking_wait_us(&self) -> u64 {
         #[cfg(feature = "link-times")]
-        if let Some(wait_us) = self.stated_send_wait_us() {
-            return core::time::Duration::from_micros(wait_us);
-        }
-        core::time::Duration::from_micros(self.params.tx_queue.wait_before_close_us)
+        let wait_us = self
+            .stated_send_wait_us()
+            .unwrap_or(self.params.tx_queue.wait_before_close_us);
+        #[cfg(not(feature = "link-times"))]
+        let wait_us = self.params.tx_queue.wait_before_close_us;
+        wait_us.min(self.lease_left_us())
     }
 
     /// R2923 — take the congestion close request, if one is standing.
@@ -11490,6 +11499,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
+        };
+        // A message that may not be dropped holds the link's KeepAlive behind its wait.
+        let deadline = if droppable {
+            deadline
+        } else {
+            deadline.within_us(self.lease_left_us())
         };
         #[cfg(wz_chain_to_end)]
         let deadline = match to_end {
@@ -12965,7 +12980,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
-        let mut deadline = PushDeadline::new(false, &self.params.tx_queue);
+        let mut deadline =
+            PushDeadline::new(false, &self.params.tx_queue).within_us(self.lease_left_us());
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested
@@ -16354,6 +16370,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// either, where the lease held under `peers` may be the longer.
     fn paced_lease_ms(&self) -> u64 {
         self.adopted_lease_ms().min(self.own_lease_ms())
+    }
+
+    /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
+    /// its peer for ([`Self::paced_lease_ms`]), leaves past two of its keep-alive intervals
+    /// ([`Self::keepalive_interval_ms`]): the longest a message that may not be dropped keeps the
+    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]).
+    pub fn lease_left_us(&self) -> u64 {
+        crate::lease::lease_left_us(self.paced_lease_ms(), self.keepalive_interval_ms())
     }
 
     /// Reconstruct the full literal keyexpr that the peer reads from the wire's

@@ -7972,8 +7972,13 @@ mod facts_lock {
     #[test]
     fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
         let (actions, _link) = bundle();
-        let session =
-            core::time::Duration::from_micros(super::params().tx_queue.wait_before_close_us);
+        // The session's, within what its lease leaves the link's KeepAlive.
+        let session = core::time::Duration::from_micros(
+            super::params()
+                .tx_queue
+                .wait_before_close_us
+                .min(actions.lease_left_us()),
+        );
         assert_eq!(actions.stated_send_wait_us(), None, "the session's");
         assert_eq!(actions.wait_before_close(), session);
         actions.state_send_wait(150_000);
