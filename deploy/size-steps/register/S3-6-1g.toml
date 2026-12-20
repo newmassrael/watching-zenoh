@@ -1,0 +1,16 @@
+title = "no chain kept and no link asked once where sends end in their call"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-f1-1220b"
+change = "I8bc8deb86dfcf4490572d0db914bdfe66f44a2ca"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+deletes = ["message_digest", "SessionLinkActions::dispatch_asked"]
+after = ["S3-6-1e"]
+# This step's own bytes: the branch against main ad04e682e3 (nostd -864, pdef -1824, api -1936,
+# ship -1204) less S3-6-1e's, which were measured over another main. The two bodies go from pdef and
+# api, dispatch_asked from nostd too; ship keeps both, as its senders return from a send cut by
+# want of room, and its dispatch_network_message_in is laid out 154 B larger.
+measured = ["nostd=-768", "pdef=-1696", "api=-1744", "ship=+144"]

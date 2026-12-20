@@ -141,14 +141,44 @@ pub const ALLOWED: &[Site] = &[
         "the limit of a build without the capability that reads it (`instance-key`): no runtime row exists then, so the build's INSTANCES_PER_MESSAGE is the bound every reader of the row takes",
     ),
     Site::new(
-        "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs",
-        "AFTER_LINK_ASKS",
-        "a constant that sizes the array a subscriber's deferred gets are kept in: one place for each face the build holds, each a get a link's history gate may ask",
+        "crates/wz-capi-coop/src/open_source.rs",
+        "admit_text",
+        "the refusal of an endpoint's text longer than the row it is written into, a row being storage the constant sizes (MAX_LOCATOR_LEN); an open judges the text before any session holds a snapshot",
     ),
     Site::new(
-        "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs",
-        "KEPT_VIEW_BYTES",
-        "a constant that sizes the stack buffer a kept key or side sample held in several chunks is read into in one slice: the build's longest key and a heartbeat's number past it",
+        "crates/wz-capi-core/src/drive.rs",
+        "drive_peer",
+        "the face numbers a scouted peer is given, counted past every face of the build's connect rows (MAX_STATIC_CONNECT), the numbering the connect table's storage lays out",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/endpoint.rs",
+        "<module>",
+        "the import of the bound a judged endpoint's text is refused past: the engine writes the text into a row of the build's MAX_LOCATOR_LEN, which no session's limits raise",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/keyexpr.rs",
+        "form_within_bound",
+        "the refusal of a key whose canon form is longer than the row the build gives a key (MAX_KEYEXPR_BYTES), which no session's limits raise; a key is judged before it reaches a session",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/face_listener_rows.rs",
+        "<module>",
+        "the import of the constants that size the rows of the transport and link events listeners (ROWS), storage laid out once for the build",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/link_restriction.rs",
+        "LISTENER_BASE",
+        "a constant that lays out the 64 link slots: the listeners' slots begin past one slot for each of the build's connect rows",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/link_restriction.rs",
+        "GROUP_BASE",
+        "a constant that lays out the 64 link slots: the groups' slots begin past the build's connect and listen rows",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/link_restriction.rs",
+        "GROUP_END",
+        "a constant that lays out the 64 link slots: the groups' slots end past one slot for each of the build's session groups",
     ),
     Site::new(
         "crates/wz-capi-coop/src/engine/parked.rs",

@@ -173,6 +173,13 @@ static FFI_USE_RE: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// The crate imported under another name, which a body then calls the library through.
+static FFI_ALIAS_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        &format!(r"\buse\s+{PICO_FFI_CRATE}\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"),
+        pyre::NONE,
+    )
+});
 static FFI_PATH_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         &format!(r"{PICO_FFI_CRATE}\s*::\s*([A-Za-z0-9_]+)"),
@@ -194,9 +201,11 @@ static PARAM_SPLIT_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r",(?![^()\[\]<>]*[)\]>])", pyre::NONE));
 static PARAM_NAME_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\s*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:", pyre::NONE));
+/// `use super::<module>::..`, or `use crate::<module>::..`, which names a module of the test
+/// target's root the same way.
 static SIBLING_USE_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"\buse\s+super\s*::\s*([A-Za-z0-9_]+)\s*::\s*(\{[^{}]*\}|[A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)",
+        r"\buse\s+(super|crate)\s*::\s*([A-Za-z0-9_]+)\s*::\s*(\{[^{}]*\}|[A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)",
         pyre::NONE,
     )
 });
@@ -611,6 +620,11 @@ fn pico_ffi_imports(code: &str) -> BTreeSet<String> {
     for m in FFI_PATH_RE.finditer(code) {
         names.insert(m.g(1).to_string());
     }
+    // `use zenoh_pico_sys as pico;` names the crate itself, so a body that says `pico::_z_..`
+    // calls the library as surely as one that names the crate.
+    for m in FFI_ALIAS_RE.finditer(code) {
+        names.insert(m.g(1).to_string());
+    }
     names.remove("self");
     names
 }
@@ -926,12 +940,18 @@ fn scan_file(path: &str, raw: &str, by_helper: &ByHelper, pkgs_by_helper: &ByHel
     }
 }
 
-/// `use super::<module>::{..}` in one file: module -> {name here: item there}.
-fn sibling_imports(code: &str) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+/// The modules one file imports from: the anchor (`super` or `crate`) and the module.
+type ImportedModule = (String, String);
+
+/// `use super::<module>::{..}` and `use crate::<module>::{..}` in one file:
+/// (anchor, module) -> {name here: item there}.
+fn sibling_imports(code: &str) -> BTreeMap<ImportedModule, BTreeMap<String, String>> {
+    let mut out: BTreeMap<ImportedModule, BTreeMap<String, String>> = BTreeMap::new();
     for m in SIBLING_USE_RE.finditer(code) {
-        let items = m.g(2).trim_matches(|c| matches!(c, '{' | '}' | ' ' | '\n'));
-        let names = out.entry(m.g(1).to_string()).or_default();
+        let items = m.g(3).trim_matches(|c| matches!(c, '{' | '}' | ' ' | '\n'));
+        let names = out
+            .entry((m.g(1).to_string(), m.g(2).to_string()))
+            .or_default();
         for item in items.split(',') {
             let words = py::split_ws(item);
             match words.as_slice() {
@@ -964,8 +984,37 @@ fn impl_methods(code: &str, type_name: &str) -> BTreeSet<String> {
     names
 }
 
-/// The file `use super::<module>` names from `path`.
-fn sibling_path(corpus: &Corpus, path: &str, module: &str) -> Result<String, String> {
+/// The file `use super::<module>` names from `path`, or the file `use crate::<module>` names:
+/// a module of the test target's root, the nearest directory above `path` that holds a
+/// `main.rs`, below the `tests` directory.
+fn sibling_path(corpus: &Corpus, path: &str, anchor: &str, module: &str) -> Result<String, String> {
+    if anchor == "crate" {
+        let mut dir = py::dirname(path);
+        loop {
+            if corpus.file(&py::join(&dir, "main.rs")).is_some() {
+                for candidate in [
+                    py::join(&dir, &format!("{module}.rs")),
+                    py::join(&py::join(&dir, module), "mod.rs"),
+                ] {
+                    if corpus.file(&candidate).is_some() {
+                        return Ok(candidate);
+                    }
+                }
+                break;
+            }
+            let up = py::dirname(&dir);
+            if py::basename(&dir) == "tests" || up == dir {
+                break;
+            }
+            dir = up;
+        }
+        return Err(format!(
+            "crossimpl_corpus: {} imports `crate::{module}`, which is neither {module}.rs nor \
+             {module}/mod.rs beside the main.rs of its test target. Teach _sibling_path the module \
+             layout it uses -- do not let the import go unread.",
+            shown(corpus, path)
+        ));
+    }
     let parent = py::dirname(path);
     for candidate in [
         py::join(&parent, &format!("{module}.rs")),
@@ -1017,8 +1066,8 @@ impl<'c> Scanner<'c> {
         let code = strip_code(self.raw(path)?);
         let mut classes = self.by_helper.clone();
         let mut pkgs = self.pkgs_by_helper.clone();
-        for (module, names) in sibling_imports(&code) {
-            let sib = sibling_path(self.corpus, path, &module)?;
+        for ((anchor, module), names) in sibling_imports(&code) {
+            let sib = sibling_path(self.corpus, path, &anchor, &module)?;
             if seen.contains(&sib) || sib == path {
                 continue;
             }
@@ -1221,6 +1270,39 @@ fn through_a_method() { let r = Rig; r.start(); }
 #[test]
 fn through_nothing() { quiet(); let _ = BUDGET; }
 ";
+/// The linked library imported under another name: only the test whose call graph says `pico::`
+/// reaches it, and a local of the alias's name reaches nothing.
+const SELFTEST_ALIAS: &str = "\
+use zenoh_pico_sys as pico;
+
+fn ask() -> i8 { unsafe { pico::_z_probe() } }
+
+#[test]
+fn through_the_alias() { ask(); }
+
+#[test]
+fn a_local_named_like_the_alias() { let pico = 1; let _ = pico; }
+";
+/// A module of a test target's root, `use crate::drop::..` from a file below it: the type it
+/// exports opens the wz binary its method resolves.
+const SELFTEST_TARGET_MAIN: &str = "\
+mod drop;
+mod files;
+";
+const SELFTEST_TARGET_MODULE: &str = "\
+pub struct Lib;
+impl Lib { pub fn open() -> Lib { let _ = wz_capi_pico_cdylib(); Lib } }
+pub fn quiet() {}
+";
+const SELFTEST_TARGET_USER: &str = "\
+use crate::drop::{quiet, Lib};
+
+#[test]
+fn through_the_root() { let _ = Lib::open(); }
+
+#[test]
+fn through_nothing_there() { quiet(); }
+";
 
 /// Python's `repr` of an optional string.
 fn repr_opt(value: Option<&str>) -> String {
@@ -1393,6 +1475,86 @@ fn selftest(corpus: &Corpus) -> Result<Report, String> {
              itself, so the fixture no longer covers the defect",
             sorted_classes(&alone.classes)
         ));
+    }
+
+    // Red if the crate imported under another name is not read as the crate, or if a local of
+    // that name is read as a call of it.
+    let alias = scan_file(
+        "fixture/alias.rs",
+        SELFTEST_ALIAS,
+        &by_helper,
+        &pkgs_by_helper,
+    );
+    let mut got_alias: Vec<(String, String)> = alias
+        .tests
+        .iter()
+        .map(|t| (t.name.clone(), sorted_classes(&t.classes)))
+        .collect();
+    got_alias.sort();
+    let want_alias = vec![
+        ("a_local_named_like_the_alias".to_string(), "[]".to_string()),
+        ("through_the_alias".to_string(), "['codec']".to_string()),
+    ];
+    if got_alias != want_alias || SELFTEST_ALIAS.contains(&format!("{PICO_FFI_CRATE}::")) {
+        ok = false;
+        report.err(format!(
+            "SELFTEST an aliased import of the linked library: {}; expected {}",
+            repr_dict(&got_alias),
+            repr_dict(&want_alias)
+        ));
+    }
+
+    // Red if `use crate::<module>` is not followed to the module beside its test target's
+    // main.rs. The CONTROL is the importing file read alone, which must drive no wz binary.
+    let target = Corpus::in_memory([
+        ("fixture/tests/it_fixture/main.rs", SELFTEST_TARGET_MAIN),
+        ("fixture/tests/it_fixture/drop.rs", SELFTEST_TARGET_MODULE),
+        (
+            "fixture/tests/it_fixture/files/user.rs",
+            SELFTEST_TARGET_USER,
+        ),
+    ]);
+    let target_paths = [
+        "fixture/tests/it_fixture/drop.rs".to_string(),
+        "fixture/tests/it_fixture/files/user.rs".to_string(),
+    ];
+    let scanned = scan_files(&target, &target_paths, &by_helper, &pkgs_by_helper)?;
+    let user = scanned
+        .iter()
+        .find(|c| py::basename(&c.path) == "user.rs")
+        .expect("the importing fixture is scanned");
+    let mut got_target: Vec<(String, String)> = user
+        .tests
+        .iter()
+        .map(|t| (t.name.clone(), py_bool(t.spawns_external).to_string()))
+        .collect();
+    got_target.sort();
+    let want_target = vec![
+        ("through_nothing_there".to_string(), "False".to_string()),
+        ("through_the_root".to_string(), "True".to_string()),
+    ];
+    if user.binaries != ["wz-capi-pico"] || got_target != want_target {
+        ok = false;
+        report.err(format!(
+            "SELFTEST a module of the test target's root: binaries {}, tests {}; \
+             expected ['wz-capi-pico'], {}",
+            py_str_list(&user.binaries),
+            repr_dict(&got_target),
+            repr_dict(&want_target)
+        ));
+    }
+    let alone = scan_file(
+        "fixture/tests/it_fixture/files/user.rs",
+        SELFTEST_TARGET_USER,
+        &by_helper,
+        &pkgs_by_helper,
+    );
+    if alone.binaries != [IN_PROCESS_PKG] {
+        ok = false;
+        report.err(
+            "SELFTEST CONTROL a module of the test target's root: the importing file \
+             drives a wz binary by itself, so the fixture no longer covers the defect",
+        );
     }
 
     for name in SELFTEST_LINE_BLIND {

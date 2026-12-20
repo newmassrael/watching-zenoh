@@ -16,9 +16,7 @@ use wz_capi_port::{PeerLists, SubscriberSink, WireKey};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
@@ -55,15 +53,6 @@ const NODE: u8 = 2;
 const OF_FIRST: u8 = 3;
 /// A member of the second group alone.
 const OF_SECOND: u8 = 4;
-
-/// The program's table of links, behind a lock of the test's own.
-struct Table(Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock().unwrap())
-    }
-}
 
 /// The program between the sessions: each one's transport, the listener's port, the link on the
 /// other side each stream link carries its bytes to, and the group links each member joined.
@@ -238,7 +227,7 @@ fn open(
     config: crate::tests::Stated,
 ) -> EngineHold<Engine> {
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(End(Arc::clone(net), member)),
     ));
     net.transports

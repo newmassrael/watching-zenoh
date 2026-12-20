@@ -7,7 +7,8 @@
 //! (`tests::sim`), each handed to the world and stepped by its turns, under each seed of its
 //! list. The controls are the same three sessions where gossip does not introduce them: one of the
 //! two gossips with nobody, or neither dials a node it is told of; the two then hold their face to
-//! the third alone, and what one puts does not reach the other.
+//! the third alone, and what one puts does not reach the other. A peer told of a node at an endpoint
+//! it dials itself leaves that dial to its own endpoints, and holds one face to the node.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,7 @@ use wz_session_core::WhatAmI;
 use super::redial_heap::counted;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim};
 use super::{client_config, config_zid};
-use crate::CoopConfig;
+use crate::{CoopConfig, DialSet};
 
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
@@ -114,10 +115,14 @@ fn put(from: &IpEngine, text: &[u8]) {
     .expect("a put the links carry");
 }
 
-/// B and C each dial the hub alone, and come to hold a face to each other: what the hub tells
-/// each of the other names where the other listens, and each dials it there. What B puts then
-/// reaches C over that face; the hub holds the two faces it was dialled on and is dialled by
-/// neither again, as each already holds it.
+/// B and C each dial the hub alone, and come to hold one face to each other: what the hub tells
+/// each of the other names where the other listens, and each dials it there, the two dials
+/// crossing. A session that gossips admits its links, as upstream's transport holds one transport
+/// to a node (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
+/// so of the two links between B and C one is kept at both ends. What B puts then reaches C once
+/// over that face; the hub holds the two faces it was dialled on and is dialled by neither again,
+/// as each already holds it. Turned red by a session that gossips with its links unadmitted, which
+/// keeps both crossing links as two faces and carries each put between B and C twice.
 #[test]
 fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
     each_seed(|seed| {
@@ -127,13 +132,20 @@ fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
             b.faces_up() >= 2 && c.faces_up() >= 2
         });
         sim.turns_to_rest();
-        assert_eq!(hub.faces_up(), 2, "the hub is dialled by neither again");
+        assert_eq!(
+            (hub.faces_up(), b.faces_up(), c.faces_up()),
+            (2, 2, 2),
+            "seed {seed:#x}: one face for each two nodes"
+        );
         let heard = hearing(&c);
         sim.turns_to_rest();
         put(&b, b"from-b");
-        sim.turns_until("C to hear B", || {
-            heard.lock().unwrap().iter().any(|got| got == b"from-b")
-        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            [b"from-b".to_vec()],
+            "seed {seed:#x}: what B puts reaches C once"
+        );
     });
 }
 
@@ -172,6 +184,58 @@ fn two_peers_stay_apart_where_gossip_introduces_neither() {
             );
         });
     }
+}
+
+/// A peer that dials a hub and B, a peer of the hub, each named by its own endpoints and each held
+/// as a peer of its own, holds one face to each. The hub's list names B at the endpoint the session
+/// dials beside the hub anyway, and the gossip leaves that locator to the session's own dial, as
+/// upstream's gossip connects to no locator of the endpoints its configuration names
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `.filter(|l| !configured_locators.contains(l))`).
+/// The session listens on nothing, so no node is told of it and the faces it holds are its own
+/// dials alone. What B puts then reaches it once. Turned red by a gossip that dials a node at an
+/// endpoint the session dials itself, which holds two faces to B and hears each of its puts twice.
+#[test]
+fn a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = peer(&sim, 2, 0xa1, None, shipped());
+        let (b, b_at) = peer(&sim, 3, 0xb2, Some(&hub_at), shipped());
+        sim.turns_until("the hub to hold B", || {
+            hub.faces_up() == 1 && b.faces_up() == 1
+        });
+        let session = sim.hand(
+            sim.open_ip_on(
+                host(4),
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xc3),
+                        gossip: shipped(),
+                        dial_set: DialSet::Every,
+                        ..config
+                    })
+                    .dial(vec![hub_at, b_at]),
+            ),
+        );
+        sim.turns_until("the session to hold the hub and B", || {
+            session.faces_up() >= 2
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            (hub.faces_up(), b.faces_up(), session.faces_up()),
+            (2, 2, 2),
+            "seed {seed:#x}: one face for each two nodes"
+        );
+        let heard = hearing(&session);
+        sim.turns_to_rest();
+        put(&b, b"from-b");
+        sim.turns_to_rest();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            [b"from-b".to_vec()],
+            "seed {seed:#x}: what B puts reaches the session once"
+        );
+    });
 }
 
 /// What the reads of a listening peer that gossips under `gossip` allocate while the face of a

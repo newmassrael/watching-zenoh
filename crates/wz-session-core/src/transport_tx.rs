@@ -75,9 +75,10 @@ pub struct TransportTx<R: SessionRuntime> {
     /// copies it into its registry when it answers a
     /// query and once more when the session closes
     /// ([`crate::stats_registry::StatsRegistry::set_transport_metrics`]), so no message ever
-    /// takes a node-wide lock.
+    /// takes a node-wide lock. `None` for a session whose host keeps no registry
+    /// (`crate::session_actions::MadeIn::unregistered`): a link it opens takes no memory here.
     #[cfg(feature = "transport-stats")]
-    metrics: R::OwnLock<crate::stats_registry::TransportMetrics>,
+    metrics: R::OwnLock<Option<crate::stats_registry::TransportMetrics>>,
     /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
     /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
     /// each, counted where the refusal is raised and read by a host whenever it asks.
@@ -130,23 +131,26 @@ pub struct TransportTx<R: SessionRuntime> {
         any(feature = "session-unicast", wz_data_send)
     ))]
     fragment_credit: R::Mutex<usize>,
-    /// The shape the transport's links' queues took when it was established
-    /// (`SessionInitParams::tx_queue`'s `shape`), which a sender that may not wait asks before it
-    /// begins a fragment chain: a chain longer than its lane holds is not begun. `None` until the
-    /// transport's send limits are settled, when no data frame is sent. A lock of its own
-    /// ([`crate::link::OwnLocked`]): the session settles it where the link is established, and a
-    /// send of any thread reads it with only that send's locks held.
+    /// The bytes each priority's lane holds before it refuses a frame, by `Priority` wire byte,
+    /// as the queue shape the established transport's links took bounds it
+    /// ([`crate::link::TxQueueShape::lane_bytes`]): what a sender that may not wait asks before
+    /// it begins a fragment chain, which is not begun where its lane cannot hold it. No bound
+    /// until the transport's send limits are settled, when no data frame is sent. A word each:
+    /// the session settles them where the link is established, and a send of any thread reads
+    /// its own lane's with only that send's locks held.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
-    lanes: R::OwnLock<Option<crate::link::TxQueueShape>>,
+    lanes: [R::Word; crate::qos::Priority::NUM],
 }
 
 impl<R: SessionRuntime> TransportTx<R> {
     /// Every conduit empty and its window closed, every channel at `initial_sn`, nothing
     /// counted, and the registry's cells in `metrics`, the partition the transport's first link
-    /// was opened in.
+    /// was opened in, or none where its host keeps no registry.
     pub fn new(
         initial_sn: u64,
-        #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
+        #[cfg(feature = "transport-stats")] metrics: Option<
+            crate::stats_registry::TransportMetrics,
+        >,
     ) -> Self {
         Self {
             conduits: TxConduits::new(initial_sn),
@@ -166,7 +170,9 @@ impl<R: SessionRuntime> TransportTx<R> {
             ))]
             fragment_credit: R::new_mutex(usize::MAX),
             #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
-            lanes: R::own_lock(None),
+            lanes: core::array::from_fn(|_| {
+                <R::Word as crate::runtime_cell::WordCell>::new(u64::MAX)
+            }),
         }
     }
 
@@ -242,7 +248,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         })
     }
 
-    /// Record the shape the transport's links' queues take, once its send limits are settled.
+    /// Record what each lane of the queue shape the transport's links take holds, once its send
+    /// limits are settled.
     #[cfg(all(
         feature = "session-unicast",
         feature = "alloc",
@@ -250,26 +257,36 @@ impl<R: SessionRuntime> TransportTx<R> {
         wz_data_send
     ))]
     pub(crate) fn shape_lanes(&self, shape: crate::link::TxQueueShape) {
-        R::with_own_lock(&self.lanes, |lanes| *lanes = Some(shape));
+        for (wire, lane) in (0..).zip(&self.lanes) {
+            let bytes = shape.lane_bytes(crate::qos::Priority::from_wire(wire));
+            crate::runtime_cell::WordCell::store(
+                lane,
+                bytes as u64,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
     }
 
     /// The bytes the queue a frame of `priority` goes to holds before it refuses one
-    /// ([`crate::link::TxQueueShape::lane_bytes`]); no bound before the shape is recorded.
+    /// (`Self::shape_lanes`); no bound before they are recorded.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
     pub(crate) fn lane_bytes(&self, priority: crate::qos::Priority) -> usize {
-        R::with_own_lock(&self.lanes, |lanes| {
-            lanes.map_or(usize::MAX, |shape| shape.lane_bytes(priority))
-        })
+        let bytes = crate::runtime_cell::WordCell::load(
+            priority.of(&self.lanes),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        usize::try_from(bytes).unwrap_or(usize::MAX)
     }
 
-    /// The transport's registry partition, lent to `f` under its lock. `f` takes no other lock.
+    /// The transport's registry partition, lent to `f` under its lock, or `None` where it keeps
+    /// none. `f` takes no other lock.
     #[cfg(feature = "transport-stats")]
     #[inline]
     pub(crate) fn metrics<U>(
         &self,
         f: impl FnOnce(&mut crate::stats_registry::TransportMetrics) -> U,
-    ) -> U {
-        R::with_own_lock(&self.metrics, f)
+    ) -> Option<U> {
+        R::with_own_lock(&self.metrics, |metrics| metrics.as_mut().map(f))
     }
 
     /// R2825 — record on `link`'s cells in this transport's partition. A link without a slot
@@ -2807,7 +2824,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             limits,
             tx_queue,
             #[cfg(feature = "transport-stats")]
-            crate::stats_registry::TransportMetrics::default(),
+            None,
             #[cfg(feature = "transport-stats")]
             None,
         )
@@ -2830,7 +2847,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             initial_sn,
             limits,
             tx_queue,
-            metrics,
+            Some(metrics),
             Some(slot),
         )
     }
@@ -2850,7 +2867,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             limits,
             tx_queue,
             #[cfg(feature = "transport-stats")]
-            crate::stats_registry::TransportMetrics::default(),
+            None,
             #[cfg(feature = "transport-stats")]
             None,
         )
@@ -2866,7 +2883,14 @@ impl<R: SessionRuntime> GroupTx<R> {
         metrics: crate::stats_registry::TransportMetrics,
         slot: crate::stats_registry::LinkSlot,
     ) -> Self {
-        Self::made(place, initial_sn, limits, tx_queue, metrics, Some(slot))
+        Self::made(
+            place,
+            initial_sn,
+            limits,
+            tx_queue,
+            Some(metrics),
+            Some(slot),
+        )
     }
 
     fn made(
@@ -2874,7 +2898,9 @@ impl<R: SessionRuntime> GroupTx<R> {
         initial_sn: u64,
         limits: GroupTxLimits,
         tx_queue: crate::session_init_params::TxQueueConf,
-        #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
+        #[cfg(feature = "transport-stats")] metrics: Option<
+            crate::stats_registry::TransportMetrics,
+        >,
         #[cfg(feature = "transport-stats")] slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
         #[cfg(not(wz_data_send))]
@@ -2961,7 +2987,9 @@ impl<R: SessionRuntime> GroupTx<R> {
         ) -> U,
     ) -> U {
         let slot = self.link.stats_slot();
-        self.tx.metrics(|metrics| f(metrics, slot))
+        R::with_own_lock(&self.tx.metrics, |metrics| {
+            f(metrics.get_or_insert_with(Default::default), slot)
+        })
     }
 
     /// Take the group's registry partition back, leaving an empty one: what the holder of the
@@ -2969,7 +2997,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// next transmit state it lends the partition to.
     #[cfg(feature = "transport-stats")]
     pub fn take_partition(&self) -> crate::stats_registry::TransportMetrics {
-        self.tx.metrics(core::mem::take)
+        self.tx.metrics(core::mem::take).unwrap_or_default()
     }
 
     /// Count a transport message of `bytes` (a JOIN, a Close) that the group's holder handed the

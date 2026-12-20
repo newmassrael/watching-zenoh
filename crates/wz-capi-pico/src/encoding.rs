@@ -42,7 +42,7 @@ use core::ffi::{c_char, c_void};
 use wz_session_core::sample::{BoundedEncoding, EncodingRef};
 
 use crate::abi::{impl_owned_family, z_owned_string_t};
-use crate::bytes::NoRoom;
+use crate::bytes::{ByteBuf, NoRoom};
 use crate::ffi::guarded;
 use crate::object_slot::{Kind, Placed, Slot};
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -94,6 +94,12 @@ const _: () = {
     assert!(size_of::<z_loaned_encoding_t>() == LOANED_WORDS * size_of::<usize>());
     assert!(align_of::<z_loaned_encoding_t>() == align_of::<usize>());
     assert!(align_of::<EncodingState>() > MARK);
+    // The schema's words are a lent payload's, read as one where they lie (`EncodingState::schema`).
+    use core::mem::offset_of;
+    let wide = size_of::<usize>() == 8;
+    assert!(offset_of!(EncodingState, schema_start) == if wide { 8 } else { 4 });
+    assert!(offset_of!(EncodingState, schema_len) == if wide { 16 } else { 8 });
+    assert!(offset_of!(EncodingState, _spare) == if wide { 24 } else { 12 });
 };
 
 /// Behind a loaned encoding: the packed wire word and where the schema lies. The handle of an owned
@@ -101,9 +107,10 @@ const _: () = {
 /// for an encoding of no schema ([`constant_mark`]); a sample's, a reply's or a query's points at
 /// the state its marshal holds.
 ///
-/// The schema is a start and a length whoever holds its bytes, so reading the encoding
-/// ([`Self::view`]) has no branch on where they lie, and the state holds none of them: their
-/// lender's, or the block a value kept past its callback copied them into and holds beside it.
+/// The schema is the words of a payload lent over its bytes whoever holds them, so the state holds
+/// none of them: their lender's, or the block a value kept past its callback copied them into and
+/// holds beside it. A held sample's and a cached reply's marshal lends it as the chain of the
+/// pieces it lies in ([`Self::lent_over`]), which its readers walk or copy in their own call.
 ///
 /// The fields fill whole words, with no padding between them: a state is written into the four
 /// words of a marshal's loaned view the C side never reads, and a view is read as five pointers,
@@ -113,13 +120,15 @@ pub(crate) struct EncodingState {
     packed_id: u32,
     /// The rest of the word `packed_id` begins, zero; none on a target of 32-bit words.
     _fill: [u8; STATE_FILL],
-    /// Where the schema starts, null for an encoding that carries none. The bytes are another's:
+    /// Where the schema starts, null for an encoding that carries none, and with the next word the
+    /// words of a payload lent over it ([`crate::bytes::ByteBuf::words`]). The bytes are another's:
     /// a received message's, read for as long as the marshal that holds this state does
     /// ([`Self::lent`]), or the room of the held encoding this state is part of, which never moves
     /// while it lives; or the block of the value kept past its callback that holds this state.
     schema_start: *const u8,
     schema_len: usize,
-    /// Zero, never read: the word that makes a state four whole words.
+    /// Zero: a lent payload's block, which it has none of, and the word that makes a state four
+    /// whole words.
     _spare: usize,
 }
 
@@ -145,9 +154,51 @@ impl EncodingState {
         }
     }
 
-    /// The encoding as its readers see it.
+    /// The encoding a held sample's or a cached reply's marshal lends, its schema the payload
+    /// `schema` its lender lends, the chain of the pieces it lies in among them: nothing is copied
+    /// for it ([`Self::lent`]).
+    ///
+    /// # Safety
+    /// `schema` holds no block, and it and the bytes it lends outlive the state.
+    #[cfg(any(feature = "query", feature = "advanced"))]
+    pub(crate) unsafe fn lent_over(packed_id: u32, schema: Option<&ByteBuf>) -> Self {
+        // SAFETY: the caller's: a lent payload.
+        let (schema_start, schema_len) =
+            schema.map_or((core::ptr::null(), 0), |schema| unsafe { schema.words() });
+        Self {
+            packed_id,
+            _fill: [0; STATE_FILL],
+            schema_start,
+            schema_len,
+            _spare: 0,
+        }
+    }
+
+    /// The schema as the payload lent over it, read where its words lie: one piece, or the chain
+    /// of the pieces a marshal lends it in; none for an encoding that carries none.
+    pub(crate) fn schema(&self) -> Option<&ByteBuf> {
+        // SAFETY: a non-null start is a lent payload's words, its block word zero (`Self::lent`,
+        // `Self::lent_over`, and the held encoding's own room), whose bytes outlive the state.
+        (!self.schema_start.is_null())
+            .then(|| unsafe { ByteBuf::at_words(core::ptr::addr_of!(self.schema_start)) })
+    }
+
+    /// Whether its schema is lent in pieces, which a reader of one slice copies into its frame
+    /// ([`read_encoding`]) or refuses.
+    pub(crate) fn schema_in_pieces(&self) -> bool {
+        crate::bytes::LENDS_PIECES
+            && self
+                .schema()
+                .is_some_and(|schema| schema.lent_flat().is_none())
+    }
+
+    /// The encoding as its readers see it, its schema where it lies in one slice. A schema lent in
+    /// pieces reads as none here: its readers take it by [`Self::schema`] or copied
+    /// ([`read_encoding`]).
     pub(crate) fn view(&self) -> EncodingRef<'_> {
-        let schema = if self.schema_start.is_null() {
+        let schema = if crate::bytes::LENDS_PIECES {
+            self.schema().and_then(ByteBuf::lent_flat)
+        } else if self.schema_start.is_null() {
             None
         } else {
             // SAFETY: a non-null start reads `schema_len` bytes that outlive the state: its
@@ -270,7 +321,7 @@ fn constant_mark(encoding: EncodingRef<'_>) -> Option<*mut c_void> {
 
 /// What a handle word that is not null holds.
 #[derive(Clone, Copy)]
-enum HandleWord<'a> {
+pub(crate) enum HandleWord<'a> {
     /// A well-known constant, by its wire word.
     Constant(u32),
     /// The state an encoding is read from: one of the pool's, or the one a marshal holds.
@@ -279,13 +330,30 @@ enum HandleWord<'a> {
 
 impl<'a> HandleWord<'a> {
     /// The encoding the word reads as.
-    fn view(self) -> EncodingRef<'a> {
+    pub(crate) fn view(self) -> EncodingRef<'a> {
         match self {
             Self::Constant(packed_id) => EncodingRef {
                 packed_id,
                 schema: None,
             },
             Self::State(state) => state.view(),
+        }
+    }
+
+    /// The schema as the payload lent over it ([`EncodingState::schema`]); none for a constant.
+    pub(crate) fn schema(self) -> Option<&'a ByteBuf> {
+        match self {
+            Self::Constant(_) => None,
+            Self::State(state) => state.schema(),
+        }
+    }
+
+    /// Whether its schema is lent in pieces ([`EncodingState::schema_in_pieces`]); a constant
+    /// carries none.
+    pub(crate) fn schema_in_pieces(self) -> bool {
+        match self {
+            Self::Constant(_) => false,
+            Self::State(state) => state.schema_in_pieces(),
         }
     }
 }
@@ -509,10 +577,53 @@ pub(crate) unsafe fn store_encoding(
 
 /// Read the encoding behind a loaned encoding, where its state keeps it.
 pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Option<EncodingRef<'a>> {
+    encoding_held(ptr).map(HandleWord::view)
+}
+
+/// What a loaned encoding's handle holds, for a reader of its schema as a payload
+/// ([`HandleWord::schema`]); `None` for a null loan or the null encoding.
+pub(crate) unsafe fn encoding_held<'a>(ptr: *const z_loaned_encoding_t) -> Option<HandleWord<'a>> {
     if ptr.is_null() {
         return None;
     }
-    held_by((*ptr).handle).map(HandleWord::view)
+    held_by((*ptr).handle)
+}
+
+/// The room a schema lent in pieces is copied into to be read in one slice: the longest schema a
+/// message carries, its length the protocol's `u8`. Every schema a session stores in pieces was
+/// carried by one: a held sample's was received, and a cached reply's was kept only once its put
+/// was sent, which refuses a longer one. So the copy is never cut short and refused nothing.
+pub(crate) const SCHEMA_ROOM: usize = u8::MAX as usize;
+
+/// A frame's room for [`read_encoding`]'s copy of a schema.
+pub(crate) type SchemaRoom = core::mem::MaybeUninit<[u8; SCHEMA_ROOM]>;
+
+/// The encoding behind a loaned encoding, `None` for a null loan, with its schema in one slice:
+/// where it lies in one, and copied into `room` where a held sample's or a cached reply's marshal
+/// lends it in pieces, the one copy a reader of its bytes makes, in its own call, in its own frame.
+// Out of line where a schema can be lent in pieces: the rendering, the clone and the publisher's
+// metadata read through this one body. Where none can, the read is the view's.
+#[cfg_attr(feature = "advanced", inline(never))]
+pub(crate) unsafe fn read_encoding<'a>(
+    ptr: *const z_loaned_encoding_t,
+    room: &'a mut SchemaRoom,
+) -> Option<EncodingRef<'a>> {
+    let held = encoding_held(ptr)?;
+    let view = held.view();
+    let schema = match held.schema() {
+        Some(schema) if held.schema_in_pieces() => {
+            debug_assert!(schema.len() <= SCHEMA_ROOM, "a schema a message carries");
+            let at = room.as_mut_ptr().cast::<u8>();
+            // SAFETY: the room is the caller's frame's, `SCHEMA_ROOM` bytes apart from the
+            // schema's, and `copy_to` wrote the bytes it counts at its start.
+            Some(unsafe { core::slice::from_raw_parts(at, schema.copy_to(0, at, SCHEMA_ROOM)) })
+        }
+        _ => view.schema,
+    };
+    Some(EncodingRef {
+        packed_id: view.packed_id,
+        schema,
+    })
 }
 
 /// Consume a moved encoding, handing back the encoding itself and nulling the source so the
@@ -597,12 +708,14 @@ pub unsafe extern "C" fn z_encoding_to_string(
         if string.is_null() {
             return Z_ERR_NULL;
         }
+        // A schema lent in pieces is copied into this frame for the rendering, and the memory
+        // having no room for the rendering is pico's out of memory, the string left null.
+        let mut room = SchemaRoom::uninit();
         // The null encoding is rendered as the default it reads as, through the one rendering.
-        let (packed_id, schema) = match encoding_view(encoding) {
+        let (packed_id, schema) = match read_encoding(encoding, &mut room) {
             Some(view) => (view.packed_id, view.schema),
             None => (u32::from(ENCODING_ID_DEFAULT) << 1, None),
         };
-        // A rendering the heap has no room for is pico's out of memory, the string left null.
         let parts = wz_session_core::encoding_hint::rendered_parts(packed_id, schema);
         crate::bytes::store_joined_string(string, &parts)
     })
@@ -615,7 +728,10 @@ pub unsafe extern "C" fn z_encoding_equals(
     left: *const z_loaned_encoding_t,
     right: *const z_loaned_encoding_t,
 ) -> bool {
-    encoding_view(left) == encoding_view(right)
+    // A schema lent in pieces is copied into this frame to be compared, each side's into a room of
+    // its own, through the one read of the encoding's readers.
+    let (mut mine, mut theirs) = (SchemaRoom::uninit(), SchemaRoom::uninit());
+    read_encoding(left, &mut mine) == read_encoding(right, &mut theirs)
 }
 
 /// Replace an encoding's schema from a NUL-terminated string (pico
@@ -848,7 +964,9 @@ pub unsafe extern "C" fn z_encoding_clone(
             return Z_ERR_NULL;
         }
         *dst = z_owned_encoding_t::null_value();
-        match encoding_view(this_) {
+        // A schema lent in pieces is copied into this frame on its way into the clone's room.
+        let mut room = SchemaRoom::uninit();
+        match read_encoding(this_, &mut room) {
             Some(view) => store_encoding(dst, view),
             // A null / spent source clones to a null destination, which is the
             // shape `z_internal_encoding_check` reports as absent. Upstream
@@ -1215,6 +1333,101 @@ mod tests {
                 want
             );
             z_encoding_drop(z_encoding_move(&mut owned));
+        }
+    }
+
+    /// The longest schema a message carries, lent in pieces as a held sample's or a cached reply's
+    /// is, is read whole in the reader's room and compared from it: equal to the same bytes
+    /// in one slice, unequal to bytes that differ in the last of them. Turned red by a room shorter
+    /// than `SCHEMA_ROOM`'s bound, or a reader that takes a schema in pieces as none.
+    #[test]
+    fn the_longest_schema_in_pieces_is_read_whole_in_the_readers_room() {
+        let bytes: Vec<u8> = b"abcdefghijklmnopqrstuvwxyz"
+            .iter()
+            .cycle()
+            .take(SCHEMA_ROOM)
+            .copied()
+            .collect();
+        let mut span = vec![0u8; 2048];
+        let chain =
+            wz_session_core::byte_run::laid_in_chunks(&mut span, 16, &bytes).expect("a chain");
+        let run = chain.run();
+        // SAFETY: the run outlives the payload lent over it, and the states over it.
+        let schema = unsafe { ByteBuf::lent_run(&run) };
+        assert!(schema.pieces() > 1, "CONTROL: it lies in several chunks");
+        // SAFETY: as above.
+        let state = unsafe { EncodingState::lent_over((4 << 1) | 1, Some(&schema)) };
+        assert!(
+            state.schema_in_pieces(),
+            "CONTROL: the schema is lent in pieces"
+        );
+        let loaned = |state: &EncodingState| z_loaned_encoding_t {
+            handle: core::ptr::from_ref(state).cast_mut().cast(),
+            _pad: [core::ptr::null_mut(); 4],
+        };
+        let in_pieces = loaned(&state);
+        let mut room = SchemaRoom::uninit();
+        // SAFETY: the loan names a live state.
+        let read = unsafe { read_encoding(&in_pieces, &mut room) }.expect("an encoding");
+        assert_eq!(read.packed_id, (4 << 1) | 1);
+        assert_eq!(
+            read.schema,
+            Some(bytes.as_slice()),
+            "the whole schema, in the room"
+        );
+
+        // SAFETY: the states are dropped before the bytes they borrow.
+        let whole = unsafe { EncodingState::lent((4 << 1) | 1, Some(bytes.as_slice())) };
+        let mut other = bytes.clone();
+        if let Some(last) = other.last_mut() {
+            *last = b'#';
+        }
+        // SAFETY: as above.
+        let differs = unsafe { EncodingState::lent((4 << 1) | 1, Some(other.as_slice())) };
+        let (whole, differs) = (loaned(&whole), loaned(&differs));
+        // SAFETY: each loan names a live state.
+        unsafe {
+            assert!(z_encoding_equals(&in_pieces, &whole));
+            assert!(!z_encoding_equals(&in_pieces, &differs));
+        }
+    }
+
+    /// A well-known constant's loan, whose handle is a mark and no state, reads through every reader
+    /// of a schema as its id with none: no payload, no pieces, nothing copied into the room, the
+    /// text of its id, a clone that is its mark again, equal to an encoding made of the same text
+    /// and unequal to one with a schema; a null loan reads as none. Turned red by a reader that
+    /// takes a mark for the address of a state.
+    #[test]
+    fn a_constants_mark_reads_as_its_id_with_no_schema_through_every_reader() {
+        let constant = z_encoding_text_plain();
+        let mut made = z_owned_encoding_t::null_value();
+        let mut with_schema = z_owned_encoding_t::null_value();
+        let mut cloned = z_owned_encoding_t::null_value();
+        // SAFETY: a `'static` view this module minted and live locals, each dropped once below.
+        unsafe {
+            let held = encoding_held(constant).expect("a constant is never absent");
+            assert!(matches!(held, HandleWord::Constant(packed) if packed == 4 << 1));
+            assert!(held.schema().is_none());
+            assert!(!held.schema_in_pieces());
+            let mut room = SchemaRoom::uninit();
+            let read = read_encoding(constant, &mut room).expect("an encoding");
+            assert_eq!(read.packed_id, 4 << 1);
+            assert_eq!(read.schema, None);
+            assert_eq!(text_of(constant), "text/plain");
+            assert_eq!(z_encoding_clone(&mut cloned, constant), Z_OK);
+            assert!(is_mark(cloned.handle), "a constant's clone is its mark");
+            assert_eq!(z_encoding_from_str(&mut made, c"text/plain".as_ptr()), Z_OK);
+            assert!(z_encoding_equals(constant, z_encoding_loan(&made)));
+            assert_eq!(
+                z_encoding_from_str(&mut with_schema, c"text/plain;utf8".as_ptr()),
+                Z_OK
+            );
+            assert!(!z_encoding_equals(constant, z_encoding_loan(&with_schema)));
+            assert!(encoding_held(core::ptr::null()).is_none());
+            assert!(read_encoding(core::ptr::null(), &mut room).is_none());
+            for owned in [&mut made, &mut with_schema, &mut cloned] {
+                z_encoding_drop(z_encoding_move(owned));
+            }
         }
     }
 

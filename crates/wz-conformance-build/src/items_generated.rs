@@ -314,31 +314,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
     ("HELD_CONFIGS", "WZ_LIMIT_HELD_CONFIGS", 8),
     ("HELD_HELLOS", "WZ_LIMIT_HELD_HELLOS", 16),
-    (
-        "PAYLOAD_SMALL_BLOCK_BYTES",
-        "WZ_LIMIT_PAYLOAD_SMALL_BLOCK_BYTES",
-        64,
-    ),
-    (
-        "PAYLOAD_MEDIUM_BLOCK_BYTES",
-        "WZ_LIMIT_PAYLOAD_MEDIUM_BLOCK_BYTES",
-        1040,
-    ),
-    (
-        "HELD_SMALL_PAYLOAD_BLOCKS",
-        "WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS",
-        256,
-    ),
-    (
-        "HELD_MEDIUM_PAYLOAD_BLOCKS",
-        "WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS",
-        32,
-    ),
-    (
-        "HELD_LARGE_PAYLOAD_BLOCKS",
-        "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS",
-        20,
-    ),
+    ("HELD_PAYLOAD_BYTES", "WZ_LIMIT_HELD_PAYLOAD_BYTES", 137024),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",
@@ -1298,16 +1274,10 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "first",
     ),
     (
-        "held-payload-pieces",
-        "WZ_POLICY_HELD_PAYLOAD_PIECES",
-        &["whole", "fragments"],
-        "whole",
-    ),
-    (
         "keyexpr-canonical-only",
         "WZ_POLICY_KEYEXPR_CANONICAL_ONLY",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "router-declared-key",
@@ -1660,8 +1630,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh", "deliver"),
     ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh-c", "last"),
     ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh", "last"),
-    ("WZ_POLICY_KEYEXPR_CANONICAL_ONLY", "zenoh-c", "on"),
-    ("WZ_POLICY_KEYEXPR_CANONICAL_ONLY", "zenoh", "on"),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-c", "once"),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh", "once"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-c", "query-key"),

@@ -839,63 +839,73 @@ why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpi
 
 [[accepted]]
 rule = "EXCLUSIVE"
-subject = "wz-capi-pico: multi-thread | single-thread"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+subject = "wz-capi-pico: multi-thread | os-lwip"
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
-subject = "wz-capi-pico: os-host | os-zephyr"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+subject = "wz-capi-pico: multi-thread | single-thread"
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-host | os-lwip"
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-host | raweth-transport"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-host | transport-link-quic"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-lwip | peer"
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | peer"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | scout"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | transport-link-quic"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | transport-link-serial"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | transport-link-tls"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | transport-link-unixpipe"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | transport-link-ws"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: tls-mbedtls | transport-link-tls"
-why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+why = "D4: the pico library carries its program's selections (the host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]
 rule = "EXCLUSIVE"

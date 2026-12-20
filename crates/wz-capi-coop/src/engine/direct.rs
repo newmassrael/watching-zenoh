@@ -13167,6 +13167,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let stopped = false;
         #[cfg(feature = "interest-answer")]
         let stopped = stopped || answer_stops;
+        // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
+        // is polled by the link's own wait for room alone (`StreamFlow::service_within`).
         let input = match (gated, stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
             (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
@@ -13865,6 +13867,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "tracing-spans")]
+        let _demux = super::routing_spans::demux(&held.0.engine.transport.wire_zid);
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,
@@ -14400,6 +14404,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(not(feature = "routing-namespace"))]
         let made_in = wz_session_core::session_actions::MadeIn::default();
+        // The one reader of a link's registry partition is the registry the session keeps
+        // (`Session::stats_registry`): a session that keeps none makes none, as for its groups, so
+        // a link made after the open takes no memory for counts nothing reads.
+        #[cfg(feature = "transport-stats")]
+        let made_in = if state.engine.keeps_registry() {
+            made_in
+        } else {
+            made_in.unregistered()
+        };
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "queryable")]
             plane: &state.plane,
@@ -17759,7 +17772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "queryable", wz_one_lock))]
     pub(crate) fn keeps_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         let face = self.direct.get(to.place()).expect("the Final's row");
-        self.answers_owed.keep_refused(&face.owes, to, false);
+        self.answers_owed.keep_refused(&face.words.owes, to, false);
     }
 
     /// How many faces' send places another holder has now, as a try of each finds them: none once

@@ -27,7 +27,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
     member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
-    Table, GROUP,
+    GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -642,7 +642,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let config = member_config(1, GROUP);
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(BatchRefusedAtJoin(MemberStack {
             network: Arc::clone(&network),
             member: 1,
@@ -3936,6 +3936,49 @@ mod watched {
         SessionDrive::close(&*first);
     }
 
+    /// A cursor counts the rows that stand as they are asked for, and no other: a member that went
+    /// while a history is read is no row of those that stand, so the member after it is the first
+    /// of them and the last, while the history reads both as they were announced, in their order,
+    /// until it ends and the departure is told. Turned red by a walk that counts a row that does
+    /// not stand as it is asked for, or that reads a history's row as it stands
+    /// (`Telling::read_row`).
+    #[test]
+    fn a_cursor_counts_the_members_that_stand_as_they_are_asked_for() {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        told.wait_for(FaceEventKind::Up, 3, 1);
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        told.wait_for(FaceEventKind::Up, 2, 1);
+
+        let standing = || {
+            (0..)
+                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
+                .map(|(row, _)| row.zid[0])
+                .collect::<Vec<u8>>()
+        };
+        let announced = || {
+            (0..)
+                .map_while(|at| first.announced_face_link_at(at))
+                .map(|told| told.row.zid[0])
+                .collect::<Vec<u8>>()
+        };
+        let _ = first.begin_face_history();
+        SessionDrive::close(&*third);
+        eventually("the third to go", || standing() == [2]);
+        assert_eq!(announced(), [3, 2], "the history's faces, as announced");
+        first.end_face_history();
+        told.wait_for(FaceEventKind::Down, 3, 1);
+        assert_eq!(announced(), [2], "the departure told, the second alone");
+
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
@@ -4889,7 +4932,7 @@ mod cut {
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
             let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                AppLinkTable::new(),
                 Box::new(Gated {
                     stack: MemberStack {
                         network: Arc::clone(network),
@@ -5642,7 +5685,7 @@ mod woken {
         config.idle_wait_ms = idle_wait_ms;
         let stack = Arc::new(Alone::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(AlonePort(Arc::clone(&stack))),
         ));
         let links = app_links(SessionTransport::new(
@@ -7739,7 +7782,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, Table, GROUP};
+    use super::{eventually, member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -7813,7 +7856,7 @@ mod link_slots {
         config.groups.push(second);
         let sent = Arc::new(Sent::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(GroupsPort(Arc::clone(&sent))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
@@ -8657,7 +8700,7 @@ mod member_interest {
 
         use super::*;
         use crate::tests::app_links;
-        use crate::tests::group_stack::{MemberStack, Table};
+        use crate::tests::group_stack::MemberStack;
         use crate::EngineHold;
 
         /// The group socket of member 1's stack: it takes every datagram until the one that
@@ -8722,7 +8765,7 @@ mod member_interest {
         ) -> (EngineHold<Engine>, Arc<AppTransport>) {
             let own = Arc::new(Mutex::new(Weak::new()));
             let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                AppLinkTable::new(),
                 Box::new(Refusing {
                     stack: MemberStack {
                         network: Arc::clone(network),

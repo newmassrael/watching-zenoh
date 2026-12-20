@@ -486,6 +486,13 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
 - **Observation**: `EVENT_RING_SLOTS`, `EVENT_RECORD_ARGS`, `SNAPSHOT_HISTOGRAM_BUCKETS`,
   `CLOCK_SOURCES`; the rings and records of `wz-node-time` (17 site lines, outside the counted
   scope of section 1) are read by this unit; the doors' copies go to the caller's buffer.
+- **The registry of the session's links** (`transport-stats` with `admin-space`): open. A session
+  that keeps no registry makes no partition of one for a link, so its redial takes no memory; the
+  pico C ABI never keeps one. A session that keeps one (`SessionStats::registry`) still takes memory
+  after the open: each link dialled again makes a partition, and the registry
+  (`FaceStats` in `crates/wz-capi-coop/src/engine/face_stats.rs` over `StatsRegistry`) holds each
+  lost link's until a read past the collection delay retires it, so what it holds grows with the
+  redials between two reads. No family of `deploy/no_heap_ratchet.json` measures it.
 
 ### 4.16 Text of errors and diagnostics
 
@@ -639,13 +646,10 @@ suites (C1co, Layer Z) unchanged.
     publisher keeps its own. An encoding of no schema is its well-known constant and takes no slot,
     as zenoh-pico allocates only for a schema, and a kept sample, reply or query copies its schema
     into the payloads' area with its other bytes.
-    The bytes of payloads, strings and slices are blocks of three pools of fixed blocks beside them
-    (`HELD_SMALL_PAYLOAD_BLOCKS` of `PAYLOAD_SMALL_BLOCK_BYTES`, `HELD_MEDIUM_PAYLOAD_BLOCKS` of
-    `PAYLOAD_MEDIUM_BLOCK_BYTES`, `HELD_LARGE_PAYLOAD_BLOCKS` each holding the largest message a
-    session delivers; taken and given back by the same code as a kind's slot, a payload taking the
-    smallest pool whose blocks hold it and that has one free; `bytes.rs` `Block` with its count
-    in its head in place of `Arc<Backing>`; the buddy area of `HELD_PAYLOAD_BYTES` it replaced
-    split and joined its blocks in halves); every constructor and copy is fallible and answers
+    The bytes of payloads, strings and slices are blocks of one arena beside them, of
+    `HELD_PAYLOAD_BYTES` bytes, its allocator's control among them (a TLSF allocator, each payload a
+    block of its own bytes, refused only when no free block holds it; `bytes.rs` `Block` with its
+    count in its head in place of `Arc<Backing>`; docs/size/steps/payload-arena.md); every constructor and copy is fallible and answers
     `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with its output null, an alias's release run at once. A reply's and
     a query's payload and attachment are read where the view holds them, as a sample's were
     (the borrowed marshal), and copied only when kept past the callback. The doors' counts

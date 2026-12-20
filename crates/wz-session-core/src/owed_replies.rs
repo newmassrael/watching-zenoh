@@ -61,6 +61,29 @@ enum OwedDeclaration {
     },
 }
 
+#[cfg(any(
+    feature = "liveliness-token",
+    feature = "declare-subscriber",
+    feature = "declare-queryable"
+))]
+impl OwedDeclaration {
+    /// The Interest it answers; `None` for a retraction, which answers none.
+    fn answers(&self) -> Option<u64> {
+        match self {
+            #[cfg(feature = "liveliness-token")]
+            Self::Token { interest_id, .. } => Some(*interest_id),
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            Self::Final { interest_id } => Some(*interest_id),
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber { interest_id, .. } => Some(*interest_id),
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+            Self::UndeclareSubscriber { .. } => None,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable { interest_id, .. } => Some(*interest_id),
+        }
+    }
+}
+
 /// The declarations an observer's dispatch decided to send, held until they are sent.
 ///
 /// Empty between two dispatches: a host sends what one dispatch decided before it dispatches
@@ -89,7 +112,9 @@ impl OwedReplies {
         self.declarations.borrow().len()
     }
 
-    /// Send the owed declarations through `sink`, in order, and owe none after.
+    /// Send the owed declarations through `sink`, in order, and owe none after. An answer whose
+    /// link refuses a declaration ends there: what is left of it is not sent, its `Final` least of
+    /// all, which would tell the peer it was told everything.
     pub fn send_declarations<S: DeclareReplySink>(&mut self, sink: &S) {
         // Without a declaring feature no declaration can be owed (the type has no value) and the
         // sink has nothing to take.
@@ -114,10 +139,13 @@ impl OwedReplies {
             }
             // What one dispatch owes leaves as one frame, as an answer written at once would.
             let opened = sink.begin_answer();
+            let mut refused: Option<u64> = None;
             for owed in declarations.drain(..) {
-                // The host sends what was kept through a sink whose links wait for room: a
-                // refusal is a link that is down, which takes the rest as it takes this one.
-                let _ = match owed {
+                let answers = owed.answers();
+                if answers.is_some() && answers == refused {
+                    continue;
+                }
+                let sent = match owed {
                     #[cfg(feature = "liveliness-token")]
                     OwedDeclaration::Token {
                         token_id,
@@ -151,6 +179,9 @@ impl OwedReplies {
                         interest_id,
                     ),
                 };
+                if sent.is_err() && answers.is_some() {
+                    refused = answers;
+                }
             }
             sink.end_answer(opened);
         }
@@ -320,5 +351,40 @@ mod tests {
             "sent in the order decided"
         );
         assert!(owed.is_empty(), "nothing is owed once sent");
+    }
+
+    /// An answer whose link refuses one of its declarations ends there: neither a later
+    /// declaration of the same Interest nor its `Final` is sent, while a retraction, which
+    /// answers no Interest, and the answer of another Interest are. The CONTROL is the same owed
+    /// on a link that takes it. Turned red by `send_declarations` sending on past a refusal, or
+    /// leaving out what another Interest is owed.
+    #[test]
+    fn an_owed_answer_refused_a_declaration_ends_without_its_final() {
+        use crate::declare_reply_sink::Recorder;
+        let sent = |link: &Recorder| {
+            let mut owed = OwedReplies::new();
+            for id in [1, 2, 3] {
+                let _ = owed.send_declare_subscriber_reply(id, "home/temp", 7);
+            }
+            let _ = owed.send_undeclare_subscriber_reply(4);
+            let _ = owed.send_declare_final_reply(7);
+            let _ = owed.send_declare_subscriber_reply(1, "home/temp", 8);
+            let _ = owed.send_declare_final_reply(8);
+            owed.send_declarations(link);
+            assert!(owed.is_empty(), "nothing is owed once sent");
+            link.take()
+        };
+        assert_eq!(sent(&Recorder::default()).len(), 7, "CONTROL");
+        let refusing =
+            Recorder::refusing("decl 2 ", crate::send_wire_error::SendWireError::Expired);
+        assert_eq!(
+            sent(&refusing),
+            [
+                "decl 1 home/temp 7",
+                "undecl 4",
+                "decl 1 home/temp 8",
+                "final 8"
+            ]
+        );
     }
 }

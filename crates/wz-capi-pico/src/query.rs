@@ -30,7 +30,7 @@
 //! does. Either engine keeps the query by the row it handed the callback and
 //! names the keep by a row of its own (`wz_capi_port::SessionApi::keep_query`), and the
 //! copy owns its key and parameters (in
-//! the process pools' payload blocks, or on the heap in a library without
+//! the process pools' payload arena, or on the heap in a library without
 //! them) and holds its session weakly, as pico's `_z_query_t` owns its key and
 //! parameters and holds a weak session, so a copy kept past its session holds
 //! none of the session's memory. The family
@@ -369,12 +369,12 @@ pub(crate) struct QueryMarshal {
     /// accessor to return NULL for absence, which is the one thing a pico
     /// program cannot survive; see the accessors' own docstrings.
     ///
-    /// One piece by its type, as it is lent over the bytes a query carried in one run: what keeps
-    /// it reads it in one slice ([`Self::escaped_parts`]).
-    payload: crate::bytes::Flat,
+    /// One piece, as it is lent over the bytes a query carried in one run: what keeps it copies
+    /// that run ([`Self::escaped_parts`]).
+    payload: crate::bytes::ByteBuf,
     /// The query's attachment, EMPTY when absent. Same no-presence-flag rule as
     /// [`Self::payload`].
-    attachment: crate::bytes::Flat,
+    attachment: crate::bytes::ByteBuf,
     pub(crate) loaned_keyexpr: z_loaned_keyexpr_t,
     pub(crate) loaned_payload: z_loaned_bytes_t,
     pub(crate) loaned_attachment: z_loaned_bytes_t,
@@ -444,8 +444,8 @@ impl QueryMarshal {
             parameters: shown.parameters as *const [u8],
             // SAFETY (each): the bytes outlive the marshal, the view's for the call or the block's
             // it holds (`QueryShown`).
-            payload: unsafe { crate::bytes::Flat::lent(shown.payload) },
-            attachment: unsafe { crate::bytes::Flat::lent(shown.attachment) },
+            payload: unsafe { crate::bytes::ByteBuf::lent(shown.payload) },
+            attachment: unsafe { crate::bytes::ByteBuf::lent(shown.attachment) },
             encoding: shown.encoding.map(|(packed_id, schema)| {
                 // SAFETY: as the payload's.
                 unsafe { crate::encoding::EncodingState::lent(packed_id, schema) }
@@ -569,13 +569,7 @@ impl QueryMarshal {
         let [key, parameters, schema] =
             [self.key_text().as_bytes(), self.parameter_bytes(), schema]
                 .map(|bytes| unsafe { crate::bytes::ByteBuf::lent(bytes) });
-        let lent = [
-            &key,
-            &parameters,
-            self.payload.as_buf(),
-            self.attachment.as_buf(),
-            &schema,
-        ];
+        let lent = [&key, &parameters, &self.payload, &self.attachment, &schema];
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
             crate::bytes::Block::laid(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
@@ -674,8 +668,8 @@ impl QueryMarshal {
     fn bind(&mut self) {
         let key = self.key_text();
         self.loaned_keyexpr = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
-        self.loaned_payload = z_loaned_bytes_t::borrowed(self.payload.as_buf());
-        self.loaned_attachment = z_loaned_bytes_t::borrowed(self.attachment.as_buf());
+        self.loaned_payload = z_loaned_bytes_t::borrowed(&self.payload);
+        self.loaned_attachment = z_loaned_bytes_t::borrowed(&self.attachment);
         if let Some(encoding) = self.encoding.as_ref() {
             self.loaned_encoding.handle =
                 encoding as *const crate::encoding::EncodingState as *mut c_void;
@@ -1771,14 +1765,12 @@ unsafe fn send_reply(
     facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
-        let payload = crate::pubsub::read_moved_bytes(payload)
-            .map(crate::pubsub::MovedBytes::joined_for_send)
-            .transpose();
+        let payload = crate::bytes::take_moved_bytes(payload);
         let parts = SendParts::of(options, facts);
         // A payload or an attachment of more than one piece is joined as it is sent; with no room
         // for the join the reply is refused, every moved argument consumed all the same.
         let payload = match &payload {
-            Ok(Some(payload)) => &***payload,
+            Ok(Some(payload)) => payload.flat().unwrap_or_default(),
             Ok(None) if kind == ReplyKind::Del => &[][..],
             Ok(None) => return Z_ERR_NULL,
             Err(no_room) => return no_room.code(),
@@ -1982,12 +1974,12 @@ mod tests {
 
         assert_eq!(
             marshal.loaned_payload.handle as usize,
-            marshal.payload.as_ptr() as usize,
+            marshal.payload.as_slice().as_ptr() as usize,
             "the cached payload view must read THIS marshal's payload"
         );
         assert_eq!(
             marshal.loaned_attachment.handle as usize,
-            marshal.attachment.as_ptr() as usize,
+            marshal.attachment.as_slice().as_ptr() as usize,
             "the cached attachment view must read THIS marshal's attachment"
         );
         assert_eq!(
@@ -2210,10 +2202,9 @@ mod tests {
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);
             put.attachment = crate::bytes::z_bytes_move(&mut attachment);
-            let moved = crate::pubsub::read_moved_bytes(crate::bytes::z_bytes_move(&mut payload))
-                .expect("a payload is moved")
-                .joined_for_send()
-                .expect("room for the join");
+            let moved = crate::bytes::take_moved_bytes(crate::bytes::z_bytes_move(&mut payload))
+                .expect("room for the join")
+                .expect("a payload is moved");
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
@@ -2221,7 +2212,7 @@ mod tests {
             let answer = door_answer(
                 ReplyKind::Put,
                 "a/b",
-                &moved,
+                moved.as_slice(),
                 sent,
                 &parts,
                 (timestamp.as_ref(), source_info.as_ref()),
@@ -2584,16 +2575,17 @@ mod tests {
         let marshal = unsafe { QueryMarshal::new(&view.record()) };
         // What `marshal_query` never drops owns nothing a drop would let go of.
         assert!(marshal.deferred.is_none() && marshal._block.is_none());
-        assert_eq!(marshal.payload.as_ptr(), view.payload.as_ptr());
-        assert_eq!(marshal.attachment.as_ptr(), view.attachment.as_ptr());
+        let lies_at = |bytes: &crate::bytes::ByteBuf| bytes.as_slice().as_ptr();
+        assert_eq!(lies_at(&marshal.payload), view.payload.as_ptr());
+        assert_eq!(lies_at(&marshal.attachment), view.attachment.as_ptr());
         let parts = marshal
             .escaped_parts(crate::bytes::LayIn::ARENA)
             .expect("room for the copy");
         let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
         drop(marshal);
-        assert_ne!(kept.payload.as_ptr(), view.payload.as_ptr());
-        assert_eq!(&*kept.payload, b"in place");
-        assert_eq!(&*kept.attachment, b"att");
+        assert_ne!(lies_at(&kept.payload), view.payload.as_ptr());
+        assert_eq!(kept.payload.as_slice(), b"in place");
+        assert_eq!(kept.attachment.as_slice(), b"att");
     }
 
     /// The encoding a query carried is held in its marshal: the loaned encoding
@@ -3257,8 +3249,8 @@ mod tests {
     }
 }
 
-/// What a kept copy reads lies in one block of the pools of payload blocks of the process pools, in
-/// a library that has them.
+/// What a kept copy reads lies in one block of the payload arena of the process pools, in a library
+/// that has them.
 #[cfg(test)]
 mod pooled_text_tests {
     use super::*;

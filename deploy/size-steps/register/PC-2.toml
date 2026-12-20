@@ -1,0 +1,11 @@
+title = "one hold of the session per pass, handed down to every body of the pass"
+design = "docs/design/pass-cost.md"
+section = "3.2"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "coop-perpass-1219"
+# put/8 -1,600 Ir, recv/8 -1,000 Ir estimated (note 3.2).
+estimate = [0, 1500]
+deletes = ["Session::live's takes inside a pass", "Session::step_once's hold", "ReaderSeat::sit's hold", "Session::lead_read's hold"]
+after = ["PC-3"]

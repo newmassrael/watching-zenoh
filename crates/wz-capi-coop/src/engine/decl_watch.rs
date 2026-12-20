@@ -893,10 +893,10 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     ///
     /// Whatever storage `P` the application's tables have: the session's registry holds them in
     /// rows its arena lent, while the lists of observers are the build's profile's in every
-    /// observer. Whatever binding `K` they have, too, as long as its observers are the watches'
-    /// own ([`WatchObserver`]).
+    /// observer. Whatever binding `K` they have, too, as long as its observers of retractions are
+    /// the watches' own ([`WatchObserver`]) and its observers of declarations are made from them.
     pub(super) fn add<
-        K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
+        K: ObserverSinks<Declared: From<WatchObserver<W>>, Undeclared = WatchObserver<W>>,
         P: Storage,
         M: MatchingReport,
     >(
@@ -1099,7 +1099,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// otherwise left to the calling thread, which lets the sink go as the call returns
     /// ([`WatchCall::hand`]). `None` when no watch is declared under `id`.
     pub(super) fn undeclare<
-        K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
+        K: ObserverSinks<Declared: From<WatchObserver<W>>, Undeclared = WatchObserver<W>>,
         P: Storage,
         M: MatchingReport,
     >(
@@ -1220,7 +1220,7 @@ fn observer<W>(plane: DeclPlane, watches: PlacedRef<DeclWatches<W>>) -> WatchObs
 /// Install in `app` the two observers of `plane`, both or neither.
 fn install<
     W: DeclWatchCallback,
-    K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
+    K: ObserverSinks<Declared: From<WatchObserver<W>>, Undeclared = WatchObserver<W>>,
     P: Storage,
     M: MatchingReport,
 >(
@@ -1234,7 +1234,7 @@ fn install<
         DeclPlane::Subscribers => {
             let tables = &mut app.remote_subscribers;
             let declared = tables
-                .on_subscriber_declared_sink(declared)
+                .on_subscriber_declared_sink(declared.into())
                 .map_err(|_| Declined::TableFull)?;
             match tables.on_subscriber_undeclared_sink(undeclared) {
                 Ok(undeclared) => (declared, undeclared),
@@ -1248,7 +1248,7 @@ fn install<
         DeclPlane::Queryables => {
             let tables = &mut app.remote_queryables;
             let declared = tables
-                .on_queryable_declared_sink(declared)
+                .on_queryable_declared_sink(declared.into())
                 .map_err(|_| Declined::TableFull)?;
             match tables.on_queryable_undeclared_sink(undeclared) {
                 Ok(undeclared) => (declared, undeclared),
@@ -1264,7 +1264,7 @@ fn install<
         DeclPlane::Tokens => {
             let tables = &mut app.liveliness;
             let declared = tables
-                .on_token_declared_sink(declared)
+                .on_token_declared_sink(declared.into())
                 .map_err(|_| Declined::TableFull)?;
             match tables.on_token_undeclared_sink(undeclared) {
                 Ok(undeclared) => (declared, undeclared),
@@ -1287,7 +1287,7 @@ fn install<
 /// Take the two observers `observers` names out of `app`.
 fn uninstall<
     W: DeclWatchCallback,
-    K: ObserverSinks<Declared = WatchObserver<W>, Undeclared = WatchObserver<W>>,
+    K: ObserverSinks<Declared: From<WatchObserver<W>>, Undeclared = WatchObserver<W>>,
     P: Storage,
     M: MatchingReport,
 >(
@@ -1362,7 +1362,7 @@ mod tests {
     use super::super::registry::CoopSinks;
 
     /// The application's tables as this engine binds them, in the heap profile's storage: its
-    /// observers are the watches' own ([`WatchObserver`]), as the registry's are.
+    /// observers are made from the watches' own ([`WatchObserver`]), as the registry's are.
     type SlotObserver = SlotObserverOf<CoopSinks<wz_capi_port::PortCallbacks>>;
 
     const PEER: [u8; 4] = [0xc3; 4];
@@ -1418,7 +1418,7 @@ mod tests {
     /// Watch `plane` through `sink` in a table with room for it, caught up on no face.
     fn added<
         K: ObserverSinks<
-            Declared = WatchObserver<DeclWatchSink>,
+            Declared: From<WatchObserver<DeclWatchSink>>,
             Undeclared = WatchObserver<DeclWatchSink>,
         >,
         P: Storage,
@@ -1435,7 +1435,7 @@ mod tests {
     /// Watch `plane` on `key` through `sink` in a table with room for it, caught up on no face.
     fn added_on<
         K: ObserverSinks<
-            Declared = WatchObserver<DeclWatchSink>,
+            Declared: From<WatchObserver<DeclWatchSink>>,
             Undeclared = WatchObserver<DeclWatchSink>,
         >,
         P: Storage,

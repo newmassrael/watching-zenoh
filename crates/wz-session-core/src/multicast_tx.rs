@@ -78,8 +78,7 @@ pub fn multicast_tx_interest<R>(
 
 /// `f` handed the answer to a member's interest in liveliness tokens for one held token, written
 /// from its parts by the group's one writer of its declarations ([`GroupDeclare::TokenReply`]) as
-/// a message lent for the call: framed as the owned reply is, which carries no `ext_qos` and is
-/// read as a session of `form` reads an unstamped Declare. `None` when its writer refuses it (a
+/// a message lent for the call, framed at the declare QoS. `None` when its writer refuses it (a
 /// keyexpr past the protocol's bound), with `f` not called.
 #[cfg(all(feature = "alloc", feature = "liveliness-token"))]
 pub fn multicast_tx_token_reply<R>(
@@ -170,8 +169,7 @@ pub enum GroupDeclare<'a> {
     /// An answer to a member's interest.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     Reply(DeclarationReply<'a>),
-    /// The answer to a member's interest in liveliness tokens for one held token, as the token
-    /// responder writes it: its envelope carries no `ext_qos`, so it is framed on the default band.
+    /// The answer to a member's interest in liveliness tokens for one held token.
     #[cfg(feature = "liveliness-token")]
     TokenReply {
         /// The held token's id.
@@ -575,18 +573,13 @@ pub fn multicast_tx_publication<R>(
         None => encoded_size(&body),
     }
     .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?;
-    // The attachment is counted as far as the build writes it.
-    #[cfg(all(feature = "transport-stats", feature = "pubsub-attachment"))]
-    let attachment = meta.attachment.map_or(0, <[u8]>::len);
-    #[cfg(all(feature = "transport-stats", not(feature = "pubsub-attachment")))]
-    let attachment = 0;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::publication_stats_class(
         mapping_id,
         suffix,
         kind,
         value.len(),
-        attachment,
+        meta,
         |_| None,
     );
     #[cfg(not(feature = "transport-stats"))]
@@ -1666,25 +1659,28 @@ mod group_declarations_written_from_parts {
             (300, long.as_str(), 70_000),
         ];
         for (token_id, keyexpr, interest_id) in cases {
-            let bytes = fx::answering(
-                fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
-                interest_id,
-            )
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
-            let owned = wz_codecs::lent::Declare::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
-            )
-            .and_then(|reply| {
-                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-            })
-            .expect("an owned reply");
-            let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             for form in [
                 crate::policy::DeclareQosExt::Stamped,
                 crate::policy::DeclareQosExt::Implied,
             ] {
+                let stamps =
+                    crate::policy_binding::in_build(form) == crate::policy::DeclareQosExt::Stamped;
+                let reply = fx::answering(
+                    fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
+                    interest_id,
+                );
+                let bytes = fx::stamped_if(stamps, reply)
+                    .try_as_borrowed()
+                    .expect("a fixture has a borrowed view")
+                    .encode_to_vec();
+                let owned = wz_codecs::lent::Declare::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+                )
+                .and_then(|reply| {
+                    reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
+                })
+                .expect("an owned reply");
+                let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
                 let (bytes, framing) =
                     multicast_tx_token_reply(form, token_id, keyexpr, interest_id, |m| {
                         (written(m.body), m.outbound)

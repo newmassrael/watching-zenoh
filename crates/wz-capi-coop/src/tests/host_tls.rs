@@ -25,9 +25,9 @@ use crate::tls::HostTls;
 use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The host's links with their `tls/` links over the secure channel of the build.
-type Links = <<wz_runtime_posix::host::Links<crate::LinkCount> as ComposedLinks>::WithTls<
+type Links = <<<wz_runtime_posix::host::Links<crate::LinkCount> as ComposedLinks>::WithTls<
     HostTls<host::TcpDial, host::Clock>,
-> as ComposedLinks>::Closed;
+> as ComposedLinks>::Closed as ComposedLinks>::Drawing<host::Entropy>;
 
 type Engine = Session<Links, host::Clock>;
 
@@ -51,7 +51,8 @@ fn open_on(config: crate::tests::Stated, material: &CapiTlsConfig) -> EngineHold
         .counted_by::<crate::LinkCount>()
         .with_tls(tls)
         .closed()
-        .waited_by_owner();
+        .waited_by_owner()
+        .drawing();
     Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }

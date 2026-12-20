@@ -343,23 +343,14 @@ mod enforcement {
         assert_eq!(kept.first(), Some(&1), "the oldest gave way");
     }
 
-    /// A transport whose program takes every link up and every byte sent, under a host lock, as a
+    /// A transport whose program takes every link up and every byte sent, as a
     /// session that opens links over it sees it under `limits`.
     #[cfg(all(feature = "app-link", target_has_atomic = "ptr"))]
     fn app_transport(limits: &SessionLimits) -> crate::app_transport::SessionTransport {
         use crate::app_link_table::{
             AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
         };
-        use crate::app_transport::{AppPort, AppTransport, SessionTransport, TableLock};
-        struct Lock(std::sync::Mutex<AppLinkTable>);
-        impl TableLock for Lock {
-            fn lock_with(
-                &self,
-                call: &mut dyn crate::app_transport::TableCall,
-            ) -> crate::app_transport::LockedCall {
-                call.run(&mut self.0.lock().unwrap())
-            }
-        }
+        use crate::app_transport::{AppPort, AppTransport, SessionTransport};
         struct Up;
         impl AppPort for Up {
             fn open(&self, _: LinkHandle, _: AppLinkKind, _: &str) -> ProgramOpen {
@@ -370,10 +361,7 @@ mod enforcement {
             }
             fn close(&self, _: LinkHandle) {}
         }
-        let transport = AppTransport::new(
-            std::boxed::Box::new(Lock(std::sync::Mutex::new(AppLinkTable::new()))),
-            std::boxed::Box::new(Up),
-        );
+        let transport = AppTransport::new(AppLinkTable::new(), std::boxed::Box::new(Up));
         SessionTransport::new(std::sync::Arc::new(transport), limits)
     }
 

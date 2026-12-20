@@ -41,8 +41,8 @@ unsafe extern "C" fn count_release(_value: *mut c_void, _context: *mut c_void) {
     RELEASED.fetch_add(1, Ordering::SeqCst);
 }
 
-/// A string and a slice lie in the words of the program's own struct and their bytes in the pools
-/// of payload blocks, so a full heap does not refuse them: each door answers `Z_OK` with every
+/// A string and a slice lie in the words of the program's own struct and their bytes in the payload
+/// arena, so a full heap does not refuse them: each door answers `Z_OK` with every
 /// allocation refused, the struct a value of the bytes given, and a string that describes the
 /// caller's bytes hands them back to the caller's deleter once, at its drop. Turned red by a string
 /// or a slice whose state is boxed on the heap, which the full heap answers with

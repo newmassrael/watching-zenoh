@@ -1102,10 +1102,10 @@ mod tests {
 
     /// A scout reads its locator as a session reads the group it joins: zenoh-pico's scout reads
     /// its locator by the reader its group link reads one by (`vendor/zenoh-pico/src/session/scout.c`
-    /// @ `_z_endpoint_from_string(&endpoint, &cfg_locator);`), and the group reader is held to that
-    /// reader on the same texts (`wz-integration-tests`, `layer3_udp_endpoint_keys`). Turned red by
-    /// a scout that refuses a locator the group reader takes, takes one it refuses, or names
-    /// another group or interface.
+    /// @ `_Z_RETURN_IF_ERR(_z_endpoint_from_string(&endpoint, locator));`), and the group reader
+    /// is held to that reader on the same texts (`wz-integration-tests`,
+    /// `layer3_udp_endpoint_keys`). Turned red by a scout that refuses a locator the group reader
+    /// takes, takes one it refuses, or names another group or interface.
     #[test]
     fn a_scout_reads_its_locator_as_a_group_is_read() {
         use wz_session_core::group_locator::parse_group_locator;

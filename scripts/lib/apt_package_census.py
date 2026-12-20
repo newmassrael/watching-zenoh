@@ -185,6 +185,9 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
           # The second feature-gates peel restores the same engine for C2's
           # workspace build.
           "feature-gates-peel-2",
+          # The fourth peel restores it for C4's preset-ap-full, which reaches
+          # librocksdb-sys.
+          "feature-gates-peel-4",
           "transport-modes", "reduced-docs",
           # Layer C1ef checks wz-runtime-tokio's `rocksdb` feature, so its job restores the engine.
           "each-feature",
@@ -195,7 +198,10 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
           "allfeat-clippy"])
 _add("cmake", "Builds the cached native RocksDB engine via the local composite action.",
      ["nondefault", "nondefault-builds", "nondefault-legs", "reduced-docs", "each-feature",
-      "allfeat-clippy"])
+      "allfeat-clippy",
+      # The fourth feature-gates peel (C4, C4b, C1i) reaches no zenoh-pico-sys;
+      # its cmake is the engine's, which C4's preset-ap-full links.
+      "feature-gates-peel-4"])
 _add("strace", "Layer C1st's facility oracle reads each packaged artifact's runs through it "
      "(scripts/lib/facility_trace.py --judge).", ["capi-c-arms"])
 _add("gdb", "Layer C1uw walks a probe library of the release form to main with GDB, from its "
@@ -325,10 +331,13 @@ _add(
         # The third peel (night run 48197397628) builds what C1j builds, so it
         # takes the rows the job above takes.
         "feature-gates-peel-3",
-        # Six lanes peeled off `feature-gates` for its budget a second time (C2,
-        # C4, C4b, C1i, C1bo, C1cj). C2 is the workspace clippy, so every member
-        # this row reaches is reached.
+        # Lanes peeled off `feature-gates` for its budget a second time (C2,
+        # C1bo, C1cj). C2 is the workspace clippy, so every member this row
+        # reaches is reached.
         "feature-gates-peel-2",
+        # C4, C4b and C1i, peeled off the job above for its budget. C4's
+        # preset-ap-full reaches librocksdb-sys and its MCU presets lwip-sys.
+        "feature-gates-peel-4",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same
         # runner setup and the same lanes' crates, so it takes the same rows.
@@ -416,6 +425,8 @@ _add(
         "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy (see the libclang row).
         "feature-gates-peel-2",
+        # The fourth peel: C4's presets reach bindgen (see the libclang row).
+        "feature-gates-peel-4",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same
         # runner setup and the same lanes' crates, so it takes the same rows.
@@ -488,6 +499,8 @@ _add(
         # The second peel: C2 is the workspace clippy, which selects the TLS and
         # QUIC link features where `ring` is reached.
         "feature-gates-peel-2",
+        # The fourth peel: C4's preset-ap-full and preset-zenoh-cpp reach `ring`.
+        "feature-gates-peel-4",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same
         # runner setup and the same lanes' crates, so it takes the same rows.
@@ -728,6 +741,7 @@ _add(
         # takes the rows the job above takes.
         "feature-gates-peel-3",
         "feature-gates-peel-2",
+        "feature-gates-peel-4",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same
         # runner setup and the same lanes' crates, so it takes the same rows.

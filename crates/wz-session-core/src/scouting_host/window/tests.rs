@@ -96,6 +96,20 @@ fn zids(list: &HelloList) -> Vec<u8> {
     list.hellos().iter().map(|hello| hello.zid[0]).collect()
 }
 
+/// A window ends its budget after its Scout was sent, and no millisecond before, and says when.
+/// Turned red by an end counted from another time than the send's, or one its tick does not keep.
+#[test]
+fn a_window_ends_its_budget_after_its_scout_was_sent() {
+    let mut window = ScoutWindow::new(params(1_000, false));
+    assert!(window.open().is_some(), "CONTROL: the Scout it opens with");
+    window.sent(7, true);
+    assert_eq!(window.ends_ms(), 1_007);
+    window.tick(1_006);
+    assert!(!window.resolved(), "a millisecond is left");
+    window.tick(1_007);
+    assert!(window.resolved());
+}
+
 /// The Scout states `what`, the protocol's version and the asker's zid with its length, and one
 /// naming no asker carries no zid. Turned red by a Scout encoded from other parameters than the
 /// window's.

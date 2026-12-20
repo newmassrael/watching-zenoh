@@ -1,0 +1,17 @@
+title = "a session's own pieces lent unflattened: held samples and cached replies"
+design = "docs/size/steps/payload-arena.md"
+section = "5.4"
+status = "branch"
+branch = "capi-pico-arena-pa4e-1219"
+change = "Ie0820d1a0f37e8abcd9d2503e914c271b88bd3e2"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 4 of 5, its part in place of PA-4c: a held sample's and a cached reply's
+# payload, attachment and schema lent as their pieces, the flattening body deleted, and the policy
+# that chose a flattened payload retired. Measured at 92b6553768 (base 946d475d81), RAM 0 in all
+# four: lend_runs and the two hand closures deleted; a schema in pieces is copied into its
+# reader's frame (encoding::read_encoding), the one body of the readers that need one slice.
+estimate = [-1100, -600]
+measured = ["nostd=-16", "pdef=-672", "api=-432", "ship=-500"]
+after = ["PA-4"]

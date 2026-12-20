@@ -448,6 +448,7 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use crate::routing_spans;
 use crate::tick::{RouterClock, Tick};
 #[cfg(test)]
 use test_engine::SessionFaces;
@@ -514,7 +515,6 @@ mod peer_differential_tests;
 mod peer_network_tests;
 #[cfg(test)]
 mod policy_tests;
-mod routing_spans;
 mod shed;
 #[cfg(test)]
 mod shed_tests;
@@ -9062,7 +9062,7 @@ impl<
         let form = self.declare_form();
         // Upstream's `register_subscriber` of a hat is an instrumented function, and a test of
         // upstream counts the events it makes (`routing_spans`).
-        let span = routing_spans::register_subscriber(&region, declared.keyexpr());
+        let span = routing_spans::register_subscriber(region, declared.keyexpr());
         let registered = match declared {
             Declared::Sourced(sourced) => self.commit_register(
                 inbound,
@@ -9249,7 +9249,7 @@ impl<
     {
         let form = self.declare_form();
         // The queryable twin of the span `register_subscriber` opens.
-        let span = routing_spans::register_queryable(&region, declared.keyexpr());
+        let span = routing_spans::register_queryable(region, declared.keyexpr());
         let registered = self.moving_queryables(|this| match declared {
             Declared::Sourced(sourced) => this.commit_register(
                 inbound,

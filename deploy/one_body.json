@@ -160,9 +160,19 @@
           "why": "a ring record let go of in one body (c636b5abfa)"
         },
         {
-          "helper": "wz_capi_pico::pubsub::take_moved_bytes",
+          "helper": "wz_capi_pico::bytes::take_moved_bytes",
           "count": 1,
           "why": "moved bytes a door keeps taken in one body (9fa922017e)"
+        },
+        {
+          "helper": "<wz_session_core::multicast_peer_lost::MulticastPeerId>::from_wire",
+          "count": 1,
+          "why": "a group member's identity copied off the wire in one body (SB-1)"
+        },
+        {
+          "helper": "wz_runtime_posix::interfaces::first_interface_in",
+          "count": 1,
+          "why": "the first interface asked of the host's list in one body (SB-1)"
         },
         {
           "helper": "wz_session_core::session_tables::release_keyexpr",

@@ -67,6 +67,7 @@ pub(crate) struct PicoLib {
     pub(crate) z_close: unsafe extern "C" fn(Handle, *const c_void) -> i8,
     pub(crate) z_session_drop: unsafe extern "C" fn(Handle),
     pub(crate) z_view_keyexpr_from_str: unsafe extern "C" fn(Handle, *const c_char) -> i8,
+    pub(crate) z_view_keyexpr_from_str_unchecked: unsafe extern "C" fn(Handle, *const c_char),
     pub(crate) z_view_keyexpr_loan: unsafe extern "C" fn(*const c_void) -> Handle,
     pub(crate) z_bytes_copy_from_buf: unsafe extern "C" fn(Handle, *const u8, usize) -> i8,
     pub(crate) z_bytes_move: unsafe extern "C" fn(Handle) -> Handle,
@@ -169,6 +170,10 @@ impl PicoLib {
                 z_close: export(&lib, "z_close"),
                 z_session_drop: export(&lib, "z_session_drop"),
                 z_view_keyexpr_from_str: export(&lib, "z_view_keyexpr_from_str"),
+                z_view_keyexpr_from_str_unchecked: export(
+                    &lib,
+                    "z_view_keyexpr_from_str_unchecked",
+                ),
                 z_view_keyexpr_loan: export(&lib, "z_view_keyexpr_loan"),
                 z_bytes_copy_from_buf: export(&lib, "z_bytes_copy_from_buf"),
                 z_bytes_move: export(&lib, "z_bytes_move"),
