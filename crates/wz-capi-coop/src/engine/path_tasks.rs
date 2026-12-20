@@ -38,14 +38,15 @@ use wz_platform::os::{self, JoinHandle};
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
+use super::start_refusal;
 #[cfg(feature = "task-deadlines")]
 use super::wait_by;
+#[cfg(feature = "task-attributes")]
+use super::TaskAttributesRefused;
 use super::{
     lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session,
     StopEnded, Timing,
 };
-#[cfg(feature = "task-attributes")]
-use super::{start_refusal, TaskAttributesRefused};
 use crate::arena::MAX_FACE_SETS;
 use crate::atomic::{AtomicU8, AtomicUsize, Ordering};
 use wz_capi_port::ReadTaskStartRefused;
