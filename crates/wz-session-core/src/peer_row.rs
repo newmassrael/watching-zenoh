@@ -940,7 +940,7 @@ mod tests {
     /// dropped by the table.
     #[test]
     fn a_table_holds_faces_in_their_rows_and_never_drops_the_groups_rows() {
-        use crate::face_table::{FaceKind, FaceTable};
+        use crate::face_table::{FaceKind, FaceTable, PlaceStore};
         type Table = FaceTable<
             PeerLocked<Linked>,
             Strided<PeerLocked<Linked>>,
@@ -976,6 +976,8 @@ mod tests {
             // SAFETY: as above.
             unsafe { PeerRow::locked_at(addr_of_mut!(links[1])) },
         ];
+        // SAFETY: as above.
+        let group_place = unsafe { PeerRow::locked_at(addr_of_mut!(groups[0])) };
         let mut table = MaybeUninit::<Table>::uninit();
         // SAFETY: the rows are this test's, an array's each a row apart, and only the table
         // reaches their locked parts until it is dropped, before them.
@@ -1016,11 +1018,10 @@ mod tests {
         // SAFETY: as above.
         let refused = unsafe { table.take(2, FaceKind::Taken, face(12)) }.is_some();
         assert!(!refused, "no face is taken past the faces' rows");
-        let row = table.group_store().row(0);
         assert_eq!(
-            row,
-            Some(NonNull::from(&groups[0])),
-            "a group's row is reached by the table's groups' store"
+            table.group_store().made(0).map(NonNull::as_ptr),
+            Some(group_place),
+            "a group's place is its row's locked part, reached by the table's groups' store"
         );
         assert_eq!(
             table
