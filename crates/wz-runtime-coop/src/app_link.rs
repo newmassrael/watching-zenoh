@@ -3791,6 +3791,35 @@ mod tests {
         assert_eq!(on[2], input(quiet), "the quiet link is left behind");
     }
 
+    /// A wait over several links ends on the input of any of them, the last one asked included,
+    /// as the question whether any is ready answers. The CONTROL is the same question before any
+    /// input. Turned red by a look that stops short of the last entry (`AnyReady`,
+    /// `LinkWaits::any_ready`).
+    #[test]
+    fn a_wait_over_several_links_ends_on_the_input_of_the_last() {
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
+        let (quiet, fed) = (
+            quiet.held.as_ref().unwrap().handle,
+            fed.held.as_ref().unwrap().handle,
+        );
+        let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
+        let on = [input(quiet), input(fed)];
+        assert!(!waits.any_ready(&on), "CONTROL: nothing came");
+        transport
+            .received(fed, b"in", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        assert!(waits.any_ready(&on), "the last link's input");
+        let began = std::time::Instant::now();
+        waits.wait(&on, 2_000_000);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(1),
+            "the wait ends at its first look"
+        );
+    }
+
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
     /// until the next receive, drops and counts one longer than the buffer instead of reading it
     /// cut, reads the next in its place, and holds the buffer until it is dropped, which gives it
