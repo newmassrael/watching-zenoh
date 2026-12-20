@@ -2232,7 +2232,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). It is
     /// dropped only behind another sender: a holder that is not one (the writer's flush of what is
     /// staged) lets go once it has written, and is waited for.
+    // Out of line: a link's dispatch and a group's send are the two callers of the one body, and
+    // the place's write is compiled into it once.
     #[cfg(wz_data_send)]
+    #[inline(never)]
     pub(crate) fn push(
         &self,
         take: ConduitTake,
