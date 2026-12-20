@@ -763,7 +763,6 @@ mod tests {
             Priority::DEFAULT,
             |message| stage.push_encoded(message),
         )
-        .expect("a put")
     }
 
     /// What the socket took, each as `join` or the payload of the put it carried.
@@ -812,6 +811,33 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "first", "second"]);
         assert_eq!(advertised(stage), 2);
         assert_eq!(stage.drops_total(), 0);
+    }
+
+    /// A put its writer refuses (a key past the protocol's `u16` length) is answered so, with
+    /// nothing sent, no number taken and no drop counted, and the put after it leaves as the first.
+    /// The CONTROL is that put. Turned red by a push that answers a refused message as sent
+    /// (`GroupTxCore::push_riding`), or one that takes a number for it.
+    #[test]
+    fn a_put_past_its_keys_bound_is_refused_with_nothing_sent() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        let past = "k".repeat(usize::from(u16::MAX) + 1);
+        let refused = wz_session_core::multicast_tx::multicast_tx_publication(
+            wz_session_core::declare_form::GroupKey::literal(&past),
+            wz_session_core::sample::SampleKind::Put,
+            b"refused",
+            &wz_session_core::metadata::PushMetadata::default(),
+            true,
+            Priority::DEFAULT,
+            |message| stage.push_encoded(message),
+        );
+        assert!(matches!(refused, PushOutcome::Refused(_)), "{refused:?}");
+        assert_eq!(taken(&wire), ["join"], "nothing of it left");
+        assert_eq!(advertised(stage), 0, "no number taken");
+        assert_eq!(stage.drops_total(), 0);
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed, "CONTROL");
+        assert_eq!(taken(&wire), ["join", "first"]);
     }
 
     /// A JOIN sent ahead of what follows leaves at once, before a message sent through the state
@@ -1383,8 +1409,7 @@ mod tests {
                 open.set(left);
                 outcome
             },
-        )
-        .expect("a put");
+        );
         (outcome, open.get())
     }
 

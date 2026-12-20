@@ -32,7 +32,9 @@ use alloc::vec::Vec;
 ))]
 use crate::qos::Priority;
 
-/// The bytes `body` encodes to, or `None` when its encoder refuses the message.
+/// The bytes `body` encodes to, zero for one its encoder refuses, which its push refuses with the
+/// same error. Asked only where a frame is sized by it (`transport_tx::size_hint`), as a link asks
+/// it, so a lend-only build writes each message once.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -41,111 +43,90 @@ use crate::qos::Priority;
         feature = "codec-response-final"
     )
 ))]
-fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
+fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> usize {
     #[cfg(feature = "transport-tx-lend")]
-    let size = crate::tx_buf::encoded_len(body);
+    {
+        crate::tx_buf::encoded_len(body)
+    }
     // A build whose encoders write a vector counts by writing one.
     #[cfg(not(feature = "transport-tx-lend"))]
-    let size = {
+    {
         let mut bytes = Vec::new();
         match body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes)) {
             Ok(()) => bytes.len(),
             Err(_) => 0,
         }
-    };
-    (size > 0).then_some(size)
+    }
 }
 
 /// `f` handed `interest`, an interest written in place ([`crate::lent_control`]), as a
-/// message lent for the call: framed as the owned `Interest` is. `None` when its encoder refuses
-/// it, with `f` not called.
+/// message lent for the call: framed as the owned `Interest` is.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_interest<R>(
     interest: &crate::lent_control::LentInterest<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
+) -> R {
     let body = crate::lent_control::InterestOf(interest);
-    let size = encoded_size(&body)?;
-    Some(f(&crate::transport_tx::OutboundMessage::interest(
+    f(&crate::transport_tx::OutboundMessage::interest(
         // An interest written in place carries no `ext_qos` (`lent_control::interest_exact`).
         crate::sample::QosLevel::DEFAULT,
         true,
         crate::interest_build::asked_once(interest.header()),
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| encoded_size(&body)),
         &body,
-    )))
+    ))
 }
 
 /// `f` handed `declaration`, written in `form` by the one writer of the declarations a link and a
 /// group send ([`crate::lent_control::LentDeclaration`]), as a message lent for the call: framed and
-/// counted as its owned `Declare` is, on the band its own `ext_qos` names. `None` when its writer
-/// refuses it (a keyexpr past the protocol's bound), with `f` not called.
+/// counted as its owned `Declare` is, on the band its own `ext_qos` names. One its writer refuses (a
+/// keyexpr past the protocol's bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
 #[inline]
 pub fn multicast_tx_declaration<R>(
     form: crate::policy::DeclareQosExt,
     declaration: &crate::lent_control::LentDeclaration<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
-    let (mut f, mut sent) = (Some(f), None);
-    lend_declaration(form, declaration, &mut |message| {
-        sent = f.take().map(|f| f(message));
-    });
-    sent
-}
-
-/// The one body of [`multicast_tx_declaration`]: `f` called once, or not at all for a declaration
-/// its writer refuses.
-// Out of line: whoever sends a declaration, and whatever its send answers, writes it here.
-#[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
-#[inline(never)]
-fn lend_declaration(
-    form: crate::policy::DeclareQosExt,
-    declaration: &crate::lent_control::LentDeclaration<'_>,
-    f: &mut dyn FnMut(&crate::transport_tx::OutboundMessage<'_>),
-) {
+) -> R {
     let written = declaration.written_as(form);
-    if let Some(size) = encoded_size(&written) {
-        f(&crate::transport_tx::OutboundMessage::declaration(
-            written.qos(),
-            true,
-            crate::transport_tx::size_hint(|| size),
-            &written,
-        ));
-    }
+    f(&crate::transport_tx::OutboundMessage::declaration(
+        written.qos(),
+        true,
+        crate::transport_tx::size_hint(|| encoded_size(&written)),
+        &written,
+    ))
 }
 
 /// `f` handed the final of the replies to `request_id`, written from its two numbers as a link's
 /// writer writes it ([`crate::lent_control::ResponseFinalOf`]), as a message lent for the call:
 /// framed and counted as the owned final of the same numbers is, on the band `qos` names
-/// and the reliable channel. `None` when its writer refuses it, with `f` not called.
+/// and the reliable channel.
 #[cfg(all(feature = "alloc", feature = "codec-response-final"))]
 pub fn multicast_tx_response_final<R>(
     request_id: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
+) -> R {
     let body = crate::lent_control::ResponseFinalOf { request_id, qos };
-    let size = encoded_size(&body)?;
-    Some(f(&crate::transport_tx::OutboundMessage::response_final(
+    f(&crate::transport_tx::OutboundMessage::response_final(
         qos,
         true,
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| encoded_size(&body)),
         &body,
-    )))
+    ))
 }
 
 /// `f` handed a queryable's reply written from the parts its stage lends
 /// ([`crate::lent_response::ResponseWriter`]), as a message lent for the call: framed and counted
 /// as the owned `Response` the same parts build is, on the band their `qos` names and the reliable
-/// channel. `None` when its writer refuses it, with `f` not called.
+/// channel. `None` when its parts make no reply, with `f` not called; one its writer refuses (a
+/// field past its bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-response"))]
 pub fn multicast_tx_reply_parts<R>(
     parts: crate::reply_stage::ReplyParts<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
-    let size = writer.encoded_len().ok()?;
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     // Counted as the owned `Response` the same parts build is.
     #[cfg(feature = "transport-stats")]
@@ -155,7 +136,7 @@ pub fn multicast_tx_reply_parts<R>(
     Some(f(&crate::transport_tx::OutboundMessage::reply(
         parts.qos,
         true,
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
         &body,
     )))
@@ -163,35 +144,34 @@ pub fn multicast_tx_reply_parts<R>(
 
 /// `f` handed the get `writer` writes from its borrowed parts
 /// ([`crate::lent_request::RequestWriter`]), as a message lent for the call: framed as the owned
-/// `Request` is, on the band its own `ext_qos` (`qos`) names, reliable. `None` when its writer
-/// refuses it, with `f` not called.
+/// `Request` is, on the band its own `ext_qos` (`qos`) names, reliable. One its writer refuses (a
+/// field past its bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "request-query"))]
 pub fn multicast_tx_request<R>(
     writer: &crate::lent_request::RequestWriter<'_>,
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
+) -> R {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
-    // Counted by the writer's one layout laid out into nothing, as a link's get is.
-    let size = writer.encoded_len().ok().filter(|&size| size > 0)?;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::get_stats_class(writer, |_| None);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Some(f(&crate::transport_tx::OutboundMessage::query(
+    f(&crate::transport_tx::OutboundMessage::query(
         qos,
         true,
-        crate::transport_tx::size_hint(|| size),
+        // Counted by the writer's one layout laid out into nothing, as a link's get is.
+        crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
         &body,
-    )))
+    ))
 }
 
 /// A Put or a Del a group session publishes, written from its parts
 /// ([`crate::lent_push::write_publication`]) and handed to `f` as a message lent for the call:
 /// framed as the owned Push of the same publication is, on `priority` and the channel
-/// `reliable`. The writer's refusal, `LengthOutOfRange` (a key, a payload or a field past its
-/// bound, which the owned builders refuse alike), with `f` not called.
+/// `reliable`. One its writer refuses, as `LengthOutOfRange` (a key, a payload or a field past its
+/// bound, which the owned builders refuse alike), is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_publication<R>(
     key: crate::declare_form::GroupKey<'_>,
@@ -201,7 +181,7 @@ pub fn multicast_tx_publication<R>(
     reliable: bool,
     priority: Priority,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Result<R, sce_forge_runtime::codec::CodecError> {
+) -> R {
     #[cfg(feature = "pubsub-qos")]
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
     #[cfg(not(feature = "pubsub-qos"))]
@@ -211,13 +191,6 @@ pub fn multicast_tx_publication<R>(
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
         crate::lent_push::write_publication(sink, mapping_id, suffix, kind, &run, meta)
     };
-    // A publication with no body field has its length worked out from its parts, so its writer
-    // runs once, into the frame; one a field rides is counted by a run of the writer.
-    let size = match crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta) {
-        Some(len) => (len > 0).then_some(len),
-        None => encoded_size(&body),
-    }
-    .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?;
     // The attachment is counted as far as the build writes it.
     #[cfg(all(feature = "transport-stats", feature = "pubsub-attachment"))]
     let attachment = meta.attachment.map_or(0, <[u8]>::len);
@@ -234,14 +207,19 @@ pub fn multicast_tx_publication<R>(
     );
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Ok(f(&crate::transport_tx::OutboundMessage::publication(
+    f(&crate::transport_tx::OutboundMessage::publication(
         priority,
         reliable,
         qos,
-        crate::transport_tx::size_hint(|| size),
+        // A publication with no body field has its length worked out from its parts, so its writer
+        // runs once, into the frame; one a field rides is counted by a run of the writer.
+        crate::transport_tx::size_hint(|| {
+            crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta)
+                .unwrap_or_else(|| encoded_size(&body))
+        }),
         class,
         &body,
-    )))
+    ))
 }
 
 /// How many datagrams a push of `send` can take on a group of `params` over a link whose
@@ -467,12 +445,11 @@ pub fn multicast_tx_offer_encoded<R>(
         let _ = form;
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
         let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
-        let size = crate::tx_buf::encoded_len(&body);
         Some(f(&crate::transport_tx::OutboundMessage::publication(
             offer.priority,
             offer.reliable,
             crate::sample::QosLevel::DEFAULT,
-            crate::transport_tx::size_hint(|| size),
+            crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
             crate::stats::NetworkStatsClass::unread(),
             &body,
         )))
@@ -877,8 +854,7 @@ mod push_tests {
                 #[cfg(feature = "transport-stats")]
                 assert_eq!(*lent.count.class(), owned_class);
                 (lent.outbound, written(lent.body))
-            })
-            .expect("a final written from its numbers");
+            });
             assert_eq!(by_lent, by_owned, "{qos:?}");
         }
     }
@@ -1043,6 +1019,18 @@ mod group_declarations_written_from_parts {
         ])
     }
 
+    /// Whether the writer of `declaration` refuses it where its push writes it, for a field past
+    /// its bound.
+    fn refused_by_its_writer(declaration: &LentDeclaration<'_>) -> bool {
+        let form = crate::policy::DeclareQosExt::Stamped;
+        let wrote = multicast_tx_declaration(form, declaration, |m| {
+            let mut bytes = Vec::new();
+            m.body
+                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+        });
+        wrote == Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
+    }
+
     /// The keys a group names: a literal, an alias with a suffix, an alias alone, and a multi-byte
     /// id.
     #[cfg(any(
@@ -1149,8 +1137,7 @@ mod group_declarations_written_from_parts {
                     crate::policy::DeclareQosExt::Stamped,
                     &kind.retracted(5, Some(named.ext())),
                     |m| (written(m.body), m.outbound),
-                )
-                .expect("a retraction written from its parts");
+                );
                 assert_eq!(bytes, expected, "{kind:?} on {key:?}");
                 assert_eq!(
                     framing,
@@ -1188,8 +1175,7 @@ mod group_declarations_written_from_parts {
                     crate::policy::DeclareQosExt::Stamped,
                     &kind.declared(5, key.mapping_id, key.suffix, complete),
                     |m| written(m.body),
-                )
-                .expect("an announcement written from its parts");
+                );
                 assert_eq!(bytes, expected, "{what:?} on {key:?}");
                 compared += 1;
             }
@@ -1200,7 +1186,7 @@ mod group_declarations_written_from_parts {
     /// A keyexpr the session declares to the group and its undeclaration, written from their parts
     /// by the group's one writer, are the bytes of a peer's (one with a multi-byte id and key among
     /// them), counted as long as they are and framed as a declaration; a keyexpr past the
-    /// protocol's bound is refused with `f` not called. Turned red by a writer arm that declares
+    /// protocol's bound is refused where its push writes it. Turned red by a writer arm that declares
     /// another id or key, or carries another envelope, than the peer's.
     #[test]
     fn a_keyexpr_declared_to_the_group_is_its_builders_bytes() {
@@ -1227,8 +1213,7 @@ mod group_declarations_written_from_parts {
                     crate::policy::DeclareQosExt::Stamped,
                     &declaration,
                     |m| (written(m.body), m.outbound),
-                )
-                .expect("a declaration written from its parts");
+                );
                 assert_eq!(bytes, expected, "{id} {keyexpr:?}");
                 assert_eq!(
                     framing,
@@ -1251,19 +1236,12 @@ mod group_declarations_written_from_parts {
             mapping_id: core::num::NonZero::new(5).expect("a declared id"),
             suffix: &past,
         };
-        let mut called = false;
-        assert!(
-            multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &refused, |_| {
-                called = true
-            })
-            .is_none()
-        );
-        assert!(!called, "a refused declaration is handed to nobody");
+        assert!(refused_by_its_writer(&refused));
     }
 
     /// The answer to a member's interest in tokens is the bytes of a peer's token reply, counted
     /// as long as it is and framed at the QoS that reply reads as; a keyexpr past the protocol's
-    /// bound is refused with `f` not called. Turned red by a writer that answers with another
+    /// bound is refused where its push writes it. Turned red by a writer that answers with another
     /// header, id or key than the peer's reply, a size that is not its length, or a framing that
     /// reads another QoS than the peer's reply.
     #[cfg(feature = "liveliness-token")]
@@ -1301,8 +1279,7 @@ mod group_declarations_written_from_parts {
                     interest_id,
                 };
                 let (bytes, framing) =
-                    multicast_tx_declaration(form, &reply, |m| (written(m.body), m.outbound))
-                        .expect("a reply written from its parts");
+                    multicast_tx_declaration(form, &reply, |m| (written(m.body), m.outbound));
                 assert_eq!(bytes, expected, "token {token_id} on {keyexpr}");
                 assert_eq!(
                     framing,
@@ -1315,19 +1292,12 @@ mod group_declarations_written_from_parts {
             }
         }
         let past = "k".repeat(usize::from(u16::MAX) + 1);
-        let mut called = false;
         let refused = LentDeclaration::TokenReply {
             token_id: 1,
             keyexpr: &past,
             interest_id: 2,
         };
-        assert!(
-            multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &refused, |_| {
-                called = true
-            })
-            .is_none()
-        );
-        assert!(!called, "a refused reply is handed to nobody");
+        assert!(refused_by_its_writer(&refused));
     }
 
     /// Every answer to an interest this build writes from its parts: a final, a keyexpr (one with
@@ -1375,7 +1345,7 @@ mod group_declarations_written_from_parts {
 
     /// An answer to an interest written from its parts is the bytes of the owned `Declare` a
     /// backing that queues owned items builds, counted as long as it is, and framed and tallied as
-    /// that one is; a keyexpr past the protocol's bound is refused with `f` not called. Turned red
+    /// that one is; a keyexpr past the protocol's bound is refused where its push writes it. Turned red
     /// by a writer of a kind that answers with another header, id, key or info than a peer's
     /// (`LentDeclaration`'s writer), a size that is not its
     /// length, or a framing or a tally that reads another QoS than the owned reply's.
@@ -1391,8 +1361,7 @@ mod group_declarations_written_from_parts {
             let (bytes, framing) =
                 multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &reply, |m| {
                     (written(m.body), m.outbound)
-                })
-                .expect("an answer written from its parts");
+                });
             assert_eq!(bytes, expected, "{reply:?}");
             assert_eq!(
                 framing,
@@ -1411,8 +1380,7 @@ mod group_declarations_written_from_parts {
                 let tally =
                     multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &reply, |m| {
                         m.count
-                    })
-                    .expect("an answer");
+                    });
                 let owned_send = crate::owned_send::OwnedSend::reliable(
                     crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
                         owned.clone(),
@@ -1440,14 +1408,7 @@ mod group_declarations_written_from_parts {
             owned_answer(refused, crate::policy::DeclareQosExt::Stamped).is_none(),
             "the owned form refuses it too"
         );
-        let mut called = false;
-        assert!(
-            multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &refused, |_| {
-                called = true
-            })
-            .is_none()
-        );
-        assert!(!called, "a refused answer is handed to nobody");
+        assert!(refused_by_its_writer(&refused));
     }
 
     /// A declaration written from its parts is counted as the owned one is, a control message of
@@ -1464,7 +1425,7 @@ mod group_declarations_written_from_parts {
                 multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, declaration, |m| {
                     m.count
                 });
-            *tally.expect("written from its parts").class()
+            *tally.class()
         };
         #[cfg(any(
             feature = "declare-subscriber",
@@ -1481,7 +1442,7 @@ mod group_declarations_written_from_parts {
         assert_eq!(counted(&undeclared), declare);
 
         let interest = crate::lent_control::interest_final(9);
-        let tally = multicast_tx_interest(&interest, |m| m.count).expect("an interest");
+        let tally = multicast_tx_interest(&interest, |m| m.count);
         assert_eq!(
             *tally.class(),
             NetworkStatsClass::control(MessageLabel::Interest)
@@ -1544,7 +1505,6 @@ mod group_publications_written_from_parts {
                 bytes
             },
         )
-        .expect("written from its parts")
     }
 
     /// A literal key, named `(0, Some(keyexpr))` as the group's publish names it, and an aliased
@@ -1629,7 +1589,6 @@ mod group_publications_written_from_parts {
             Priority::DataHigh,
             |message| read(&message.count),
         )
-        .expect("written from its parts")
     }
 
     /// What the owned `push` queued on the band `DataHigh` is counted as.
@@ -1770,7 +1729,6 @@ mod lent_get_tallies {
             let writer =
                 crate::lent_request::RequestWriter::new(parts, crate::policy::QueryForm::DEFAULT);
             multicast_tx_request(&writer, parts.query.qos, |m| *m.count.class())
-                .expect("written from its parts")
         };
         let mut compared = 0usize;
         for key in keys {

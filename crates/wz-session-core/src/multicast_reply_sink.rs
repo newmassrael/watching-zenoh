@@ -138,8 +138,8 @@ impl MulticastReply<'_> {
     }
 
     /// `f` handed the reply as a message lent for the call, written from where it lies by the
-    /// writer of its kind and framed as a message of its kind is: `None` where that writer refuses
-    /// it, with `f` not called.
+    /// writer of its kind and framed as a message of its kind is: `None`, with `f` not called, for
+    /// parts that make no reply; a field past its bound is refused by the write `f` makes of it.
     // Inlined where the sink names the kind, so a build compiles the writer of each kind it hands
     // and no other.
     #[cfg(wz_data_send)]
@@ -152,13 +152,13 @@ impl MulticastReply<'_> {
             #[cfg(feature = "codec-response")]
             Self::Parts(parts) => crate::multicast_tx::multicast_tx_reply_parts(parts, f),
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(declaration, form) => {
-                crate::multicast_tx::multicast_tx_declaration(form, &declaration, f)
-            }
+            Self::Declaration(declaration, form) => Some(
+                crate::multicast_tx::multicast_tx_declaration(form, &declaration, f),
+            ),
             #[cfg(feature = "codec-response-final")]
-            Self::ResponseFinal { request_id, qos } => {
-                crate::multicast_tx::multicast_tx_response_final(request_id, qos, f)
-            }
+            Self::ResponseFinal { request_id, qos } => Some(
+                crate::multicast_tx::multicast_tx_response_final(request_id, qos, f),
+            ),
             #[cfg(not(any(
                 feature = "codec-response",
                 feature = "liveliness-token",
@@ -695,7 +695,7 @@ impl GroupKeyexprAnswers {
         mut each: impl FnMut(OwnedSend),
     ) {
         self.take_declarations(|reply| {
-            if let Some(Ok(send)) =
+            if let Ok(send) =
                 crate::multicast_tx::multicast_tx_declaration(form, &reply, OwnedSend::written)
             {
                 each(send);
@@ -1547,10 +1547,7 @@ mod tests {
             );
             handed.push((
                 alloc::format!("{reply:?}"),
-                match written
-                    .and_then(Result::ok)
-                    .and_then(OwnedSend::into_message)
-                {
+                match written.ok().and_then(OwnedSend::into_message) {
                     Some(NetworkMessage::Declare(declare)) => Some(*declare),
                     _ => None,
                 },

@@ -2789,7 +2789,8 @@ impl<
             return Self::ask_shm(push, parts, self.core().query_form(), buffer);
         }
         let writer = RequestWriter::new(parts, self.core().query_form());
-        multicast_tx_request(&writer, query.qos, |message| push.push(message)).is_some()
+        let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message));
+        !unwritable(sent)
     }
 
     /// [`Self::ask`] of a query whose value lies in `buffer`, on a group of shared memory: its
@@ -3361,7 +3362,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         {
             return self.publish_shm(put, key.mapping_id, suffix, buffer);
         }
-        multicast_tx_publication(
+        let sent = multicast_tx_publication(
             wz_session_core::declare_form::GroupKey {
                 mapping_id: key.mapping_id,
                 suffix,
@@ -3372,8 +3373,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             put.reliable,
             put.priority,
             |message| self.push(message),
-        )
-        .map_err(|_| FanoutError::ExceedsCapacity)?;
+        );
+        if unwritable(sent) {
+            return Err(FanoutError::ExceedsCapacity);
+        }
         Ok(0)
     }
 }
@@ -3544,6 +3547,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             wz_capi_port::BatchStep::Stop => self.stage().batch_stop(),
         }
     }
+}
+
+/// Whether `sent` is a message its writer refused for a key, a payload or a field past its bound,
+/// which its sender is told; one past the group's batch in a build that cuts no chain is told
+/// nobody, as zenoh-pico's is (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_Z_INFO("Sending the message required fragmentation feature that is deactivated.");`).
+fn unwritable(sent: PushOutcome) -> bool {
+    matches!(
+        sent,
+        PushOutcome::Refused(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
+    )
 }
 
 /// What a send to a group writes its messages through: the group's send part (`GroupTx`), as a

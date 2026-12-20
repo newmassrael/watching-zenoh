@@ -925,6 +925,32 @@ fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
     SessionDrive::close(&*member);
 }
 
+/// A put of an encoding whose schema is past the protocol's `u8` length is refused on the groups,
+/// whose writer refuses it as it writes it, and told to its caller. The CONTROL is the same put
+/// with a schema of that length. Turned red by a put on a group that answers one its writer refused
+/// as sent (`GroupTx::write_put`).
+#[test]
+fn a_put_past_a_fields_bound_is_refused_on_the_groups_leg() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let put_with = |schema: usize| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_encoding(wz_session_core::sample::EncodingHint {
+                packed_id: 7,
+                schema: Some(vec![b's'; schema]),
+            });
+        member.publish_on_wire_all("demo/group/a", &WireKey::literal(), b"value", &options)
+    };
+    assert!(put_with(255).is_ok(), "CONTROL: a schema the wire carries");
+    assert_eq!(
+        put_with(256),
+        Err(wz_capi_port::FanoutError::ExceedsCapacity),
+        "a schema past its bound is refused on the groups"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// A put of a member that dials nothing, whose dial role's face rests from the open, tries no
 /// face's send place: the face holds no link that is up, and the put goes to the group by the
 /// groups alone. Turned red by a walk of the faces that tries a face at rest
@@ -2810,6 +2836,43 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get whose value's schema is past the protocol's `u8` length is asked of no group, whose
+    /// writer refuses it as it writes it: the get has no leg and is over in the call. The CONTROL is
+    /// the same get with a schema of that length. Turned red by a get on a group that counts one its
+    /// writer refused as asked (`GroupFace::ask`), which waits out its timeout for the Final of a
+    /// member that was asked nothing.
+    #[test]
+    fn a_get_past_a_fields_bound_is_asked_of_no_group() {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let ask_of = |schema: usize| {
+            let mut opts = QueryOptions::get()
+                .with_payload(b"value".to_vec())
+                .with_encoding(wz_session_core::sample::EncodingHint {
+                    packed_id: 7,
+                    schema: Some(vec![b's'; schema]),
+                });
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            ask_with(&first, "demo/group/ask", &opts, None)
+        };
+        let (issued, _seen) = ask_of(255);
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
+        let (issued, seen) = ask_of(256);
+        assert_eq!(
+            issued,
+            Ok(0),
+            "a group is asked nothing its wire cannot carry"
+        );
+        assert!(seen.lock().unwrap().ended, "and the get is over");
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
