@@ -819,7 +819,11 @@ about = "The query path: each query job one record from the door to the wire (re
 
 [[document]]
 path = "docs/size/steps/query-speed.md"
-about = "One query's path by instructions and locks beside zenoh-pico's: what each extra guards and what goes (QS-1 to QS-3)"
+about = "One query's path by instructions and locks beside zenoh-pico's: what each extra guards and what goes (QS-1 and QS-2)"
+
+[[document]]
+path = "docs/size/steps/query-decode.md"
+about = "Decoding one query by instructions beside zenoh-pico's: the five largest bodies, whose each is, and the bodies read twice"
 
 [[document]]
 path = "docs/size/steps/get-order.md"

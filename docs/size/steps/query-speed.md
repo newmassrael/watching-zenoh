@@ -56,7 +56,7 @@ The excess is below them:
 | what | asking | answering | whose |
 |---|---:|---:|---|
 | drive, wait, read the frame | +818 | +793 | the drive lane and the link lane |
-| decode | +288 | +578 | none this note knows of |
+| decode | +288 | +578 | `query-decode.md`: the SCE runtime and the generated views |
 | the send | +186 | -305 for the reply's | row `SND-2`, after `LNK-2` |
 
 So no work on the query's bodies alone closes the gap. Section 4 deletes what guards nothing in them;
@@ -125,22 +125,24 @@ one-lock and one-thread forms, it is the only place the leg is known. The rest o
 |---|---|---|---:|---:|---|
 | QS-1, the Final ends and takes in one hold | the walk's first take for a get its caller's hold ended; that get's search in `next_to_end`; `hand_ended_gets` as a body apart from `end_held` | the walk for a lost link's, an owner's and the close's gets; the hold that gives the held rows back | -150 to -230 | 0 | asking: session 5 to 4 |
 | QS-2, the answer asks once | `hand_query`'s second take; `calling` and `take_raised` where no hold is raised; the two repeated searches of `end_owing`; the facts read again for the query's own key | the marks, whole, in a build with `query-replies-with-final`; the second take in the one-lock form, which lets go of held replies under it | 0 | -250 to -330 | answering: session 4 to 3, row 6 to 4 |
-| QS-3, the legs written with the row | `owe_legs`' search in the form that owes before it writes | `settle_leg`, which every Final goes through | -60 to -100 | 0 | none |
 
 None adds a type, a switch or a field. Bytes, from the api receipt of `3319245c77`: `end_held` 65,
 `hand_ended_gets` 94, `next_to_end` 545, `take_get` 794, `retire_gets_by` 1,297, `run_peer_queryable` 732,
 `keep_final` 415. Whole bodies that go are `hand_ended_gets` and, if no caller is left, `next_to_end`'s
 claim arm. **Estimated**: QS-1 -100 to +60, as the first get's take may be compiled a second time; QS-2
--150 to -60; QS-3 not estimated.
+-150 to -60.
 
-Order in QS-1: the get is taken out and counted as owed (`Deliveries::owe`, one atomic) before the hold is
-let go of, and the delivery is entered after it. The delivery's own lock is so never taken under the
-session's, and a cancellation that finds the get gone waits for its calls as it does today.
+The legs written with the row (`owe_legs`' second search, -60 to -100 **estimated** on the asking side) are
+left as they are: the step is too small for a commit of its own.
+
+Order in QS-1: the delivery is entered under the hold that ended the get, as the hand-out of every record a
+read dispatches is; the get is taken out and counted as owed (`Deliveries::owe`, one atomic), and the hold is
+let go of before its callback. A cancellation that finds the get gone waits for its calls as it does today.
 
 Every step is probed first, on a branch that is not sent: bytes by receipt, instructions by one count of
 its commit. A step whose probe gives under half its lower figure, or that grows an image, is not built.
 
-All three together are -210 to -330 of +1,424 and -250 to -330 of +962. They leave the get about 11% over
+Both together are -150 to -230 of +1,424 and -250 to -330 of +962. They leave the get about 12% over
 zenoh-pico on the asking side and 7 to 8% on the answering side. They are worth building for the locks and the
 doubled work they remove, not as the answer to the gap.
 
@@ -149,9 +151,10 @@ doubled work they remove, not as the answer to the gap.
 - **Decode, +288 and +578.** zenoh-pico reads each extension and switches on its id
   (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `z_result_t _z_request_decode_extensions(`; its loop is 323 Ir
   of the Request). wz walks the chain by `walk_chain_with` (698 Ir of the Request), which judges each entry by the
-  message's admission set (`ChainAdmit::admit`, 196) before the message's hook sees it. The judgment guards
+  message's admission set (`ChainAdmit::admit`, 282) before the message's hook sees it. The judgment guards
   something: an entry the document refuses ends the read. Its cost is not in what it refuses but in two bodies
   an entry passes through, and both are the SCE runtime's, not this repository's. `codec-parity.md` owns that
-  design; its speed is in no step there.
+  design by bytes; `query-decode.md` reads its speed, and corrects the +288 to +583, as zenoh-pico's figure
+  holds the Final's read and wz's does not.
 - **Drive and read, +818 and +793.** A get wakes the reader once on each side, as zenoh-pico's does. What differs is the
   work of a wake. The step and the wait are the drive lane's, the stream's read the link lane's.
