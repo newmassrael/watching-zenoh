@@ -420,15 +420,6 @@ impl wz_capi_port::SessionApi for SharedSession {
         SharedSession::filter_key_loan(self, id)
     }
 
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        SharedSession::filter_facts(self, id)
-    }
-
     // The entry's boxed bytes stay where they are while the entries move.
     fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
         SharedSession::filter_schema(self, id)

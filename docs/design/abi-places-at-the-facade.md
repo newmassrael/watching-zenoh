@@ -105,11 +105,11 @@ pub struct PlaceRow { pub layout: Layout, pub per: PlacesPer }
 pub enum PlacesPer { Session, RowOf(EntityKind) }
 
 /// An ABI that keeps no place of its own: no row, no field, no code.
-pub struct NoPlaces;   // ROWS is empty
+impl AbiPlaces for () { /* ROWS is empty */ }
 ```
 
 - **Which ABI states what.** `PortCallbacks` (the tokio engine's and the Rust ABIs' set) and the
-  C ABI's set take `NoPlaces`. The pico ABI's `PicoCallbacks`
+  C ABI's set take `()`. The pico ABI's `PicoCallbacks`
   (`crates/wz-capi-pico/src/callbacks.rs` @ `impl AbiCallbacks for PicoCallbacks {`) takes a type
   of its own crate holding: its handle's place, its hub value, and a table for each of its two
   kinds of object that keep one, each a table of slots of the object's own layout.
@@ -257,7 +257,7 @@ Each layer's rows lend its own tables, the same way:
 Each in the commit that makes its branch, asserting what the code does:
 
 1. An ABI of no places lays no row: the plan of the C ABI's set and of `PortCallbacks` has the same
-   bytes as a plan with no L4 term (red if `NoPlaces` lays a record).
+   bytes as a plan with no L4 term (red if `()` lays a record).
 2. The pico ABI's places hold one slot of each kind for each row the session's limit of the kind
    admits, and refuse the next (red if the count is read from the build's bound and not the
    session's).
@@ -300,8 +300,8 @@ imports of `EntityKind`, so it may land before m2b2; whichever lands second take
 - **6a-0.** `EntityKind` moves from the port to `wz-session-core`, its own commit, every user's
   import with it; the port re-exports nothing of it. Independent of 6a-1, so it may go first.
 - **6a-1a.** The port's contract: `EngineCallbacks` with `type Places: AbiPlaces`, `AbiPlaces`,
-  `NoPlaces`; the engine plans and keeps `Abi::Places` and offers `with_places`; every set but
-  pico's takes `NoPlaces`. `HeldPlaces` still feeds pico's type for one commit.
+  its `()`; the engine plans and keeps `Abi::Places` and offers `with_places`; every set but
+  pico's takes `()`. `HeldPlaces` still feeds pico's type for one commit.
 - **6a-1b.** The pico ABI's places type over its two object tables, its handle and its hub value;
   its object slots and hub call `with_places`. The engine's `EntityPlaces`, `PlaceTables`,
   `HeldPlaces` (but the lookup's layout), `AbiValue`, `handle_place` and the port's

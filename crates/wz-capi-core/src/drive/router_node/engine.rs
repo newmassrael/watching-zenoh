@@ -177,7 +177,7 @@ struct FilterRecord {
     listeners: Vec<MatchId>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the record moves.
-    words: Box<wz_capi_port::FilterWords>,
+    words: Box<wz_session_core::session_tables::FilterWords>,
     /// The schema the filter's entity was declared with, as given.
     schema: Option<Box<[u8]>>,
 }
@@ -233,7 +233,7 @@ impl EngineState {
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key: Box<str> = keyexpr.into();
-        let words = Box::new(wz_capi_port::FilterWords::new());
+        let words = Box::new(wz_session_core::session_tables::FilterWords::new());
         // SAFETY: the words are new, lent to no one; the text is the record's own buffer, which
         // stays where it is when the map moves the record and goes with it.
         unsafe { words.key_loan().lend(&key, None) };
@@ -561,15 +561,6 @@ impl wz_capi_port::SessionApi for RouterState {
     // The record's box holds the words, which stay where they are while the record moves.
     fn filter_key_loan(&self, id: FilterId) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
         self.engine.filter_record(id, |record| record.words.loan())
-    }
-
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.engine.filter_record(id, |record| record.words.facts())
     }
 
     // The record's boxed bytes stay where they are while the record moves.
