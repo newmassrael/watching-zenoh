@@ -29,7 +29,7 @@
 //! took. What becomes of the rest is one of two modules'. `in_call`, the default, waits for the
 //! stream and hands it the rest until it took the frame whole, as zenoh-pico's send does in its
 //! socket's write under its transmit lock (`vendor/zenoh-pico/src/link/link.c` @
-//! `z_result_t _z_link_send_wbuf(`): no frame is left for later, and a stream that takes nothing
+//! `z_result_t _z_link_send_wbuf(`): the send returns with its frame written whole, and a stream that takes nothing
 //! for the session's `wait_before_close` ends its link.
 //!
 //! `rest`, in a build whose reader waits for no link (`keeps-rest`), waits for no stream. A send
