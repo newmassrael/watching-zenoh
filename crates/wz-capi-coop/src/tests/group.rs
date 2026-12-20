@@ -2756,8 +2756,11 @@ mod asked {
 
     /// [`ask_with`], what the get's legs see kept in `seen`, which the test may hand on before
     /// the call.
-    fn ask_into<C: ClockSource + Clone + 'static>(
-        engine: &Session<AppLinks, C>,
+    fn ask_into<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
@@ -6027,8 +6030,8 @@ mod woken {
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
-    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
-    /// way by its facts (`Session::put_as_kept`). Turned red by a put on the groups that
+    /// in the session's tables. CONTROL: a put whose filter's row keeps no plain way is answered
+    /// `NotPlain`. Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]
@@ -6054,12 +6057,10 @@ mod woken {
                 .id
         };
         let bare = declare();
-        assert!(
-            matches!(
-                member.publish_filtered(bare, b"general", crate::tests::bare()),
-                wz_capi_port::FilteredPut::Sent(Ok(_))
-            ),
-            "CONTROL: a row that keeps no plain way is sent the general way"
+        assert_eq!(
+            member.publish_filtered(bare, b"general", crate::tests::bare()),
+            wz_capi_port::FilteredPut::NotPlain,
+            "CONTROL: a row that keeps no plain way"
         );
         let filter = declare();
         let params = PublishOptions::put()

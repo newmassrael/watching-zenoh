@@ -51,10 +51,6 @@ pub enum FaceKind {
 /// or its dial.
 #[derive(Debug, Default)]
 pub struct FaceUp {
-    /// Whether the life brought the link up since the engine last took this, which owes the
-    /// link's peer the first turn of what the session tells it. Written by the look at the life
-    /// (`SessionState::look`); taken by the engine.
-    pub brought_up: bool,
     /// Why the last endpoint the life tried came to no link, the endpoint named by its row: what
     /// the session ends with when the life ends it, handed out once by the look that ends it.
     pub refusal: Option<TransportRefusal>,
@@ -571,13 +567,17 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>> Drop
     }
 }
 
-/// What a member of a group said of itself as it came: its zid, the address it speaks from and
-/// what it is, as a row of the faces names it to the watchers.
+/// One member of a group: its zid, the address it speaks from and what it is, the three facts
+/// upstream's multicast `TransportPeer` gives a node's adminspace
+/// (`io/zenoh-transport/src/multicast/transport.rs` @
+/// `pub(super) fn get_peers(&self) -> Vec<TransportPeer> {`). The group's member table lists its
+/// members so, an arrival names the member so, and a row of the faces names it so to the watchers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerFacts {
     /// The peer's zid.
     pub zid: SessionZid,
-    /// The address the peer speaks from.
+    /// The address the peer's datagrams come from, by which the member table finds it, and which
+    /// upstream records as the member's locator, the `dst` of its one link.
     pub addr: SocketAddr,
     /// What the peer is.
     pub whatami: WhatAmI,

@@ -2885,7 +2885,7 @@ mod tests {
 
     /// A lent staging claims a buffer of its table when a chain starts and gives it back when the
     /// chain ends: none is held while no chain is open, no more chains than its count are open at
-    /// once, and a staging dropped with a chain open gives that buffer back.
+    /// once, and a chain dropped unreturned gives its buffer back.
     #[test]
     fn a_lent_staging_claims_a_buffer_when_a_chain_starts() {
         use crate::chain_staging::{ChainStaging, LentStaging};
@@ -2896,16 +2896,16 @@ mod tests {
         assert_eq!(staging.capacity(), 8, "a buffer's length, under CAP");
         let first = staging.acquire().expect("a buffer");
         assert_eq!(cells.in_use(), 1, "the first chain claimed one");
-        let _second = staging.acquire().expect("the other buffer");
+        let second = staging.acquire().expect("the other buffer");
         assert!(staging.acquire().is_none(), "no third chain");
         assert_eq!(cells.in_use(), 2, "the refused chain claimed nothing");
         staging.release(first);
         assert_eq!((staging.available(), cells.in_use()), (1, 1));
-        drop(staging);
+        drop(second);
         assert_eq!(
             cells.in_use(),
             0,
-            "dropped, the staging gave the open chain's buffer back"
+            "dropped, the open chain gave its buffer back"
         );
         assert_eq!(LentStaging::<4, 64>::none().available(), 0);
     }

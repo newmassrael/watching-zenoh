@@ -16917,18 +16917,18 @@ fn group_membership(
     crate::multicast_glue::McastGroupMembership,
     crate::multicast_glue::McastGroupMembershipJoin,
 ) {
-    use wz_session_core::multicast_dispatch::MulticastMember;
-    use wz_session_core::multicast_peer_lost::MulticastPeerId;
+    use wz_session_core::face_table::PeerFacts;
+    use wz_session_core::session_zid::SessionZid;
     let membership = crate::multicast_glue::McastGroupMembership::new();
     let join = membership.open(
         "udp/10.0.0.1:7447".to_owned(),
         "udp/224.0.0.224:7447".to_owned(),
     );
-    let list: Vec<MulticastMember> = (1..=members)
-        .map(|i| MulticastMember {
-            peer: MulticastPeerId::from_wire(&[i]),
+    let list: Vec<PeerFacts> = (1..=members)
+        .map(|i| PeerFacts {
+            zid: SessionZid::from_array([i]),
+            addr: std::net::SocketAddr::from(([10, 0, 0, i], 7447)),
             whatami: wz_session_core::WhatAmI::Peer,
-            locator: std::net::SocketAddr::from(([10, 0, 0, i], 7447)),
         })
         .collect();
     membership.set_members(&list);
@@ -17080,10 +17080,9 @@ fn group_egress(tap: &mut crate::multicast_pipeline::MulticastTxTap) -> Vec<Stri
 fn a_member_that_leaves_a_group_session_takes_its_tokens() {
     use crate::declare::LivelinessSampleKind::{self, Delete, Put};
     use wz_session_core::driver_loop::IterationEvent;
-    use wz_session_core::multicast_peer_lost::{
-        MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason,
-    };
+    use wz_session_core::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
     use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::session_zid::SessionZid;
     /// The token a member tagged `.0` declares under the one id 4, on `.1`.
     const TOKENS: [(u64, &str); 2] = [(1, "home/one"), (2, "home/two")];
     let (session, _tap) = tapped_qos_group_session();
@@ -17130,7 +17129,7 @@ fn a_member_that_leaves_a_group_session_takes_its_tokens() {
     }
     let lost = |sender| {
         IterationEvent::MulticastPeerLost(MulticastPeerLost {
-            peer: MulticastPeerId::from_wire(&[0xaa]),
+            peer: SessionZid::from_array([0xaa]),
             reason: MulticastPeerLostReason::Closed,
             sender,
         })

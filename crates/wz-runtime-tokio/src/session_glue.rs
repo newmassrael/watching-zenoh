@@ -9491,7 +9491,7 @@ mod init_advertisement_tests {
 
         // The initiator holds a reply to what its InitSyn carried, not to the
         // configured size the wire never saw.
-        assert!(actions.init_ack_caps_acceptable(Some(0), Some(RX_CAPACITY)));
-        assert!(!actions.init_ack_caps_acceptable(Some(0), Some(RX_CAPACITY + 1)));
+        assert!(actions.init_ack_caps_acceptable(Some((0, RX_CAPACITY))));
+        assert!(!actions.init_ack_caps_acceptable(Some((0, RX_CAPACITY + 1))));
     }
 }

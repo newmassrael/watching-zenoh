@@ -605,29 +605,15 @@ impl wz_capi_port::SessionApi for SharedSession {
         write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // A bare write rides as the plain way the session's filter entry keeps, which its send
-        // reads where it decides how it waits; where it is not plain here, the general way by the
-        // facts its entity was declared with.
+        // reads where it decides how it waits.
         match write {
-            FilteredWrite::Bare(facts) => {
-                // A link that names keys its own way is sent a bare write the general way.
+            FilteredWrite::Bare(_) => {
+                // A link that names keys its own way is sent no bare write the plain way.
                 #[cfg(feature = "shared-key-ids")]
-                let plain = !SharedSession::names_keys_by_link(self);
-                #[cfg(not(feature = "shared-key-ids"))]
-                let plain = true;
-                let put = if plain {
-                    SharedSession::put_kept_plain(self, filter, payload)
-                } else {
-                    FilteredPut::NotPlain
-                };
-                if put != FilteredPut::NotPlain {
-                    return put;
+                if SharedSession::names_keys_by_link(self) {
+                    return FilteredPut::NotPlain;
                 }
-                let opts = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
-                    // SAFETY: the entry keeps the schema while the filter stands, which it does
-                    // while its entity writes through it, as this write does.
-                    SharedSession::filter_schema(self, filter).map(|view| unsafe { view.bytes() })
-                });
-                SharedSession::publish_through_filter(self, filter, payload, &opts)
+                SharedSession::put_kept_plain(self, filter, payload)
             }
             // On the key the filter's entry keeps, named as it names it, to the links the session's
             // `write-filter-scope` sends it to.

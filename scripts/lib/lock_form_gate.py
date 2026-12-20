@@ -200,7 +200,8 @@ def lane_runs(text: str, package: str) -> tuple[list[Run], list[str]]:
         if run is None:
             unread.append(where)
         else:
-            out.append(run)
+            # A call of several packages names each feature by its own; this crate's is read bare.
+            out.append(run._replace(tokens=tuple(t.removeprefix(f"{package}/") for t in run.tokens)))
     return out, unread
 
 
@@ -641,7 +642,7 @@ def selftest() -> None:
     # Its words apart, since a command written out is read as one of this workspace's (prose_feature_gate).
     run, bare, on = "cargo test -p e", "--no-default-features", "--features"
     script = (f"lane() {{\n    # {run} {bare} {on} shm\n    {run} {bare} \\\n        {on} threads,listen,shm "
-              f"--lib tests::shared:: --quiet\n    {run} {on} listen,holds -- --ignored --test-threads=1 > log\n"
+              f"--lib tests::shared:: --quiet\n    {run} {on} e/listen,holds -- --ignored --test-threads=1 > log\n"
               f'    {run} {bare} {on} shm -- "${{filters[@]}}"\n    {run}2 --lib\n}}\n')
     got = reading([], runci=script)
     assert {f: on for f, on in covered(got).items() if on} == {"shm": {SEND_LOCK}, "holds": {FACE_PLACES}}, lines(got)

@@ -1544,7 +1544,7 @@ mod tests {
         assert_eq!(dispatcher.active_peers(), 2, "CONTROL: no lease passed yet");
         wire.inbound.push_back((talking, at(7448)));
         assert!(run(&mut dispatcher, &mut wire, &mut step, 6_000).is_none());
-        let left: Vec<SocketAddr> = dispatcher.members().map(|m| m.locator).collect();
+        let left: Vec<SocketAddr> = dispatcher.members().map(|m| m.addr).collect();
         assert_eq!(
             left,
             [at(7448)],
@@ -1758,7 +1758,7 @@ mod tests {
             wire.inbound.len(),
             step.read_to_bound(),
             step.held_due_ms(),
-            dispatcher.members().map(|m| m.locator).collect(),
+            dispatcher.members().map(|m| m.addr).collect(),
         )
     }
 
@@ -1827,7 +1827,7 @@ mod tests {
                 assert_eq!(parts.0.active_peers(), 2, "CONTROL: no lease passed yet");
             }
         }
-        let left: Vec<SocketAddr> = parts.0.members().map(|m| m.locator).collect();
+        let left: Vec<SocketAddr> = parts.0.members().map(|m| m.addr).collect();
         assert_eq!(
             left,
             [at(7448)],
@@ -1991,7 +1991,7 @@ mod tests {
         assert_eq!(dispatcher.active_peers(), 2);
         let mut quiet = |_: IterationEvent<'_, '_>| {};
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 5_050, 1, &mut quiet).is_none());
-        let left: Vec<SocketAddr> = dispatcher.members().map(|m| m.locator).collect();
+        let left: Vec<SocketAddr> = dispatcher.members().map(|m| m.addr).collect();
         assert_eq!(
             left,
             [at(7447), at(7448)],

@@ -11382,6 +11382,12 @@ mod unicast_transport {
             ),
             "a Frame whose own chain is refused is told as one message read"
         );
+        // An id no transport message has, which is read for no length, and a KeepAlive behind it.
+        assert_eq!(
+            read(&[0x1F, T_MID_KEEP_ALIVE]),
+            (DatagramPath::Control, Vec::from([Told::Stepped]), framing),
+            "a message of no known length ends the link, and nothing behind it is read"
+        );
     }
 
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network

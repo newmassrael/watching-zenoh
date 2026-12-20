@@ -236,6 +236,36 @@ fn a_scout_asked_once_is_answered_with_a_clients_face_up() {
     drop(client);
 }
 
+/// The answering that begins owes the session's turn, so a reader that waited before it names the
+/// group at its next wait and not the entries it kept (`ReaderOwn::kept_ms`): the open's own reads
+/// run before the answering begins, and a read may wait as it does. The begin is made again once
+/// the session is quiet, as no read is made between the open's and its own. CONTROL: a read of the
+/// quiet session makes no turn. Turned red by a begin that only wakes the reader
+/// (`Session::begin_answering` owing nothing of the ledger), whose kept entries leave the group
+/// out for as long as nothing else moves.
+#[cfg(all(feature = "threads", feature = "listen"))]
+#[test]
+fn a_begun_answering_owes_the_turn_that_puts_the_group_among_the_waits() {
+    use std::sync::atomic::Ordering;
+
+    let session = open_answering(group(), "127.0.0.1").expect("the peer opens");
+    let turns = || session.takes.session_turns.load(Ordering::SeqCst);
+    let stalled = Instant::now() + STALL;
+    loop {
+        let before = turns();
+        SessionDrive::step_once(&*session, 10).expect("the session is open");
+        if turns() == before {
+            break;
+        }
+        assert!(Instant::now() < stalled, "CONTROL: a read makes no turn");
+    }
+    let before = turns();
+    session.begin_answering();
+    SessionDrive::step_once(&*session, 10).expect("the session is open");
+    assert_eq!(turns(), before + 1, "the begun answering owes one turn");
+    SessionDrive::close(&*session);
+}
+
 /// A Scout that asks for a router alone is not answered by a peer: it is read and counted as
 /// ignored, and the scout hears nothing of the peer. Turned red by a responder that answers every
 /// Scout whatever role it asks for.

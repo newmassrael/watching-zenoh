@@ -1545,12 +1545,10 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         });
         assert_eq!(answer, Some(7));
         assert_eq!(takes() - before, 1, "one hold for every step");
-        assert!(
-            matches!(
-                engine.publish_filtered(filter, b"v", bare),
-                FilteredPut::Sent(_)
-            ),
-            "withdrawn: sent the general way by its facts"
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", bare),
+            FilteredPut::NotPlain,
+            "withdrawn: no plain way is left"
         );
 
         // The session's own subscriber opens the filter for every destination.
