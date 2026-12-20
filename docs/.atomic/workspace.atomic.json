@@ -7845,6 +7845,39 @@
       "carry_forward_bullets": [
         "The step deletes 332 bytes of nostd where its estimate was 2,800. What is left are the finds of the engine's telling and of the undeclaration."
       ]
+    },
+    "Round 6699": {
+      "decision_summary": "The landing queue judges each item alone beside the round again, so one that is red by itself is returned and holds no other.",
+      "changes_bullets": [
+        "bx.toml [land] alone goes from false to true. bx d9aae5f6, which the integrator runs, makes that judgement's commits with the round's own identity."
+      ],
+      "verification_bullets": [
+        "On 2026-12-20 gate 0c of the hook was the only refusal in the accounts of the four items returned by that judgement. The next item submitted after this one is read for it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "If an item is returned for the identity of a commit bx made, the setting goes back to false."
+      ]
+    },
+    "Round 6700": {
+      "decision_summary": "Structural replacement of the row layer's step, step 4: whether the program is inside one of its own calls is one atomic mark of the transport, read without the table's lock, so a call outside the program takes the lock only to ask whether it is bound. A look over several links answers every entry under one hold of the table instead of one hold per entry.",
+      "changes_bullets": [
+        "Deleted: AppLinkTable::calling, enter_call, leave_call and in_call, and the per-entry transport.with inside AppWaits::ready.",
+        "CallMark is an AtomicUsize of AppTransport; AppWaits::ready takes the table; Found, AnyReady and any_ready answer a whole look in one hold."
+      ],
+      "verification_bullets": [
+        "runtime-coop app-link,listen app_link 47 and session-core app_transport and accept 69 pass, one new test; four mutants red.",
+        "clippy rc 0 in four forms; static gates and wz-verify four rc 0; forms --judge rc 0.",
+        "size-verdict against 3d45ccc887: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The ready word's level-triggered meaning (the drive lane's step) stacks on this branch."
+      ]
     }
   },
   "inventory_entries": {
