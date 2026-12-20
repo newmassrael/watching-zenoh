@@ -3721,7 +3721,7 @@ pub(crate) struct Takes {
         feature = "std",
         feature = "listen",
         feature = "push",
-        any(not(feature = "threads"), wz_send_waits)
+        any(all(not(feature = "threads"), wz_runtime_link_owes), wz_send_waits)
     ))]
     pub(crate) slot_waits_begun: core::sync::atomic::AtomicUsize,
     /// The publishes that stopped waiting for an outbound slot, counted once each has sent or
@@ -3731,7 +3731,7 @@ pub(crate) struct Takes {
         feature = "std",
         feature = "listen",
         feature = "push",
-        any(not(feature = "threads"), wz_send_waits)
+        any(all(not(feature = "threads"), wz_runtime_link_owes), wz_send_waits)
     ))]
     pub(crate) slot_waits_ended: core::sync::atomic::AtomicUsize,
     /// The waits for an outbound slot made, each counted once what it waits on is noted in
@@ -16706,7 +16706,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
     /// each keeping it in its own ring. Compiled where its readers are (`tests::tx_pool`).
-    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
+    #[cfg(all(
+        test,
+        wz_runtime_link_owes,
+        feature = "std",
+        feature = "listen",
+        feature = "push"
+    ))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {
             core.0
