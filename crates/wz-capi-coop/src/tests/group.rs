@@ -8832,7 +8832,8 @@ fn a_lend_only_build_refuses_a_member_of_a_compressing_group() {
 /// asked of a member first, as upstream's multicast transport maps every message once it holds a
 /// shared-memory context (`io/zenoh-transport/src/multicast/tx.rs` @
 /// `if let Some(shm_context) = &self.shm_context {`), and its face reads a member's descriptor; a
-/// group that is not one sends the bytes.
+/// group that is not one sends the bytes. A test whose member is handed a buffer is ignored under
+/// `c-library-form`, whose receive refuses a descriptor (`super::shared_memory`).
 #[cfg(feature = "transport-shm")]
 mod shared_memory {
     use std::sync::{Arc, Mutex};
@@ -8947,6 +8948,10 @@ mod shared_memory {
     /// (`GroupTx::publish_shm` passed over), or a group's face that does not read a descriptor
     /// (nothing is heard).
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn a_buffer_put_on_a_group_of_shared_memory_goes_as_its_descriptor() {
         assert_eq!(put_buffer(true), (vec![IN_BUFFER.to_vec()], false));
     }
@@ -9018,6 +9023,10 @@ mod shared_memory {
     /// passed over), or one that sends a descriptor on any group.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn a_get_whose_value_is_a_buffer_goes_on_a_group_of_shared_memory_with_its_descriptor() {
         assert_eq!(ask_with_buffer(true), (vec![IN_BUFFER.to_vec()], false));
         assert_eq!(

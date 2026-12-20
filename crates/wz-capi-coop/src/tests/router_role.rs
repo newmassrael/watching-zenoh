@@ -3594,6 +3594,8 @@ mod routed_namespace {
     }
 }
 
+/// A test whose own session is handed a buffer is ignored under `c-library-form`, whose receive
+/// refuses a descriptor (`super::shared_memory`); the router's own receive reads one in every form.
 #[cfg(feature = "transport-shm")]
 mod routed_shared_memory {
     use super::*;
@@ -3916,6 +3918,10 @@ mod routed_shared_memory {
     /// `Session::route_own_put`: the owner holds it alone), or a descriptor sent to C (C is
     /// handed nothing).
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn the_routing_sessions_buffer_put_goes_to_each_face_as_that_face_negotiated() {
         assert_eq!(
             route_buffer(SEEDS[0], false, Sends::Put),
@@ -3938,6 +3944,10 @@ mod routed_shared_memory {
     /// its key (C is handed it too).
     #[cfg(feature = "publish-target")]
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn the_routing_sessions_buffer_put_addressed_to_one_node_goes_as_its_face_negotiated() {
         assert_eq!(
             route_buffer(SEEDS[0], false, Sends::PutToB),
@@ -3960,6 +3970,10 @@ mod routed_shared_memory {
     /// carries the value twice (the chain refuses it: nobody is asked).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn the_routing_sessions_get_with_a_buffer_goes_to_each_face_as_that_face_negotiated() {
         assert_eq!(
             route_buffer(SEEDS[0], false, Sends::Get),
@@ -3982,6 +3996,10 @@ mod routed_shared_memory {
     /// get with a buffer (C is handed it too).
     #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn the_routing_sessions_get_with_a_buffer_addressed_to_one_node_goes_as_its_face_negotiated() {
         assert_eq!(
             route_buffer(SEEDS[0], false, Sends::GetToB),
@@ -4073,6 +4091,10 @@ mod routed_shared_memory {
     /// descriptor sent to a face that reads none (C is handed nothing).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn the_routing_sessions_reply_with_a_buffer_goes_to_each_face_as_that_face_negotiated() {
         assert_eq!(
             answer_with_buffer(SEEDS[0], false),
@@ -4134,6 +4156,10 @@ mod routed_shared_memory {
     /// owner of its callback, which the cancel does not find: the get stands until its timeout.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        feature = "c-library-form",
+        ignore = "the C library's form receives only what it lends"
+    )]
     fn a_get_with_a_buffer_is_ended_by_its_owner_whichever_side_asks() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
