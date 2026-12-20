@@ -331,7 +331,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 #[cfg(not(wz_link_pipeline))]
 #[test]
 fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
-    use crate::arena::{link_buffers, links_of, ArenaPlan, LINK_RX_BATCHES, LINK_TX_SLOTS};
+    use crate::arena::{link_buffers, ArenaPlan, PlanShape, LINK_RX_BATCHES, LINK_TX_SLOTS};
     use wz_runtime_coop::link_storage::HeapBuffers;
 
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
@@ -346,8 +346,10 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
         HeapBuffers::slotted(batch * LINK_RX_BATCHES, LINK_TX_SLOTS, batch),
         "each link takes a receive buffer of its batches and its slots of the session's batch"
     );
-    let links = links_of(&config).expect("within the address space");
-    let streams = crate::arena::PlanShape::of(&config).streams;
+    let links = PlanShape::of(&config)
+        .links()
+        .expect("within the address space");
+    let streams = PlanShape::of(&config).streams;
     let report =
         link_buffers(links, config.batch_size, streams, &config.limits).expect("the plan's batch");
     assert_eq!(
@@ -389,8 +391,8 @@ fn an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap() {
 #[test]
 fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     use crate::arena::{
-        AllocatorMemory, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom,
-        PlanShape,
+        AllocatorMemory, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, PlanShape,
+        ShapeRegion,
     };
 
     /// The allocator, counting its reservations and keeping the address and the bytes of the
@@ -430,7 +432,7 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
         max_faces: 0,
         ..config
     });
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         SimEngine::open_region(
             ArenaRegion::of(PlanShape::of(&config), config.limits)
                 .expect("the client's limits lay a region out"),
