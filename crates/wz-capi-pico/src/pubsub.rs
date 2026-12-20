@@ -2306,7 +2306,6 @@ impl PlainPublisher {
         (levels, encoding): (QosLevels, Option<&OwnedEncoding>),
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
-        canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
         let encoding = encoding.map(OwnedEncoding::view);
         let bits = PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id))
@@ -2324,7 +2323,6 @@ impl PlainPublisher {
             links,
             node,
             bits.plain_levels(node.is_some()),
-            canon,
         )?;
         let publisher = Self {
             filter,
@@ -5481,11 +5479,10 @@ pub(crate) unsafe fn write_family(
     })
 }
 
-/// Send a write on a session's key, [`write_family`]'s for a session. A key not in canon form,
-/// which only an unchecked view can hold, is refused as every door refuses it
-/// ([`written_key`](crate::keyexpr::written_key)) and nothing is sent, where the build has the
-/// outbound key gate; zenoh-pico sends whatever text the key holds, as a build without the gate
-/// does. The key is read where it lies and named as its declaration names it on this session
+/// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
+/// sent as it is held, as zenoh-pico sends it: a session that holds its keys to the outbound key
+/// gate refuses one not in canon form ([`written_key`](crate::keyexpr::written_key)), which only an
+/// unchecked view can hold, and nothing is sent. The key is read where it lies and named as its declaration names it on this session
 /// ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
 /// the same discriminant off its `_z_declared_keyexpr_t`. Each face resolves the literal from its
 /// own outbound mapping table, so this is right for a face that joined after the declaration and
@@ -5534,21 +5531,12 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     stated.apply(opts);
-    // A key made of a text not in canon form is sent in its canon form, which a router matches,
-    // and refused where it has none within the bound, which no router delivers
-    // (`crate::keyexpr::declared_form`): measured here, written by the engine on a cold frame of
-    // its own (`wz_capi_coop::Session::publish_in_form`).
     let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
     };
     if let Err(code) = crate::keyexpr::written_key(held, state.ext.key_gate()) {
         return code;
     }
-    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `held` was read above.
-    let canon = match unsafe { crate::keyexpr::declared_form(keyexpr, held) } {
-        Ok(canon) => canon,
-        Err(code) => return code,
-    };
     let engine = engine_ref(state);
     // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
     // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no
@@ -5573,36 +5561,21 @@ unsafe fn send_on_session<'a>(
             return Z_OK;
         }
     }
-    // A key sent in its canon form names no declaration: the one the key begins with covers the
-    // text as given, so it is named whole.
-    let wire = match canon {
-        // SAFETY: the caller's: a live loan.
-        None => unsafe { wire_key_of(keyexpr, engine) },
-        Some(_) => wz_capi_port::WireKey::literal(),
-    };
-    // A put on a message the session protects puts the frame that protects it, under the key in
-    // the form it is sent in.
+    // SAFETY: the caller's: a live loan.
+    let wire = unsafe { wire_key_of(keyexpr, engine) };
+    // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
     if opts.kind == SampleKind::Put {
         if let Some(judge) = engine.sample_judge() {
             let shared: &PublishOptions<'_> = opts;
-            let put = |ke: &str, wire: &wz_capi_port::WireKey| {
-                crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                    let sent = engine.publish_on_wire_all(ke, wire, frame, shared);
-                    stated.sent(&sent);
-                    publish_code(sent)
-                })
-            };
-            let Some(dialect) = canon else {
-                return put(held, &wire);
-            };
-            return wz_capi_port::in_canon_form(held, dialect, |form| {
-                put(form, &wz_capi_port::WireKey::literal())
-            })
-            .unwrap_or(Z_EINVAL);
+            return crate::config_e2e::put_protected(judge, held, payload, |frame| {
+                let sent = engine.publish_on_wire_all(held, &wire, frame, shared);
+                stated.sent(&sent);
+                publish_code(sent)
+            });
         }
     }
-    let sent = engine.publish_in_form(held, canon, &wire, payload, opts);
+    let sent = engine.publish_on_wire_all(held, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
 }
@@ -5880,19 +5853,13 @@ unsafe fn declare_publisher_into(
         &entity.handle.ext.policy,
     )?;
     let session = entity.session;
-    // A key made of a text not in canon form is declared and published in its canon form, kept
-    // where the session keeps its keys and named by no declaration of the caller's, and refused
-    // where it has none (`crate::keyexpr::declared_form`).
-    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, entity.key) }?;
     let publisher = PlainPublisher::declare(
         session,
         entity.key,
-        entity.existing.filter(|_| canon.is_none()),
+        entity.existing,
         (levels, encoding.as_ref()),
         entity.links,
         node,
-        canon,
     )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]

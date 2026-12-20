@@ -654,8 +654,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     // gone, as a get of the session is; the liveliness tokens by one leg per connected face of the
     // order's set, as the snapshot get always fanned. Each leg names the key as its face's link
     // names it in the order's `wire` form. A query states its links in its options, so one whose
-    // order states a set is refused as the provided answer refuses it. A key the door read must be
-    // asked in its canon form is written first, and asked named whole.
+    // order states a set is refused as the provided answer refuses it.
     #[cfg(feature = "query")]
     fn issue_get(
         &self,
@@ -663,17 +662,6 @@ impl wz_capi_port::SessionApi for SharedSession {
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        if let Some(dialect) = order.canon {
-            return wz_capi_port::in_canon_form(order.keyexpr, dialect, |form| {
-                wz_capi_port::SessionApi::issue_get(
-                    self,
-                    &order.in_form(form, &WireKey::literal()),
-                    token,
-                    callback,
-                )
-            })
-            .unwrap_or(Err(Refusal::KeyTooLong));
-        }
         let query = match order.of {
             wz_capi_port::GetOf::Query(query) => query,
             #[cfg(feature = "liveliness-get")]

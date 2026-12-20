@@ -205,25 +205,6 @@ fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<OfText<'_>, Keye
     Ok(read)
 }
 
-/// The length of `input`'s canonical form in `dialect`, written nowhere: the length
-/// [`canonize_into`] writes, refused with its refusals, for a text of any length and any number of
-/// chunks. What a holder that keeps the form where nothing of it is written yet asks room of.
-pub fn canon_len(input: &str, dialect: KeyexprDialect) -> Result<usize, KeyexprCanonError> {
-    let mut read = OfText::new(input.as_bytes(), None);
-    canon_pass(&mut read, dialect, usize::MAX)?;
-    Ok(read.len)
-}
-
-/// Whether `kept` is `input`'s canonical form in `dialect`: held to the form byte by byte as the
-/// pass writes it, so the form is written nowhere, for a text of any length and any number of
-/// chunks. `false` for a text the pass refuses. What finds a form a holder keeps already, from the
-/// text it was made of.
-pub fn is_form_of(kept: &[u8], input: &str, dialect: KeyexprDialect) -> bool {
-    let mut against = OfText::new(input.as_bytes(), Some(kept));
-    let walked = canon_pass(&mut against, dialect, usize::MAX);
-    walked.is_ok() && against.len == kept.len()
-}
-
 /// Whether `input` is already the canonical form `dialect` writes: what comparing
 /// [`canonize_keyexpr_in`]'s answer with `input` says, decided as the pass writes each byte,
 /// against the text where it lies, so nothing is written and nothing is allocated on any profile.
@@ -476,9 +457,6 @@ pub enum PartsForm {
     Canonized,
     /// Only a text that is its own canonical form is a key: concatenation, which rewrites nothing.
     AsGiven,
-    /// Every text is a key as it is written, in canon form or not, as zenoh-pico's owned key
-    /// copies its text unjudged: only the room's bound and UTF-8 are held to it.
-    Verbatim,
 }
 
 /// Why [`canonize_parts_as`] made no key of its parts.
@@ -502,34 +480,11 @@ pub fn canonize_parts_as<'o>(
     dialect: KeyexprDialect,
     form: PartsForm,
 ) -> Result<&'o str, PartsRefusal> {
-    if form == PartsForm::Verbatim {
-        return verbatim_parts(parts, out);
-    }
     let canon = canonize_parts_uninit(parts, out, dialect).map_err(PartsRefusal::Canon)?;
     if form == PartsForm::AsGiven && !spelled_by(parts, canon) {
         return Err(PartsRefusal::NotAsGiven);
     }
     core::str::from_utf8(canon).map_err(|_| PartsRefusal::NotText)
-}
-
-/// The text `parts` make, written one after another into `out` and taken as it is
-/// ([`PartsForm::Verbatim`]): refused for a text longer than `out` holds, as the canonizer refuses
-/// a form past its room, and for one that is not UTF-8.
-fn verbatim_parts<'o>(
-    parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
-) -> Result<&'o str, PartsRefusal> {
-    if parts.iter().map(|part| part.len()).sum::<usize>() > out.len() {
-        return Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity));
-    }
-    let mut at = 0usize;
-    for part in parts {
-        at = at.saturating_add(write_bytes(out.get_mut(at..).unwrap_or_default(), part));
-    }
-    // SAFETY: the bytes of `out` before `at` were each written above, from its first byte on
-    // with no gap; the slice borrows `out` for as long as it is read.
-    let written = unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), at) };
-    core::str::from_utf8(written).map_err(|_| PartsRefusal::NotText)
 }
 
 /// Whether `form` is the text `parts` make, read part by part where each lies, so the text is
@@ -593,7 +548,7 @@ fn collapsed_len(input: &str) -> usize {
 }
 
 /// The form of a text that lies in one place, held to bytes it is judged against (the text itself
-/// for the canon check, a kept form for [`is_form_of`]) or to nothing (the verdict, the length):
+/// for the canon check) or to nothing (the verdict):
 /// nothing is written.
 struct OfText<'t> {
     text: &'t [u8],
@@ -1421,66 +1376,6 @@ mod tests {
         );
     }
 
-    /// The length of a form, written nowhere, is the length the canonizer writes, for texts it
-    /// keeps, rewrites, shortens past the byte bound and refuses, in both dialects. Turned red by
-    /// `canon_len` counting a byte the pass does not write, or bounding the text's length.
-    #[test]
-    fn a_forms_length_is_the_length_the_canonizer_writes() {
-        let long = alloc::format!("a/{}b", "$*".repeat(caps::MAX_KEYEXPR_BYTES));
-        let inputs = [
-            "home/temp",
-            "home/$*/temp",
-            "home/$*$*$*foo",
-            "home/**/*/temp",
-            "a/**/**/b",
-            long.as_str(),
-            "home//temp",
-            "home/foo?bar",
-            "",
-        ];
-        for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-            for input in inputs {
-                let mut out = alloc::vec![0u8; input.len()];
-                assert_eq!(
-                    canon_len(input, dialect),
-                    canonize_into(input, &mut out, dialect),
-                    "{input:?} in {dialect:?}"
-                );
-            }
-        }
-        assert_eq!(
-            canon_len(&long, KeyexprDialect::Pico),
-            Ok(5),
-            "past the bound"
-        );
-    }
-
-    /// A kept form is found from the text it was made of, and no other bytes are: not the text
-    /// where it is not its own form, not a form of another text of the same length, not a form cut
-    /// short, and nothing for a text with no form. Turned red by `is_form_of` judging the text
-    /// against itself, or taking a form that the text's form only begins with.
-    #[test]
-    fn a_kept_form_is_found_from_the_text_alone() {
-        let dialect = KeyexprDialect::Pico;
-        assert!(is_form_of(b"home/*/temp", "home/$*/temp", dialect));
-        assert!(is_form_of(b"home/*/**/temp", "home/**/*/temp", dialect));
-        assert!(
-            is_form_of(b"home/temp", "home/temp", dialect),
-            "its own form"
-        );
-        assert!(
-            !is_form_of(b"home/$*/temp", "home/$*/temp", dialect),
-            "not its form"
-        );
-        assert!(
-            !is_form_of(b"home/*/tamp", "home/$*/temp", dialect),
-            "another text"
-        );
-        assert!(!is_form_of(b"home/*", "home/$*/temp", dialect), "cut short");
-        assert!(!is_form_of(b"home/temp/x", "home/temp", dialect), "longer");
-        assert!(!is_form_of(b"home//temp", "home//temp", dialect), "no form");
-    }
-
     /// The canon check answers what comparing the canonizer's answer with the text answers, in
     /// both dialects: for canonical texts, texts the canonizer rewrites (a `$*` chunk, a run of
     /// `$*`, a wild run out of order, the split between the dialects), and texts it refuses.
@@ -1688,45 +1583,6 @@ mod tests {
                 &mut room,
                 KeyexprDialect::Pico,
                 PartsForm::Canonized
-            ),
-            Err(PartsRefusal::NotText)
-        );
-    }
-
-    /// Under `Verbatim` a key of parts is their text as written, whether or not it is in canon
-    /// form, or has one; it is refused only past the room and where it is not UTF-8. Turned red by
-    /// a `Verbatim` that canonizes, judges the text, or writes a part over the one before it.
-    #[test]
-    fn a_key_of_parts_taken_verbatim_is_their_text() {
-        let mut room = [MaybeUninit::<u8>::uninit(); 32];
-        for (parts, text) in [
-            ([b"a/**".as_slice(), b"/**/b"], "a/**/**/b"),
-            ([b"a/", b"$*"], "a/$*"),
-            ([b"a", b"//b"], "a//b"),
-            ([b"a/b", b"/"], "a/b/"),
-            ([b"a/b", b"/c"], "a/b/c"),
-        ] {
-            assert_eq!(
-                canonize_parts_as(&parts, &mut room, KeyexprDialect::Pico, PartsForm::Verbatim),
-                Ok(text)
-            );
-        }
-        let mut tight = [MaybeUninit::<u8>::uninit(); 4];
-        assert_eq!(
-            canonize_parts_as(
-                &[b"a/b".as_slice(), b"/c"],
-                &mut tight,
-                KeyexprDialect::Pico,
-                PartsForm::Verbatim
-            ),
-            Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity))
-        );
-        assert_eq!(
-            canonize_parts_as(
-                &[b"a/\xff".as_slice()],
-                &mut room,
-                KeyexprDialect::Pico,
-                PartsForm::Verbatim
             ),
             Err(PartsRefusal::NotText)
         );

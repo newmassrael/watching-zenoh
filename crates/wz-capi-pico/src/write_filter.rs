@@ -147,9 +147,8 @@ pub(crate) struct Filtered {
 /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`);
 /// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
 /// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
-/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`. Where
-/// `canon` names a dialect, the entity is declared on that canonical form of `keyexpr`, which the
-/// engine keeps where it keeps its keys (`crate::keyexpr::declared_form`).
+/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`. The entity is
+/// declared on the text of `keyexpr` as it is held.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_filtered(
     session: PicoSession<'_>,
@@ -161,7 +160,6 @@ pub(crate) fn declare_filtered(
     links: wz_session_core::link_restriction::EntityLinks,
     node: Option<wz_session_core::session_zid::SessionZid>,
     plain: Option<wz_session_core::publish_options::QosLevels>,
-    canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
 ) -> Result<Filtered, ZResult> {
     let engine = session.engine;
     // The filter's Interest names the key by the caller's declaration, which must then be told to
@@ -183,7 +181,6 @@ pub(crate) fn declare_filtered(
             links,
             node,
             plain,
-            canon,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
     // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
@@ -587,7 +584,6 @@ mod tests {
             wz_session_core::locality::Locality::Remote,
             None,
             wz_session_core::link_restriction::EntityLinks::ANY,
-            None,
             None,
             None,
         )

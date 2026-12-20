@@ -5368,7 +5368,6 @@ fn a_filtered_entity_whose_record_keeps_no_key_is_refused() {
         links: wz_session_core::link_restriction::EntityLinks::ANY,
         node: None,
         plain: None,
-        canon: None,
     });
     assert_eq!(
         refused.err(),

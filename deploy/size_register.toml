@@ -362,13 +362,6 @@ owner = "group-one"
 steps = ["G0-lt"]
 
 [[generic]]
-function = "wz_capi_pico::keyexpr::canonized_then"
-cases = ["*"]
-owner = "door-query"
-steps = ["D1-a", "QP-1"]
-reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), written by the engine's one cold body; the declarations' are D1-a's; the advanced publisher's declaration keeps the last"
-
-[[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"
 cases = ["*"]
 owner = "rx-deliver-1218"
@@ -835,6 +828,10 @@ about = "One entry of every declaration: the old door layers folded into the one
 [[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"
+
+[[document]]
+path = "docs/size/steps/key-form.md"
+about = "The form of a key judged once, where it is made, and not where it is sent (key-form)"
 
 [[document]]
 path = "docs/size/steps/unit-receive.md"
