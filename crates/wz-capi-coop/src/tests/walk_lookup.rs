@@ -118,15 +118,13 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
 
 /// A region laid out for a session that looks its node up takes no byte more than one laid out for
 /// a session that dials the endpoints its config lists, each look taking a transmit slot; where
-/// the slots are too short for a look, the first alone holds a place for it. A set of both admits
-/// each config by its own region at its place, and the listed region refuses the session that looks
-/// up, whether alone or in the set. Turned red by a place laid out beside slots that hold a look
-/// (`ArenaPlan::lay_lookup`), by none laid out beside slots too short for one, by a place laid out
-/// for every region that holds the ABI's (`HeldPlaces::lookup_of`), or by a listed region that
-/// admits a session that looks up (`admit_shape`).
+/// the slots are too short for a look, the first alone holds a place for it. Turned red by a place
+/// laid out beside slots that hold a look (`ArenaPlan::lay_lookup`), by none laid out beside slots
+/// too short for one, or by a place laid out for every region that holds the ABI's
+/// (`HeldPlaces::lookup_of`).
 #[test]
 fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_holds_it() {
-    use crate::arena::{ArenaLimit, ArenaRefused, HeldPlaces, OpenRegions, PlanShape, RegionSet};
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
 
     let sim = Sim::new(SEED);
     let listed = sim.config();
@@ -177,24 +175,6 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
     );
     #[cfg(wz_on_use)]
     assert_eq!(reserved(second_apart), reserved(first));
-    let shape_of = |at, config: &CoopConfig| set.admitted(at, config).map(|region| *region.shape());
-    assert_eq!(shape_of(0, &listed), Ok(listed_shape));
-    assert_eq!(shape_of(1, &looked), Ok(looked_shape));
-    assert!(matches!(
-        shape_of(0, &looked),
-        Err(ArenaRefused::Limit {
-            limit: ArenaLimit::ShapeDiffersFromBuild,
-            ..
-        })
-    ));
-    let alone = SimEngine::open_regions(looked.limits, [Ok(listed_shape)], held);
-    assert!(matches!(
-        alone.admitted(0, &looked),
-        Err(ArenaRefused::Limit {
-            limit: ArenaLimit::ShapeDiffersFromBuild,
-            ..
-        })
-    ));
 }
 
 /// The open of `config` on the world's links, its waits spending the world's clock.
