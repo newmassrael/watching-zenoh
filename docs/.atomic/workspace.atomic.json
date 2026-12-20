@@ -7938,6 +7938,81 @@
       "carry_forward_bullets": [
         "None. Each input of the due was read for the same gap, and gossip was the only one."
       ]
+    },
+    "Round 6705": {
+      "decision_summary": "A session with no threads reads the same due word as one with threads, so a pass of either asks once when it next has work.",
+      "changes_bullets": [
+        "In the form without threads the hold and the clock read of walk_rows, the second body of end_pass, the second bodies of report_read and due_us_unheld, QuietPass::lent and Waited::run are deleted. A test of the zenoh crate lends a reply's schema as the run of a reply, so the crate's tests compile again."
+      ],
+      "verification_bullets": [
+        "Against main before step 2: nostd -272, pdef -32, api -64 and ship -100 bytes, RAM unchanged, the same as step 2b-1, as none of the four images has this form. 82 tests pass without threads and 69 with. The forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of a put and a receive in the single thread form are measured once this is in the queue."
+      ]
+    },
+    "Round 6706": {
+      "decision_summary": "A test that reads a refused matching listener reads the refusal and the callback where the declaration leaves them now.",
+      "changes_bullets": [
+        "The arm of the test for a build without key-matching-listener reads RegisterError::TableFull and the callback in its place, as the arm with the feature does. The type lost its fields in 68756cdd94."
+      ],
+      "verification_bullets": [
+        "clippy of wz-session-core over all targets passes in the default set and the full set, each without key-matching-listener, where both failed before. 277 session_tables tests pass in the default set without it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6707": {
+      "decision_summary": "An entity and a write filter are admitted by one body, and an entity states its key one way.",
+      "changes_bullets": [
+        "KeyStated::Given, plane_room, the seven functions of WireKey for a caller's own declaration, KeyHold::handed_over, NamedRows and declaration_handed are deleted. A declaration whose own key covers none is the value that said given before."
+      ],
+      "verification_bullets": [
+        "Against main 1ff2802d48: nostd -684, pdef -832, api -688 and ship -544 bytes, RAM unchanged. The 30 forms of gate 1l pass. The full feature set of wz-capi-coop, merged with the group and link steps, has no red that main does not have: 2,196 tests and 21 schedule searches pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "declare_publisher_part grew by 461 bytes in an earlier step and is paid back by step 3."
+      ]
+    },
+    "Round 6708": {
+      "decision_summary": "A schedule search sees a lock a thread outside its run holds, and a failed run lets go of every lock its threads were counted in.",
+      "changes_bullets": [
+        "In the model build alone, a lock word belongs to the run or to the outside; a run thread at a lock held outside reads it again on the host clock, outside threads wait at a run's lock with no mark, and a failed run's threads leave the lock before they rest."
+      ],
+      "verification_bullets": [
+        "Three tests of the model hold the two failures: red before, green after. Three full runs of wz-capi-coop with every feature pass with no stall: 2,226 tests each, the same 15 known reds. The product build does not change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A run that truly deadlocks while it holds a lock keeps holding it; try_lock waits at a lock held outside, so each run reads the same."
+      ]
+    },
+    "Round 6709": {
+      "decision_summary": "A group's link sends through the one transmit body a unicast link sends through, from a ring of its own row.",
+      "changes_bullets": [
+        "GroupTxCore and its driver, GroupSide, ClockPace, GroupRow::place and the second PlacedActions type are deleted. A group rejoined takes no buffer of the heap. Each row is given a ring of its own batch, so a link of a small batch keeps its own."
+      ],
+      "verification_bullets": [
+        "Against main e91d83044e: api -1,861 and pdef -1,310 bytes, nostd +0, ship -2,488 at the earlier tip, RAM unchanged. The 30 forms of gate 1l pass. 2,196 tests and 21 schedule searches of wz-capi-coop with every feature pass with no new red. The type twins fall to 409."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The receive half is the next step; a group's reply that its link let go is answered Ok until a fix of its own."
+      ]
     }
   },
   "inventory_entries": {

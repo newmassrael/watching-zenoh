@@ -383,6 +383,12 @@ impl<W: WordCell> RowGate<W> {
         self.word.load(Ordering::Acquire) & STATE == LIVE
     }
 
+    /// Whether the last link placed was retired and none was placed since: `false` of a gate no
+    /// link was ever placed on.
+    pub fn link_went(&self) -> bool {
+        self.word.load(Ordering::Acquire) & STATE == OWED
+    }
+
     /// The gate's generation: it moves at each placement and at each retire, so two reads that
     /// answer the same generation found the same link live, or no link, both times. What a holder
     /// of no handle keeps to tell, later, whether the link it saw is the one the gate holds.
@@ -990,7 +996,9 @@ mod tests {
         let empty = gate.generation();
         assert_eq!(gate.generation(), empty, "CONTROL: nothing moved it");
         // SAFETY: the gate and the link lie where they lie for the whole test.
+        assert!(!gate.link_went(), "no link was placed on it yet");
         let _place = unsafe { gate.place(NonNull::from(&link)) };
+        assert!(!gate.link_went(), "the link is live");
         let live = gate.generation();
         assert_ne!(live, empty, "a placement moves it");
         assert!(gate.retire());
@@ -1003,7 +1011,9 @@ mod tests {
             "a retire of no live link moves nothing"
         );
         // SAFETY: as above.
+        assert!(gate.link_went(), "the link was retired, none placed since");
         let _again = unsafe { gate.place(NonNull::from(&link)) };
+        assert!(!gate.link_went(), "the next link is live");
         assert_ne!(gate.generation(), live, "the next link's is another");
     }
 

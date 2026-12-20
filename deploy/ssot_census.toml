@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 410
-bytes = 240561
+items = 409
+bytes = 240344
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -2532,20 +2532,6 @@ sites = [
   "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs:394",
 ]
 source = "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:PlacedActions"
-count = 2
-bytes = 241
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-coop/src/engine/direct.rs:4698",
-  "crates/wz-runtime-coop/src/transport/state.rs:480",
-]
-source = "crates/wz-runtime-coop/src/transport/state.rs"
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 

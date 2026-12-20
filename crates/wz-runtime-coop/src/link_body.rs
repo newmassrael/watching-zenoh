@@ -360,10 +360,14 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    // A datagram link paces its fragments by the time its session tells it; a stream writes no
-    // datagram, and a link the set adds answers for itself.
+    // A datagram link paces its fragments, and offers what its socket refused again, by the time
+    // its session tells it; a stream writes no datagram, and a link the set adds answers for
+    // itself.
     #[cfg(feature = "fragment-pacing")]
-    fn pace_fragments(&self, pacer: wz_session_core::fragment_pacing::FragmentPacer) -> bool {
+    fn pace_fragments(
+        &self,
+        pacer: Option<wz_session_core::fragment_pacing::FragmentPacer>,
+    ) -> bool {
         on_flow!(self, flow => flow.pace_fragments(pacer))
     }
 

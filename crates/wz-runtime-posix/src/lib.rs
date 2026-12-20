@@ -278,6 +278,19 @@ pub(crate) fn hold_for(timeout_us: u64) -> (bool, u64) {
     (true, took_ns / 1_000)
 }
 
+/// What `wait`, a wait for a socket's room, answers, and the microseconds it took on the host's
+/// monotonic clock (`wz_runtime_coop::udp_link::DatagramSocket::wait_to_send`).
+#[cfg(any(
+    feature = "multicast-send-hold",
+    all(feature = "raweth", not(feature = "session-slot"), target_os = "linux")
+))]
+pub(crate) fn measured(wait: impl FnOnce() -> bool) -> (bool, u64) {
+    let started_ns = wz_host_sync::monotonic_ns();
+    let ready = wait();
+    let took_ns = wz_host_sync::monotonic_ns().saturating_sub(started_ns);
+    (ready, took_ns / 1_000)
+}
+
 #[cfg(unix)]
 impl ClockSource for PosixClock {
     // Out of line: the session's readers call this one body, and a stream's wait for room, which
