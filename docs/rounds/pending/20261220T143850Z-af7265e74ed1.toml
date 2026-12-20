@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Structural replacement of the open's frame, step 1: place_session held the links twice (the stage's Result and the local handed to assemble) and the limits twice (the reading and the snapshots). The links stage now writes its whole value into a place the open hands it, or nothing on a refusal, and the snapshots borrow the limits the reading stated. No signature of the engine changes.
+'''
+changes = '''
+- capi-pico session.rs: session_links writes the links in place (the make_in form) and answers Result<(), ZResult>.
+- OpenSnapshots borrows the stated limits where the config may state a policy or limits; the region build is unchanged.
+'''
+verification = '''
+- clippy -D warnings --all-targets rc 0 in the default, the 98-feature and the ship DLL forms; nondefault_legs forms --judge rc 0 (3 forms).
+- Named tests ran 1 passed each: two open_snapshot_tests, a_dial_refused_at_the_links_step_leaves_no_session_and_answers_why, one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sockets.
+- size-verdict against cb812a0aac: four images flash and RAM +0.
+- The open's frame in the release form is measured after landing.
+'''
+carry = '''
+- z_open_meets_a_failed_allocation_at_every_point_of_its_call fails on base too: points 3 and 4 answer -80 where the test expects -78; counts per point unchanged.
+- Below about 4,144 B the frame needs assemble to stop taking the links and the input by value (engine lane).
+'''
