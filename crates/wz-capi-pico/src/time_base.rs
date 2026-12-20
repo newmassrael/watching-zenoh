@@ -678,8 +678,8 @@ mod tests {
     /// watches with is woken at each of the program's words that its time moved, the last named in
     /// place of an earlier, until the clock goes; no word of the program's after the open takes
     /// memory, as none of a session's opens does. CONTROL: a sleep of the time base made for an open
-    /// takes memory. Turned red by a clock that reads another, a watch the room has no slot for, or a
-    /// watch kept for a waker named before.
+    /// takes memory. Turned red by a clock that reads another, or a watch kept for a waker named
+    /// before.
     #[cfg(feature = "app-transport")]
     #[test]
     fn the_clock_of_a_sessions_links_is_its_time_base() {
@@ -694,9 +694,8 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = link_clock(Some(&time_base))
-            .expect("the heap gives the slot of the watch")
-            .expect("a session on a time base counts its waits on it");
+        let clock =
+            link_clock(Some(&time_base)).expect("a session on a time base counts its waits on it");
         program.now_ns.store(7 * STEP_NS, Ordering::SeqCst);
         assert_eq!(
             clock.now_ns(),
@@ -724,11 +723,6 @@ mod tests {
             ),
             (1, 1),
             "the waker named last is the one woken"
-        );
-        assert_eq!(
-            time_base.refused(),
-            0,
-            "the open set aside the watch's slot"
         );
 
         let boxed = crate::test_heap::allocations(|| {

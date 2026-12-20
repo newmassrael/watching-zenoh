@@ -217,9 +217,7 @@ pub(super) fn made(
         #[cfg(feature = "time-base")]
         let app = match wz_capi_coop::time_base::link_clock(
             time_base.map(crate::api::time_base::TimeBase::hold),
-        )
-        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?
-        {
+        ) {
             Some(clock) => app.counted_on(clock),
             None => app,
         };

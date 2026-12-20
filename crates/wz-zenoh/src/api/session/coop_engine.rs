@@ -452,15 +452,13 @@ impl CoopSession {
         #[cfg(not(feature = "time-base"))]
         let clock = session_clock(config);
         // The program's word that its time moved on, which ends a wait of the session's reads
-        // beside its links; none for a session on the host's clock, which moves by itself. Its
-        // room is set aside here, so a heap that refuses it refuses the open.
+        // beside its links; none for a session on the host's clock, which moves by itself.
         #[cfg(feature = "time-base")]
         let clock_moves = wz_capi_coop::time_base::clock_moves(
             config
                 .time_base()
                 .map(crate::api::time_base::TimeBase::hold),
-        )
-        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?;
+        );
         #[cfg(not(feature = "time-base"))]
         let clock_moves = None;
         let choices = CoopChoices {

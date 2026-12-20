@@ -7089,7 +7089,7 @@ fn hold_dropped(what: &'static str) {
 }
 
 /// A program's word that its clock moved on, whose drop is the session's let-go of its hold of the
-/// time base (the room the word is watched from, `time_base::clock_moves`): it writes its drop to
+/// time base (the watch of the word, `time_base::clock_moves`): it writes its drop to
 /// [`HOLD_DROPS`], and each watch of it, a watch of a waker that wakes nothing as "unwatched".
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
 struct WordWritesItsDrop;

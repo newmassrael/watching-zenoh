@@ -3541,21 +3541,18 @@ const fn initial_final(policy: &SessionPolicy) -> wz_capi_coop::InitialFinal {
 
 /// The clock every wait of a session's links over the program's transport counts on: its time
 /// base, for a session on one (`time_base`), so an open the program has not reported up is given
-/// up when the program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses
-/// the slot of the clock's watch, which the open sets aside in the time base.
+/// up when the program's time passes its bound.
 #[cfg(all(feature = "app-transport", feature = "time-base"))]
 fn app_clock(
     time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
-) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
-    crate::time_base::link_clock(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+) -> Option<wz_capi_coop::app_link::SharedClock> {
+    crate::time_base::link_clock(time_base)
 }
 
 /// None: a session on the host's clock waits on the wall clock.
 #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-fn app_clock<T>(
-    _time_base: Option<&T>,
-) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
-    Ok(None)
+fn app_clock<T>(_time_base: Option<&T>) -> Option<wz_capi_coop::app_link::SharedClock> {
+    None
 }
 
 /// The faces a session holds besides the one it dials: none for one that listens on nothing
@@ -5626,11 +5623,7 @@ unsafe fn place_session(
     let clock = crate::coop_host::clock();
     // The word that the program's clock moved on, read before the clock is handed to the engine.
     #[cfg(feature = "time-base")]
-    let clock_moves = match crate::time_base::clock_moves(cfg.time_base.as_ref()) {
-        Ok(moves) => moves,
-        // The heap refused the room the open sets aside for the program's word.
-        Err(_) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
-    };
+    let clock_moves = crate::time_base::clock_moves(cfg.time_base.as_ref());
     #[cfg(not(feature = "time-base"))]
     let clock_moves: Option<wz_capi_coop::ClockMovesWord> = None;
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -5705,10 +5698,7 @@ unsafe fn place_session(
     #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
     let program_time = None::<&()>;
     #[cfg(feature = "app-transport")]
-    let app_transport = match app_transport {
-        Some(transport) => Some((transport, app_clock(program_time)?)),
-        None => None,
-    };
+    let app_transport = app_transport.map(|transport| (transport, app_clock(program_time)));
     let links = session_links(LinkSources {
         limits,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
