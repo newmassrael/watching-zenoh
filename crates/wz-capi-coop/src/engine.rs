@@ -17932,7 +17932,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && legs.take_held_own().is_empty()
                     && (0..self.direct.len())
                         .filter_map(|at| self.direct.get(at))
-                        .all(|face| !face.owes_told()),
+                        .all(|face| !direct::DirectRow::owes_told(face)),
                 "a face is owed what its mark does not name, or its word says it owes"
             );
             return false;
@@ -18659,7 +18659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 #[cfg(feature = "queryable")]
-                let owed_first = || face.owes_answers();
+                let owed_first = || direct::DirectRow::owes_answers(face);
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
                 if asks_room
