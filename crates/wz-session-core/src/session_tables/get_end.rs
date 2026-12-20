@@ -7,13 +7,13 @@
 //! cancel of its gets, the close) takes them out of the gets' table here, one under each hold it
 //! takes, its ender picking the get as a filter of the table: marked as the ender says, retired,
 //! its row let go of where no call of it runs and its callback handed back, with what it held back
-//! lent whole and the reply its deadline owes. The engine makes the calls once it let the session go, so no
+//! lent whole. The engine makes the calls once it let the session go, so no
 //! callback runs under the session's lock and no part of a get's end is read outside its row.
 
 use super::GetsOwner;
 use super::{
-    EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
-    SessionTables,
+    request_of, EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback,
+    RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::HeldRepliesAtDeadline;
@@ -75,9 +75,6 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub callback: Option<ReplyCallback<F>>,
     /// Whether a reply is handed with its timestamp, read off the row as it was taken.
     pub expose: bool,
-    /// The reply its deadline owes it, after what it held: only of a get of a claim that its
-    /// deadline ended and that is told by reply.
-    pub timeout: Option<ReplyRef<'static>>,
     /// What it held back, lent whole to hand before its timeout and given back after
     /// ([`SessionTables::give_held_back`]): none but of a get of a claim whose end hands what it
     /// held ([`GetFate::hands_held`]).
@@ -90,6 +87,18 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// Whether the table holds another get the take picks after this one, read under the same hold,
     /// so an end that finds none left takes no hold of its own to learn it.
     pub more: bool,
+}
+
+impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
+    /// What the get is handed for the deadline that ended it, after what it held and before its
+    /// end: zenoh's timeout reply for a get told by reply, none for one told silently
+    /// ([`DeadlineTold`]), nor for a get its deadline did not end, a get a pick stopped among them.
+    pub fn timeout_reply(&self) -> Option<ReplyRef<'static>> {
+        if self.end != GetFate::TimedOut {
+            return None;
+        }
+        self.told.reply(request_of(self.handle))
+    }
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -122,12 +131,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let told = row.told;
         let expose = row.expose;
         let running = row.callback.running();
-        let timeout = if claim {
-            row.timeout_reply(handle)
-        } else {
-            None
-        };
-        let hands = timeout.is_some();
+        // A pick's stop was written above, so only a claim's get stands here timed out.
+        let hands = end == GetFate::TimedOut && told == DeadlineTold::Reply;
         #[cfg(feature = "storage-profile")]
         let (held, hands) = {
             let mut chain = if claim && end.hands_held(at_deadline) {
@@ -141,7 +146,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             (held, hands)
         };
         #[cfg(not(feature = "storage-profile"))]
-        let _ = at_deadline;
+        let _ = (claim, at_deadline);
         // Begun before the retirement, which no call begins after: the row stays where it lies
         // until the last call of it ends, this one among them.
         let call = if hands && running {
@@ -164,7 +169,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
             callback,
             expose,
-            timeout,
             #[cfg(feature = "storage-profile")]
             held,
             call,

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get asks the session's own queryables by the one walk a peer's query is asked by, and the second walk is deleted.
+'''
+changes = '''
+wz-session-core and wz-capi-coop: the walk of a session's own queryables and its own bookkeeping are gone; an own get is pinned, called and ended by the bodies of a peer's query, and a get that timed out is told so from its own fate. Register rows ONE-query-own-1 and ONE-query-end-1 are filed.
+'''
+verification = '''
+size-verdict at 7e14a71d2d, past which only tests and documents changed, against merge-base 0d886102a7: nostd 0, pdef -416, api -256, ship -356, static RAM +0 in all four. Instructions of the host-peer-all library, net of the empty call: a get to the session itself 18564.6 before, 18071.5 after; a get to a peer 14999.0 before, 14998.0 after. Named tests: 23 of the own-query form and 4 of the core pass, one of them new; clippy of both crates is clean.
+'''
+carry = '''
+Other feature forms and the tokio engine's tests were not run. The instruction counts are of the library with every extension on, not of the one with zenoh-pico's features.
+'''

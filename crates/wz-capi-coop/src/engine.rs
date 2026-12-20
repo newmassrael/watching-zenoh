@@ -608,8 +608,6 @@ use wz_session_core::face::{
 };
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::FaceReports;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::query_options::OwnQuery;
 
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::query_options::DEFAULT_QUERY_TIMEOUT_MS;
@@ -8311,7 +8309,7 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
         feature = "declarations-synced-event"
     )))]
     type DeclWatches = NoDeclWatches;
-    type Delivery = OwnGetDelivery<Abi>;
+    type Delivery = DispatchDelivery<Abi>;
     /// The tables hold each plane's write filters to its own bound: nothing is kept apart.
     type Entities = ();
     #[cfg(feature = "queryable")]
@@ -9309,17 +9307,12 @@ impl<S, A: RowShown> RowCallback for RowRecord<S, A> {
     }
 }
 
-/// What the session's dispatch hands what a row of its tables matched to: the queryables' plane,
-/// where a query of the session's own get notes the call it begins on a queryable's row for the
-/// get to make once the session's lock is let go (`QueryPlane::arrive_own`). The read hands each
-/// record of a link out itself, so this is all a dispatch delivers to, and a build whose own gets
-/// ask none of its queryables (no `local-queryable`) keeps nothing in it. The session's state holds it and each dispatch borrows it, so
-/// no row keeps a reference to the plane.
-pub(crate) struct OwnGetDelivery<Abi: EngineCallbacks> {
+/// What the session's dispatch names to the rows of its tables. The read hands each record of a
+/// link out itself, and a get of the session's own is handed out by the same walk
+/// (`Session::hand_own_get`), so a dispatch delivers nothing to a row and this keeps nothing.
+pub(crate) struct DispatchDelivery<Abi: EngineCallbacks> {
     /// The callbacks of the engine the plane's queries are handed to.
     abi: core::marker::PhantomData<fn() -> Abi>,
-    #[cfg(feature = "local-queryable")]
-    plane: PlacedRef<QueryPlane<Abi>>,
     /// What the tests count of the dispatches that borrow the delivery.
     #[cfg(test)]
     counts: registry::DispatchCounts,
@@ -9331,12 +9324,12 @@ pub(crate) struct OwnGetDelivery<Abi: EngineCallbacks> {
 #[cfg(feature = "liveliness")]
 impl<Abi: EngineCallbacks>
     wz_session_core::declare::liveliness_subscriber::LivelinessDelivered<
-        OwnGetDelivery<Abi>,
+        DispatchDelivery<Abi>,
         LivelinessSubscriberHandle,
     > for LivelinessRow<Abi>
 {
     fn tell(
-        _cx: &mut OwnGetDelivery<Abi>,
+        _cx: &mut DispatchDelivery<Abi>,
         _id: LivelinessSubscriberHandle,
         _row: RowAccess<'_, LivelinessRow<Abi>>,
         _sample: LivelinessSample<'_>,
@@ -9346,29 +9339,17 @@ impl<Abi: EngineCallbacks>
 
 #[cfg(feature = "queryable")]
 impl<Abi: EngineCallbacks>
-    wz_session_core::query::QueryDelivered<OwnGetDelivery<Abi>, QueryableHandle>
+    wz_session_core::query::QueryDelivered<DispatchDelivery<Abi>, QueryableHandle>
     for QueryableRow<Abi>
 {
     fn ask(
-        cx: &mut OwnGetDelivery<Abi>,
+        _cx: &mut DispatchDelivery<Abi>,
         _id: QueryableHandle,
-        row: RowAccess<'_, QueryableRow<Abi>>,
-        query: &QueryRef<'_>,
+        _row: RowAccess<'_, QueryableRow<Abi>>,
+        _query: &QueryRef<'_>,
         _responder: &mut QueryResponder<'_>,
     ) {
-        // A read that steps its one link itself hands each query of the link to the queryables
-        // (`queries`), so only the session's own get is asked here, which hands the calls its
-        // queryables begin its own view; a build whose own gets ask none of them asks none.
-        #[cfg(feature = "local-queryable")]
-        if let Some(place) = row.place() {
-            // SAFETY: the tables of this engine hand in place the rows of their one table of
-            // entities, each an `EntityLatched` of theirs.
-            let entity = unsafe { place.row::<EntityLatched<Abi>>() };
-            cx.plane
-                .arrive_own(|| QueryableCall::<Abi>::begin(entity), query);
-        }
-        #[cfg(not(feature = "local-queryable"))]
-        let _ = (cx, row, query);
+        // Every query a queryable is asked is handed to it by the walk of `queries`.
     }
 }
 
@@ -18531,18 +18512,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand `query` to the queryable `call` was begun for ([`Self::ask_queryable`]), then end the
-    /// turn and the hold its call took on the query's Final ([`Self::answer`]): the session's own
-    /// get, whose Final may end it, and a query the router handed. A peer's query is held by its
-    /// arrival alone (`Self::run_peer_queryable`).
-    #[cfg(all(
-        feature = "queryable",
-        any(feature = "local-queryable", feature = "router")
-    ))]
+    /// Hand `query`, one the router handed, to the queryable `call` was begun for
+    /// ([`Self::ask_queryable`]), then end the turn and the hold its call took on the query's Final
+    /// ([`Self::answer`]). A peer's query and the session's own get are held by their arrival alone
+    /// (`Self::run_peer_queryable`).
+    #[cfg(all(feature = "queryable", feature = "router"))]
     fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
         self.ask_queryable(call, query, generation);
-        // Neither the session's own get nor the router's query is answered on a link of the
-        // session's, so no reply of theirs holds a link's replies.
+        // The router's query is not answered on a link of the session's, so no reply to it holds a
+        // link's replies.
         self.answer(generation, query.rid, query::Release::Hold, false);
     }
 
@@ -20878,26 +20856,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // succeeded. A get whose row no longer holds the leg (cancelled since) asks none.
         #[cfg(feature = "local-queryable")]
         if let (Some(own), Some(query)) = (own, asked_for.query) {
-            let rid = own.rid();
-            // A get whose Query the wire refuses is one no link could carry either: it asks no
-            // queryable, and its Final is owed as one that matched none.
-            let get = query.own_query(rid, keyexpr).ok();
-            let Some(mut guard) = self.live() else {
+            let Some(asked) = self.hand_own_get(
+                own,
+                query,
+                keyexpr,
+                #[cfg(feature = "transport-shm")]
+                asked_for.shm,
+                ended,
+            ) else {
                 return issued_so_far(issued);
             };
-            let core = &mut guard.0;
-            let asked = registry::own_get_of(tables(&core.app), rid)
-                .map(|_| self.ask_own_queryables(core, own, query, get.as_ref(), ended));
-            drop(guard);
-            if let Some(asked) = asked {
-                issued = issued.saturating_add(1);
-                self.hand_own_get(
-                    asked,
-                    get.as_ref(),
-                    #[cfg(feature = "transport-shm")]
-                    asked_for.shm,
-                );
-            }
+            issued = issued.saturating_add(usize::from(asked));
         }
         // And the session's own tokens, which a snapshot alone asks, their leg held under the first
         // hold: handed once the legs to the peers were asked, as upstream's tables route the
@@ -21278,7 +21247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keep: bool,
     ) -> (Option<usize>, Option<wz_session_core::sample::QosLevel>) {
         let kept = match release {
-            #[cfg(any(feature = "local-queryable", feature = "router"))]
+            #[cfg(feature = "router")]
             query::Release::Hold => Some(false),
             query::Release::Kept => Some(true),
             query::Release::Turn => None,
@@ -21587,103 +21556,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             changed = true;
         }
         changed
-    }
-
-    /// Ask the session's own queryables a get of this session, as zenoh-pico's
-    /// `_z_session_deliver_query_locally` does after the query went out: each queryable that
-    /// matches holds the get's Final, the Final is owed now and the row `own` took for it is let
-    /// go, so it reaches the get once the last of them has answered, at once when none matched.
-    /// `get` is the get read off `query`, none where the wire refuses its Query, which asks none.
-    /// The queryables it matched, which the get hands its query itself ([`Self::hand_own_get`]).
-    #[cfg(feature = "local-queryable")]
-    fn ask_own_queryables(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        own: query::OwnFinalHold<'_, Abi>,
-        query: &QueryAsk<'_>,
-        get: Option<&OwnQuery<'_>>,
-        ended: &core::cell::Cell<Option<EndedGets>>,
-    ) -> query::Asked<Abi> {
-        let rid = own.rid();
-        let parts = &query.parts;
-        // The session's queryables only begin a call and hold the query's Final
-        // (`QueryPlane::arrive_own`), so none writes a reply here, under
-        // the lock: one that did would be refused, its query having no route from there.
-        let mut hand = core.hand();
-        if let Some(get) = get {
-            let record = get.record();
-            self.plane.asking_locally(|| {
-                hand.ask_own_queryables(
-                    parts.target,
-                    self.reply_keys,
-                    &record,
-                    &mut wz_session_core::reply_pass::NoReplyUnderLock,
-                )
-            });
-        }
-        self.plane
-            .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, parts.qos));
-        // The session's own leg is the last the issue asks, so its Final owed now may end the get,
-        // which the delivery after the issue hands out.
-        if own.release().is_some() {
-            hand.end_local_leg(rid);
-            self.note_ended_gets(core, ended);
-        }
-        self.plane.take_asked()
-    }
-
-    /// Hand the session's own get to each of its queryables it was asked of, inside the get and
-    /// with no lock held, then hand out what they answered. Each is called at once on the caller's
-    /// thread, one whose callback this thread is inside of as well, as zenoh-pico's
-    /// `_z_session_deliver_query_locally` hands it to `_z_trigger_queryables`, which calls each
-    /// callback where it stands (`vendor/zenoh-pico/src/session/queryable.c` @
-    /// `qle_info->_callback(&query, qle_info->_arg);`): a callback is called through a shared
-    /// borrow, from inside itself too, so nothing of the query is kept or copied. A query whose
-    /// value lies in a buffer of shared memory (`shm`) hands it as the range of the page a
-    /// receiver of this session views, which a queryable that keeps the value takes a share of, as
-    /// the session's own subscriber is handed a put's buffer; a buffer that gives no view is handed
-    /// its bytes.
-    #[cfg(feature = "local-queryable")]
-    fn hand_own_get(
-        &self,
-        asked: query::Asked<Abi>,
-        get: Option<&OwnQuery<'_>>,
-        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
-    ) {
-        // A callback that steps the session or asks a get from inside one of these hands out
-        // nothing itself, as one inside a delivery does.
-        let get = get.map(OwnQuery::record);
-        #[cfg(feature = "transport-shm")]
-        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
-        #[cfg(feature = "transport-shm")]
-        let get = get.map(|record| QueryRef {
-            payload_shared: view.as_ref().or(record.payload_shared),
-            ..record
-        });
-        self.deliveries.within(|_| {
-            // A get whose Query the wire refuses asked none of them.
-            let Some(get) = get else {
-                return;
-            };
-            self.answering(
-                query::LOCAL_QUERY,
-                get.rid,
-                self.accepts(get.parameters),
-                get.qos,
-            );
-            for call in asked {
-                self.run_queryable(&call, &get, query::LOCAL_QUERY);
-                self.end_own_call(call);
-            }
-        });
-    }
-
-    /// End `call`, which the session's own get made of one of its queryables: a row whose last
-    /// call it was is let go of here, with no lock held, as a link's query's walk lets it go
-    /// (`queries`).
-    #[cfg(feature = "local-queryable")]
-    fn end_own_call(&self, call: QueryableCall<Abi>) {
-        self.entity_call_ended(call.end());
     }
 
     /// Hand the snapshot `get` names each of the session's own tokens its key `keyexpr` meets, on

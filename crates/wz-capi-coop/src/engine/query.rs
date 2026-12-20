@@ -27,10 +27,9 @@
 //! the frame lies: the read hands it to each queryable it reaches, one call at a time with the
 //! session let go of, before the next record (`queries`).
 //!
-//! The session's own get is the exception (`local-queryable`): the queryables it
-//! matched are noted by the plane and the get hands each of them its own view (`OwnQuery`) once
-//! the session's lock is let go, inside the call. Nothing of the query is copied: a queryable
-//! whose callback the asking thread is inside of is called there too, as zenoh-pico calls it.
+//! The session's own get (`local-queryable`) is handed to the queryables it reaches by the same
+//! walk, inside the call. Nothing of the query is copied: a queryable whose callback the asking
+//! thread is inside of is called there too, as zenoh-pico calls it.
 //!
 //! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`. A query that
 //! arrives when every row is taken is refused and counted: it is not handed to a callback, and
@@ -60,6 +59,7 @@ use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 #[cfg(any(feature = "router", feature = "local-queryable"))]
+#[cfg(feature = "router")]
 use wz_session_core::row_callback::ListenerKind;
 
 use crate::calls::CoopCalls;
@@ -115,7 +115,7 @@ unsafe impl<Abi: EngineCallbacks> Send for QueryableCall<Abi> {}
 impl<Abi: EngineCallbacks> QueryableCall<Abi> {
     /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` for a
     /// row of another kind, and past the most calls the latch counts, which hands the row nothing.
-    #[cfg(any(feature = "router", feature = "local-queryable"))]
+    #[cfg(feature = "router")]
     pub(super) fn begin(row: &super::EntityLatched<Abi>) -> Option<Self> {
         row.begin_of(ListenerKind::Queries)
             .map(|call| Self { call })
@@ -217,9 +217,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// What the end of a turn of an answer lets go of ([`Session::answer`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
-    /// One hold of the query's Final: its callback returned. A peer's query takes none for a call
-    /// (`Session::run_peer_queryable`).
-    #[cfg(any(feature = "local-queryable", feature = "router"))]
+    /// One hold of the query's Final: its callback returned. Only a query the router handed takes
+    /// one for a call (`Session::run_peer_queryable` takes none).
+    #[cfg(feature = "router")]
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,
@@ -230,8 +230,7 @@ pub(super) enum Release {
 }
 
 /// The engine's query plane ([`wz_session_core::query_plane`]): the Finals its queryables still
-/// owe, the generation of each link's queries and the calls the session's own get begins, under
-/// the port's locks. The plane is shared with what answers outside the session's lock, and
+/// owe and the generation of each link's queries, under the port's locks. The plane is shared with what answers outside the session's lock, and
 /// everything that shares it lies in the engine, which a kept query reaches by a weak handle
 /// alone, so none of them reads a row of its held Finals after the arena that lent them went.
 pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopCalls<Abi>>;
@@ -254,21 +253,6 @@ pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
 #[cfg(feature = "local-queryable")]
 pub(super) type OwnFinalHold<'a, Abi> =
     wz_session_core::query_plane::OwnFinalHold<'a, CoopCalls<Abi>>;
-
-/// The calls begun on the queryables of the session one of its own gets reached, held in the get's
-/// own frame: `MAX_QUERYABLES` row addresses and a length (808 bytes on a 64-bit target and 404 on
-/// a 32-bit one at the build's default of 100 queryables), nested at most `MAX_PENDING_FINALS`
-/// deep.
-#[cfg(feature = "local-queryable")]
-pub(super) type Asked<Abi> = wz_session_core::query_plane::Asked<CoopCalls<Abi>>;
-
-// A call is a row's address alone, whatever set's callback the row holds; the stack cost stated on
-// `Asked` holds while it stays so.
-#[cfg(feature = "local-queryable")]
-const _: () = assert!(
-    core::mem::size_of::<QueryableCall<wz_capi_port::PortCallbacks>>()
-        <= core::mem::size_of::<usize>()
-);
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
