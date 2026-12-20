@@ -3805,7 +3805,8 @@ pub(crate) struct Takes {
     /// The waits of the read task's quiet passes it began (every face it turns that does not rest
     /// found quiet by its last look), each counted once its bound is noted in
     /// [`Self::quiet_wait_bound_us`] (`direct`): the read task waits in one now while these
-    /// are more than [`Self::quiet_waits_ended`].
+    /// are more than [`Self::quiet_waits_ended`]. A read that found input held already
+    /// ([`Self::held_input_reads`]) waits for nothing and is none of these.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_waits_begun: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that came back, whatever ended them.
