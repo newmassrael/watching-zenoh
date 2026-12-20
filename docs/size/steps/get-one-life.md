@@ -671,6 +671,10 @@ Instructions were not measured, and the verdict does not wait for them. What the
 `KeyFacts::of` 45 and the 34 of `admit_reply` beside its comparison, 79 together; half of the +359 is 180,
 and half of the +207 is 104. **The probe stops here**, below half.
 
+**Not to be repeated.** The branch does not land: deleting the bodies of 11.3 is worth 79 instructions, 288 B on
+pdef and 96 on api at most, and no smaller part of the list is worth its own step. What is left of the
+door is in 11.5; its locks are `docs/size/steps/session-holds.md`.
+
 The four records are three now, and the compiler had already folded the one that went, which is why its lines are gone
 and the image hardly moves. Compiling `reply_query` into its callers, to fold the next one, made three copies
 of it: +1,240 B on api.
