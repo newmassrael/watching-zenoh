@@ -796,17 +796,17 @@ fn assert_polls_spent(arrival: &Arrival) {
     );
 }
 
-/// A `udp/` source arriving during a listener's quiet read is taken at once, with no wake of the
-/// port's own: its first datagram comes on the socket the quiet read waits on, which the port and
-/// the quiet face's link share; the face's read takes it into the port's book, and its link then
-/// waits for the port as for a buffer (`SessionDatagramLink::waits_for_buffer`), so the next pass
-/// gives way to one gathered anew, where the port names no wait and is asked. The second face
-/// stands in well under the read's wait bound of 10 s, and no wait spends that bound. A wait a
-/// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
-/// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
-/// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
-/// (`StreamFlow::waits_for_buffer`), a port that names its socket meanwhile
-/// (`DatagramPort::input_wait`): the port is then asked only once the bound is spent.
+/// A `udp/` source arriving during a listener's quiet read is taken before that read's bound ends,
+/// with no wake of the port's own: its first datagram comes on the socket the quiet read waits on,
+/// which the port and the quiet face's link share, and the pass that found it asks the port. A
+/// source the face's read sorts into the port's book with the port not asked after it is taken by
+/// the next pass, as the port then names no wait and is asked at each step
+/// (`DatagramPort::asked_when_ready`). The event read is the second client's open: a source left to
+/// the bound, which is longer than that client waits for its answer, has it refused. CONTROL: the
+/// quiet read under way ended at the socket's readiness. Turned red by a pass that asks no port for
+/// its wait's find (`Session::mark_found`) beside a port asked only once its socket is ready while
+/// it holds a source (`DatagramPort::input_wait`, `DatagramPort::asked_when_ready`), each covering
+/// for the other alone.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
@@ -814,32 +814,72 @@ fn assert_polls_spent(arrival: &Arrival) {
 fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
     let arrival = connection_arriving_during_a_quiet_read("udp/127.0.0.1:0");
     assert!(
-        arrival.took < Duration::from_secs(2),
-        "the second face stood after {:?}, a quiet read's bound of 10 s near",
-        arrival.took
-    );
-    assert_eq!(arrival.bound_ends, 0, "a quiet read spent its bound");
-    assert!(
         arrival.ready > 0,
         "CONTROL: the quiet read under way ended at the socket's readiness"
     );
     assert_polls_spent(&arrival);
 }
 
+/// A read of a quiet face whose link holds input already makes no wait, so it is counted as none
+/// and as no poll: the input is there to be read. A `udp/` port's accept reads the socket its
+/// links share, so a peer's next datagram is held for its link before any wait finds it. The face
+/// is quiet all the while. CONTROL: the face was found quiet and its quiet read was waiting. Turned
+/// red by a pass that notes a wait for a read that found input held (`Session::pump_wait`).
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_read_of_input_held_already_is_no_quiet_wait_and_no_poll() {
+    const READS: usize = 16;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 300;
+        config.lease_ms = 60_000;
+    });
+    let peer = client(&endpoint, 0xc1);
+    until("the client's face", || listener.faces_up() == 1);
+    until("CONTROL: the face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("CONTROL: the quiet read waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let takes = &listener.takes;
+    let load = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let waits = || {
+        (
+            load(&takes.quiet_waits_begun),
+            load(&takes.quiet_zero_waits),
+        )
+    };
+    let held = load(&takes.held_input_reads);
+    takes.input_held.store(true, Ordering::SeqCst);
+    // The wait under way came back once a read after it found the input held.
+    until("a read of the input held", || {
+        load(&takes.held_input_reads) > held
+    });
+    let (before, held) = (waits(), load(&takes.held_input_reads));
+    until("the reads of the input held", || {
+        load(&takes.held_input_reads) >= held + READS
+    });
+    let (after, quiet) = (waits(), listener.quiet_faces());
+    takes.input_held.store(false, Ordering::SeqCst);
+    assert_eq!(quiet, 1, "CONTROL: the face stayed quiet");
+    assert_eq!(
+        after, before,
+        "quiet waits begun, and those bounded at nothing, by {READS} reads of input held already"
+    );
+    drop(peer);
+}
+
 /// What a listener's quiet reads did while a second client dialled it
 /// ([`connection_arriving_during_a_quiet_read`]): the waits that ended with nothing found and
-/// with something, those that spent the read's bound, and the time the second face took to stand.
-/// The bound and the time are read by the `udp/` case alone.
+/// with something, its polls, and its due words found to be read anew.
 #[cfg(not(wz_owners))]
 struct Arrival {
     at_deadline: usize,
     ready: usize,
     polls: usize,
     rearms_read: usize,
-    #[cfg(feature = "udp-listen")]
-    bound_ends: usize,
-    #[cfg(feature = "udp-listen")]
-    took: Duration,
 }
 
 /// A second client dialling a listener on `listen` whose one face is quiet, while the quiet read
@@ -893,10 +933,6 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         ends(&listener.takes.quiet_zero_waits),
         ends(&listener.takes.rearms_read),
     );
-    #[cfg(feature = "udp-listen")]
-    let bound_ends = ends(&listener.takes.bound_ends);
-    #[cfg(feature = "udp-listen")]
-    let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
     // Read once the read task waits again for a time: the polls bounded at nothing before have
@@ -909,10 +945,6 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         ready: ends(&listener.takes.quiet_ends_ready) - ready,
         polls: ends(&listener.takes.quiet_zero_waits) - polls,
         rearms_read: ends(&listener.takes.rearms_read) - rearms_read,
-        #[cfg(feature = "udp-listen")]
-        bound_ends: ends(&listener.takes.bound_ends) - bound_ends,
-        #[cfg(feature = "udp-listen")]
-        took: dialled.elapsed(),
     };
     drop(second);
     drop(first);
