@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Structural replacement of the open's frame, step 2: the links stage could fail, so its value went through a Result and was copied into the local handed to assemble. The parts that can refuse an open (host TLS, DTLS sessions, QUIC TLS, the program's clock) are made first, in the same order and with the same codes, so the links stage cannot fail and returns its value straight into that local. The limits are the last field of the config literal, so no call stands between their copy and the aggregate.
+'''
+changes = '''
+- session.rs: session_links(stage) -> PicoLinks; the unsafe place, NonNull, Result and assume_init are deleted.
+- coop_host.rs: with_dtls becomes dtls(tls, clock); session_links wraps with wz_capi_coop's with_dtls.
+- CoopConfig literal: limits moved to its last field.
+'''
+verification = '''
+- clippy -D warnings --all-targets rc 0 in the default, F97, ship and F97+dtls+quic+ws+host-std forms; forms --judge rc 0.
+- Named tests pass: open snapshot and open step tests, refused clock, empty TLS path, both stacks, dtls_coop_roundtrip three, quic_listen_cert.
+- allocation_faults output identical to step 1: 32 allocations, 0 left after close.
+- size-verdict against cb812a0aac: four images flash, RAM and symbols +0.
+'''
+carry = '''
+- The open's frame in the release form is measured after landing.
+- allocation_faults calling.27 and .28 answer -80 where -78 is expected, on base too; owned by the session lane.
+'''
