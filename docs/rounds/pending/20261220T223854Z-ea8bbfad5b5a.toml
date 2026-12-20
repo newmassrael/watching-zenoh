@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+zp_send_join asks the groups for a JOIN through the port's trait, so the single-thread package builds where session-groups is off.
+'''
+changes = '''
+crates/wz-capi-pico session.rs: zp_send_join calls wz_capi_port::SessionApi::send_join_on_groups(engine_ref(handle)) instead of a method the coop Session keeps crate-private.
+'''
+verification = '''
+clippy -D warnings passes on linux for the host-peer-all-st pico feature set that failed with E0624 on the Windows package job.
+'''
+carry = '''
+Build fix; no image changes expected: one call path names its trait.
+'''
