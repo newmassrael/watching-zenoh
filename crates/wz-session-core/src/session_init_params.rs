@@ -643,19 +643,21 @@ pub struct TxQueueConf {
     /// zenoh-pico's, which sends each reply as its callback makes it and the `Final` after them.
     /// A build without the capability holds none.
     pub replies_with_final: bool,
-    /// How a query's `Final` is sent: as a message that may not be dropped whatever the
-    /// congestion control of the QoS it carries (`true`), as zenoh-pico sends each, the one ending
-    /// a query's replies and the one answering a put or a delete sent as a request, with no QoS
-    /// written into it (`vendor/zenoh-pico/src/net/query.c` @
+    /// How a query's answers are sent, its replies and its `Final`: as messages that may not be
+    /// dropped whatever the congestion control of the QoS each carries (`true`), as zenoh-pico sends
+    /// each: a reply (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
+    /// the `Final` ending a query's replies and the one answering a put or a delete sent as a request,
+    /// with no QoS written into it (`vendor/zenoh-pico/src/net/query.c` @
     /// `z_result_t ret = _z_send_n_msg(session, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`,
     /// `vendor/zenoh-pico/src/session/rx.c` @
     /// `z_result_t ret = _z_send_n_msg(zn, &final, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`),
-    /// or by that congestion control (`false`), as zenoh's queue reads it off the `Final`'s
+    /// or by that congestion control (`false`), as zenoh's queue reads it off each message's
     /// `ext_qos`
     /// (`commons/zenoh-protocol/src/network/mod.rs` @
     /// `NetworkBodyRef::ResponseFinal(msg) => msg.ext_qos.get_congestion_control(),`). The
     /// profile's, not a key of a zenoh configuration.
-    pub finals_block: bool,
+    pub answers_block: bool,
     /// Whether an end of a link asked from outside the session machine
     /// (`SessionLinkActions::tell_link_end`) tells its peer with a Close (`true`, zenoh's), or
     /// says nothing and leaves the peer to read the end of the stream behind everything the link
@@ -787,7 +789,7 @@ impl TxQueueConf {
             held_drop: HeldDrop::WaitForRoom,
             fragment_credit: true,
             replies_with_final: true,
-            finals_block: false,
+            answers_block: false,
             tells_its_end: true,
             droppable: crate::policy_binding::Bound::inside(
                 crate::policy::Droppable::BestEffortOrDrop,
@@ -854,7 +856,7 @@ impl TxQueueConf {
             },
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
-            finals_block: true,
+            answers_block: true,
             tells_its_end: dialect.tells_peers_of_a_close(),
             droppable: crate::policy_binding::Bound::inside(policy.droppable()),
         }
@@ -1486,14 +1488,14 @@ mod no_progress_tests {
         );
     }
 
-    /// zenoh's queue sends a `Final` by the congestion control of the QoS it carries, and pico's
-    /// sends each as one that may not be dropped, as zenoh-pico's queryable does whatever its query
-    /// asked. Turned red by a profile that sends its Finals the other's way.
+    /// zenoh's queue sends a reply and a `Final` by the congestion control of the QoS it carries, and
+    /// pico's sends each as one that may not be dropped, as zenoh-pico's queryable does whatever its
+    /// query asked. Turned red by a profile that sends its answers the other's way.
     #[test]
-    fn each_profile_states_how_it_sends_a_final() {
-        assert!(!TxQueueConf::upstream().finals_block);
-        assert!(!zenoh_queue().finals_block);
-        assert!(pico_queue().finals_block);
+    fn each_profile_states_how_it_sends_an_answer() {
+        assert!(!TxQueueConf::upstream().answers_block);
+        assert!(!zenoh_queue().answers_block);
+        assert!(pico_queue().answers_block);
     }
 
     /// Each queue drops what its session's `droppable` policy says: a best-effort message that

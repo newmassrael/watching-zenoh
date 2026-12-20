@@ -2768,13 +2768,6 @@ impl<'a> OutboundMessage<'a> {
             body,
         )
     }
-
-    /// The message on `conduit` instead of the one its kind names: a transport that holds a
-    /// conduit's frame open for a reason of its own (a face's held replies) marks it so.
-    pub fn on(mut self, conduit: Conduit) -> Self {
-        self.outbound.conduit = conduit;
-        self
-    }
 }
 
 /// The transmit state of a multicast group: the conduits and frame numbers of a transport, over
@@ -4286,7 +4279,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     }
 
     /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as the conduit of a
-    /// reply that reads it (`SessionLinkActions::reply_conduit`).
+    /// reply that reads it (`SessionLinkActions::dispatch_answer`).
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
@@ -5086,11 +5079,6 @@ mod outbound_message_tests {
             put.outbound,
             Outbound::publication(Priority::Background, false, qos, none)
         );
-        let moved = put.on(super::Conduit::new(Priority::Control, true));
-        assert_eq!(
-            moved.outbound.conduit,
-            super::Conduit::new(Priority::Control, true)
-        );
-        assert_eq!(*moved.count.class(), data);
+        assert_eq!(*put.count.class(), data);
     }
 }

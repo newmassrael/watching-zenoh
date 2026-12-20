@@ -3605,10 +3605,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // length), and the link lends a slot of this size. A reply the writer refuses is refused
         // by the encode below too.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let sent = self.dispatch_network_message_at(
+        let sent = self.dispatch_answer(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer)
-                .on(self.reply_conduit(qos.priority(), true)),
+            crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer),
         );
         // A refusal of the reply's own bytes is the reply's; any other is the link's.
         if matches!(sent, Err(SendWireError::Codec(_))) {
@@ -12034,8 +12033,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = raised;
     }
 
-    /// The conduit a reply (a `Response` or a `ResponseFinal`) is sent on: held in its open frame
-    /// while the face holds its replies ([`Self::hold_replies`]).
+    /// Send `message`, an answer to a query (a `Response` or a `ResponseFinal`), by its own QoS on
+    /// that QoS's conduit: held in the conduit's open frame while the face holds its replies
+    /// ([`Self::hold_replies`]), and in the class the queue sends every answer in
+    /// (`TxQueueConf::answers_block`), which the wire does not carry.
     #[cfg(any(
         feature = "codec-response-final",
         all(
@@ -12043,17 +12044,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             any(feature = "storage-profile", feature = "alloc")
         )
     ))]
-    fn reply_conduit(&self, priority: Priority, reliable: bool) -> Conduit {
+    fn dispatch_answer(
+        &self,
+        stage: DispatchStage,
+        mut message: crate::transport_tx::OutboundMessage<'_>,
+    ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            Conduit {
-                priority,
-                reliable,
-                held: crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_held(),
-            }
+            message.outbound.conduit.held =
+                crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_held();
         }
-        #[cfg(not(feature = "transport-batching"))]
-        Conduit::new(priority, reliable)
+        if self.params.tx_queue.answers_block {
+            let qos = &mut message.outbound.qos;
+            *qos = qos.with_congestion(crate::qos::CongestionControl::Block);
+        }
+        self.dispatch_network_message_at(stage, message)
     }
 
     /// Open the batching window for good, because the link's writer pulls what the conduits
@@ -13928,18 +13933,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // was `Priority::DEFAULT` for every reply, so a `RealTime` query was
         // answered in the `Data` band. A non-QoS session still clamps the band
         // downstream.
+        #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_response_qos(response);
         let ended = crate::owned_send::response(response, reliable, class, |message| {
-            self.dispatch_network_message_at(
-                stage,
-                message.on(self.reply_conduit(qos.priority(), reliable)),
-            )
+            self.dispatch_answer(stage, message)
         })?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            let _ = self.flush_express(qos.priority());
+            self.flush_express(qos.priority())?;
         }
         Ok(ended)
     }
@@ -13971,12 +13974,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // arm's does, so a terminator rides the conduit its replies rode. A
         // final built with `QosLevel::DEFAULT` carries no ext and lands on the
         // DEFAULT band exactly as before.
-        let qos = crate::declare_ext_qos::read_response_final_qos(response_final);
         crate::owned_send::response_final(response_final, reliable, |message| {
-            self.dispatch_network_message_at(
-                stage,
-                message.on(self.reply_conduit(qos.priority(), reliable)),
-            )
+            self.dispatch_answer(stage, message)
         })
     }
 
@@ -17450,26 +17449,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // Sent in the class the queue sends every Final in (`TxQueueConf::finals_block`),
-            // which the wire does not carry: a Final dropped for room leaves its requester's get
-            // waiting out its timeout.
-            let sent = if self.params.tx_queue.finals_block {
-                qos.with_congestion(crate::qos::CongestionControl::Block)
-            } else {
-                qos
-            };
-            let _ = self
-                .dispatch_network_message_at(
-                    DispatchStage::Fresh,
-                    crate::transport_tx::OutboundMessage::response_final(
-                        sent,
-                        true,
-                        len,
-                        &response_final,
-                    )
-                    .on(self.reply_conduit(sent.priority(), true)),
-                )
-                .map(|_| ());
+            // A Final its link did not take has no caller to tell, as zenoh-pico's: its requester's
+            // get waits out its timeout.
+            let _ = self.dispatch_answer(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage::response_final(
+                    qos,
+                    true,
+                    len,
+                    &response_final,
+                ),
+            );
         }
         #[cfg(not(feature = "codec-response-final"))]
         let _ = (request_id, qos);
@@ -17560,19 +17550,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
-        let _ = self
-            .dispatch_network_message_at(
-                DispatchStage::Fresh,
-                crate::transport_tx::OutboundMessage::reply(
-                    qos,
-                    true,
-                    size,
-                    written.class,
-                    &crate::tx_buf::kept_body(bytes),
-                )
-                .on(self.reply_conduit(qos.priority(), true)),
-            )
-            .map(|_| ());
+        let _ = self.dispatch_answer(
+            DispatchStage::Fresh,
+            crate::transport_tx::OutboundMessage::reply(
+                qos,
+                true,
+                size,
+                written.class,
+                &crate::tx_buf::kept_body(bytes),
+            ),
+        );
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
             let _ = self.flush_express(qos.priority());

@@ -1891,7 +1891,7 @@ fn an_unbatched_link_opens_no_window_whoever_asks() {
 /// A query's `Final` written with the default QoS, the one zenoh-pico's carries, beside another
 /// sender on the same conduit, under a queue that drops a message that may be dropped at once
 /// behind a sender (`HeldDrop::DropAtOnce`), in every schedule of the two senders: a queue that
-/// sends every Final as one that may not be dropped (`TxQueueConf::finals_block`, pico's) has it
+/// sends every Final as one that may not be dropped (`TxQueueConf::answers_block`, pico's) has it
 /// wait for a holder it meets, so both reach the link in each of them; one that sends it by the
 /// QoS it carries (zenoh's) drops it where it meets the holder, which some schedule does: the
 /// CONTROL that the search holds the conduit in front of it. The other sender's Final blocks, and
@@ -1913,7 +1913,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
             let link = Arc::new(CountingLink::default());
             let mut params = params();
             params.tx_queue.held_drop = HeldDrop::DropAtOnce;
-            params.tx_queue.finals_block = blocks;
+            params.tx_queue.answers_block = blocks;
             let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
                 sink_of(&link),
                 params,
@@ -1967,7 +1967,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
         assert_eq!(
             dropped.load(Ordering::SeqCst) > 0,
             !blocks,
-            "a queue whose finals_block is {blocks}: whether a schedule dropped the Final"
+            "a queue whose answers_block is {blocks}: whether a schedule dropped the Final"
         );
     }
 }
@@ -6770,7 +6770,10 @@ mod staged_replies {
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     use crate::session_actions::SentReply;
 
-    fn staged<'a>(keyexpr: &'a str, responder: Option<(&'a [u8], u32)>) -> ReplyParts<'a> {
+    pub(super) fn staged<'a>(
+        keyexpr: &'a str,
+        responder: Option<(&'a [u8], u32)>,
+    ) -> ReplyParts<'a> {
         ReplyParts {
             rid: 5,
             keyexpr,
@@ -13279,6 +13282,29 @@ mod room_ask {
         }
     }
 
+    /// A reply whose frame its link's stream took no byte of is named as gone nowhere, so its
+    /// queryable is told, and is not counted as one the session could not write, nor answered by an
+    /// Err in its place; the next one goes. CONTROL: the reply was handed over. Turned red by a reply
+    /// its link let go of named as sent, which lets a get end as answered without it.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_its_stream_took_nothing_of_is_named_as_gone_nowhere() {
+        use crate::session_actions::SentReply;
+        let (link, actions) = untaken(true);
+        let reply =
+            || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
+        assert_eq!(reply(), None);
+        assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+        assert_eq!(actions.unwritable_replies(), 0);
+        link.untaken.store(false, Ordering::SeqCst);
+        assert_eq!(reply(), Some(SentReply::Own));
+        assert_eq!(link.sent().len(), 1);
+    }
+
     /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
     /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
     /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
@@ -13352,17 +13378,31 @@ mod room_ask {
         );
     }
 
-    /// A Final its link has no room for, on a session that waits, written with the default QoS,
-    /// which names the congestion control that drops: a queue that sends it by that QoS (zenoh's)
-    /// waits for room as a droppable message does (CONTROL), and one that sends every Final as one
-    /// that may not be dropped (`TxQueueConf::finals_block`, pico's) as a blocking put does, so its
-    /// Final is never the congestion drop of a message that may be dropped. With room, the two
-    /// queues write the same bytes: the class a Final is sent in is not written. Turned red by a
-    /// Final sent in the class of the QoS it carries under pico's queue, or by that class written
+    /// A reply and a Final their link has no room for, on a session that waits, each written with the
+    /// default QoS, which names the congestion control that drops: a queue that sends it by that QoS
+    /// (zenoh's) waits for room as a droppable message does (CONTROL), and one that sends every answer
+    /// as one that may not be dropped (`TxQueueConf::answers_block`, pico's) as a blocking put does,
+    /// so its answer is never the congestion drop of a message that may be dropped. With room, the
+    /// two queues write the same bytes: the class an answer is sent in is not written. Turned red by
+    /// an answer sent in the class of the QoS it carries under pico's queue, or by that class written
     /// into it.
-    #[cfg(all(feature = "codec-response-final", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        feature = "codec-response-final",
+        feature = "pubsub-qos",
+        not(feature = "tx-lend-only")
+    ))]
     #[test]
-    fn a_final_of_picos_queue_waits_for_room_as_a_blocking_message() {
+    fn an_answer_of_picos_queue_waits_for_room_as_a_blocking_message() {
+        use crate::response_sink::ResponseSink;
+        type Answer = fn(&dyn ResponseSink);
+        let reply: Answer = |sink| {
+            sink.send_reply_parts(super::staged_replies::staged("demo/asked", None));
+        };
+        let last: Answer = |sink| {
+            sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
+        };
         let qos = crate::sample::QosLevel::DEFAULT;
         let blocking = {
             let link = RoomLink::new(false);
@@ -13375,35 +13415,40 @@ mod room_ask {
             !blocking.is_empty() && blocking != [drop_wait_us()],
             "CONTROL: a blocking put waits otherwise than a droppable one: {blocking:?}"
         );
-        // The Final of a session over `link` whose queue sends every Final blocking when `blocks`.
-        let send_final = |link: &Arc<RoomLink>, blocks: bool| {
+        // An answer of a session over `link` whose queue sends every answer blocking when `blocks`.
+        let send = |link: &Arc<RoomLink>, blocks: bool, answer: Answer| {
             let mut params = params();
-            params.tx_queue.finals_block = blocks;
+            params.tx_queue.answers_block = blocks;
             let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
             let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
                 sink, params, StillClock,
             )
             .expect("the heap has room");
             actions.enter_established();
-            actions.send_response_final(7, qos);
+            answer(&*actions);
         };
-        for (blocks, waited) in [(false, alloc::vec![drop_wait_us()]), (true, blocking)] {
-            let link = RoomLink::new(false);
-            send_final(&link, blocks);
-            assert_eq!(
-                link.asked(),
-                waited,
-                "the wait of the Final (blocks: {blocks})"
-            );
-            assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
+        for (named, answer) in [("reply", reply), ("Final", last)] {
+            for (blocks, waited) in [
+                (false, alloc::vec![drop_wait_us()]),
+                (true, blocking.clone()),
+            ] {
+                let link = RoomLink::new(false);
+                send(&link, blocks, answer);
+                assert_eq!(
+                    link.asked(),
+                    waited,
+                    "the wait of the {named} (blocks: {blocks})"
+                );
+                assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
+            }
+            let written = [false, true].map(|blocks| {
+                let link = RoomLink::new(true);
+                send(&link, blocks, answer);
+                link.sent()
+            });
+            assert_eq!(written[0].len(), 1, "the {named} left once there was room");
+            assert_eq!(written[0], written[1], "the same bytes from both queues");
         }
-        let written = [false, true].map(|blocks| {
-            let link = RoomLink::new(true);
-            send_final(&link, blocks);
-            link.sent()
-        });
-        assert_eq!(written[0].len(), 1, "the Final left once there was room");
-        assert_eq!(written[0], written[1], "the same bytes from both queues");
     }
 
     /// A token's answer to an Interest that its link has no room for, on a session that waits, waits

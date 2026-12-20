@@ -5575,8 +5575,8 @@ mod tests {
     }
 
     /// A frame the link fails as a message that joins none sends it ahead of its own is told with
-    /// that message, whose own frame leaves behind it. The CONTROL is the same two with no failure.
-    /// Turned red by a push that answers for its own frame alone.
+    /// that message, which goes no further. The CONTROL is the same two with no failure. Turned red
+    /// by a push that answers for its own frame alone, or sends it all the same.
     #[test]
     fn a_frame_lost_ahead_of_a_message_is_told_with_it() {
         for fails in [false, true] {
@@ -5602,9 +5602,8 @@ mod tests {
                     PushOutcome::Pushed
                 })
             );
-            let ahead = (!fails).then(|| frame(true, 0, &[b"a"]));
-            let seen: Vec<_> = ahead.into_iter().chain([frame(true, 1, &[b"b"])]).collect();
-            assert_eq!(socket.seen(), seen);
+            let sent = [frame(true, 0, &[b"a"]), frame(true, 1, &[b"b"])];
+            assert_eq!(socket.seen(), if fails { &[][..] } else { &sent[..] });
         }
     }
 
