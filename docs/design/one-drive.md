@@ -912,17 +912,46 @@ new one, no RAM grown.
    count of the seat, `SeatTarget`, and `gather` and `finish_wait` folded into `head_wait`, their
    one caller. A steady round trip then takes the lock three times a side (the wait, the dispatch,
    the put's decision), as zenoh-pico takes its peer's mutex, its session's and its transmit
-   mutex. 1b: the rows' entries put in `WaitRows` in place, as `one_face_wait` puts its one face's.
+   mutex. 1b: the rows' entries put in `WaitRows` in place, as `one_face_wait` puts its one face's:
+   both forms put the faces' entries (`put_face_entries`), the session's own (`Timing::own_waits`,
+   one body for both), bound the wait (`wait_bound`) and make it (`wait_rows`) in the reader's
+   rows, cleared as each wait begins. Deletes `IdleWait` with its `wait`, `WaitRoom`,
+   `FacesWaited`, `face_waits`, `SessionLooks`, `SeatHead`, `lost_buffer`, `head_wait`,
+   `LinkSupervisor::seat_into` and `Timing::seat_waits`.
 2. **One turn.** `one_face_turn` walks every row the wait found, each by `row_turn`, and the
    session's port is a row of the walk (accept), its jobs and ledger `pass_books`. Deletes
    `turn_rows`, `walk_rows`, `mark_found`, `pass_reading`, `end_pass`, `session_came`,
    `session_turn`, `serve_session`, `walk_dues`; the multi-row `pump` is gone after it.
+   Taken first, in two parts, as the reading of the ledger's events found (the counts a let-go
+   compares lie in three crates' types, which no event site can reach the session's word from, so
+   the turn keeps its compare). 2a: the rows' bound goes. A wait reads every due off the rows it
+   walks (`unlent_due_us`: each row's entries and its link's word), as zenoh-pico's read task
+   reads each peer, in every form; an entry is written in its row alone (`TimerEntry::set`,
+   `lower`) and a link's word is lent with no bound. Deletes `RowsTimers`, `SessionTimers` with
+   its `arm`, `arm_earlier`, `lower`, `walk` and `begin_walk`, `walk_dues`,
+   `timers_due_us`, `due_bound`, `settle_timers`, `bound_came`, the multi-row `wait_due`,
+   `DueWord::lower_bound` and the bound of `DueLend`, `DueWord::Lent` and `RowWake`. 2b: the
+   cache of the session's due beside the let-go (`due_left`, `LeftDue`, `Timing::left_dues`,
+   `quiet_dues`) goes: the let-go's memo alone decides whether the word is written, and a read's
+   wait reads the session's timers (`Timing::own_timers_us`) under the hold it makes.
+   2c, the one reader's faces turned by the claimed faces' loop (`step_lent`), is withdrawn: a
+   claim and a give-back a message cost a get over 300 instructions on each side. A claim kept
+   across the passes would hold the face's read slot through each wait, where a close and a
+   callback's reading of the next due take it, and its row lent, which the wait passes over: it
+   asks a second mark of the rows the seat's reader holds itself.
+   2d, one walk: the walk that gathers the rows' entries reads their dues as it passes them
+   (`face_entries`). Deletes `pass_wait_due` and the wait's second walk. 2e: a session whose
+   config names no port and no scouting socket gives a wait no entry of its own but a dial's
+   answer, which that walk reads off the rows, so a quiet read waits with no take of the
+   session's lock, its bound and its wake fixed at the open (`Session::own_wait`). Both waits end in the one
+   tail of `seat_wait`. A listening
+   session's wait keeps its one take, for its ports' entries.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
    step that moved, the life's time, the open owed, a placing left, a dial owed), at the site
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed
    process; the life's next due is written into the row's due word in the same step and read by
-   the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test, `Timing::dues`,
-   `Timing::left_dues`. This takes the two steps `docs/size/steps/look-by-events.md` (RD-1-P2)
+   the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test, `Timing::dues`.
+   This takes the two steps `docs/size/steps/look-by-events.md` (RD-1-P2)
    left after its first.
 4. **The group as a row.** A group's row is stepped by `walk` and told by the carry, as a
    face's is; its second `FaceRx` goes for `RowRx`'s. Deletes `StepReads`'s `take_held` and

@@ -2619,7 +2619,7 @@ def profile_door_findings(decl: dict, row: dict, path: pathlib.Path, scratch: pa
     library = types.SimpleNamespace(first_link_args=lambda _map: ())
     packager = types.SimpleNamespace(dll_check=dll_check, resolve_build=pico_windows_package.resolve_build,
                                      library_features=pico_windows_package.library_features)
-    linked = ship_image.link(packager, library, named, None, scratch)
+    linked = ship_image.link(packager, library, named, scratch)
 
     def build_of(plan: dict) -> tuple[list[str], dict[str, str]]:
         return wz_config.cargo_args_of(plan["features"]).split() + plan["patches"], plan["env"]

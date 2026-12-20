@@ -19,7 +19,7 @@
 //!   ([`ChainTrust`]), as a zenoh router's and a zenoh-pico `tls/` link's does. The peer's zid
 //!   is not derived from its key (a router's is its own), so the stream offers no credential zid
 //!   and the session takes the zid the peer states; the chain was the proof.
-//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key over TLS 1.3 with
+//! - `TlsDial::psk`, pre-shared key (feature `psk`): both ends prove one key over TLS 1.3 with
 //!   the ephemeral exchange beside it and present no certificate, so the stream offers no credential zid and the session
 //!   takes the zid the peer states; the key was the proof.
 //!
@@ -451,36 +451,20 @@ where
         self.0.dial(to)
     }
 
-    /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
-    /// is, or else by `to`'s address.
-    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
-        self.0.dial_for(to, peer)
-    }
-
-    /// [`Self::dial_for`], the stream under the channel connected within `wait_ms`.
-    fn dial_within_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait_ms: u64,
-    ) -> Result<Self::Stream, LinkOpenError> {
-        self.0.dial_within_for(to, peer, wait_ms)
-    }
-
-    /// The session is made under the policy and the connection under it begun without waiting;
-    /// the stream completes its handshake as it is asked. The [`HandshakeBudget`] bounds the
-    /// waiting [`Self::dial`] only.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
         self.0.dial_started(to)
     }
 
-    /// [`Self::dial_started`], naming the server as [`Self::dial_for`] does.
-    fn dial_started_for(
+    /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
+    /// is, or else by `to`'s address. A dial waited for makes its handshake here, held to the
+    /// [`HandshakeBudget`]; one left under way completes it as it is asked.
+    fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
+        wait: Option<u64>,
     ) -> Result<Self::Stream, LinkOpenError> {
-        self.0.dial_started_for(to, peer)
+        self.0.dial_for(to, peer, wait)
     }
 
     // The trait declares the listener where the runtime has its heap link layer

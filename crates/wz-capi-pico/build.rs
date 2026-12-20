@@ -135,6 +135,13 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_publisher_record");
     }
+    // Whether a session keeps this ABI's value beside its handle (`src/session_value.rs`): where an
+    // entity stamps with the session's time apart from the handle, the advanced publisher or a
+    // publisher that timestamps its writes.
+    println!("cargo:rustc-check-cfg=cfg(wz_session_value)");
+    if feature("ADVANCED") || feature("PUBLISHER_SETTINGS") {
+        println!("cargo:rustc-cfg=wz_session_value");
+    }
     // Whether a door of the build reads a sized struct whole, the core's own doors and the
     // additional features' apart: the crate alone knows whether it carries the latter's.
     println!("cargo:rustc-check-cfg=cfg(wz_reads_sized)");

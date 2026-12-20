@@ -420,7 +420,7 @@ impl LinkKind {
     /// which it takes from the link's auth id
     /// (`zenoh/src/net/routing/interceptor/mod.rs` @ `LinkAuthId::Quic(_) => Self(InterceptorLink::Quic),`).
     ///
-    /// Every kind states it in its row of [`Self::facts`], which is exactly the decision the old
+    /// Every kind states it in its row of `Self::facts`, which is exactly the decision the old
     /// single enum let a new link skip.
     pub const fn interceptor_protocol(self) -> InterceptorLink {
         self.facts().protocol
@@ -446,7 +446,7 @@ impl LinkKind {
     ///
     /// The table below is TRANSCRIBED from each link's own `LinkUnicastTrait`
     /// impl at the pin and is held to it by `scripts/lib/upstream_link_axis_gate.py`,
-    /// which reads the rows of [`Self::facts`] and this table and grades both
+    /// which reads the rows of `Self::facts` and this table and grades both
     /// against the pinned upstream links, so it cannot drift back into prose.
     /// (R2794: this line used to name a test,
     /// `crates/wz-integration-tests/tests/upstream_link_axis_oracle.rs`, that does
@@ -512,7 +512,7 @@ impl LinkKind {
     /// This is the ONE table. `BoundListener::advertised_locator` (the R311y470
     /// site) delegates here rather than carrying a second copy, so a new
     /// transport's scheme is stated once and every emitter inherits it. The match
-    /// is the kind's row of [`Self::facts`] for the same reason: a new variant must state
+    /// is the kind's row of `Self::facts` for the same reason: a new variant must state
     /// its scheme rather than inherit a plausible-looking neighbour's.
     ///
     /// Heap profile only: the locator is built as a `String`.
@@ -525,7 +525,7 @@ impl LinkKind {
 
     /// The scheme a locator of this kind opens with, before its `/`: the table
     /// `Self::locator_for` and [`LinkEnds`] write every locator with, from the kind's row of
-    /// [`Self::facts`].
+    /// `Self::facts`.
     pub const fn scheme(self) -> &'static str {
         self.facts().scheme
     }

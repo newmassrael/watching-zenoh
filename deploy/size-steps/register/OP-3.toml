@@ -1,0 +1,12 @@
+title = "the entropy source's cell a row of the session's image"
+design = "docs/size/steps/open-placement.md"
+section = "5"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "open-place-1219"
+# Replacement OP, step 3: the entropy cell of branch oi7b-1218, taken by cherry-pick with
+# its Change-Ids. Heap at open: -48 B, one block, each session.
+estimate = [-100, 50]
+deletes = ["SessionEntropy::try_held_by (heap cell)"]
+after = ["OP-1"]

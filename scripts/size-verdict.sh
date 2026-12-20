@@ -13,7 +13,7 @@
 # scripts/lib/landing_size.py, docs/design/size-per-landing.md), and not here.
 #
 # A landing is judged by four images: pico-client-coop-nostd (nostd), pico-default (pdef),
-# pico-api-coop-nostd (api) and the release's own DLL (ship), host-peer-ext-admin for x64 Windows,
+# pico-api-coop-nostd (api) and the DLL of the pico C ABI (ship), host-peer-admin for x64 Windows,
 # linked on the build machine as Layer C1pd links it (scripts/lib/ship_image.py). A change lands when
 # none of them grows against its merge base: neither its flash (text, rodata, data.rel.ro and data)
 # nor its static RAM (data and bss), each the sum of the library's sections of that part
@@ -21,16 +21,12 @@
 # measure: a literal no symbol names counts in no symbol, so a move of one into a named table reads
 # as growth by symbols and is none by sections.
 #
-# The release's profile gains capabilities, so its DLL is judged at one set of them: where the
-# base's and the head's differ, both are read as built with the capabilities they share, and that
-# pair must not grow. What the capabilities the change turned on add to the head's DLL is their
-# value, which the same change states, with why, in deploy/ship_capabilities.toml
-# (scripts/lib/size_verdict.py, "A capability turned on"); a value not stated is exit 1 as a growth
-# is, and the row to commit is printed.
+# The DLL's profile is the one HEAD's row of the images' forms names (deploy/image_forms.toml,
+# `pico-ship-dll`), at the base and at the head alike, so a verdict is of one profile.
 #
 # Each image is the product of a bx action, size-<image> (bx.toml; scripts/lib/size_image.py),
 # taken with `bx --product size-<image> --at HEAD --source measured=<commit> --source
-# toolchain=<commit> [--source peer=<commit>]` (bx docs/rfc/0105, 18; docs/rfc/0107, 4.5.4): HEAD is
+# toolchain=<commit>` (bx docs/rfc/0105, 18; docs/rfc/0107, 4.5.4): HEAD is
 # the driver, whose declaration and program build every tree, and the measured tree is a source, so
 # a base older than the actions is built as a head is. bx keys a product by what the image is built
 # from and by the system tools it is bound to, makes it once in the fleet and keeps it: the author
@@ -58,9 +54,8 @@
 # not judged (the other allocated sections, the sum of the symbols), the symbols that grew most when
 # the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, beside the
 # receipts read, $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>.
-# Exit: 0 no image grew; 1 an image grew, or the DLL has a capability turned on whose value is not
-# stated; 2 a measurement could not be made, or its pair was built by different tools, or HEAD has
-# more than one merge base with origin main.
+# Exit: 0 no image grew; 1 an image grew; 2 a measurement could not be made, or its pair was built by
+# different tools, or HEAD has more than one merge base with origin main.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -70,7 +65,6 @@ BX="$(command -v bx || printf '%s' "$HOME/.local/bin/bx")"
 
 # The bx action of each image (bx.toml [actions.size-*]).
 declare -A ACTION=([nostd]=size-nostd [pdef]=size-pdef [api]=size-api [ship]=size-ship)
-SHIP_VALUES=deploy/ship_capabilities.toml
 
 die() { echo "size-verdict: $*" >&2; exit 2; }
 
@@ -126,19 +120,16 @@ else
     unset BX_TOOLCHAIN
 fi
 
-# lay <image> <kept as> <commit> <toolchain commit> [peer commit]: the receipt of <image> built from
-# <commit> with <toolchain commit>'s rust-toolchain.toml (and, for the DLL, with the capabilities
-# <peer commit>'s profile shares, <commit>'s own when none is named), taken from bx and kept under
-# <kept as> and <commit>'s tree; its path in $kept. A product bx could not make or lay is exit 2,
-# with what bx said.
+# lay <image> <commit> <toolchain commit>: the receipt of <image> built from <commit> with
+# <toolchain commit>'s rust-toolchain.toml, taken from bx and kept under <commit>'s tree; its path in
+# $kept. A product bx could not make or lay is exit 2, with what bx said.
 kept=""
 lay() {
-    local c="$1" as="$2" rev="$3" tc="$4" peer="${5:-$3}" into said rc=0 rec tree made
+    local c="$1" rev="$2" tc="$3" into said rc=0 rec tree made
     into="$(mktemp -d "$scratch/laid.XXXXXX")"
     said="$scratch/said"
-    local sources=(--source "measured=$rev" --source "toolchain=$tc")
-    [ "$c" != ship ] || sources+=(--source "peer=$peer")
-    "$BX" --product "${ACTION[$c]}" --at "$driver" "${sources[@]}" --into "$into" >"$said" 2>&1 || rc=$?
+    "$BX" --product "${ACTION[$c]}" --at "$driver" --source "measured=$rev" --source "toolchain=$tc" \
+        --into "$into" >"$said" 2>&1 || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "size-verdict: $c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc):" >&2
         tail -n 8 "$said" >&2
@@ -151,15 +142,15 @@ lay() {
     tree="$(git rev-parse "$rev^{tree}")"
     { printf 'HOST -\nTOOLCHAIN %s\n' "${BX_TOOLCHAIN:--}"; cat "$rec"; } >"$scratch/receipt"
     kept="$(python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$RECEIPTS" --tree "$tree" \
-        --image "$as" "$scratch/receipt")" || die "the receipt of $c of $(git rev-parse --short=10 "$rev") does not read"
-    echo "size-verdict: $as of $(git rev-parse --short=10 "$rev") ($made by bx): $kept"
+        --image "$c" "$scratch/receipt")" || die "the receipt of $c of $(git rev-parse --short=10 "$rev") does not read"
+    echo "size-verdict: $c of $(git rev-parse --short=10 "$rev") ($made by bx): $kept"
 }
 
 # share <image> <judged base receipt>: print the toolchain's share of <image>, from the base built by
 # its own toolchain; a share that cannot be read is said so, and the verdict goes on.
 share() {
     local c="$1" judged="$2" step verb a
-    lay "$c" "$c" "$base" "$base"
+    lay "$c" "$base" "$base"
     step="$(python3 "$ROOT/scripts/lib/size_verdict.py" share "$kept" "$judged")" || {
         echo "  $c toolchain share: not read: a receipt could not be read"
         return 0
@@ -186,52 +177,16 @@ judge() {
     echo "      every symbol: $diff_file"
 }
 
-# ship_verdict: the verdict of the DLL from its whole pair, $base_sym and $head_sym: judged as it is
-# when both sides have one set of capabilities, else at the set they share, each side's DLL of them
-# its whole one where it has no other and else built with the other side as its peer, the value of
-# what the head turned on held to the head's own rows of $SHIP_VALUES (none where its tree has no
-# such file).
-ship_verdict() {
-    local base_whole="$base_sym" head_whole="$head_sym" step verb name common at_base at_head rc=0
-    step="$(python3 "$ROOT/scripts/lib/size_verdict.py" common --receipts "$RECEIPTS" --image ship \
-        --base-tree "$base_tree" --head-tree "$head_tree" "$base_whole" "$head_whole")" \
-        || die "the ship receipts could not be read"
-    IFS=$'\t' read -r verb name common at_base at_head <<<"$step"
-    if [ "$verb" = split ]; then
-        echo "size-verdict: ship: the base and the head share the capabilities $common"
-        if [ "$at_base" = - ]; then
-            lay ship "$name" "$base" "$head" "$head"
-            at_base="$kept"
-        fi
-        if [ "$at_head" = - ]; then
-            lay ship "$name" "$head" "$head" "$base"
-            at_head="$kept"
-        fi
-        base_sym="$at_base" head_sym="$at_head"
-        judge "$name"
-    else
-        judge ship
-    fi
-    git show "$head:$SHIP_VALUES" >"$scratch/values" 2>/dev/null || printf '# no row\n\n' >"$scratch/values"
-    python3 "$ROOT/scripts/lib/size_verdict.py" value --label ship --rows "$scratch/values" \
-        "$base_whole" "$head_sym" "$head_whole" || rc=$?
-    case "$rc" in
-        0) ;;
-        1) grew=1 ;;
-        *) die "the value of the capabilities turned on could not be read" ;;
-    esac
-}
-
 mkdir -p "$RECEIPTS/diff"
 [ "$toolchain_moved" -eq 0 ] \
     || echo "size-verdict: the toolchain moves ($base_channel -> $head_channel): the base is judged built by $head_channel"
 echo "size-verdict: HEAD $(git rev-parse --short=10 "$head") against merge base $(git rev-parse --short=10 "$base"), every build bound to toolchain ${BX_TOOLCHAIN:-none}"
 for c in "${cases[@]}"; do
-    lay "$c" "$c" "$base" "$head"
+    lay "$c" "$base" "$head"
     base_sym="$kept"
-    lay "$c" "$c" "$head" "$head"
+    lay "$c" "$head" "$head"
     head_sym="$kept"
     [ "$toolchain_moved" -eq 0 ] || share "$c" "$base_sym"
-    if [ "$c" = ship ]; then ship_verdict; else judge "$c"; fi
+    judge "$c"
 done
 exit "$grew"

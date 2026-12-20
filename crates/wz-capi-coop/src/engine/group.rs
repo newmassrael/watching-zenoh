@@ -1235,7 +1235,10 @@ impl<T: ?Sized> InRow<T> {
     ///
     /// The value lies whole at `at` and does not move for as long as the handle, a copy of it or
     /// a handle of a part of it ([`Self::part`]) is used; every other reference to it is a shared
-    /// one, as the value is written through shared references alone.
+    /// one, as the value is written through shared references alone. A value its holder renews in
+    /// place through the cell that holds it (`GroupRow::place`) is handed by that cell's own
+    /// place, never by a shared reference to the value: such a reference freezes the value's bytes
+    /// outside its cells, and the renewal ends every pointer made of it.
     unsafe fn at(at: core::ptr::NonNull<T>) -> Self {
         Self(at)
     }
@@ -3219,8 +3222,8 @@ impl<
 pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     row: InRow<GroupRow<K, C, G>>,
     /// What the part holds of its row to leave the row due where a send through it leaves the
-    /// group work (`Self::left`), as a link's parts are lent their row's due word, the rows' bound
-    /// and the reader's waker as they are placed.
+    /// group work (`Self::left`), as a link's parts are lent their row's due word and the
+    /// reader's waker as they are placed.
     wake: super::direct::RowWake,
 }
 
@@ -4794,7 +4797,7 @@ impl<
         // built anew is lent it again only through this. A cell word is reached under the
         // session's lock alone, as the session is stepped and the slot reads it. No bound is lent:
         // the group's due is read off its row's word at the walk's tail (`Self::due_us`).
-        unsafe { DueLend::new(row_due, None) }
+        unsafe { DueLend::new(row_due) }
     }
 
     /// What a wait waits on for the group socket's input while the slot holds a session past its
@@ -6721,7 +6724,7 @@ mod place_tests {
             &mut place,
             Seed {
                 // SAFETY: `row` outlives the place, and only the session it is lent to writes it.
-                due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row), None) }),
+                due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row)) }),
                 ..seed(&second, &again)
             },
         );
@@ -7632,9 +7635,9 @@ mod place_tests {
     /// A handle on the cells `row` holds, which the test reads across the row's placements as a
     /// join's handles do.
     fn cells_of<K: ?Sized + DynSink, C: ClockSource, G>(row: &GroupRow<K, C, G>) -> JoinShared {
-        // SAFETY: the row lies on the test's frame past the handle, and its cells are reached
-        // through shared references alone.
-        unsafe { InRow::at(core::ptr::NonNull::from(row.cells())) }
+        // SAFETY: the row lies on the test's frame past the handle, and the handle is the cells'
+        // own place, the one a placing renews them through (`InRow::at`).
+        unsafe { InRow::at(core::ptr::NonNull::new_unchecked(row.cells.get())) }
     }
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state

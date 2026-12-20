@@ -10671,7 +10671,8 @@ mod unicast_transport {
     /// A read of the deadlines holds the application layer's wake where it is the nearest of them,
     /// the lease's standing: an established session's due read at the wake's old due holds the
     /// wake as moved, not the lease's or the keep-alive's further deadline. CONTROL: the session is
-    /// established, its lease armed, and the due its timers hold lies past the wake. Turned red by
+    /// established, its lease armed, the opening keep-alive tick the one thing its first turn
+    /// judged, and the due its timers hold after it lies past the wake. Turned red by
     /// a read that writes the lease's deadline over the wake it began from.
     #[test]
     fn a_read_holds_the_wake_where_it_is_nearer_than_the_lease() {
@@ -10698,11 +10699,23 @@ mod unicast_transport {
                 slot.write(())
             })
             .expect("built");
+        // Under the `tick` pace the opening keep-alive tick ends at the establishment
+        // (`drive::keepalive_deadlines`), so the turn made then judges it, and a turn that judged
+        // leaves the due to be read anew: the turn after it holds the deadlines still ahead.
+        let mut judged = false;
+        let mut opening =
+            |event: IterationEvent<'_, '_>| judged |= matches!(event, IterationEvent::KeepAlive(_));
+        transport.on_time(&mut engine, &*actions, 0, &mut opening);
+        assert_eq!(
+            actions.link.wait_due_ms() == crate::due_word::DUE_READ_ANEW,
+            judged,
+            "CONTROL: the first turn leaves the due to be read anew only for the opening tick"
+        );
         let mut no_events = |_: IterationEvent<'_, '_>| {};
         transport.on_time(&mut engine, &*actions, 0, &mut no_events);
         let held = actions.link.wait_due_ms();
         assert!(
-            held > 20 && held != crate::due_word::DUE_READ_ANEW,
+            held > 20,
             "CONTROL: the established session held no due within 20 ms, and held {held}"
         );
         actions.set_app_wake_deadline_ms(Some(9));

@@ -39,7 +39,7 @@ pub(crate) type EntityKeys =
 use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
-#[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+#[cfg(any(feature = "connectivity", wz_session_value))]
 use crate::session::EngineHold;
 
 /// This session's pico-side state; see the module doc.
@@ -50,13 +50,13 @@ pub(crate) struct PicoSessionExt {
     /// clock that stamps nothing where [`holds_node_clock`] says the session holds none.
     #[cfg(feature = "advanced")]
     pub(crate) clock: NodeClockHold,
-    /// Every time this session gives, through `z_timestamp_new` and through its advanced
-    /// publisher: the last one given, which the session's clock learns.
-    #[cfg(not(feature = "publisher-settings"))]
+    /// Every time this session gives, through `z_timestamp_new`: the last one given, which the
+    /// session's clock learns.
+    #[cfg(not(wz_session_value))]
     pub(crate) time: crate::last_timestamp::SessionTime,
-    /// As in every build, kept in the value the session's engine holds, where a publisher that
-    /// timestamps its writes reaches it.
-    #[cfg(feature = "publisher-settings")]
+    /// As in every build, kept in the value the session's engine holds, where its advanced
+    /// publishers and a publisher that timestamps its writes reach it.
+    #[cfg(wz_session_value)]
     pub(crate) time: crate::session_value::TimeHold,
     /// The engine whose face plane holds this session's connectivity listeners, so they are let go
     /// of with the session, closed or not.
@@ -150,10 +150,9 @@ pub(crate) fn holds_node_clock(policy: &SessionPolicy) -> bool {
 /// written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExtRefused {
-    /// The heap had no room for the last time given, or the session keeps no place for its value:
-    /// pico's out of memory. A build with neither the advanced plane nor a value the engine keeps
-    /// makes the state with nothing that may be refused.
-    #[cfg(any(feature = "advanced", feature = "publisher-settings"))]
+    /// The session keeps no place for its value: pico's out of memory. A build whose sessions keep
+    /// no value makes the state with nothing that may be refused.
+    #[cfg(wz_session_value)]
     NoRoom,
 }
 
@@ -161,7 +160,7 @@ impl ExtRefused {
     /// The code pico answers an open whose session's state was refused with.
     pub(crate) fn code(self) -> crate::result::ZResult {
         match self {
-            #[cfg(any(feature = "advanced", feature = "publisher-settings"))]
+            #[cfg(wz_session_value)]
             Self::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         }
     }
@@ -204,8 +203,7 @@ impl PicoSessionExt {
     /// router by default. A session that holds none stamps from the system clock,
     /// ordered by its last time given, as zenoh-pico's publisher does.
     ///
-    /// Refused, with nothing written at `at`, as [`ExtRefused`] says: the heap with no room for
-    /// the last time given the session shares with the advanced plane, or a session that keeps no
+    /// Refused, with nothing written at `at`, as [`ExtRefused`] says: a session that keeps no
     /// place for its value (`crate::session_value::SessionValue::keep_in`), which the open answers
     /// as pico answers a session it cannot allocate.
     ///
@@ -214,7 +212,7 @@ impl PicoSessionExt {
     pub(crate) unsafe fn make_in(
         at: NonNull<Self>,
         parts: ExtParts<'_>,
-        #[cfg(any(feature = "connectivity", feature = "publisher-settings"))] engine: &EngineHold,
+        #[cfg(any(feature = "connectivity", wz_session_value))] engine: &EngineHold,
     ) -> Result<(), ExtRefused> {
         let ExtParts {
             mode,
@@ -228,12 +226,9 @@ impl PicoSessionExt {
             #[cfg(feature = "admin-space")]
             transport,
         } = parts;
-        // Shared with the advanced plane's publishers, the last time given is a block of the heap;
-        // a build without the plane holds it in the session's own state, or in the value the
-        // session's engine keeps where a publisher stamps its writes with it.
-        #[cfg(feature = "advanced")]
-        let time = crate::last_timestamp::SessionTime::try_new().ok_or(ExtRefused::NoRoom)?;
-        #[cfg(not(feature = "advanced"))]
+        // The last time given lies in the value the session's engine keeps where an entity stamps
+        // with it apart from the handle, and in the session's own state otherwise.
+        #[cfg(not(wz_session_value))]
         let time = crate::last_timestamp::SessionTime::new();
         // The limits are read by the door that reports the session's facts alone.
         #[cfg(not(all(
@@ -249,11 +244,10 @@ impl PicoSessionExt {
             )
         )))]
         let _ = limits;
-        #[cfg(feature = "publisher-settings")]
-        let value =
-            crate::session_value::SessionValue::keep_in(engine, time).ok_or(ExtRefused::NoRoom)?;
-        #[cfg(feature = "publisher-settings")]
-        let time = crate::session_value::TimeHold::of(value);
+        #[cfg(wz_session_value)]
+        let time = crate::session_value::TimeHold::of(
+            crate::session_value::SessionValue::keep_in(engine).ok_or(ExtRefused::NoRoom)?,
+        );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build; the cooperative engine's open built the session's in its place.
         let _ = zid;
@@ -495,11 +489,10 @@ mod heapless_tests {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::WhatAmI;
 
-    /// A build without the advanced plane makes the session's state with the heap full, so its
+    /// A build whose sessions keep no value makes the session's state with the heap full, so its
     /// open has no refusal of memory here, and the state's time gives from the session's own last
-    /// time given. Turned red by the last time given taken from the heap again
-    /// (`SessionTime::try_new` in `PicoSessionExt::make_in` whatever the build), which the
-    /// refusal answers with `ExtRefused::NoRoom`.
+    /// time given. Turned red by the last time given taken from the heap in
+    /// `PicoSessionExt::make_in`, which the refusal leaves the state without.
     #[test]
     fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
         let mut place = MaybeUninit::<PicoSessionExt>::uninit();
@@ -528,55 +521,5 @@ mod heapless_tests {
         assert!(ext.mode == WhatAmI::Client);
         assert_eq!(ext.time.give(7), Some(7));
         assert_eq!(ext.time.give(7), Some(8));
-    }
-}
-
-/// A session's state whose last time given the heap has no room for.
-#[cfg(all(
-    test,
-    feature = "advanced",
-    not(any(feature = "connectivity", feature = "publisher-settings"))
-))]
-mod refused_tests {
-    use super::{ExtParts, ExtRefused, PicoSessionExt};
-    use core::mem::MaybeUninit;
-    use core::ptr::NonNull;
-    use wz_session_core::limits::SessionLimits;
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::WhatAmI;
-
-    /// The advanced plane's last time given is a block of the heap: a heap with no room for it
-    /// refuses the state as pico's out of memory, before any of it is written. Turned red by a
-    /// state made with no last time given, or a refusal read as another.
-    #[test]
-    fn a_sessions_state_the_heap_has_no_room_for_is_refused_before_it_is_written() {
-        let mut place = MaybeUninit::<PicoSessionExt>::uninit();
-        let limits = SessionLimits::defaults();
-        let made = crate::test_heap::refused(|| {
-            // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
-            unsafe {
-                PicoSessionExt::make_in(
-                    NonNull::from(&mut place).cast(),
-                    ExtParts {
-                        mode: WhatAmI::Peer,
-                        zid: &[0x2d; 16],
-                        policy: SessionPolicy::defaults(),
-                        limits: &limits,
-                        #[cfg(feature = "entity-link-table")]
-                        entity_sets: crate::link_table::EntitySets::default(),
-                        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-                        e2e: None,
-                        #[cfg(feature = "admin-space")]
-                        transport: crate::admin_space::TransportEnd::Dial,
-                    },
-                )
-            }
-        });
-        assert_eq!(made, Err(ExtRefused::NoRoom));
-        assert_eq!(
-            ExtRefused::NoRoom.code(),
-            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            "no room is pico's out of memory"
-        );
     }
 }

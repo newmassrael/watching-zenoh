@@ -5,12 +5,12 @@
 //! and changed under, where the table lies.
 //!
 //! The walk's host lets that lock go while it hands a record out, and takes it again when the walk
-//! asks it to ([`EventSink::hold`]), not after each record: a run of datagrams of one record each
+//! asks it to (`EventSink::hold`), not after each record: a run of datagrams of one record each
 //! takes the lock once a datagram. So the table is reached only with a [`Hold`]
 //! ([`TableRef::get`](crate::multicast_dispatch::TableRef::get),
 //! [`TableRef::exclusive`](crate::multicast_dispatch::TableRef::exclusive)), which a walk has from
-//! its [`Held`], the sink it holds the lock of; and to hand records out it gives the [`Held`] away
-//! ([`Held::lend`]), so a reach of the table after them needs a [`Held`] made anew.
+//! its `Held`, the sink it holds the lock of; and to hand records out it gives the `Held` away
+//! (`Held::lend`), so a reach of the table after them needs a `Held` made anew.
 
 use core::marker::PhantomData;
 

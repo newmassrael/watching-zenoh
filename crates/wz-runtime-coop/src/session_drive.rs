@@ -442,7 +442,7 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// How long, in milliseconds, until the link is to be stepped whatever input comes: when its
     /// stack's own next timer falls due (a QUIC connection's acknowledgement, loss and idle
     /// timers), `None` for a link with none. An owner that waits on the link's input
-    /// ([`Self::input_wait`]) bounds its wait by it, as the link's own loop bounds its wait by
+    /// (`Self::input_wait`) bounds its wait by it, as the link's own loop bounds its wait by
     /// the timer itself; the step that follows runs what came due.
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
@@ -4749,7 +4749,7 @@ impl<
     }
 
     /// The session's clock now, in the milliseconds its timers count: the reading a step of the
-    /// session takes ([`Self::step`]).
+    /// session takes (`Self::step`).
     pub fn now_ms(&self) -> u64 {
         self.actions().clock.now_monotonic_ms()
     }
@@ -5487,7 +5487,7 @@ pub trait Bind<D> {
 
     /// The longest, in milliseconds, a stream dial the stack makes from now on waits for its
     /// connection: the time the dialler gives a link to open, told before it dials, as
-    /// [`SessionLinks::hold_dials_to`] tells the heap profile's links. A stack told nothing waits
+    /// `SessionLinks::hold_dials_to` tells the heap profile's links. A stack told nothing waits
     /// as its dial does. The default ignores it, as a stack whose dials do not wait does.
     fn hold_dials_to(&mut self, wait_ms: u64) {
         let _ = wait_ms;

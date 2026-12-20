@@ -205,7 +205,7 @@ const MAX_SUBS_PER_PEER: usize = 256;
 pub struct MulticastConfig {
     /// The group's own lease in milliseconds. A peer is held for the lease its own JOIN advertised
     /// ([`JoinBaseline::lease_ms`]), and under `link-lease` = `dialler-adopts` never longer than
-    /// this ([`MulticastDispatcher::member_lease_cap`]): [`MulticastDispatcher::sweep`] evicts a
+    /// this (`MulticastDispatcher::member_lease_cap`): [`MulticastDispatcher::sweep`] evicts a
     /// peer whose `last_seen + min(advertised, lease_ms)` has elapsed, the deadline-model
     /// equivalent of zenoh-pico's group-min sweep cadence (lease.c
     /// `_z_get_minimum_lease(peers, local_lease)`).
@@ -236,23 +236,23 @@ pub struct MulticastConfig {
     pub chain_rules: crate::ext_admit::ChainRules,
     /// What a member's JOIN of terms it can no longer be read by does (`known-peer-mismatch`,
     /// [`MulticastDispatcher::meet_join`]): the group's session's where the config is a group
-    /// session's ([`Self::of_group`]), the build's for one built of the lease alone. Held in no
+    /// session's (`Self::of_group`), the build's for one built of the lease alone. Held in no
     /// byte where the build's domain is one value.
     pub known_peer_mismatch: crate::policy_binding::Bound<
         crate::policy::KnownPeerMismatch,
         { <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::HELD },
     >,
     /// Whether a member is held for at most [`Self::lease_ms`] or for the lease its Join
-    /// advertised (`link-lease`, [`MulticastDispatcher::member_lease_cap`]): the group's session's
-    /// where the config is a group session's ([`Self::of_group`]), the build's for one built of
+    /// advertised (`link-lease`, `MulticastDispatcher::member_lease_cap`): the group's session's
+    /// where the config is a group session's (`Self::of_group`), the build's for one built of
     /// the lease alone. Held in no byte where the build's domain is one value.
     pub link_lease: crate::policy_binding::Bound<
         crate::policy::LinkLease,
         { <crate::policy::LinkLease as crate::policy_binding::PolicyValue>::HELD },
     >,
     /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of it (`stale-sn-chain`, [`MulticastDispatcher::stale_ends_chain`]):
-    /// the group's session's where the config is a group session's ([`Self::of_group`]), the
+    /// `Frame` or a `Fragment` of it (`stale-sn-chain`, `MulticastDispatcher::stale_ends_chain`):
+    /// the group's session's where the config is a group session's (`Self::of_group`), the
     /// build's for one built of the lease alone. Held in no byte where the build's domain is one
     /// value.
     pub stale_sn_chain: crate::policy_binding::Bound<
@@ -260,8 +260,8 @@ pub struct MulticastConfig {
         { <crate::policy::StaleSnChain as crate::policy_binding::PolicyValue>::HELD },
     >,
     /// What a start marker on a member's fragment past a gap does to the message under way in the
-    /// member's own buffers (`fragment-first-after-gap`, [`MulticastDispatcher::first_after_gap`]):
-    /// the group's session's where the config is a group session's ([`Self::of_group`]), the
+    /// member's own buffers (`fragment-first-after-gap`, `MulticastDispatcher::first_after_gap`):
+    /// the group's session's where the config is a group session's (`Self::of_group`), the
     /// build's for one built of the lease alone. Held in no byte where the build's domain is one
     /// value.
     pub first_after_gap: crate::policy_binding::Bound<
@@ -1119,7 +1119,7 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TableRef<'t, M
     /// other reference to it is a shared one, made under the lock the handle's holder changes it
     /// under, and let go of before that lock is, and such a reference writes nothing but cells;
     /// and every [`Hold`] the handle is asked with is of that lock: a sink the handle is walked
-    /// with takes it in [`EventSink::hold`](crate::driver_loop::EventSink::hold), and holds it as
+    /// with takes it in `EventSink::hold`, and holds it as
     /// it answers an event.
     pub unsafe fn at(table: core::ptr::NonNull<MulticastDispatcher<MAX_PEERS, Grow, W>>) -> Self {
         Self {
