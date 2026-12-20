@@ -304,13 +304,13 @@ mod tests {
         assert_eq!(handed("ws/127.0.0.1:9000"), "ws/127.0.0.1:9000");
     }
 
-    /// A `tls/` endpoint is handed to the engine with its TLS material, which pico's `tls/`
-    /// link reads, and refused as pico refuses it when a pair before the first unknown key has no
-    /// `=`. Turned red by material that ends the reading, which would hand the engine a text its
-    /// material reader (`crate::tls_config::LocatorTls`) reads differently.
+    /// A `tls/` endpoint is read through its TLS material, which pico's `tls/` link reads, and
+    /// refused as pico refuses it when a pair before the first unknown key has no `=`. Turned red
+    /// by material that ends the reading, which the reader of the material
+    /// (`crate::tls_config::LocatorTls`) goes past.
     #[cfg(feature = "link-tls")]
     #[test]
-    fn a_tls_endpoint_is_handed_with_its_material() {
+    fn a_tls_endpoint_is_read_through_its_material() {
         for (written, read) in [
             (
                 "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;verify_name_on_connect=0",
@@ -353,9 +353,9 @@ mod tests {
     }
 
     /// A `tls/` endpoint whose transport is `dtls` or `tls` is taken, its row being the `dtls/`
-    /// locator of its address or its own text (`wz_capi_coop`'s `row_text`), and any other
-    /// transport, or `tls` on a `dtls/` locator, is a value pico's config refuses. Turned red by
-    /// a transport read off the scheme alone, or one the check passes that names no link.
+    /// locator of its address or its text less its material (`wz_capi_coop`'s `row_text`), and any
+    /// other transport, or `tls` on a `dtls/` locator, is a value pico's config refuses. Turned red
+    /// by a transport read off the scheme alone, or one the check passes that names no link.
     #[cfg(feature = "link-dtls")]
     #[test]
     fn a_tls_endpoint_names_its_link_by_its_transport() {
