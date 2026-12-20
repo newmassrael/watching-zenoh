@@ -3048,7 +3048,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     script.gets_refused.store(true, Ordering::SeqCst);
-    shared.walk(Entry::Sample(&sample(0, 10).record()));
+    super::walk(shared.walker(), Entry::Sample(&sample(0, 10).record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -3404,7 +3404,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let shared = shared_on_key(&script, &delivered, &base);
     let mut live = sample(0, 10);
     live.keyexpr = base.clone();
-    shared.walk(Entry::Sample(&live.record()));
+    super::walk(shared.walker(), Entry::Sample(&live.record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -3832,7 +3832,7 @@ fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
             .expect("a share free"),
     );
     for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
-        shared.walk(Entry::Sample(&sample(sn, byte).record()));
+        super::walk(shared.walker(), Entry::Sample(&sample(sn, byte).record()));
     }
     assert!(
         delivered.lock().unwrap().is_empty(),
