@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The object pool of the C ABI holds one table, and a slot given back twice is refused in every build.
+'''
+changes = '''
+The table of slots that are out goes. A bit per slot between the slots and the arena says which are out; ChunkTable::give_place asks it before it changes anything.
+'''
+verification = '''
+nostd -112, pdef -128, api -128 and ship -152 bytes of flash, RAM unchanged. Miri finds no undefined behaviour in the 23 chunk tests and the 7 pool tests, with the object-pool feature on and off. The integration test of the C ABI passes, 37 of 37.
+'''
+carry = '''
+None.
+'''
