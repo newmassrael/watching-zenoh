@@ -142,7 +142,9 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                on opens as one that states it off, and a path that asks a
  *                receive task (zext_config_set_path), which no read task
  *                would start, is refused at the open as on a session whose
- *                concurrent-reads policy is off.
+ *                concurrent-reads policy is off; one that asks a lease task
+ *                (lease_apart), which runs beside the read task alone, is
+ *                refused at the open with ZEXT_ERR_CONFIG_INVALID_VALUE.
  *   a listener   (stream or datagram) whose open the program answers
  *                WOULD_BLOCK is under way as a dial is: the open returns
  *                Z_OK, and the first step after the program reports it

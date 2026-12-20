@@ -5404,6 +5404,17 @@ unsafe fn place_session(
         }
         policy
     };
+    // Nor does it start a path's lease task, which runs beside the read task alone: a path that
+    // asks one is refused at the open rather than never run.
+    #[cfg(all(feature = "link-tasks", feature = "config-drive"))]
+    if drive == crate::drive_mode::Drive::Application
+        && cfg
+            .link_settings
+            .paths()
+            .any(|path| path.tasks().lease_apart)
+    {
+        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
     // A session whose statements move its links to the system's sockets opens over those, the
