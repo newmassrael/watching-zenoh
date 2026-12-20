@@ -3517,7 +3517,9 @@ config WZ_POLICY_LINK_ADMISSION
 	  MAX_LINKS or the link's end alone: of two links that went the same way the
 	  first up is kept, and of two nodes that dialled each other
 	  the link the link-tie-order policy names is kept at both ends. A build without
-	  the link-admission capability has only off.
+	  the link-admission capability has only off. A session that gossips runs it on
+	  whatever is selected here, since its gossip dials the nodes it is told of
+	  whether or not a link to them is under way.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
 	  `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial

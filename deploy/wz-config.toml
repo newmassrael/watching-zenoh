@@ -1538,8 +1538,12 @@ abis = ["core", "pico", "c"]
 # Off in the pico preset (decision Q7 of docs/c-abi-engine-and-memory.md): zenoh-pico has no such
 # plane, and the pico ABI runs it on the cooperative engine as an opt-in.
 default_off_abis = ["pico"]
-implies = ["peer"]
-help = "A session told of a node by one it holds a link to dials it."
+# The nodes the gossip dials are dialled with no regard to a link under way to them, which upstream
+# can do because its transport manager holds one transport to a node; a session that gossips admits
+# its links for the same reason (the link-admission policy's `held_on_by`), so the build carries the
+# admission.
+implies = ["peer", "link-admission"]
+help = "A session told of a node by one it holds a link to dials it, its links admitted as link-admission says, so two nodes told of each other at once keep one link between them."
 
 # The router data plane behind a session of the C ABI (`router-node`): a `mode: "router"` that
 # forwards between the clients that dial it, and a peer or client that keeps `gateway/south` apart.
@@ -12038,6 +12042,11 @@ kind = "bool"
 kconfig = "WZ_POLICY_LINK_ADMISSION"
 default = "off"
 capability = "link-admission"
+# A session that gossips runs the policy on whatever is selected: its gossip dials a node it is told
+# of with no regard to a link under way to it, as upstream's does over a transport manager that
+# hands a second link to a node to the transport it holds (`io/zenoh-transport/src/unicast/manager.rs`
+# @ `self.init_existing_transport_unicast(`). zenoh-pico has no gossip, so its preset is not moved.
+held_on_by = ["gossip"]
 upstream = "Each link zenoh-pico's peer accepts or dials is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each other hold two links."
 scope = "session"
 binding = "open"
@@ -12053,7 +12062,9 @@ link to a node the session holds is refused as link-refusal says, a Close with
 MAX_LINKS or the link's end alone: of two links that went the same way the
 first up is kept, and of two nodes that dialled each other
 the link the link-tie-order policy names is kept at both ends. A build without
-the link-admission capability has only off.
+the link-admission capability has only off. A session that gossips runs it on
+whatever is selected here, since its gossip dials the nodes it is told of
+whether or not a link to them is under way.
 '''
 
 [policy.original_default]

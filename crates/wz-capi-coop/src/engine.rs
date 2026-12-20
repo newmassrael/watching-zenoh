@@ -1670,6 +1670,26 @@ impl CoopConfig {
     }
 }
 
+/// `policy` as a session opened from `config` runs it: one that gossips admits its links
+/// (`link-admission` on) whatever its build selected, the policy's `held_on_by` in
+/// deploy/wz-config.toml. The nodes its gossip dials are dialled with no regard to a link under way
+/// to them, as upstream's are, whose transport manager hands a second link to a node it holds a
+/// transport to to that transport (`io/zenoh-transport/src/unicast/manager.rs` @
+/// `self.init_existing_transport_unicast(`): without the admission two nodes told of each other at
+/// once hold two faces, and every message between them is carried twice. A client, and a session
+/// whose config turns gossip off, runs the policy its build selected.
+#[cfg(feature = "gossip")]
+fn gossip_admits(mut policy: SessionPolicy, config: &CoopConfig) -> SessionPolicy {
+    if config.whatami != WhatAmI::Client && config.gossip.is_some() {
+        let admitted = policy.select_link_admission(wz_session_core::policy::LinkAdmission::On);
+        debug_assert!(
+            admitted.is_ok(),
+            "a build with gossip carries link-admission"
+        );
+    }
+    policy
+}
+
 /// What [`CoopConfig::gossip`] holds in a build without `gossip`: the session gossips with
 /// nobody, so the type has no value and the field is `None`, as [`NodeClockAsk`] is without
 /// `node-clock`.
@@ -15006,6 +15026,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             config.tx_queue.tells_its_end || !config.wire_dialect.tells_peers_of_a_close(),
             "the session's queue is built in its wire dialect"
         );
+        #[cfg(feature = "gossip")]
+        let policy = gossip_admits(policy, &config);
         // What goes to the transport and the judge apart from the config the engine keeps.
         #[cfg(any(
             feature = "auth-usrpwd",
