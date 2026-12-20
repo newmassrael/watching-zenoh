@@ -19800,7 +19800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_capi_port::Retraction::Retracted
                 }
                 Some(Ok(Some(Ok((None, joined))))) => {
-                    self.let_go_when_joined(joined, |tables| tables.release_entity(row));
+                    self.release_joined(row, joined);
                     wz_capi_port::Retraction::Retracted
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
