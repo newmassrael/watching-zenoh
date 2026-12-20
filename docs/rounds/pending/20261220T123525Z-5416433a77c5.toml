@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two tests state what a receive that hands over only what it can lend does.
+'''
+changes = '''
+The test of a buffer beside a group asserts that such a build hands nothing over and counts the record; the test of a composed key past the row asserts the owned form only where the build has one.
+'''
+verification = '''
+Both tests fail on main with every feature and pass after, in that form and in one that keeps the owned form. Clippy over all targets is clean in three forms.
+'''
+carry = '''
+None.
+'''
