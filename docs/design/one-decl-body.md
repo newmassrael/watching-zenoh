@@ -3,7 +3,8 @@
 Declaring an entity passes three bodies in wz, and each describes the row to the next: the C door,
 the engine's `Session::declare_row`, the tables' `SessionTables::declare`. zenoh-pico fills one row
 in one body per kind. This note reads both, measures each, names the bodies kept and deleted, and
-gives the targets. Step 1 is done and section 5 states its measure; steps 2 to 4 are not started.
+gives the targets. Steps 1 and 2 are done and section 5 states their measures; steps 3 and 4 are not
+started.
 It follows `docs/size/steps/one-declaration-table.md`,
 `docs/size/steps/one-decl-entry.md` and `docs/design/one-decl-layer.md`, whose findings it uses
 and does not repeat.
@@ -105,13 +106,13 @@ before the row.
 
 ## 3. wz, what is written more than once
 
-| what | written in, before step 1 | after step 1 |
-|---|---|---|
-| the settings of a publisher | the options, `QosLevels`, `PublisherBits`, `plain_levels`, `FilterFacts` | the options, `QosLevels`, `PublisherBits` (the row's word), `FilterFacts` (the row) |
-| what is declared | `EntityOrder`, `DeclareRequest` or `FilteredRequest`, `RowOrder`, `RowAsk`, `RowFacts` or `FilterAsk`, then the row | `RowAsk`, `RowFacts` or `FilterAsk`, then the row |
-| how the key is named | `KeyStated`, `DeclareOrder`, `Step`, `KeyForm`, `OwnDeclaration`, `EntityKey`, then the row | the same: step 2's |
-| what was declared | `Made`, `DeclaredEntity`, `Declared`, `DeclaredFiltered`, `KeyTold`, though the row keeps it all | `Made`, `DeclaredEntity`, `Declared`, `KeyTold`: step 2's |
-| the program's handle | `EntityHandle`, `PlainPublisher` in `PublisherHandle`, `QuerierHandle` | `EntityHandle` |
+| what | written in, before step 1 | after step 1 | after step 2 |
+|---|---|---|---|
+| the settings of a publisher | the options, `QosLevels`, `PublisherBits`, `plain_levels`, `FilterFacts` | the options, `QosLevels`, `PublisherBits` (the row's word), `FilterFacts` (the row) | the same |
+| what is declared | `EntityOrder`, `DeclareRequest` or `FilteredRequest`, `RowOrder`, `RowAsk`, `RowFacts` or `FilterAsk`, then the row | `RowAsk`, `RowFacts` or `FilterAsk`, then the row | the same |
+| how the key is named | `KeyStated`, `DeclareOrder`, `Step`, `KeyForm`, `OwnDeclaration`, `EntityKey`, then the row | the same | `KeyStated`, `OwnCut`, `KeyForm` with its `OwnDeclaration`, `EntityKey`, then the row |
+| what was declared | `Made`, `DeclaredEntity`, `Declared`, `DeclaredFiltered`, `KeyTold`, though the row keeps it all | `Made`, `DeclaredEntity`, `Declared`, `KeyTold` | `Made`, `DeclaredEntity`, `Declared` |
+| the program's handle | `EntityHandle`, `PlainPublisher` in `PublisherHandle`, `QuerierHandle` | `EntityHandle` | the same |
 
 ## 4. The bodies kept
 
@@ -122,7 +123,8 @@ As many as zenoh-pico has for the job, and each exists today.
 | `pico::door::declare` with its table of kinds | `z_declare_*`, `_z_declare_*` | reads the options into the row's ask (`RowAsk`) at once; the prologue; writes `EntityHandle` |
 | `Session::declare_row` | `_z_register_subscriber` | the lock, the key, the row, the telling, the one take-back (`undo`) |
 | `SessionTables::declare_keyexpr_on` | `_z_register_resource_inner`, `_z_keyexpr_declare_prefix` | the prefix cut, one find, the hold; answers the row |
-| `SubscriberPlace::write_listener`, for both tables | `_z_register_subscription`, the push of `_z_register_interest` | room, id, slot, the row; `put_filter`'s row is its second kind |
+| `SessionTables::write_listener`, for every row that keeps a callback | `_z_register_subscription` | room, id, slot, the row |
+| `SessionTables::put_filter`, for the write filter's row | the push of `_z_register_interest` | room, id, slot, the row |
 | `SessionTables::declared_as` | `_z_make_decl_*` | reads the row handed to it, not a handle |
 
 The row stands in one table: the key's in the key expressions', an entity's in the entities', a
@@ -133,7 +135,8 @@ filter's in the filters'. No column of one is kept in another or in an answer.
 | step | bodies | bytes |
 |---|---|---:|
 | 1, the doors | `PlainPublisher::declare` 733, `declare_publisher_into` 0 / 287, `declare_querier_into` 0 / 1,063, `door::declare_entity` 612 / 0, `door_entity` 117, `Session::declare_entity` 183 / 204, `Session::declare_filtered` 391 / 384; `PublisherHandle`, `PlainPublisher`, `QuerierHandle`, `Filtered`, `DeclareRequest`, `FilteredRequest`, `EntityOrder`, `DeclaredFiltered`, `RowOrder` | 2,036 / 2,788 |
-| 2, the declaration | `SessionTables::declare` 3,284 / 3,427, `name_key` 233, `declare_own` 228 / 231, `DeclareOrder::new` 277, `admit_key` 572, `admit_listener` 883 / 1,280, `number_and_hold` 45, `give_back` 40 / 43, `keyexpr_row_by_id` 115; `KeyStated`, `DeclareOrder`, `Step`, `Made`, `KeyTold`, `RowFacts`, `FilterAsk`, `OwnDeclaration` | 5,677 / 6,223 |
+| 2, the declaration, as it was planned | `SessionTables::declare` 3,284 / 3,427, `name_key` 233, `declare_own` 228 / 231, `DeclareOrder::new` 277, `admit_key` 572, `admit_listener` 883 / 1,280, `number_and_hold` 45, `give_back` 40 / 43, `keyexpr_row_by_id` 115; `KeyStated`, `DeclareOrder`, `Step`, `Made`, `KeyTold`, `RowFacts`, `FilterAsk`, `OwnDeclaration` | 5,677 / 6,223 |
+| 2, what it deleted | `admit_listener` 883, `DeclareOrder::new` 277, `name_key` 227, `tell_keys` 186, `number_and_hold` 45, `give_back` 40; `DeclareOrder`, `Step`, `KeyTold`, `KeyedRow`, `Declaring`, `EntityPlace`, `SubscriberPlace`, `KeyAdmitted` | 1,658 on nostd |
 | 3, the undeclaration | `undeclare_entity_as` 99, `release_keyexpr` of the engine 201 / 224, `let_go_of_keyexpr` 86 / 89, `tell_gone` 318 / 658, `tell_key_gone` 48 / 83; `RowGone`, `KeyexprGone`, `Undone` | 752 / 1,153 |
 | 4, the telling | the walk of `at_once::tell_rows` at a declaration: the row just written is told from where it stands; the replay keeps the walk | instructions alone |
 
@@ -160,6 +163,31 @@ it by kind; the door's ask is now the engine's. What grew, nostd / api:
 | `querier_asks` | - / +443 | moved: the options read, from `declare_querier_into` (1,062) |
 | `declare_publisher_part` | - / +461 | spread: `door::declare_by` is compiled into it, into `door::declare` and into the advanced subscriber's entities. Step 2 pays it: the key step `declare_by` states (`KeyStated`) goes |
 
+### 5.2 Step 2, measured
+
+Steps 1 and 2 together, 50d5e13e14 against main 8b63f26613 (`scripts/size-verdict.sh`), and step 2
+alone, that less section 5.1's:
+
+| image | both | step 2 | RAM |
+|---|---:|---:|---:|
+| nostd | -1,724 | -332 | 0 |
+| pdef | -2,828 | -36 | 0 |
+| api | -2,396 | -236 | 0 |
+| ship | -2,564 | -308 | 0 |
+
+Step 2 was to delete 2,800 on nostd or be read again. It did not: 332. The six bodies of the row
+above are gone and no second way stands beside the one that is left, but their work went into the
+bodies that stayed. On nostd, step 1 against step 2:
+
+| body | step 1 | step 2 |
+|---|---:|---:|
+| `SessionTables::declare` | 3,199 | 3,208 |
+| `write_listener` | 506 | 1,112 |
+| `admit_key` | 517 | 678 |
+| `Session::declare_row` | 837 | 1,275 |
+| `Session::declare_matching` | 651 | 806 |
+| `acquire_keyexpr_on_links` | 241 | 292 |
+
 ## 6. Targets
 
 Each target is an estimate, not a measurement. The bodies of section 1 but the key expression's
@@ -184,13 +212,22 @@ The decoding of a peer's Declare (`lend_view::<DeclareView>`, 4,052 on nostd of 
 what a peer declared and is no body of a declaration made here. It is in no row above and no target
 counts it.
 
+**What step 2 says against this.** The values went and the work moved. A value between two bodies
+costs the lines that make and match it, and those are few; what is left is what each body decides:
+the kind's bound, the slot, the key's admission, the refusal and the give-back. Step 2 took
+`DeclareOrder`, `Step`, `KeyTold` and the traits of the rows out and gave back most of their bytes
+in `write_listener` and in the engine. So the targets of this section for the key and the rows are
+not reached by taking more values out. They are reached only where a decision is made once in place
+of twice. The row of a listener and the row of a write filter each decide their bound, their slot and
+their admission: that is the next reading.
+
 **What the earlier steps say against this.** Moving the telling into the tables grew nostd by 480,
 and the duplicate lines inside the five bodies summed to 1,300 to 2,550, not 10,000
 (`docs/size/steps/one-declaration-table.md` section 5). So the target is not reached by folding
 bodies into one another. It is reached only if the values of section 3 go, because a body that
 fills a row in place has no line that builds, matches or copies them. Step 2 is the test of it: it
-is measured on nostd when it compiles, and if it deletes less than half its estimate (2,800) this
-note is read again before step 3.
+was measured on nostd when it compiled and deleted 332, less than half its estimate (2,800), so this
+note was read again before step 3: the paragraph above is that reading.
 
 ## 7. Every find of a row, and the one kept
 
@@ -205,9 +242,9 @@ A find reads a row by its handle (`find_row`); a step is one `next_row` of a wal
 |---|---|---:|---:|---|
 | declaration | `declare_keyexpr_on`: the key among the declared ones | 0 | 1 | yes, the one find |
 | declaration | `keyexpr_row_by_id` from `declare_keyexpr_on`: whether the new id is taken | 0 | 1 | where ids are shared or wrapped |
-| declaration | `declare_own`: the row just made, for its stage and the outbound gate | 2 | 0 | no, the row is in hand |
-| declaration | `keyexpr_row_at` from `SessionTables::declare` and `tell_keyexpr` (4 calls) | 2 | 0 | no |
-| declaration | `admit_key`: the declaration the entity's key is named by | 1 | 0 | no |
+| declaration | `declare_own`: the row just made, for its stage and the outbound gate | 2 | 0 | gone, step 2 |
+| declaration | `keyexpr_row_at` from `SessionTables::declare` and `tell_keyexpr` (4 calls) | 2 | 0 | gone, step 2 |
+| declaration | `admit_key`: the declaration the entity's key is named by | 1 | 0 | gone, step 2, where it is the entity's own |
 | declaration | `admit_listener`: the rows of the kind counted against its bound | 0 | 1 | a count kept beside the bound, if it costs no RAM; else the walk |
 | declaration | `announce_key` and `declared_as` from it: the key's row, to tell it | 2 | 0 | no |
 | declaration | `tell_groups_declared` and `declared_as` from it: the entity's row, to tell it | 2 | 0 | no |
@@ -229,10 +266,16 @@ and no clock read of wz's own. A build whose turn the program does not drive rea
 are the turn's, not this replacement's. Of the five `live`, the door's two (the key lent, the row
 checked to stand) go with the finds they guard.
 
-**The rule of step 2.** `declare_keyexpr_on` and the row's write answer the row itself, under the
-take they ran in; what reads a row after that takes the row. The program's handle keeps the row's
-word, and the undeclaration's one find turns it into the row. A handle is made into a row nowhere
-else on these two paths, and a test counts the finds of one declaration and one undeclaration.
+**The rule of step 2.** `declare_keyexpr_on` answers where the row it found or made lies, with the hold
+it took, and `admit_key` reads the row there. `tell_keyexpr` looks for a row only where a session
+tells a key with its first entity. So the tables' declaration finds the key's declaration once, by the
+key, for every kind, and nothing by a handle; `a_declaration_finds_the_declaration_of_its_key_once`
+counts it. A key declared for the first time also asks whether the id it takes is free, the second row
+of the table. An entity announced on a declaration its caller holds still finds that one by its handle.
+
+The finds of the engine's telling and of the door are step 4's, and the undeclaration's are step 3's,
+whose test counts them: the program's handle keeps the row's word, and the undeclaration's one find
+turns it into the row.
 
 ## 8. Capabilities
 
