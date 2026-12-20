@@ -508,10 +508,10 @@ impl<
 #[cfg(all(target_pointer_width = "32", target_os = "none"))]
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
+    assert!(size_of::<Option<JoinFacts>>() == 320, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    assert!(size_of::<MemberPlace>() == 5_736, "a group's member table");
-    assert!(size_of::<MemberRejoin>() == 56, "a group's member buffers");
+    assert!(size_of::<MemberPlace>() == 5_992, "a group's member table");
+    assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
     assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
 
