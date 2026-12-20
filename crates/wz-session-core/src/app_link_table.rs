@@ -3040,12 +3040,12 @@ mod tests {
 
     /// A handle names its row's place: a link of the heap and one of a lent run are each reached
     /// by their own handle, the heap's first row at place 0 and a run's under a tag of its own; a
-    /// link whose row a withdraw moved to the heap is still found by its handle, by the walk, and
+    /// link whose row a withdraw moved to the heap is still found by its handle, in the heap, and
     /// the run's freed place answers for no handle. Turned red by a place that names another row
     /// (`Place::at` or `Place::of` taking the wrong bits), a reach that does not check that the
-    /// row there holds the handle, or a fallback walk left out, which loses the moved link.
+    /// row there holds the handle, or the heap's search left out, which loses the moved link.
     #[test]
-    fn a_handle_reaches_its_row_by_its_place_and_a_moved_row_by_the_walk() {
+    fn a_handle_reaches_its_row_by_its_place_and_a_moved_row_in_the_heap() {
         const PLACE: LinkHandle = (1 << 24) - 1;
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(2, 0, queue);
@@ -3080,6 +3080,38 @@ mod tests {
             None,
             "a place alone names no link"
         );
+    }
+
+    /// A session dropped before the program closed its link: the withdraw before its storage goes
+    /// back moves the link's row out of it, so the close owed to the program is still made once and
+    /// the program's answers on the handle after are read off that row, whatever the storage holds
+    /// once it went back. The storage is overwritten before it is freed, as memory reused is.
+    /// Turned red by a row left in the storage it lent, whose handle the overwrite then loses, and
+    /// by a row dropped at the withdraw, which loses the owed close.
+    #[test]
+    fn a_link_the_program_has_not_closed_outlives_its_sessions_storage() {
+        let queue = Quota::at_most(64);
+        let (storage, queues) = lent_storage(1, 0, queue);
+        let mut table = AppLinkTable::new();
+        let lender = table.lend_rows(queues);
+        let link = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .unwrap();
+        let _ = table.opened(link, ProgramOpen::Up);
+        let effects = table.release(link);
+        table.withdraw(lender);
+        // SAFETY: the span is the test's, which the table reaches no more after the withdraw.
+        unsafe { core::ptr::write_bytes(storage.base.as_ptr(), 0xA5, storage.layout.size()) };
+        drop(storage);
+        let performed = perform(&mut table, effects);
+        assert_eq!(performed.close, [link], "the owed close is made once");
+        assert_eq!(
+            table.received(link, b"late", None),
+            Err(InboundRefusal::TooLarge),
+            "the moved row answers, holding no storage"
+        );
+        assert!(table.close_done(link).is_empty(), "the close is done");
+        assert_eq!(table.state(link), None, "and the row is free");
     }
 
     /// What is due is counted where it is made and where it is taken: a wake, a drained and a
