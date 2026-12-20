@@ -912,6 +912,10 @@ mod tests {
     /// feature.
     #[cfg(all(feature = "multi-thread", target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a thread the interpreter starts takes no name from the thread that starts it, as one the kernel starts does"
+    )]
     fn the_polling_task_is_named_by_its_role_only_where_thread_names_is_on() {
         fn own_name() -> [u8; 16] {
             let mut name = [0u8; 16];
