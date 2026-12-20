@@ -10,8 +10,8 @@ owner = "open-place-1219"
 # Replacement OP, step 4. Heap at open: -144 B, three blocks, each session over the program's
 # transport. The wake is a row of the image (ArenaPart::LinksWake), lent at the open before the
 # session's waits are taken; its wakers hold a count of it, and it a count of the image.
-# Size at aa1ffd60e6 against fe2aaf9680 (OP-3): nostd +0, pdef +16 (inlining of the
-# face table's walk), api +0, ship -320, RAM +0 in all four.
+# Size at 67dd66e44a against e8c2b408fe (main, toolchain 471fcdf7): nostd +0, pdef +0,
+# api +0, ship +0, RAM +0 in all four; the waits of an open lending no placed wake keep their place.
 estimate = [-100, 50]
 deletes = ["Waits::new (Arc<LinkWake>)", "every_wake (Arc<Counted>) of an owning stack wake", "Waits::stack_waker (Arc<StackWoken>)", "ProgramSide's Arc<Counted> joined wake and its written flag"]
 after = ["OP-1"]
