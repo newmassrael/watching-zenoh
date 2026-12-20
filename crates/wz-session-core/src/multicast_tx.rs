@@ -2160,7 +2160,7 @@ mod lent_get_tallies {
                         let parts = GetParts {
                             rid: 7,
                             key,
-                            query: QueryParts {
+                            query: &QueryParts {
                                 value,
                                 attachment,
                                 qos,
@@ -2203,7 +2203,7 @@ mod lent_get_tallies {
         let admin = GetParts {
             rid: 7,
             key: WireKey::literal("@/demo").expect("a literal"),
-            query: QueryParts {
+            query: &QueryParts {
                 value: values[1],
                 attachment: b"attached",
                 ..QueryParts::PLAIN

@@ -2224,7 +2224,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 qos,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2239,7 +2239,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 anyke: true,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2255,7 +2255,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 parameters: &parameters,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },

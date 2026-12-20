@@ -1075,9 +1075,10 @@ mod tests {
         );
     }
 
-    /// Every buffer goes back at once where the rows that held them were emptied without the
-    /// staging, as a table's are when its session ends, and each may be claimed again. Turned red
-    /// by a `let_go_every` that leaves the staging holding a buffer (`ReclaimsChains::reclaim`).
+    /// Every buffer goes back with the rows that held them where those are emptied without the
+    /// staging, as a table's are when its session ends, and each may be claimed again once the
+    /// staging's count goes back with `let_go_every`. Turned red by a chain that leaves its buffer
+    /// with the staging, or a `reclaim` that leaves the count.
     #[test]
     fn every_buffer_goes_back_once_the_rows_are_emptied() {
         let mut table = Table::<4>::new();
@@ -1088,9 +1089,13 @@ mod tests {
         let _ = read_member(&mut members, 2, frag(true, true, b"ef"));
         let _ = read_member(&mut members, 2, frag(false, true, b"gh"));
         members.rows = [MemberColumn::EMPTY; 3];
-        assert_eq!(cells.in_use(), 4, "CONTROL: the staging holds each yet");
-        members.rejoin.let_go_every();
         assert_eq!(cells.in_use(), 0, "every row's buffers went back");
+        assert_eq!(
+            read_member(&mut members, 2, frag(true, false, b"i")).0,
+            Rejoined::of(Rejoin::NoBuffer, None),
+            "CONTROL: the staging counts each chain yet"
+        );
+        members.rejoin.let_go_every();
         assert_eq!(
             read_member(&mut members, 2, frag(true, false, b"i")),
             (HANDED, Some(b"i".to_vec())),

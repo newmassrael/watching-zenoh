@@ -1517,18 +1517,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Under `refuse` that one is told its failure and handed to none of them, as zenoh-pico's put
     /// delivers locally only once its remote send succeeded
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). Asked with
+    /// nothing of the session taken: the put may have been dropped behind its holder.
     #[cfg(feature = "local-subscriber")]
     fn hands_on(&self, error: FanoutError) -> bool {
         #[cfg(all(feature = "admission-retry", feature = "listen"))]
         if error == FanoutError::RetrySpent {
             return true;
         }
-        crate::engine::room_wait::of_a_link(&Err(error))
-            && !(wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
-                && self
-                    .live()
-                    .is_none_or(|core| core.0.engine.policy.send_without_link().refuses_unlinked()))
+        crate::engine::room_wait::of_a_link(&Err(error)) && !self.refuses_unlinked.contains(&true)
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or

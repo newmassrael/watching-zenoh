@@ -1,0 +1,14 @@
+title = "a reply and an Err are checked and written by one body"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-body-1220"
+change = "Ibb34b6eadefc7702f42ac6d593d36ec04f45c73c"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# The body says its header, a Put's, a Del's or an Err's, so one check of the bounds and one layout
+# serve the three. Measured at 8b91d345fd: api -384 against the step before it.
+# The branch against main 0d886102a7: nostd -16, pdef -1611, api -2747, ship -2676, RAM 0 in all four.
+estimate = [200, 400]
+deletes = ["lent_response::Arm", "lent_response::ErrBody"]

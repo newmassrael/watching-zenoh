@@ -688,9 +688,11 @@ mod asked {
     }
 
     /// A governed group is not asked a query on a key the egress rules deny: the get issues no leg
-    /// to it and the member's queryable is asked nothing, while the get on the open key after it
-    /// is answered. Turned red by a governed group's query not asked of the rules
-    /// (`GroupFace::ask`).
+    /// to it, ends before it returns though the group's two members were owed a Final each, and the
+    /// member's queryable is asked nothing, while the get on the open key after it is answered.
+    /// Turned red by a governed group's query not asked of the rules (`GroupFace::ask`), or by the
+    /// unsent group's Finals not all taken back (`members` in `Session::ask_legs`): the get stands
+    /// until its deadline.
     #[test]
     fn a_governed_group_is_not_asked_a_denied_query() {
         let turns = Turns::new(SEED);
@@ -703,12 +705,17 @@ mod asked {
             Governs::On,
         );
         let second = member(&turns, &network, 2, None, Governs::Default);
+        let third = member(&turns, &network, 3, None, Governs::Default);
         let asked = Arc::new(AtomicUsize::new(0));
         serve(&second, Arc::clone(&asked));
-        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2), (&third, 3)]);
 
         let (issued, seen) = ask(&first, "lab/secret/a");
         assert_eq!(issued, Ok(0), "no leg to the group");
+        assert!(
+            seen.lock().unwrap().ended,
+            "owed no Final of either member, with no turn of theirs"
+        );
         let (issued, open) = ask(&first, "lab/open/a");
         assert_eq!(issued, Ok(1), "CONTROL: one leg, the group's");
         turns.until("the open get to end", || open.lock().unwrap().ended);
@@ -719,6 +726,7 @@ mod asked {
             1,
             "the member was asked the open query alone"
         );
+        SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }

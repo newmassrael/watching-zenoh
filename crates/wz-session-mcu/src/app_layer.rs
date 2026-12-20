@@ -444,7 +444,7 @@ where
         let sent = actions.send_get_parts(wz_session_core::query_parts::GetParts {
             rid,
             key,
-            query: wz_session_core::query_parts::QueryParts {
+            query: &wz_session_core::query_parts::QueryParts {
                 parameters: request.parameters,
                 consolidation: request.consolidation,
                 target: request.target,

@@ -805,7 +805,26 @@ fn two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys()
 #[test]
 fn a_dial_locators_mutual_tls_keys_present_its_client_certificate() {
     let _program = crate::programs::admit();
-    let scratch = Scratch::new("locator-mtls");
+    unsafe { present_a_client_certificate_from(&Scratch::new("locator-mtls")) };
+}
+
+/// A dial whose locator names its material by three long paths opens as one of short paths does:
+/// the paths are the config of its link, as zenoh-pico reads them
+/// (`vendor/zenoh-pico/src/link/unicast/tls.c` @ `static _z_config_t _z_tls_merge_config(`), and
+/// no part of the locator the session is held to a bound of. The directory alone is longer than
+/// half that bound, so no two of the paths fit it. Turned red by an endpoint's row that holds the
+/// keys of its material, whose open is refused as out of memory.
+#[test]
+fn a_dial_locator_of_long_material_paths_presents_its_client_certificate() {
+    let _program = crate::programs::admit();
+    let long = "d".repeat(wz_session_core::caps::MAX_LOCATOR_LEN / 2);
+    unsafe { present_a_client_certificate_from(&Scratch::new(&long)) };
+}
+
+/// A dial whose locator names the roots and the client's chain and key by files of `scratch`
+/// opens to a listener that requires a client certificate, and one that names no client pair does
+/// not.
+unsafe fn present_a_client_certificate_from(scratch: &Scratch) {
     unsafe {
         let in_an_hour = std::time::SystemTime::now() + Duration::from_secs(3600);
         let (server, server_key) = loopback_cert_key_pem_expiring_at(in_an_hour);

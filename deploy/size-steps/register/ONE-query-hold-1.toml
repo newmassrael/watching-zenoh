@@ -1,0 +1,14 @@
+title = "a held reply's runs lie in its row by place, read and written by one body each"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-body-1220"
+change = "Iec3798fc023e7a706da2a046ddc883e733ecf135"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Six lengths and two held ids become the ends of the runs in the row's one byte room; one loop
+# keeps them and one read cuts them. The row's room grows by the two ids' 32 bytes, the row itself
+# shrinks. Measured at 79495f277d: api -527 against the step before it, static RAM 0.
+estimate = [400, 700]
+deletes = ["reply_hold::append", "reply_hold::zid", "HeldReply::part", "HeldReply::after_key", "HeldReply::after_payload", "HeldReply::after_schema"]
