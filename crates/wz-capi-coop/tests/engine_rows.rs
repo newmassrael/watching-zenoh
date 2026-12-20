@@ -85,7 +85,7 @@ fn config() -> CoopConfig {
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits,

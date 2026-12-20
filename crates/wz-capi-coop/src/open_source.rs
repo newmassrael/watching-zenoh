@@ -267,20 +267,40 @@ pub struct OpenInput<'a> {
 }
 
 impl<'a> OpenInput<'a> {
-    /// The input of `config` over `endpoints`, views the ABI holds in the order the session
-    /// dials, listens on and joins them, and which states no link apart from the session's. The
-    /// config counts the lists as they are, so its count is never another list's.
-    pub fn of(config: CoopConfig, endpoints: OpenEndpoints<'a>) -> Self {
+    /// The input of `config` whose endpoints' texts are `dial` and `listen`, held as views by
+    /// the ABI, in the order the session dials and listens on them, and which joins no group and
+    /// states no link apart from the session's. The config counts the lists as they are, so its
+    /// count is never another list's.
+    pub fn of(config: CoopConfig, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
         Self {
             config: CoopConfig {
-                endpoints: Counted::of(endpoints.dial.iter().copied()),
-                listen: Counted::of(endpoints.listen.iter().copied()),
-                groups: endpoints.groups.len(),
+                endpoints: Counted::of(dial.iter().copied()),
+                listen: Counted::of(listen.iter().copied()),
+                groups: 0,
                 ..config
             },
-            endpoints,
+            endpoints: OpenEndpoints {
+                dial,
+                listen,
+                groups: &[],
+            },
             #[cfg(feature = "link-settings")]
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
+        }
+    }
+
+    /// This input, joining `groups`, which its config counts.
+    pub fn joining(self, groups: &'a [GroupJoin<&'a str>]) -> Self {
+        Self {
+            config: CoopConfig {
+                groups: groups.len(),
+                ..self.config
+            },
+            endpoints: OpenEndpoints {
+                groups,
+                ..self.endpoints
+            },
+            ..self
         }
     }
 }

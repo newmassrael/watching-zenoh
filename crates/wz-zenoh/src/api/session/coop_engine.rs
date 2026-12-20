@@ -499,6 +499,7 @@ impl CoopSession {
         let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
         let PlannedOpen {
             config,
+            groups,
             policy,
             session,
             admin_space,
@@ -548,11 +549,16 @@ impl CoopSession {
         // The open reads the endpoints' texts as views of the plan's, which outlive it.
         let dial_views: Vec<&str> = dial_texts.iter().map(String::as_str).collect();
         let listen_views: Vec<&str> = listen_texts.iter().map(String::as_str).collect();
+        let group_views: Vec<_> = groups
+            .iter()
+            .map(|join| join.with_endpoint(String::as_str))
+            .collect();
         let engine = Session::assemble(
             session_links,
             clock,
             host::entropy(),
-            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views),
+            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+                .joining(&group_views),
             policy,
             key_ids,
             wz_capi_coop::arena::OpenStorage {

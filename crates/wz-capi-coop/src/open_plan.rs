@@ -194,8 +194,11 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
 /// through it reads.
 pub struct PlannedOpen {
     /// The config the engine opens the session from, which counts the texts [`engine_texts`]
-    /// makes of the plan's endpoints.
+    /// makes of the plan's endpoints, and [`Self::groups`].
     pub config: CoopConfig,
+    /// The groups the plan joins, which the ABI hands the open as views
+    /// ([`crate::open_source::OpenInput::joining`]).
+    pub groups: Vec<wz_capi_port::group::GroupJoin>,
     /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
     pub policy: SessionPolicy,
     /// What the session applies itself above its links (`OpenPlan::session`).
@@ -447,7 +450,7 @@ impl PlannedOpen {
             listen: engine_count(&plan.listen),
             accept_pending,
             max_faces,
-            groups: plan.groups,
+            groups: plan.groups.len(),
             clock_moves: choices.clock_moves,
             // The clock the document's roles stamp with, under the runtime limits the plan resolved;
             // `UHLC_MAX_DELTA_MS` moves its bound over them, as it moves zenoh's runtime's.
@@ -559,6 +562,7 @@ impl PlannedOpen {
         };
         Ok(Self {
             config,
+            groups: plan.groups,
             policy: plan.session_policy,
             session: plan.session,
             admin_space: plan.admin_space,

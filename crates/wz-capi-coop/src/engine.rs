@@ -26300,7 +26300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A walk that looks its node up names the rows its look writes, which no row holds yet.
         let dials = dial_rows(&core.0.engine.config);
         let ports = core.0.engine.config.listen.count;
-        let groups = core.0.engine.config.groups.len();
+        let groups = core.0.engine.config.groups;
         judge_peer_slots(rows, |slot| {
             link_sets::numbered_by_session(slot, dials, ports, groups)
         })?;
