@@ -330,7 +330,7 @@ mod wait_parked {
     /// park on none: each wait looks once and returns, as an image's waits do.
     #[derive(Clone)]
     pub(super) struct Waits {
-        wake: Option<Lent>,
+        wake: Option<LentWake>,
         /// The session's clock every bounded wait counts on, when it is one the program moves.
         /// Held here and not in the wake: the clock's watch holds the wake's waker.
         clock: Option<super::SharedClock>,
@@ -338,7 +338,7 @@ mod wait_parked {
 
     /// A wake lent, and the waker every wait on it hands the program's calls.
     #[derive(Clone)]
-    struct Lent {
+    struct LentWake {
         wake: Shared<LinkWake>,
         waker: Waker,
     }
@@ -391,7 +391,7 @@ mod wait_parked {
             if let Some(clock) = &self.clock {
                 clock.watch_moves(waker.clone());
             }
-            self.wake = Some(Lent { wake, waker });
+            self.wake = Some(LentWake { wake, waker });
             Ok(())
         }
 
