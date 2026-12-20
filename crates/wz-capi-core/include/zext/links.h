@@ -340,7 +340,7 @@ zext_config_set_link_sets(z_loaned_config_t *config,
 /* ================================================ a config's table of peers
  *
  * A table of a config that gives a node, named by its zid, a slot of its own
- * besides the slot of the link it came through (the dial role's 0, a port's, a
+ * besides the slot of the link it came through (a connect row's, a port's, a
  * group's): a set that names the slot reaches that node's face alone, on
  * whichever port its link came in and whichever end dialled, so a publisher, a
  * subscriber, a queryable, a querier, a liveliness token, a put and a get are

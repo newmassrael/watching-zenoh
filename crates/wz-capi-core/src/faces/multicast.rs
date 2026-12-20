@@ -48,9 +48,7 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use wz_runtime_tokio::multicast_glue::{
-    McastGroupMembership, MulticastMember, MulticastTxProducer,
-};
+use wz_runtime_tokio::multicast_glue::{McastGroupMembership, MulticastTxProducer, PeerFacts};
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
 #[cfg(feature = "queryable")]
 use wz_runtime_tokio::session::Queryable;
@@ -88,7 +86,7 @@ use wz_session_core::wire_id::EntityId;
 /// member, labelled as every engine labels one (`GroupMemberLink::of_group`): a UDP datagram link,
 /// or a raweth one.
 fn member_snapshot(
-    member: &MulticastMember,
+    member: &PeerFacts,
     src: &str,
     group: &str,
     endpoint: &str,
@@ -133,7 +131,7 @@ pub(super) struct McastFaceEntry {
     pub(super) slot: Option<LinkSlot>,
     /// The members announced as connected so far, each as it was announced, so a
     /// departure is announced as the arrival was even when the join that held it is gone.
-    pub(super) announced: Vec<(MulticastMember, FaceSnapshot)>,
+    pub(super) announced: Vec<(PeerFacts, FaceSnapshot)>,
     /// The Interest each write filter asked the group by, keyed by the filter, so the filter's
     /// end ends it on the group ([`GroupDeclarations::asks_for_filters`]).
     pub(super) filters: BTreeMap<FilterId, u64>,
@@ -670,7 +668,7 @@ impl SharedSession {
     /// member that re-joined changed is never reported twice at once. The events run
     /// outside the registry lock ([`Self::fire_face_event`]), to the watches made when the
     /// members were listed or unlisted.
-    pub(crate) fn group_members_moved(&self, id: u64, members: &[MulticastMember]) {
+    pub(crate) fn group_members_moved(&self, id: u64, members: &[PeerFacts]) {
         let (departed, arrived, watched) = {
             let mut guard = self.lock();
             // In the step that lists and unlists the members: a watch made from here on finds
@@ -724,7 +722,7 @@ impl SharedSession {
         self.group_memberships()
             .iter()
             .flat_map(McastGroupMembership::members)
-            .map(|member| member.peer.as_slice().to_vec())
+            .map(|member| member.zid.as_slice().to_vec())
             .collect()
     }
 

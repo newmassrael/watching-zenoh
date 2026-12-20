@@ -1532,6 +1532,9 @@ pub enum StatementNotHonoured {
     /// cannot tell one link's send from another's would leave it empty, which reads as a call that
     /// reached no link.
     LinkReport,
+    /// A get that asks to see no timestamp (policy `entity-timestamp-opt-in`), in a build that
+    /// shows every one.
+    HiddenTimestamp,
     /// A publisher gated on each link by its history (`link-history-gate`): an engine that
     /// gates none would send a new link its live puts before the history that link owes.
     #[cfg(feature = "link-history-gate")]
@@ -1642,6 +1645,10 @@ impl core::fmt::Display for StatementNotHonoured {
             }
             Self::LinkReport => {
                 "this engine does not report a query's or a publish's sends link by link"
+            }
+            Self::HiddenTimestamp => {
+                "this engine hides no timestamp from a get \
+                 (policy entity-timestamp-opt-in)"
             }
             #[cfg(feature = "link-history-gate")]
             Self::LinkHistory => {

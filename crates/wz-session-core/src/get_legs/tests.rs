@@ -126,22 +126,18 @@ fn a_count_takes_a_final_of_any_face_and_a_loss_takes_nothing() {
 
 /// A count takes back what a leg that went out to nobody owed, a group's members whole and one
 /// of each link of a take-back, and no more than it owes. Turned red by a take-back of a group
-/// that takes one Final (`take_back` ignoring the leg), or by one that wraps below zero.
+/// that takes one Final (`take_links` ignoring its members), or by one that wraps below zero.
 #[test]
 fn a_count_takes_back_what_an_unsent_leg_owed_and_no_more() {
     let mut owed = FinalCount::default();
     owed.owe_links(&[0b111]);
     assert_eq!(owed.owe(9, LegOwes::Members(4)), Some(4));
-    assert!(
-        owed.take_back(9, LegOwes::Members(4)),
-        "the group's members whole"
-    );
-    owed.take_links(&[0b011]);
+    // The group's place and two links: its first member by its bit, the other three beside it.
+    owed.take_links(&[0b10_0000_0011], 3);
     assert!(owed.owes(0), "CONTROL: one link's leg is left");
-    assert!(!owed.take_back(9, LegOwes::Members(2)), "more than it owes");
-    assert!(owed.take_back(2, LegOwes::Final));
-    assert!(owed.is_empty());
-    owed.take_links(&[0b1]);
+    owed.take_links(&[0b100], 0);
+    assert!(owed.is_empty(), "the group's members whole");
+    owed.take_links(&[0b1], 2);
     assert!(
         owed.is_empty() && !owed.answer(0),
         "no take-back below nothing"
@@ -149,14 +145,14 @@ fn a_count_takes_back_what_an_unsent_leg_owed_and_no_more() {
 }
 
 /// A face's column takes back a leg that went out to nobody by the face's own bit, a group's whole
-/// count with it, whatever the leg said. Turned red by a take-back that reads the leg's count.
+/// count with it, whatever members the take-back states. Turned red by one that reads their count.
 #[test]
 fn a_faces_column_takes_back_a_leg_by_its_bit() {
     let mut owed = OwedLegs::<1, 2>::NONE;
     assert_eq!(owed.owe(4, LegOwes::Members(3)), Some(3));
-    assert!(owed.take_back(4, LegOwes::Final), "the group's whole count");
-    assert!(owed.is_empty());
-    assert!(!owed.take_back(4, LegOwes::Final), "taken back once");
+    owed.take_links(&[1 << 4], 0);
+    assert!(owed.is_empty(), "the group's whole count");
+    assert_eq!(owed.group_finals(4), 0, "nothing left of its count");
 }
 
 /// The first bit set at or after a place is found in its own word and in the words after it, from

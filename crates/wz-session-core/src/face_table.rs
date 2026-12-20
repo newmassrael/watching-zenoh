@@ -571,13 +571,17 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>> Drop
     }
 }
 
-/// What a member of a group said of itself as it came: its zid, the address it speaks from and
-/// what it is, as a row of the faces names it to the watchers.
+/// One member of a group: its zid, the address it speaks from and what it is, the three facts
+/// upstream's multicast `TransportPeer` gives a node's adminspace
+/// (`io/zenoh-transport/src/multicast/transport.rs` @
+/// `pub(super) fn get_peers(&self) -> Vec<TransportPeer> {`). The group's member table lists its
+/// members so, an arrival names the member so, and a row of the faces names it so to the watchers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerFacts {
     /// The peer's zid.
     pub zid: SessionZid,
-    /// The address the peer speaks from.
+    /// The address the peer's datagrams come from, by which the member table finds it, and which
+    /// upstream records as the member's locator, the `dst` of its one link.
     pub addr: SocketAddr,
     /// What the peer is.
     pub whatami: WhatAmI,

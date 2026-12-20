@@ -47,7 +47,7 @@
 //! code spans rather than links: the first two are `session-multicast`-gated
 //! and absent from the default-feature rustdoc run Layer C1bz measures.)
 
-use crate::multicast_peer_arrived::MulticastPeerArrived;
+use crate::face_table::PeerFacts;
 use crate::multicast_peer_lost::MulticastPeerLost;
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
@@ -126,7 +126,7 @@ pub trait MulticastStatsRecorder {
     }
 
     /// A peer was admitted to the group.
-    fn peer_arrived(&self, _arrived: &MulticastPeerArrived) {}
+    fn peer_arrived(&self, _arrived: &PeerFacts) {}
 
     /// A peer left the group, announced or inferred.
     fn peer_lost(&self, _lost: &MulticastPeerLost) {}
@@ -214,7 +214,7 @@ impl<R: MulticastStatsRecorder> MulticastStatsRecorder for Option<R> {
         }
     }
 
-    fn peer_arrived(&self, arrived: &MulticastPeerArrived) {
+    fn peer_arrived(&self, arrived: &PeerFacts) {
         if let Some(inner) = self {
             inner.peer_arrived(arrived);
         }
@@ -291,7 +291,7 @@ impl<R: MulticastStatsRecorder + ?Sized> MulticastStatsRecorder for &R {
         (**self).network_record_received(zid, priority, class);
     }
 
-    fn peer_arrived(&self, arrived: &MulticastPeerArrived) {
+    fn peer_arrived(&self, arrived: &PeerFacts) {
         (**self).peer_arrived(arrived);
     }
 
@@ -529,11 +529,11 @@ impl<R: crate::link::SessionRuntime> MulticastStatsRecorder for GroupStats<R> {
         self.on_partitions(|kept| kept.metrics.received_network_message(zid, priority, class));
     }
 
-    fn peer_arrived(&self, arrived: &MulticastPeerArrived) {
+    fn peer_arrived(&self, arrived: &PeerFacts) {
         self.counters.peer_arrived(arrived);
         self.on_partitions(|kept| {
             kept.metrics
-                .peer_joined(arrived.peer.as_slice(), arrived.whatami);
+                .peer_joined(arrived.zid.as_slice(), arrived.whatami);
         });
     }
 
@@ -653,7 +653,7 @@ impl<R: MulticastStatsRecorder + ?Sized, C: Fn() -> u32> MulticastStatsRecorder
         self.inner.network_record_received(zid, priority, class);
     }
 
-    fn peer_arrived(&self, arrived: &MulticastPeerArrived) {
+    fn peer_arrived(&self, arrived: &PeerFacts) {
         self.inner.peer_arrived(arrived);
     }
 

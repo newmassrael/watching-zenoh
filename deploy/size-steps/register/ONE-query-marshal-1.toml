@@ -1,0 +1,13 @@
+title = "a query's marshal is written from the engine's one record of it"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-body-1220"
+change = "I4a5fd49f2b83f8acc1c50c986c40e0412ebcee5c"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# The dispatch hands the marshal its own view, and a kept copy a view over its block.
+# Measured with ONE-query-answer-1.
+estimate = [100, 300]
+deletes = ["QueryShown"]
