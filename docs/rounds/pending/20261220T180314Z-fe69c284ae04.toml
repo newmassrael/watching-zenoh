@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that gossips rests once its gossip is carried: the debt that begin_carry clears is counted as a change of what the session owes.
+'''
+changes = '''
+begin_carry calls the ledger's moved() when it clears the debt. The test world's close of a session is not run while its thread panics, which had turned this failure into a hang.
+'''
+verification = '''
+Two peers on the loopback, 60 seconds at rest after the gossip: 119,959 ms of CPU before, 48 ms after. The 14 tests of gossip pass with threads and without. The forms of gate 1l compile. The default builds of the pico ABI have no gossip and do not change.
+'''
+carry = '''
+None. Each input of the due was read for the same gap, and gossip was the only one.
+'''
