@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Tests whose answers come from a second thread are built where calls come from two.
+'''
+changes = '''
+tests/queryable.rs: three tests that answer from another thread need threads. engine/told.rs: the test of a seat asks each seat the build has once.
+'''
+verification = '''
+The three tests pass in the form of threads and are not built in the form of one; the seat test passes in the form of one link.
+'''
+carry = '''
+The text of the threads feature allows calls the program orders itself, where the lockset check refuses them.
+'''

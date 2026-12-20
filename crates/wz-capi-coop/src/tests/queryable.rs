@@ -716,7 +716,7 @@ fn a_hold_a_callbacks_reply_raised_ends_with_the_callback_and_holds_no_other_que
 #[cfg(all(
     feature = "std",
     feature = "query-replies-with-final",
-    any(feature = "threads", feature = "listen", feature = "group")
+    feature = "threads"
 ))]
 #[test]
 fn a_reply_by_a_returned_callbacks_row_leaves_no_hold_on_the_links_replies() {
@@ -2962,7 +2962,11 @@ fn a_keep_outside_its_callback_is_refused() {
 }
 
 /// Answer the query `row` names, whose key is `key`, with `payload` under it, from a thread of its
-/// own that this call waits for: what a program does that hands its query to a worker.
+/// own that this call waits for: what a program does that hands its query to a worker. Built where
+/// the session takes calls from threads beside its own (`threads`): without it one thread makes
+/// every call (`row_callback::OneThread`), and the values a reply reaches have no lock to keep a
+/// second one out.
+#[cfg(feature = "threads")]
 fn reply_beside<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     row: QueryRow,
@@ -2990,6 +2994,7 @@ fn reply_beside<L: CoopLinks + 'static>(
 /// zenoh-pico's, counted by reference (`vendor/zenoh-pico/src/api/api.c` @
 /// `_Z_OWNED_FUNCTIONS_RC_IMPL(query)`). Turned red by a reply that finds its query by the
 /// calling thread alone, which refuses the other thread's with `ReplyError::NoQuery`.
+#[cfg(feature = "threads")]
 #[test]
 fn a_reply_from_another_thread_inside_the_callback_leaves_before_the_final() {
     each_seed(|seed| {
@@ -3075,6 +3080,7 @@ fn a_keep_from_another_thread_inside_the_callback_holds_the_final_for_a_later_re
 /// released after the reply, and the Final after the second. The CONTROL is the wait after the
 /// first release, which sends nothing. Turned red by a reply outside the callback that ends a hold
 /// of its own, or one refused for the thread it is made on.
+#[cfg(feature = "threads")]
 #[test]
 fn a_query_kept_past_its_callback_answers_any_thread_and_ends_with_its_last_keep() {
     each_seed(|seed| {
