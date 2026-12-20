@@ -6789,11 +6789,13 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// What a C callback read of each sample of a stretch: its payload, and the sample it was lent.
+    /// What a C callback read of each sample of a stretch: its payload, and the marshal the cell
+    /// it was lent names. Each sample has a cell of its own, so the cell's own place says nothing.
     unsafe extern "C" fn read_stretch(sample: *const z_loaned_sample_t, context: *mut c_void) {
         let read = &mut *context.cast::<Vec<(Vec<u8>, usize)>>();
         let payload = crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload");
-        read.push((payload.as_slice().to_vec(), sample as usize));
+        let marshal = (*sample.cast::<SampleCell>()).handle.addr();
+        read.push((payload.as_slice().to_vec(), marshal));
     }
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
