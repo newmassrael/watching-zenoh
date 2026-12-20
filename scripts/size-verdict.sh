@@ -54,6 +54,14 @@
 # not judged (the other allocated sections, the sum of the symbols), the symbols that grew most when
 # the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, beside the
 # receipts read, $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>.
+#
+# With SIZE_VERDICT_ASM set to an extended regular expression, the code of each function whose name
+# objdump gives (demangled) it matches is written of the base's image and of the head's beside the
+# per-symbol difference, as $WZ_SIZE_RECEIPTS/diff/<base tree>-<head tree>-<image>.asm.base and
+# .asm.head: `objdump -d --no-show-raw-insn -C` of the file each product keeps beside its receipt
+# (scripts/lib/size_image.py, "The build"), the size telling how much moved and the code what it
+# became. A name is one objdump labels, so an image without a symbol table gives few. Unset, nothing
+# is disassembled.
 # Exit: 0 no image grew; 1 an image grew; 2 a measurement could not be made, or its pair was built by
 # different tools, or HEAD has more than one merge base with origin main.
 set -euo pipefail
@@ -122,10 +130,12 @@ fi
 
 # lay <image> <commit> <toolchain commit>: the receipt of <image> built from <commit> with
 # <toolchain commit>'s rust-toolchain.toml, taken from bx and kept under <commit>'s tree; its path in
-# $kept. A product bx could not make or lay is exit 2, with what bx said.
+# $kept, and the image the product holds beside it in $laid (empty when it holds none). A product bx
+# could not make or lay is exit 2, with what bx said.
 kept=""
+laid=""
 lay() {
-    local c="$1" rev="$2" tc="$3" into said rc=0 rec tree made
+    local c="$1" rev="$2" tc="$3" into said rc=0 rec tree made img
     into="$(mktemp -d "$scratch/laid.XXXXXX")"
     said="$scratch/said"
     "$BX" --product "${ACTION[$c]}" --at "$driver" --source "measured=$rev" --source "toolchain=$tc" \
@@ -139,6 +149,10 @@ lay() {
     if grep -q '"made": *true' "$said"; then made=made; fi
     rec="$into/products/${ACTION[$c]}/receipt"
     [ -f "$rec" ] || die "bx laid no receipt of $c of $(git rev-parse --short=10 "$rev") in $into"
+    laid=""
+    for img in "$into/products/${ACTION[$c]}/image".*; do
+        if [ -f "$img" ]; then laid="$img"; fi
+    done
     tree="$(git rev-parse "$rev^{tree}")"
     { printf 'HOST -\nTOOLCHAIN %s\n' "${BX_TOOLCHAIN:--}"; cat "$rec"; } >"$scratch/receipt"
     kept="$(python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$RECEIPTS" --tree "$tree" \
@@ -177,6 +191,30 @@ judge() {
     echo "      every symbol: $diff_file"
 }
 
+# disassemble <image> <base's file> <head's file>: the code of the functions SIZE_VERDICT_ASM names, of
+# each side's image, written beside the per-symbol difference; a side bx laid no image of is said so.
+# awk reads the expression from its environment, so its backslashes are the caller's.
+disassemble() {
+    local c="$1" side file whole into functions
+    for side in base head; do
+        file="$2"
+        [ "$side" = base ] || file="$3"
+        into="$RECEIPTS/diff/${base_tree:0:12}-${head_tree:0:12}-$c.asm.$side"
+        if [ -z "$file" ]; then
+            echo "      asm $side: bx laid no image of $c"
+            continue
+        fi
+        whole="$scratch/$c.$side.objdump"
+        objdump -d --no-show-raw-insn -C "$file" >"$whole" || die "objdump could not read the $side image of $c"
+        awk '/^Disassembly of section / { keep = 0; next }
+             /^[0-9a-f]+ <.*>:$/ { name = $0; sub(/^[0-9a-f]+ </, "", name); sub(/>:$/, "", name)
+                                   keep = (name ~ ENVIRON["SIZE_VERDICT_ASM"]) }
+             keep { print }' "$whole" >"$into" || die "SIZE_VERDICT_ASM is no expression awk reads"
+        functions="$(grep -c '>:$' "$into" || true)"
+        echo "      asm $side: $into ($functions function(s))"
+    done
+}
+
 mkdir -p "$RECEIPTS/diff"
 [ "$toolchain_moved" -eq 0 ] \
     || echo "size-verdict: the toolchain moves ($base_channel -> $head_channel): the base is judged built by $head_channel"
@@ -184,9 +222,12 @@ echo "size-verdict: HEAD $(git rev-parse --short=10 "$head") against merge base 
 for c in "${cases[@]}"; do
     lay "$c" "$base" "$head"
     base_sym="$kept"
+    base_image="$laid"
     lay "$c" "$head" "$head"
     head_sym="$kept"
+    head_image="$laid"
     [ "$toolchain_moved" -eq 0 ] || share "$c" "$base_sym"
     judge "$c"
+    [ -z "${SIZE_VERDICT_ASM:-}" ] || disassemble "$c" "$base_image" "$head_image"
 done
 exit "$grew"
