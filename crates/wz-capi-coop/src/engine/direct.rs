@@ -2337,6 +2337,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A link has one writer at a time: what the read sends on it (the KeepAlive, a Close, a step
+    /// of the handshake) it sends under the session's send lock, as every other send of the session
+    /// is, and waits for the send that holds it. The session's lock comes after it and is let go of
+    /// first.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    fn sends(&mut self, step: &mut dyn FnMut()) {
+        self.let_go();
+        let _send = self.engine.send_held();
+        step();
+    }
+
     /// A group's step lets the session's lock go for each record it hands out and for each wait in
     /// the group's receive, and takes it again here alone, where its walk next reaches the members'
     /// table, their chains or the group's due: a datagram of one record takes it once. A link's

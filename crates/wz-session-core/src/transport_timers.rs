@@ -32,6 +32,7 @@ use crate::drive::{judge_keepalive, keepalive_deadlines};
 use crate::drive::{judge_lease, lease_deadlines, SessionEngine};
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DUE_READ_ANEW, NO_DUE};
+use crate::lease::LeaseCheckOutcome;
 use crate::link::SessionRuntime;
 use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
@@ -79,7 +80,7 @@ impl TransportTimers {
             engine,
             actions,
             now_ms,
-            Some(&mut |event: IterationEvent<'_, '_>| on_event.event(event)),
+            Some(&mut crate::face_read::walk::Around(on_event)),
         );
     }
 
@@ -114,7 +115,7 @@ impl TransportTimers {
         engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
         now_ms: u64,
-        judge: Option<&mut dyn EventSink>,
+        mut judge: Option<&mut dyn EventSink>,
     ) {
         let judging = judge.is_some();
         // In Established the handshake tracker disarms and the lease's deadline applies: the later
@@ -125,8 +126,10 @@ impl TransportTimers {
             self.handshake
                 .poll_link(engine.get_current_state(), now_ms, actions)
         {
-            if judging && now_ms >= deadline_ms {
-                crate::drive::step_session(engine, event);
+            if now_ms >= deadline_ms {
+                if let Some(sink) = &mut judge {
+                    sink.sends(&mut || crate::drive::step_session(engine, event));
+                }
             }
             handshake_ms = deadline_ms;
         } else if judging
@@ -191,7 +194,10 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             let wake_ms = deadlines.wake();
             if now_ms >= wake_ms {
                 if let Some(sink) = &mut judge {
-                    let outcome = judge_lease(actions, engine, now_ms, deadlines);
+                    let mut outcome = LeaseCheckOutcome::WithinLease;
+                    sink.sends(&mut || {
+                        outcome = judge_lease(actions, engine, now_ms, deadlines);
+                    });
                     sink.event(IterationEvent::Lease(outcome));
                 }
                 reached = true;
@@ -205,7 +211,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
         match deadlines.earliest() {
             Some(deadline_ms) if now_ms >= deadline_ms => {
                 if let Some(sink) = &mut judge {
-                    let outcome = judge_keepalive(actions, now_ms, deadlines);
+                    let outcome = judge_keepalive(actions, now_ms, deadlines, &mut **sink);
                     sink.event(IterationEvent::KeepAlive(outcome));
                 }
                 reached = true;
@@ -219,7 +225,9 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "fragment-pacing")]
     if let Some(pace_ms) = actions.link_pace_due_ms() {
         let pace_ms = if judge.is_some() && now_ms >= pace_ms {
-            actions.pace_link();
+            if let Some(sink) = &mut judge {
+                sink.sends(&mut || actions.pace_link());
+            }
             actions.link_pace_due_ms()
         } else {
             Some(pace_ms)
@@ -234,7 +242,11 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     // once would spin on a link whose room has not come back.
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
-        if actions.send_owed_keep_alive() {
+        let mut sent = false;
+        if actions.owes_keep_alive() {
+            sink.sends(&mut || sent = actions.send_owed_keep_alive());
+        }
+        if sent {
             sink.event(IterationEvent::KeepAlive(
                 crate::lease::KeepAliveCheckOutcome::Emitted,
             ));

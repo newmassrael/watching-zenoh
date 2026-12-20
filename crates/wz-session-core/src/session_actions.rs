@@ -12183,6 +12183,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::link::IdleFlush::Drained
     }
 
+    /// [`Self::offer_kept`] by the read of the link, under `sink`'s hold of its sends
+    /// ([`crate::driver_loop::EventSink::sends`]), taken only where there is something to offer.
+    pub fn offer_kept_under(&self, sink: &mut dyn crate::driver_loop::EventSink) {
+        #[cfg(feature = "fragment-pacing")]
+        let owed = self.link.tx.is_paced();
+        #[cfg(not(feature = "fragment-pacing"))]
+        let owed = false;
+        #[cfg(wz_link_keeps)]
+        let owed = owed || self.tx.conduits.kept();
+        if owed {
+            sink.sends(&mut || self.offer_kept());
+        }
+    }
+
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered

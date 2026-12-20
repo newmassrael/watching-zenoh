@@ -1969,10 +1969,12 @@ where
         );
     });
     if rejoined.rejoin == Rejoin::NoBuffer {
-        step_session(
-            engine,
-            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
-        );
+        on_event.sends(&mut || {
+            step_session(
+                engine,
+                crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+            );
+        });
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
     if let Some(parse_err) = dropped_by_decode {
@@ -2080,7 +2082,7 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         }
     };
     if let Some(event) = decided {
-        step_session(engine, event);
+        on_event.sends(&mut || step_session(engine, event));
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     // What the step left the link reading the build's key table by is told after it, once the
@@ -2282,7 +2284,7 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
         UnitEnd::Unread(parse_err) => (E::FramingError, DriverLoopOutcome::ParseError(parse_err)),
         UnitEnd::Lost(cause) => (E::LinkLost, DriverLoopOutcome::LinkLost(cause)),
     };
-    step_session(engine, event);
+    on_event.sends(&mut || step_session(engine, event));
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
 }
 
@@ -2650,10 +2652,12 @@ where
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
         }
-        step_session(
-            engine,
-            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
-        );
+        on_event.sends(&mut || {
+            step_session(
+                engine,
+                crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+            );
+        });
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
@@ -3525,10 +3529,13 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 ) -> crate::lease::KeepAliveCheckOutcome {
     // `None`: the worker is not running, never started or stopped by the
     // machine's exit from Established.
-    let outcome = keepalive_deadlines(actions)
-        .map_or(crate::lease::KeepAliveCheckOutcome::Inactive, |deadlines| {
-            judge_keepalive(actions, now_ms, deadlines)
-        });
+    let outcome = keepalive_deadlines(actions).map_or(
+        crate::lease::KeepAliveCheckOutcome::Inactive,
+        |deadlines| {
+            // Its caller holds what its sends are made under.
+            judge_keepalive(actions, now_ms, deadlines, &mut crate::driver_loop::Unread)
+        },
+    );
     // A retraction owed since its link had no room is tried at each turn as well
     // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
     #[cfg(feature = "session-reconnect")]
@@ -3543,12 +3550,15 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
 /// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
-/// for a driver that read the deadlines to know whether to wake.
+/// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
+/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]): a tick the line spoke in waits for no
+/// other send.
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     now_ms: u64,
     deadlines: KeepaliveDeadlines,
+    sink: &mut dyn crate::driver_loop::EventSink,
 ) -> crate::lease::KeepAliveCheckOutcome {
     use crate::lease::KeepAliveCheckOutcome as K;
     if !actions.link.tx.transport_available.is_open() || deadlines.earliest().is_none() {
@@ -3565,7 +3575,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
             .link
             .tx
             .transmitted
-            .end_tick(|| refused = actions.send_keep_alive().err());
+            .end_tick(|| sink.sends(&mut || refused = actions.send_keep_alive().err()));
         // A KeepAlive its link had no room for stays owed to the link's next turn
         // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
         // sent owes none.
@@ -3580,9 +3590,11 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
-        emitted |= actions
-            .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
-            .is_ok();
+        sink.sends(&mut || {
+            emitted |= actions
+                .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
+                .is_ok();
+        });
     }
     if emitted {
         K::Emitted

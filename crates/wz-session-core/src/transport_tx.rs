@@ -4373,11 +4373,16 @@ impl<R: SessionRuntime> TxConduits<R> {
         );
     }
 
+    /// Whether a conduit's batch waits to be offered again (the `kept` mark).
+    #[cfg(wz_link_keeps)]
+    pub(crate) fn kept(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Lower the `kept` mark: whether it was raised, so a walk of the conduits is owed.
     #[cfg(wz_link_keeps)]
     fn take_kept(&self) -> bool {
-        let kept =
-            crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst);
+        let kept = self.kept();
         if kept {
             crate::runtime_cell::FlagCell::store(
                 &self.kept,

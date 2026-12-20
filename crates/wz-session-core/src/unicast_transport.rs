@@ -229,7 +229,9 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         cause: LostCause,
         on_event: &mut F,
     ) {
-        let outcome = crate::drive::dispatch_link_lost(engine, cause);
+        // The step ends the link, which the next write on it would race.
+        let mut outcome = crate::driver_loop::DriverLoopOutcome::LinkLost(cause);
+        on_event.sends(&mut || outcome = crate::drive::dispatch_link_lost(engine, cause));
         on_event.event(IterationEvent::Poll(&outcome));
     }
 

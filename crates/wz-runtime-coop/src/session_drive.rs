@@ -4583,13 +4583,13 @@ impl<
         peer: &PeerCommon<K::Word>,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step(Some(cap)) {
+        match self.open_step(Some(cap), on_event) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
         self.wait_in_link(runtime, transport);
-        self.actions().offer_kept();
+        self.actions().offer_kept_under(on_event);
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
         // it.
@@ -4631,13 +4631,13 @@ impl<
         now_ms: u64,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step(cap) {
+        match self.open_step(cap, on_event) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
         self.link.service_within(0);
-        self.actions().offer_kept();
+        self.actions().offer_kept_under(on_event);
         // A session told its link is lost is handed no time in the same turn: the next service
         // finds it finished.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -4781,16 +4781,22 @@ impl<
     /// ([`Self::step`], [`Self::service_due`]), which knows whether the link is what waits, and so
     /// is the offer of a kept batch: the service may have written the frame that stood in front of
     /// a batch a conduit keeps for want of the link's room to begin it.
-    fn open_step(&mut self, cap: Option<&mut IterCap>) -> Opened {
+    /// Each step of the machine here may write on the link, so it is made under `on_event`'s hold of
+    /// the link's sends ([`EventSink::sends`]), taken only where there is a step to make.
+    fn open_step(&mut self, cap: Option<&mut IterCap>, on_event: &mut dyn EventSink) -> Opened {
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
-            for event in role.activation() {
-                wz_session_core::drive::step_session(&mut self.engine, *event);
-            }
+            on_event.sends(&mut || {
+                for event in role.activation() {
+                    wz_session_core::drive::step_session(&mut self.engine, *event);
+                }
+            });
         }
         #[cfg(feature = "dtls")]
-        leave_link_opening(&mut self.engine, &self.link);
+        if self.engine.get_current_state() == SessionFsmUnicastState::LinkOpening {
+            on_event.sends(&mut || leave_link_opening(&mut self.engine, &self.link));
+        }
         if self.engine.is_in_final_state() {
             return Opened::Ended(DriverOutcome::Terminated);
         }
@@ -4801,9 +4807,15 @@ impl<
         // R2922 — raise what the session was asked from OUTSIDE the loop (a
         // rail close) before servicing the link. This loop polls every
         // iteration, so it needs no wake of its own.
-        let actions = self.actions().clone();
-        if wz_session_core::drive::check_out_of_band(&actions, &mut self.engine) {
-            return Opened::Raised;
+        if self.owes_out_of_band() {
+            let actions = self.actions().clone();
+            let mut raised = false;
+            on_event.sends(&mut || {
+                raised = wz_session_core::drive::check_out_of_band(&actions, &mut self.engine);
+            });
+            if raised {
+                return Opened::Raised;
+            }
         }
         Opened::Ready
     }

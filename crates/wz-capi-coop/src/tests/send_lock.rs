@@ -279,6 +279,88 @@ mod listener {
     }
 }
 
+/// The KeepAlive of a listener whose send lock its program's sends hold, over loopback.
+#[cfg(all(feature = "push", feature = "listen", wz_in_place))]
+mod keep_alive {
+    use std::time::Duration;
+
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{client_config, config_zid, open_with, Engine};
+    use super::{eventually, within};
+    use crate::CoopConfig;
+    use crate::EngineHold;
+
+    /// The lease both ends open with, in milliseconds: the interval of a KeepAlive is a third.
+    const LEASE_MS: u64 = 2_000;
+    /// What one stalled send holds the lock for: within the lease by more than the two intervals
+    /// a line may be silent before its KeepAlive is due.
+    const STALL_MS: u64 = 500;
+    const _: () = assert!(STALL_MS + 2 * (LEASE_MS / 3) < LEASE_MS);
+
+    /// A listener and the client that dialled it, each with its read task, of [`LEASE_MS`].
+    fn pair() -> (EngineHold<Engine>, EngineHold<Engine>) {
+        let listener = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xd1),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        );
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        SessionDrive::start_read_task(&*listener).expect("the listener's read task");
+        let client = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xd2),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .dial(vec![endpoint]),
+        );
+        SessionDrive::start_read_task(&*client).expect("the client's read task");
+        (listener, client)
+    }
+
+    /// Sends that stall one after another, each for less than what the lease leaves past two of
+    /// its KeepAlive intervals, hold the send lock for longer than the lease in all, and the peer
+    /// keeps the link: the read's KeepAlive takes the lock between them. The CONTROL is a send
+    /// that holds it past the lease, whose peer finds the link silent and ends it: the KeepAlive
+    /// waits for the lock. Turned red by a KeepAlive sent beside the hold (`DirectSink::sends`
+    /// not taking the lock), whose CONTROL stands, or by one that never takes its turn.
+    #[test]
+    fn a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease() {
+        within("a keep-alive behind stalled sends", || {
+            let (listener, client) = pair();
+            for _ in 0..2 * LEASE_MS / STALL_MS {
+                listener.holding_the_send_lock(|| {
+                    std::thread::sleep(Duration::from_millis(STALL_MS));
+                });
+                // As long as a program is between two puts: the read's take finds the lock free.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                !SessionDrive::is_closed(&*client),
+                "the peer heard the listener within its lease"
+            );
+            listener.holding_the_send_lock(|| {
+                eventually(
+                    "CONTROL: the peer to end a link silent past its lease",
+                    || SessionDrive::is_closed(&*client),
+                );
+            });
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+}
+
 /// Group members' reads and their programs' puts in the send-lock form, over an in-memory group.
 #[cfg(all(feature = "push", feature = "group", feature = "app-transport"))]
 mod group {

@@ -8780,6 +8780,54 @@ mod link_stamps {
         );
     }
 
+    /// What a timer sends it sends under the hold of the driver's sends, and a tick the line spoke
+    /// in takes none: it would wait behind another send for nothing to write. The CONTROL is the
+    /// KeepAlive written. Turned red by a KeepAlive written with no hold (`judge_keepalive` calling
+    /// the send itself), or by a hold taken whatever the tick came to.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_tick_sends_its_keepalive_under_the_drivers_hold_and_a_spoken_tick_takes_none() {
+        use crate::driver_loop::{EventSink, IterationEvent};
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+
+        /// Reads what the link had written round each step it holds its sends for.
+        struct Holds<'a>(&'a super::CountingLink, alloc::vec::Vec<usize>);
+
+        impl EventSink for Holds<'_> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, step: &mut dyn FnMut()) {
+                let before = self.0.written.load(Ordering::SeqCst);
+                step();
+                self.1.push(self.0.written.load(Ordering::SeqCst) - before);
+            }
+
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let (actions, link, interval) = keeping_alive();
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let before = link.written.load(Ordering::SeqCst);
+        let mut sink = Holds(&link, alloc::vec::Vec::new());
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert_eq!(sink.1, [1], "the KeepAlive, inside the one hold");
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before + 1,
+            "CONTROL: one KeepAlive, none outside the hold"
+        );
+        actions.link.tx.transmitted.mark();
+        timers.fire_due(&mut engine, &*actions, 2 * interval, &mut sink);
+        assert_eq!(sink.1, [1], "a tick the line spoke in holds nothing");
+    }
+
     /// The bundle the timers are handed, and the machine over it.
     type Actions = super::SessionLinkActions<super::PlainRuntime, super::StillClock>;
     type Machine = crate::drive::SessionEngine<super::PlainRuntime, super::StillClock>;
@@ -10051,11 +10099,21 @@ mod link_stamps {
         let read = crate::drive::keepalive_deadlines(&*actions).expect("the worker runs");
         let before = link.written.load(core::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            crate::drive::judge_keepalive(&*actions, interval, read),
+            crate::drive::judge_keepalive(
+                &*actions,
+                interval,
+                read,
+                &mut crate::driver_loop::Unread
+            ),
             K::Emitted
         );
         assert_eq!(
-            crate::drive::judge_keepalive(&*actions, interval, read),
+            crate::drive::judge_keepalive(
+                &*actions,
+                interval,
+                read,
+                &mut crate::driver_loop::Unread
+            ),
             K::WithinInterval,
             "the second judge finds the tick ended"
         );
@@ -10234,7 +10292,12 @@ mod link_stamps {
         );
         let before = link.written.load(Ordering::SeqCst);
         assert_eq!(
-            crate::drive::judge_keepalive(&*actions, interval, read),
+            crate::drive::judge_keepalive(
+                &*actions,
+                interval,
+                read,
+                &mut crate::driver_loop::Unread
+            ),
             K::Emitted
         );
         assert_eq!(

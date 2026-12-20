@@ -1525,6 +1525,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.hold()
     }
 
+    fn sends(&mut self, step: &mut dyn FnMut()) {
+        self.sink.sends(step)
+    }
+
     fn room_for_member(&self) -> bool {
         self.sink.room_for_member()
     }
