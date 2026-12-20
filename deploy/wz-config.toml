@@ -6675,7 +6675,7 @@ id = "ADVANCED_CACHE_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_CACHE_BYTES"
 kind = "bound"
 driven = "local"
-default = 1712
+default = 1632
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -6683,10 +6683,10 @@ binding_fixed = "build"
 wire = "none"
 help = '''
 The bytes the caches of a session's advanced publishers keep their samples in
-together, reserved when the session opens: a table of fixed chunks, each cache
-a queue in a chunk of its own and each sample a chain of chunks holding its
-header, encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples; a sample that finds no chunks free lets that cache's own
+together, reserved when the session opens: one arena, each cache a queue in a
+block of its own and each sample a block as long as what it has: its header,
+encoding schema, payload and attachment. A cache keeps at most its own
+max_samples samples; a sample that finds no block free lets that cache's own
 oldest samples go, never another cache's. A put its cache cannot hold even with
 all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
 sent, letting nothing go.
@@ -6698,7 +6698,7 @@ reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in fixed chunks of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. 1712 holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload lies in one chunk of 96 bytes (its 80-byte header and 16 of stream; no key is kept, every sample of a cache being on its publisher's key), so ten samples and the cache's queue take eleven chunks, 1056 bytes; the open lays the table over as many whole chunks as the bytes hold, seventeen of 1712, 1632 bytes, the table itself kept beside them."
+reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. 1632 holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload takes a block of 80 bytes (a header of 20, its source's 28 and its time's 8 before the payload, in whole granules of 16; no key is kept, every sample of a cache being on its publisher's key), so ten samples take 800 bytes beside the cache's queue of 32 and the arena's control."
 
 [[limit]]
 id = "MAX_ADVANCED_PUBLISHERS"
@@ -6821,23 +6821,23 @@ id = "ADVANCED_SUBSCRIBER_PENDING_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"
 kind = "bound"
 driven = "remote"
-default = 1712
+default = 1632
 storage = "capacity"
 scope = "entity"
-# Bound in the build: the ring lies in each advanced subscriber's own part.
+# Bound in the build: each advanced subscriber's share is a block of its session's arena.
 binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
 The bytes one advanced subscriber holds samples back in while what comes
-before them is on its way (a recovery or history get): one ring of records,
-each a sample's header, key, encoding schema, payload and attachment, as long
-as they are. A sample that finds no room is not held: what its publisher holds
-goes on first, in order, with a miss reported for each hole given up, and then
-it. The queue of what the subscriber stages to hand on lies beside the ring,
-sized for the most records it holds. A subscriber the program lends bytes of
-its own (zext_declare_advanced_subscriber) holds its samples and that queue
-there instead, sized for it.
+before them is on its way (a recovery or history get): one block of the memory
+its session keeps its caches in, taken at its declaration, an arena in which
+each held sample is a block as long as its header, key, encoding schema,
+payload and attachment. A sample that finds no room is not held: what its
+publisher holds goes on first, in order, with a miss reported for each hole
+given up, and then it. A subscriber the program lends bytes of its own
+(zext_declare_advanced_subscriber) holds its samples there instead, sized for
+it.
 '''
 
 [limit.pico]
@@ -6846,7 +6846,7 @@ reason = "zenoh-pico keeps the samples an advanced subscriber holds back on its 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of one ring of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when the ring is full. 1712 is the default of the memory a session keeps its publishers' caches in (ADVANCED_CACHE_BYTES), and holds ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
+reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of an arena of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when they are full. 1632 is the default of the memory a session keeps its publishers' caches in (ADVANCED_CACHE_BYTES), and holds ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
 
 [[limit]]
 id = "MAX_LOCATOR_LEN"

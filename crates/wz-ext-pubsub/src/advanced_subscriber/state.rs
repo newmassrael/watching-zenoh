@@ -28,17 +28,17 @@ use wz_session_core::caps;
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
-#[cfg(all(
-    feature = "advanced-recovery",
-    any(test, feature = "callback-outlet", not(feature = "engine-host"))
-))]
-use super::held::span_table;
 #[cfg(feature = "advanced-recovery")]
 use super::held::{Held, Kept, Order};
 #[cfg(feature = "engine-host")]
 use super::plans::AdvPublisherSource;
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(test, feature = "callback-outlet", not(feature = "engine-host"))
+))]
+use crate::advanced_cache::records::lent_table;
 #[cfg(feature = "advanced-recovery")]
-use crate::advanced_cache::chunks::Chain;
+use crate::advanced_cache::records::{Chain, SPAN_ALIGN};
 #[cfg(feature = "engine-host")]
 use crate::advanced_cache::CacheMemoryAt;
 #[cfg(feature = "advanced-recovery")]
@@ -47,18 +47,17 @@ use crate::advanced_cache::Overflow;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 use crate::sync::Mutex;
-use crate::walked::WalkedSample;
+#[cfg(feature = "advanced-recovery")]
+use core::num::NonZeroU32;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
-#[cfg(feature = "advanced-recovery")]
-use wz_heap::chunks::ChunkId;
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "engine-host")]
 use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::cache_chunk::CacheTable;
+use wz_session_core::cache_arena::CacheTable;
 #[cfg(feature = "engine-host")]
-use wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+use wz_session_core::cache_arena::HOLD_BACK_BYTES;
 
 mod sources;
 
@@ -588,7 +587,7 @@ impl core::fmt::Debug for SampleMissListener {
 /// Per-source ordering state. Tracks the last in-order delivered sequence
 /// number; the recovery build adds the in-flight recovery-GET count
 /// ([`Self::pending_queries`]), and the samples a source holds back lie in the
-/// subscriber's chunks as a chain its row heads (`State::held`)
+/// subscriber's share as a chain its row heads (`State::held`)
 /// — the wz mirror of zenoh-ext `SourceState<u32>` (advanced_subscriber.rs:
 /// 444-448).
 /// R2621 — THE RETENTION BOOKKEEPING EVERY PER-SOURCE STATE CARRIES, and the
@@ -684,7 +683,7 @@ struct SourceState {
     /// engine's table of gets, far fewer than a `u32` counts.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u32,
-    /// The samples this source holds back, in its order, as a chain of the subscriber's chunks.
+    /// The samples this source holds back, in its order, as a chain of records of the subscriber's share.
     #[cfg(feature = "advanced-recovery")]
     held: Chain,
     /// Whether this sequenced source's periodic job was asked to start, where the machine runs one
@@ -785,10 +784,6 @@ fn meet<'a>(
     sources.entry_met(source, || SourceState::new(now_ms), |_, row| row.idle())
 }
 
-/// What the first byte of a hold-back span lies on: its table's and its chunks' alignment.
-#[cfg(feature = "advanced-recovery")]
-const SPAN_ALIGN: usize = 8;
-
 /// `n` rounded up to [`SPAN_ALIGN`]; `None` past the address space.
 #[cfg(feature = "advanced-recovery")]
 const fn span_aligned(n: usize) -> Option<usize> {
@@ -799,7 +794,7 @@ const fn span_aligned(n: usize) -> Option<usize> {
 }
 
 /// The bytes of the span a subscriber holds samples back in when neither its host nor its session
-/// lends it chunks: `ADVANCED_SUBSCRIBER_PENDING_BYTES`.
+/// lends it memory: `ADVANCED_SUBSCRIBER_PENDING_BYTES`.
 #[cfg(all(
     feature = "advanced-recovery",
     any(
@@ -815,9 +810,9 @@ const INLINE_SPAN_BYTES: usize = match span_aligned(caps::ADVANCED_SUBSCRIBER_PE
 };
 
 /// The bytes the samples a subscriber's sources hold back lie in when neither its host nor its
-/// session lends it chunks, as chains of the chunks of one share (`advanced_subscriber::held`)
-/// sized at build (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), made once with the subscriber, so holding
-/// a sample takes no memory. Zeroed, it is shared whole, every chunk free.
+/// session lends it memory, as records of one share (`advanced_subscriber::held`) sized at build
+/// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), made once with the subscriber, so holding a sample takes
+/// no memory.
 #[cfg(all(
     feature = "advanced-recovery",
     any(
@@ -858,7 +853,7 @@ impl PendingSpan {
         Self([0; INLINE_SPAN_BYTES])
     }
 
-    /// The span at `at`, as its address: what a share of its chunks is made over.
+    /// The span at `at`, as its address: what a share is laid over.
     pub(crate) fn at(at: NonNull<Self>) -> NonNull<[u8]> {
         NonNull::slice_from_raw_parts(at.cast::<u8>(), INLINE_SPAN_BYTES)
     }
@@ -868,27 +863,27 @@ impl PendingSpan {
     feature = "advanced-recovery",
     any(test, feature = "callback-outlet", not(feature = "engine-host"))
 ))]
-/// The share of chunks a state made for itself holds samples back in, and the span they lie in
+/// The share a state made for itself holds samples back in, and the span they lie in
 /// (`State::delivering_to`): kept in one box, so the share stays where its hold-back names it.
 struct OwnHold {
-    share: CacheTable,
+    share: Option<CacheTable>,
     span: PendingSpan,
 }
 
-/// Where a state written in its place holds samples back: the chunks of the host's share, none for
-/// a share of none, and what its sources do with a sample it has no chunks free for.
+/// Where a state written in its place holds samples back: the host's share, `None` for a
+/// subscriber with none, and what its sources do with a sample it has no room for.
 #[cfg(feature = "engine-host")]
 pub(crate) struct HoldIn {
     pub(crate) held: Option<Held>,
     pub(crate) overflow: Overflow,
 }
 
-/// The chunks a subscriber holds samples back in, and what it does with a sample it has none
-/// free for: a span its host lends it, sized for that subscriber, or a share of a memory its host
+/// The memory a subscriber holds samples back in, and what it does with a sample it has no room
+/// for: a span its host lends it, sized for that subscriber, or a share of a memory its host
 /// keeps for its session, reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
 /// for a host that lends neither, a span of that size its part keeps.
 ///
-/// Under [`Overflow::EvictOldest`] a sample it has no chunks free for gives up the wait: what its
+/// Under [`Overflow::EvictOldest`] a sample it has no room for gives up the wait: what its
 /// source holds goes on first, in order, with a [`Miss`] for each hole given up, and then it.
 /// Under [`Overflow::RefuseNew`] it is not held and not handed on, and what is held stays:
 /// a sequenced source's sample is then a hole its recovery asks for again, a timestamped one's is
@@ -900,15 +895,15 @@ pub struct HoldBack {
     pub(crate) overflow: Overflow,
 }
 
-/// Where a subscriber's hold-back chunks come from ([`HoldBack`]).
+/// Where a subscriber's hold-back memory comes from ([`HoldBack`]).
 #[cfg(feature = "engine-host")]
 #[derive(Debug)]
 pub(crate) enum HoldFrom {
     /// Bytes its host lent, shared whole.
     Lent(NonNull<[u8]>),
-    /// A share of a memory, given back to it as the subscriber goes: of no chunk until the
+    /// A share of a memory, given back to it as the subscriber goes: none until the
     /// declaration is admitted ([`HoldBack::reserved`]).
-    Memory(Option<CacheMemoryAt>, CacheTable),
+    Memory(Option<CacheMemoryAt>, Option<CacheTable>),
     /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap,
@@ -916,31 +911,31 @@ pub(crate) enum HoldFrom {
 
 #[cfg(feature = "engine-host")]
 impl HoldBack {
-    /// A share of `memory`, its session's, which gives up the wait once it has no chunk free. It is
+    /// A share of `memory`, its session's, which gives up the wait once it has no room. It is
     /// reserved whole as the declaration it is handed to is admitted, which is refused as a spent
     /// memory's is where the session keeps none, and given back as the subscriber goes, before its
     /// core is.
     pub fn share_of(memory: Option<CacheMemoryAt>) -> Self {
         Self {
-            from: HoldFrom::Memory(memory, CacheTable::none()),
+            from: HoldFrom::Memory(memory, None),
             overflow: Overflow::EvictOldest,
         }
     }
 
-    /// This, its share of a memory taken now; `None` when the memory has too few chunks free. A
-    /// build that holds no sample back (`HOLD_BACK_CHUNKS` of none) takes none.
+    /// This, its share of a memory taken now; `None` when the memory has no block free for it. A
+    /// build that holds no sample back (`HOLD_BACK_BYTES` of none) takes none.
     pub(crate) fn reserved(self) -> Option<Self> {
         let Self { from, overflow } = self;
         let from = match from {
-            HoldFrom::Memory(memory, _) if HOLD_BACK_CHUNKS != 0 => {
-                HoldFrom::Memory(memory, memory?.get().reserve(HOLD_BACK_CHUNKS)?)
+            HoldFrom::Memory(memory, _) if HOLD_BACK_BYTES != 0 => {
+                HoldFrom::Memory(memory, Some(memory?.get().reserve()?))
             }
             from => from,
         };
         Some(Self { from, overflow })
     }
 
-    /// A span its part keeps, which gives up the wait once it has no chunk free.
+    /// A span its part keeps, which gives up the wait once it has no room.
     #[cfg(any(test, feature = "cache-heap"))]
     pub(crate) fn heap() -> Self {
         Self {
@@ -949,8 +944,8 @@ impl HoldBack {
         }
     }
 
-    /// The span a host lends a subscriber, which does what `overflow` says once it has no chunk
-    /// free: `None` for one whose first byte is off [`HOLD_BACK_ALIGN`], or shorter than one
+    /// The span a host lends a subscriber, which does what `overflow` says once it has no
+    /// room: `None` for one whose first byte is off [`HOLD_BACK_ALIGN`], or shorter than one
     /// record of no sample takes (`hold_back_bytes(1, 0)`).
     ///
     /// # Safety
@@ -975,7 +970,11 @@ pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
 /// `sample_bytes` together; `None` past the address space.
 #[cfg(feature = "engine-host")]
 pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
-    span_aligned(super::held::span_for(samples, sample_bytes)?)
+    span_aligned(crate::advanced_cache::records::span_bytes(
+        0,
+        samples.max(1),
+        sample_bytes,
+    )?)
 }
 
 /// The job outlet of a machine its engine's host walks as a column of its subscriber's row: the
@@ -1016,7 +1015,7 @@ impl HostOut {
 #[cfg(feature = "advanced-recovery")]
 struct Outlet<'a> {
     held: Option<Held>,
-    /// What the hold-back does with a sample it has no chunks free for.
+    /// What the hold-back does with a sample it has no room for.
     overflow: Overflow,
     /// The samples lost that no miss listener is told of.
     #[cfg(feature = "advanced-history")]
@@ -1105,15 +1104,15 @@ impl Outlet<'_> {
     }
 
     /// The record of `chain` held under `key`.
-    fn find(&self, chain: &Chain, order: Order, key: u64) -> Option<ChunkId> {
+    fn find(&self, chain: &Chain, order: Order, key: u64) -> Option<NonZeroU32> {
         self.held.as_ref()?.chain_find(chain, order, key)
     }
 
-    /// Hold `sample` back in `chain`, in `order`; `false` when too few chunks are free for it.
+    /// Hold `sample` back in `chain`, in `order`; `false` when its share has no room for it.
     fn hold(&mut self, chain: &mut Chain, order: Order, sample: &Delivery<'_>) -> bool {
         self.held
             .as_mut()
-            .is_some_and(|held| held.hold_in(chain, order, sample.walked()))
+            .is_some_and(|held| held.hold_in(chain, order, sample.0))
     }
 
     /// Hold `sample`, under `key` in its source's order, back in the source's chain until what
@@ -1122,7 +1121,7 @@ impl Outlet<'_> {
     /// A sample numbered as one held takes its place, as an insert into upstream's map does; at an
     /// instant held the first stays, upstream's `entry(..).or_insert(sample)`.
     ///
-    /// A sample too few chunks are free for is not held. Under [`Overflow::EvictOldest`] what the
+    /// A sample the share has no room for is not held. Under [`Overflow::EvictOldest`] what the
     /// source holds goes on first, in order, with a [`Miss`] for each hole it gives up, and then
     /// the sample when [`goes`] lets it ([`Hold::Overflowed`]): the span's bound gives up the
     /// wait, never a sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what
@@ -1393,35 +1392,23 @@ pub type PeriodicList = wz_session_core::bounded::BoundedVec<
 >;
 
 /// A sample the machine is handed or hands on, read where it lies for the length of the call: a
-/// live one where the session lent it, one the subscriber held back where its chunks hold it, or a
-/// reply where its answerer lent it, each part in one slice or along a chain of chunks. A sample is
-/// copied only where the machine keeps it past the call, into its chunks, so a delivery is a
+/// live one where the session lent it, one the subscriber held back where its share holds it, or a
+/// reply where its answerer lent it, each part in one slice. A sample is
+/// copied only where the machine keeps it past the call, into its share, so a delivery is a
 /// reference whatever the sample holds.
 #[derive(Clone, Copy)]
-pub struct Delivery<'a>(&'a WalkedSample<'a>);
+pub struct Delivery<'a>(&'a SampleRef<'a>);
 
 impl<'a> Delivery<'a> {
     /// A delivery of `sample`, read where it lies.
     #[cfg(feature = "engine-host")]
-    pub(crate) const fn of(sample: &'a WalkedSample<'a>) -> Self {
+    pub(crate) const fn of(sample: &'a SampleRef<'a>) -> Self {
         Self(sample)
     }
 
-    /// The sample, read where it lies.
-    pub fn walked(&self) -> &'a WalkedSample<'a> {
-        self.0
-    }
-
-    /// Read the sample with each part in one slice: where it lies, or, where a part goes on along
-    /// a chain, from a copy of the whole sample made for the call.
+    /// Read the sample where it lies, each of its parts in one slice.
     pub fn with_view<R>(&self, read: impl FnOnce(&SampleRef<'_>) -> R) -> R {
-        match self.0.flat() {
-            Some(view) => read(&view),
-            None => {
-                let mut whole = alloc::vec![0; self.0.whole_len()];
-                read(&self.0.copy_whole(&mut whole))
-            }
-        }
+        read(self.0)
     }
 
     /// Who published the sample, when it says.
@@ -1431,7 +1418,9 @@ impl<'a> Delivery<'a> {
 
     /// The sample's timestamp, when it carries one.
     pub fn timestamp_hint(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        self.0.timestamp_hint()
+        self.0
+            .timestamp
+            .and_then(|(time, zid)| wz_session_core::sample::TimestampHint::new(time, zid))
     }
 
     /// The sample as a value of its own, copied out once.
@@ -1473,15 +1462,15 @@ pub struct State {
     /// `last_delivered.map(|t| t < *timestamp)` admits them, so a retransmission at an equal
     /// instant is dropped.
     sources: Sources<SourceKey, SourceState>,
-    /// The samples the sources hold back until they may go on: chains of the chunks of the
+    /// The samples the sources hold back until they may go on: chains of the records of the
     /// subscriber's own share, each source's chain headed in its row. A sequenced source's
     /// are found by their sequence number and a timestamped source's by their time alone, since
     /// every sample of one timestamped row carries that row's timestamp id.
     ///
     /// A handle and not the table, so a host that hands on a record kept apart from every chain
     /// reads it by its token with no lock held while a walk of the state takes and gives other
-    /// chunks (`held::Kept`): a borrow of the state claims none of the chunks. `None` for a share
-    /// of no chunk.
+    /// chunks (`held::Kept`): a borrow of the state claims none of the share's bytes. `None` for a
+    /// subscriber with no share.
     #[cfg(feature = "advanced-recovery")]
     held: Option<Held>,
     /// The share and the span [`Self::new`] made for the state, which [`Self::held`] names; none
@@ -1491,7 +1480,7 @@ pub struct State {
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
     _own_hold: Option<Box<OwnHold>>,
-    /// What the hold-back does with a sample it has no chunks free for (`HoldBack`).
+    /// What the hold-back does with a sample it has no room for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
     /// The job outlet of the engine's host that walks the machine as its column
@@ -1593,15 +1582,14 @@ impl State {
         // The box stays where it is as it moves into the state, and the share with it.
         #[cfg(feature = "advanced-recovery")]
         let mut own = Box::new(OwnHold {
-            share: CacheTable::none(),
+            share: None,
             span: PendingSpan::empty(),
         });
-        // SAFETY: the span was just made zero, and is the share's alone while the state lives.
+        // SAFETY: the span is the share's alone while the state lives.
         #[cfg(feature = "advanced-recovery")]
         let held = unsafe {
-            own.share = span_table(PendingSpan::at(NonNull::from(&mut own.span)))
-                .unwrap_or_else(CacheTable::none);
-            Held::over(NonNull::from(&mut own.share))
+            own.share = lent_table(PendingSpan::at(NonNull::from(&mut own.span)));
+            Held::over(&mut own.share)
         };
         Self {
             sources: Sources::new(),
@@ -1680,7 +1668,7 @@ impl State {
     /// source's job is started and stopped through `host`.
     ///
     /// # Safety
-    /// `place` is zero, and holds none. `hold`'s share and chunks stand while the state does, and
+    /// `place` is zero, and holds none. `hold`'s share and its bytes stand while the state does, and
     /// nothing but the state reaches them but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
     #[allow(clippy::too_many_arguments)]
@@ -1745,14 +1733,14 @@ impl State {
         unsafe { place.assume_init_mut() }
     }
 
-    /// Whether `address` lies in the chunks the sources hold samples back in: the span the state
+    /// Whether `address` lies in the share the sources hold samples back in: the span the state
     /// made or its host lent, or its session's table, apart from the state's own place.
     #[cfg(feature = "advanced-recovery")]
     pub fn holds_at(&self, address: usize) -> bool {
         self.held.is_some_and(|held| held.holds(address))
     }
 
-    /// Let go of every record the sources hold back: the subscriber goes, and its chunks go back
+    /// Let go of every record the sources hold back: the subscriber goes, and its share goes back
     /// whole to the table that lent them.
     #[cfg(feature = "engine-host")]
     pub(crate) fn let_go_every_held(&mut self) {
@@ -1783,11 +1771,11 @@ impl State {
         core::mem::take(&mut self.lost)
     }
 
-    /// The most records the span a subscriber holds samples back in when its host lends none
+    /// No fewer records than the span a subscriber holds samples back in when its host lends none
     /// holds at once.
     #[cfg(all(test, feature = "engine-host"))]
     pub(crate) fn inline_span_records() -> usize {
-        super::held::most_records(INLINE_SPAN_BYTES)
+        INLINE_SPAN_BYTES / wz_heap::tlsf::LEAST_BLOCK
     }
 
     /// Take back the mark of a get of the source `tag` names that did not go out: the source is
@@ -1908,9 +1896,7 @@ impl State {
             let Some(mut held) = self.held else {
                 return;
             };
-            if let Some(runs) = held.read(&kept) {
-                self.on_sample.call(Delivery(&runs.sample()));
-            }
+            self.on_sample.call(Delivery(&held.read(&kept)));
             held.let_go(kept);
         }
     }
@@ -2005,8 +1991,7 @@ impl State {
     /// go on as `goes` admits them, a forward gap told as a [`Miss`] and passed, where the
     /// recovery build holds them back and asks.
     pub fn handle(&mut self, view: &SampleRef<'_>, now_ms: u64) {
-        let walked = WalkedSample::of(view);
-        let sample = Delivery(&walked);
+        let sample = Delivery(view);
         let miss = match ordered_by(&sample) {
             // With nothing held back and no get, every row may go to a new source; a table of no
             // rows orders nothing.
@@ -2039,9 +2024,8 @@ impl State {
     /// the state lock. `now_ms` is the host's clock reading.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn handle_live(&mut self, view: &SampleRef<'_>, now_ms: u64) -> Option<RecoveryRequest> {
-        let walked = WalkedSample::of(view);
-        let run = self.admit(Delivery(&walked), true, now_ms);
-        self.run_here(run, Some(Delivery(&walked)))
+        let run = self.admit(Delivery(view), true, now_ms);
+        self.run_here(run, Some(Delivery(view)))
     }
 
     /// R2554 — THE ONE INGEST ENTRY of a recovery-enabled build, and upstream's
@@ -2056,9 +2040,8 @@ impl State {
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn ingest(&mut self, sample: Sample, live: bool, now_ms: u64) -> Option<RecoveryRequest> {
         let record = sample.record();
-        let walked = WalkedSample::of(&record);
-        let run = self.admit(Delivery(&walked), live, now_ms);
-        self.run_here(run, Some(Delivery(&walked)))
+        let run = self.admit(Delivery(&record), live, now_ms);
+        self.run_here(run, Some(Delivery(&record)))
     }
 
     /// Ingest a RECOVERED sample read where its reply lies (a recovery or history get's reply),
@@ -2070,9 +2053,8 @@ impl State {
         view: &SampleRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
-        let walked = WalkedSample::of(view);
-        let run = self.admit(Delivery(&walked), false, now_ms);
-        self.run_here(run, Some(Delivery(&walked)))
+        let run = self.admit(Delivery(view), false, now_ms);
+        self.run_here(run, Some(Delivery(view)))
     }
 
     /// [`Self::ingest`] of a sample lent, held or walked: THE ONE ADMISSION of a sample of either

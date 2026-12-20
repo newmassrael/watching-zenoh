@@ -1,0 +1,757 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A kept sample as one block of an arena ([`Record`]), and each cache a queue of them of its own:
+//! what a session's caches keep in the arena its open lays, what a cache over bytes a program lent
+//! keeps in an arena of those bytes, and what a subscriber holds back in its share.
+//!
+//! zenoh-pico keeps one `_z_sample_t` wherever it keeps a sample (`vendor/zenoh-pico/src/net/sample.c`
+//! @ `z_result_t _z_sample_copy(`). A record is that one form here: the sample's head and, past it,
+//! the fields and the bytes the sample has, each in one slice, so it is read as the sample it is
+//! ([`Record::view`]) and a field the sample lacks takes no room.
+//!
+//! A cache's queue lies in a block of its own, taken when the cache is declared: the first and the
+//! last of its samples, how many it keeps and how many puts it admitted that are not kept yet. The
+//! key of a cache's sample is not kept: every one is on its publisher's key, which the answer is
+//! handed.
+//!
+//! Every cache keeps its own samples and lets go of its own alone, as each cache of zenoh and of
+//! zenoh-pico owns its queue (`zenoh-ext/src/advanced_cache.rs` @
+//! `if queue.len() >= self.max_samples.get() {`, `vendor/zenoh-pico/src/collections/advanced_cache.c`
+//! @ `_z_sample_ring_push_force_drop(&cache->_cache, s);`). Nothing is moved. A put takes its block
+//! when it is admitted, before it is sent, so no other cache's put takes that room before the
+//! sample is kept.
+
+use core::mem::{align_of, offset_of, size_of};
+use core::num::NonZeroU32;
+use core::ptr::{addr_of, addr_of_mut, NonNull};
+use core::sync::atomic::AtomicUsize;
+
+use wz_heap::tlsf::{GRANULE, LEAST_BLOCK, SIZE_WORD_AT};
+use wz_session_core::bounded::ZeroEmpty;
+pub(crate) use wz_session_core::cache_arena::CacheTable;
+use wz_session_core::cache_arena::ALIGN;
+#[cfg(feature = "transport-shm")]
+use wz_session_core::extshm::ShmSendHandle;
+use wz_session_core::publish_options::PublishError;
+use wz_session_core::reliability::Reliability;
+use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::sink::SampleRef;
+
+use super::{Overflow, SampleBody};
+
+/// A kept sample at the start of its block, beside the arena's own word. What the sample has lies
+/// past it, in this order, each only where the sample has it: the handle of its buffer of shared
+/// memory, its source, its time and the time's id (not where the id is the source's own), the
+/// words (its encoding's id, the lengths of its encoding's schema, its attachment and its key), and
+/// the bytes of its key, schema, payload and attachment.
+#[repr(C)]
+pub(crate) struct Record {
+    /// The record after it in its chain, as an id's word; zero past the last.
+    next: u32,
+    #[cfg(target_pointer_width = "64")]
+    shape: u32,
+    /// The arena's: read and written by it alone, beside a record read.
+    _size: AtomicUsize,
+    /// What the sample has: the flags below, its QoS byte and the bytes of its time's id.
+    #[cfg(not(target_pointer_width = "64"))]
+    shape: u32,
+    payload: u32,
+}
+
+const _: () = assert!(
+    offset_of!(Record, _size) == SIZE_WORD_AT
+        && align_of::<Record>() <= GRANULE
+        && TAIL.is_multiple_of(align_of::<SourceInfo>())
+        && SHARED_TAIL.is_multiple_of(align_of::<SourceInfo>())
+);
+
+const DEL: u32 = 1;
+const BEST_EFFORT: u32 = 1 << 1;
+const QOS: u32 = 1 << 2;
+const SOURCE: u32 = 1 << 3;
+const STAMPED: u32 = 1 << 4;
+/// The time's id is the source's, and lies there alone.
+const OWN_STAMP: u32 = 1 << 5;
+const ENCODING: u32 = 1 << 6;
+const SCHEMA: u32 = 1 << 7;
+const ATTACHMENT: u32 = 1 << 8;
+const KEY: u32 = 1 << 9;
+/// The payload is a buffer of shared memory, whose handle the record holds.
+const SHARED: u32 = 1 << 10;
+/// One of the samples of the queue that asks what letting them go frees ([`RecordQueue::frees`]).
+const COUNTED: u32 = 1 << 11;
+const QOS_AT: u32 = 16;
+const STAMP_LEN_AT: u32 = 24;
+
+/// Where what the sample has starts.
+const TAIL: usize = offset_of!(Record, payload) + size_of::<u32>();
+
+/// Where the handle of a buffer of shared memory lies, and where the rest starts past it.
+#[cfg(feature = "transport-shm")]
+const SHARED_AT: usize = TAIL.next_multiple_of(align_of::<ShmSendHandle>());
+#[cfg(feature = "transport-shm")]
+const SHARED_TAIL: usize = SHARED_AT + size_of::<ShmSendHandle>();
+#[cfg(not(feature = "transport-shm"))]
+const SHARED_TAIL: usize = TAIL;
+
+/// The bytes of an identity.
+const ZID_BYTES: usize = 16;
+
+/// The bytes of the stamps a publisher puts on a sample once it is admitted, at most: who sent it
+/// and when, the time's id the sender's own.
+const OWN_STAMPS: usize = size_of::<SourceInfo>() + size_of::<u64>();
+
+/// The bytes of a record before its sample's bytes, every field there.
+const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u32>();
+
+/// Hand `each` the fields and the bytes of `sample` a record lays past its source, in order, and
+/// answer the shape they are read by.
+// Out of line: a record is measured and written through this one body.
+#[inline(never)]
+fn lay(sample: &SampleRef<'_>, each: &mut dyn FnMut(&[u8])) -> u32 {
+    let mut shape = match sample.kind {
+        SampleKind::Del => DEL,
+        SampleKind::Put => 0,
+    };
+    if matches!(sample.reliability, Reliability::BestEffort) {
+        shape |= BEST_EFFORT;
+    }
+    if let Some(qos) = sample.qos {
+        shape |= QOS | u32::from(qos.raw) << QOS_AT;
+    }
+    if sample.source_info.is_some() {
+        shape |= SOURCE;
+    }
+    if let Some((time, zid)) = sample.timestamp {
+        shape |= STAMPED;
+        each(&time.to_ne_bytes());
+        if sample.source_info.is_some_and(|by| by.zid_prefix() == zid) {
+            shape |= OWN_STAMP;
+        } else {
+            let zid = zid.get(..ZID_BYTES).unwrap_or(zid);
+            shape |= (zid.len() as u32) << STAMP_LEN_AT;
+            each(zid);
+        }
+    }
+    let schema = sample.encoding.and_then(|(_, schema)| schema);
+    let attachment = sample
+        .attachment
+        .or_else(|| sample.attachment_shared.map(|bytes| &**bytes));
+    let key = Some(sample.keyexpr.as_bytes()).filter(|key| !key.is_empty());
+    let len = |part: Option<&[u8]>| part.map(|part| part.len() as u32);
+    for (flag, word) in [
+        (ENCODING, sample.encoding.map(|(packed_id, _)| packed_id)),
+        (SCHEMA, len(schema)),
+        (ATTACHMENT, len(attachment)),
+        (KEY, len(key)),
+    ] {
+        if let Some(word) = word {
+            shape |= flag;
+            each(&word.to_ne_bytes());
+        }
+    }
+    for part in [key, schema, Some(sample.payload), attachment] {
+        each(part.unwrap_or_default());
+    }
+    shape
+}
+
+/// Where the fields of a record of `shape` start.
+const fn tail(shape: u32) -> usize {
+    if shape & SHARED != 0 {
+        SHARED_TAIL
+    } else {
+        TAIL
+    }
+}
+
+impl Record {
+    /// The bytes of the record of `sample`, `shared` its [`SHARED`] flag or none; `None` for a part
+    /// longer than its word counts, or a record past the address space.
+    pub(crate) fn bytes(sample: &SampleRef<'_>, shared: u32) -> Option<usize> {
+        let mut bytes =
+            Some(tail(shared) + sample.source_info.map_or(0, |_| size_of::<SourceInfo>()));
+        lay(sample, &mut |part| {
+            bytes = u32::try_from(part.len())
+                .ok()
+                .and_then(|_| bytes?.checked_add(part.len()));
+        });
+        bytes
+    }
+
+    /// Write the record of `sample` at `at`, on no chain, `shared` as [`Self::bytes`] was asked.
+    ///
+    /// # Safety
+    /// `at` is as long as [`Self::bytes`] answers, laid on a record's alignment, and nothing else
+    /// reads or writes it but the arena its own word.
+    #[inline(never)]
+    pub(crate) unsafe fn write(at: NonNull<Self>, sample: &SampleRef<'_>, shared: u32) {
+        let record = at.as_ptr();
+        // SAFETY: the caller's: the fields lie one after another inside the record, the source at
+        // its alignment (asserted above), and each is written by itself, so the arena's word is
+        // neither read nor written.
+        unsafe {
+            let mut to = record.cast::<u8>().add(tail(shared));
+            if let Some(source) = sample.source_info {
+                to.cast::<SourceInfo>().write(source.clone());
+                to = to.add(size_of::<SourceInfo>());
+            }
+            let shape = lay(sample, &mut |part| {
+                core::ptr::copy_nonoverlapping(part.as_ptr(), to, part.len());
+                to = to.add(part.len());
+            });
+            addr_of_mut!((*record).next).write(0);
+            addr_of_mut!((*record).shape).write(shape | shared);
+            addr_of_mut!((*record).payload).write(sample.payload.len() as u32);
+        }
+    }
+
+    /// The sample the record at `at` keeps, read where it lies: of an empty key where it kept none.
+    ///
+    /// # Safety
+    /// `at` was written by [`Self::write`] and is kept, unwritten but for its link and the arena's
+    /// word, for `'t`.
+    #[inline(never)]
+    pub(crate) unsafe fn view<'t>(at: NonNull<Self>) -> SampleRef<'t> {
+        let record = at.as_ptr().cast_const();
+        // SAFETY: the caller's: the fields lie where [`Self::write`] laid them, by the shape it
+        // wrote, the key's bytes the text they were.
+        unsafe {
+            let shape = addr_of!((*record).shape).read();
+            let has = |flag: u32| shape & flag != 0;
+            let mut from = record.cast::<u8>().add(tail(shape));
+            let mut field = |len: usize| {
+                let here = from;
+                from = from.add(len);
+                here
+            };
+            let source_info: Option<&'t SourceInfo> =
+                has(SOURCE).then(|| &*field(size_of::<SourceInfo>()).cast::<SourceInfo>());
+            let timestamp = has(STAMPED).then(|| {
+                let time = field(size_of::<u64>()).cast::<u64>().read_unaligned();
+                let zid: &'t [u8] = match source_info.filter(|_| has(OWN_STAMP)) {
+                    Some(source) => source.zid_prefix(),
+                    None => {
+                        let len = (shape >> STAMP_LEN_AT) as usize;
+                        core::slice::from_raw_parts(field(len), len)
+                    }
+                };
+                (time, zid)
+            });
+            let [encoding, schema, attachment, key] =
+                [ENCODING, SCHEMA, ATTACHMENT, KEY].map(|flag| {
+                    if has(flag) {
+                        field(size_of::<u32>()).cast::<u32>().read_unaligned()
+                    } else {
+                        0
+                    }
+                });
+            let payload = addr_of!((*record).payload).read();
+            let [key, schema, payload, attachment] = [key, schema, payload, attachment]
+                .map(|len| core::slice::from_raw_parts(field(len as usize), len as usize));
+            #[cfg(feature = "transport-shm")]
+            let payload = Self::shared(at).map_or(payload, ShmSendHandle::bytes);
+            SampleRef {
+                qos: has(QOS).then(|| QosLevel::from_raw((shape >> QOS_AT) as u8)),
+                attachment: has(ATTACHMENT).then_some(attachment),
+                timestamp,
+                source_info,
+                encoding: has(ENCODING).then(|| (encoding, has(SCHEMA).then_some(schema))),
+                ..SampleRef::new(
+                    core::str::from_utf8_unchecked(key),
+                    payload,
+                    if has(DEL) {
+                        SampleKind::Del
+                    } else {
+                        SampleKind::Put
+                    },
+                    if has(BEST_EFFORT) {
+                        Reliability::BestEffort
+                    } else {
+                        Reliability::Reliable
+                    },
+                )
+            }
+        }
+    }
+
+    /// The number its source gave the sample the record at `at` keeps, and its time: zero for one it
+    /// has not.
+    ///
+    /// # Safety
+    /// As [`Self::view`]'s.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) unsafe fn keys(at: NonNull<Self>) -> (u32, u64) {
+        let record = at.as_ptr().cast_const();
+        // SAFETY: the caller's: the source starts the fields, and the time follows it.
+        unsafe {
+            let shape = addr_of!((*record).shape).read();
+            let mut from = record.cast::<u8>().add(tail(shape));
+            let mut sn = 0;
+            if shape & SOURCE != 0 {
+                sn = addr_of!((*from.cast::<SourceInfo>()).sn).read();
+                from = from.add(size_of::<SourceInfo>());
+            }
+            let time = if shape & STAMPED != 0 {
+                from.cast::<u64>().read_unaligned()
+            } else {
+                0
+            };
+            (sn, time)
+        }
+    }
+
+    /// Put `handle` in the record at `at`, written with [`SHARED`].
+    ///
+    /// # Safety
+    /// As [`Self::view`]'s, the record written for a handle and holding none yet.
+    #[cfg(feature = "transport-shm")]
+    unsafe fn hold(at: NonNull<Self>, handle: ShmSendHandle) {
+        // SAFETY: the caller's: the handle's place is inside the record, on its alignment.
+        unsafe { at.cast::<u8>().add(SHARED_AT).cast().write(handle) };
+    }
+
+    /// The buffer of shared memory the record at `at` holds as its payload, if it is one.
+    ///
+    /// # Safety
+    /// As [`Self::view`]'s.
+    #[cfg(feature = "transport-shm")]
+    pub(crate) unsafe fn shared<'t>(at: NonNull<Self>) -> Option<&'t ShmSendHandle> {
+        // SAFETY: the caller's: a record that says it holds a handle holds one there.
+        unsafe {
+            (addr_of!((*at.as_ptr()).shape).read() & SHARED != 0)
+                .then(|| at.cast::<u8>().add(SHARED_AT).cast().as_ref())
+        }
+    }
+
+    /// Let go of what the record at `at` holds, before its place is given back.
+    ///
+    /// # Safety
+    /// As [`Self::view`]'s, the record read no more.
+    pub(crate) unsafe fn let_go(at: NonNull<Self>) {
+        #[cfg(feature = "transport-shm")]
+        // SAFETY: the caller's: the one drop of the handle the record holds.
+        unsafe {
+            if let Some(handle) = Self::shared(at) {
+                core::ptr::drop_in_place(core::ptr::from_ref(handle).cast_mut());
+            }
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = at;
+    }
+}
+
+/// The record `id` names past `area`, its arena's blocks.
+pub(crate) fn at(area: NonNull<u8>, id: NonZeroU32) -> NonNull<Record> {
+    // SAFETY: an id is made by [`take`] alone, of a block of the arena at `area`.
+    unsafe { area.add((id.get() as usize - 1) * GRANULE) }.cast()
+}
+
+/// A block of `table` of at least `bytes` bytes, by its id, and the bytes it has: its record, or
+/// what it holds past its head, is written by its taker, and until then it is no queue's sample.
+pub(crate) fn take(table: &mut CacheTable, bytes: usize) -> Option<(NonZeroU32, usize)> {
+    let (block, bytes) = table.take(bytes)?;
+    // SAFETY: a block just taken, as long as a least block.
+    unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape).write(0) };
+    let index = (block.as_ptr() as usize - table.area().as_ptr() as usize) / GRANULE;
+    Some((NonZeroU32::MIN.saturating_add(index as u32), bytes))
+}
+
+/// Give back the block `id` names, what it held let go of.
+///
+/// # Safety
+/// [`take`] answered `id`, whose block nothing reaches after, and this is its one give.
+pub(crate) unsafe fn give(table: &mut CacheTable, id: NonZeroU32) {
+    let at = at(table.area(), id);
+    // SAFETY: the caller's.
+    unsafe {
+        Record::let_go(at);
+        table.give(at.cast());
+    }
+}
+
+/// What the bytes a program lends a cache or a subscriber of its own are laid on.
+pub(crate) const SPAN_ALIGN: usize = ALIGN;
+
+/// The bytes of a span that holds `records` records of `sample_bytes` bytes of key, schema,
+/// payload and attachment each, whatever else each has, and `queues` queues; `None` past the
+/// address space.
+pub(crate) fn span_bytes(queues: usize, records: usize, sample_bytes: usize) -> Option<usize> {
+    let record = FULL_HEAD
+        .checked_add(sample_bytes)?
+        .checked_next_multiple_of(GRANULE)?;
+    let blocks = record
+        .checked_mul(records)?
+        .checked_add(queues.checked_mul(QUEUE_BYTES)?)?;
+    // The control grows with the blocks it holds and is never longer than they are, so one laid for
+    // twice them holds; the rest is what the arena skips to its first granule.
+    blocks
+        .checked_add(CacheTable::control_bytes(blocks.checked_mul(2)?))?
+        .checked_add(GRANULE - SPAN_ALIGN)
+}
+
+/// The arena over bytes a program lent, every block free; `None` for bytes off [`SPAN_ALIGN`] or
+/// too few for one block.
+///
+/// # Safety
+/// The bytes are valid for reads and writes, and used by nothing but the arena and the blocks it
+/// hands out while any of them lives.
+pub(crate) unsafe fn lent_table(span: NonNull<[u8]>) -> Option<CacheTable> {
+    let base = span.cast::<u8>();
+    if !(base.as_ptr() as usize).is_multiple_of(SPAN_ALIGN) {
+        return None;
+    }
+    // SAFETY: the caller's.
+    unsafe { CacheTable::new(base, span.len()) }
+}
+
+/// A queue, past the head of the block its arena lent it: its samples, oldest first, and how many
+/// puts it admitted that are not yet kept or withdrawn.
+#[derive(Default)]
+struct Queue {
+    chain: Chain,
+    admitted: u32,
+}
+
+/// The bytes of a queue's block.
+const QUEUE_BYTES: usize = GRANULE + size_of::<Queue>();
+
+// A queue's block is a least one, and its head's words are the queue's to leave: the arena's and a
+// record's shape, which a block that is no record says nothing in ([`take`]).
+const _: () = assert!(
+    QUEUE_BYTES <= LEAST_BLOCK
+        && align_of::<Queue>() <= GRANULE
+        && offset_of!(Record, shape) + size_of::<u32>() <= GRANULE
+);
+
+/// Records of one arena linked one after another, by their ids: a queue's samples, or what one
+/// source holds back. Plain data its holder keeps beside the arena.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Chain {
+    first: Option<NonZeroU32>,
+    last: Option<NonZeroU32>,
+    len: u32,
+}
+
+// SAFETY: every field is empty in zeroed memory: no first record, no last one, a count of none.
+unsafe impl ZeroEmpty for Chain {}
+
+impl Chain {
+    /// How many records the chain holds.
+    pub(crate) fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// The chain's first record.
+    pub(crate) fn first(&self) -> Option<NonZeroU32> {
+        self.first
+    }
+
+    /// The record after `id` in its chain, in the arena whose blocks start at `area`.
+    pub(crate) fn next(area: NonNull<u8>, id: NonZeroU32) -> Option<NonZeroU32> {
+        // SAFETY: a record of the arena, whose link its chain's holder alone writes.
+        NonZeroU32::new(unsafe { addr_of!((*at(area, id).as_ptr()).next).read() })
+    }
+
+    /// Link the record `id` after `before`, or first where there is none.
+    // Out of line: a cache's newest sample and a held-back one are linked through this one body.
+    #[inline(never)]
+    pub(crate) fn link_after(
+        &mut self,
+        area: NonNull<u8>,
+        before: Option<NonZeroU32>,
+        id: NonZeroU32,
+    ) {
+        let after = match before {
+            Some(before) => Self::next(area, before),
+            None => self.first,
+        };
+        set_next(area, id, after);
+        match before {
+            Some(before) => set_next(area, before, Some(id)),
+            None => self.first = Some(id),
+        }
+        if after.is_none() {
+            self.last = Some(id);
+        }
+        self.len = self.len.wrapping_add(1);
+    }
+
+    /// Take the record `id` out of the chain; `false`, changing nothing, where it holds none such.
+    // Out of line: an eviction and a hand-on unlink through this one body.
+    #[inline(never)]
+    pub(crate) fn unlink(&mut self, area: NonNull<u8>, id: NonZeroU32) -> bool {
+        let (mut before, mut next) = (None, self.first);
+        while let Some(here) = next {
+            let after = Self::next(area, here);
+            if here == id {
+                match before {
+                    Some(before) => set_next(area, before, after),
+                    None => self.first = after,
+                }
+                if after.is_none() {
+                    self.last = before;
+                }
+                self.len = self.len.wrapping_sub(1);
+                return true;
+            }
+            (before, next) = (Some(here), after);
+        }
+        false
+    }
+
+    /// Take the chain's first record out of it.
+    pub(crate) fn pop(&mut self, area: NonNull<u8>) -> Option<NonZeroU32> {
+        let first = self.first?;
+        self.unlink(area, first).then_some(first)
+    }
+}
+
+/// Write the link of the record `id`, its chain's holder's to write.
+fn set_next(area: NonNull<u8>, id: NonZeroU32, next: Option<NonZeroU32>) {
+    // SAFETY: a record of the arena, whose link its chain's holder alone writes.
+    unsafe { addr_of_mut!((*at(area, id).as_ptr()).next).write(next.map_or(0, NonZeroU32::get)) };
+}
+
+/// The room a put was admitted to: a block of the arena taken for its sample, which the put keeps
+/// ([`RecordQueue::keep`]) or gives back ([`RecordQueue::withdraw`]) once.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "an admitted block is kept or withdrawn, or it stays taken"]
+pub(crate) struct Reserved {
+    record: NonZeroU32,
+    bytes: usize,
+}
+
+/// One cache's queue in an arena: the block it lies in and how many samples it keeps at most. Plain
+/// data, so a publisher's row holds it and every call is handed the arena under the lock its owner
+/// keeps it behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecordQueue {
+    queue: NonZeroU32,
+    max_samples: u32,
+}
+
+/// The sample a cache keeps of `body`, on the key `keyexpr`, with what it was sent with.
+pub(crate) fn sample_of<'a>(
+    keyexpr: &'a str,
+    body: &SampleBody<'a>,
+    source_info: Option<&'a SourceInfo>,
+    timestamp: Option<&'a TimestampHint>,
+) -> SampleRef<'a> {
+    SampleRef {
+        encoding: body.encoding.map(|of| (of.packed_id, of.schema)),
+        attachment: body.attachment,
+        source_info,
+        timestamp: timestamp.map(|stamp| (stamp.time, stamp.zid_prefix())),
+        ..SampleRef::new(keyexpr, body.payload, body.kind, Reliability::Reliable)
+    }
+}
+
+/// [`SHARED`] where the payload of `body` is a buffer of shared memory.
+pub(crate) fn shared_in(body: &SampleBody<'_>) -> u32 {
+    #[cfg(feature = "transport-shm")]
+    if body.shared.is_some() {
+        return SHARED;
+    }
+    let _ = body;
+    0
+}
+
+/// Write the record of `sample`, [`sample_of`] `body`, at `at`, with the buffer it holds.
+///
+/// # Safety
+/// As [`Record::write`]'s, for [`shared_in`] `body`.
+pub(crate) unsafe fn write_body(
+    at: NonNull<Record>,
+    body: &SampleBody<'_>,
+    sample: &SampleRef<'_>,
+) {
+    // SAFETY: the caller's; the handle is put in the record written for it.
+    unsafe {
+        Record::write(at, sample, shared_in(body));
+        #[cfg(feature = "transport-shm")]
+        if let Some(handle) = &body.shared {
+            Record::hold(at, handle.clone());
+        }
+    }
+}
+
+impl RecordQueue {
+    /// An empty queue of `max_samples` samples (one at least) in a block of `table`; `None`, taking
+    /// nothing, when the arena has no block free.
+    pub(crate) fn declare(table: &mut CacheTable, max_samples: usize) -> Option<Self> {
+        let (queue, _) = take(table, QUEUE_BYTES)?;
+        let declared = Self {
+            queue,
+            max_samples: u32::try_from(max_samples.max(1)).unwrap_or(u32::MAX),
+        };
+        // SAFETY: `Self::at`'s; nothing lies in it yet.
+        unsafe { declared.at(table).write(Queue::default()) };
+        Some(declared)
+    }
+
+    /// Let every sample go and give the queue's block back: the cache's publisher is retracted.
+    pub(crate) fn retract(self, table: &mut CacheTable) {
+        while self.evict_oldest(table) {}
+        // SAFETY: the block the declaration took, reached no more.
+        unsafe { give(table, self.queue) };
+    }
+
+    /// How many samples the queue keeps.
+    pub(crate) fn len(&self, table: &CacheTable) -> usize {
+        // SAFETY: `Self::at`'s; read whole, for this call alone.
+        unsafe { (*self.at(table)).chain }.len()
+    }
+
+    /// Where the queue lies in its block, from its declaration to its retraction: read and written
+    /// there, by its arena's one holder, for one step at a time. No other step reaches the block,
+    /// so a reference formed to a field of it lives beside the arena's.
+    fn at(&self, table: &CacheTable) -> *mut Queue {
+        // SAFETY: the block the declaration took, which holds a queue past its head.
+        unsafe { at(table.area(), self.queue).byte_add(GRANULE) }
+            .cast()
+            .as_ptr()
+    }
+
+    /// Admit `body`, asked before its put takes a time or a number: the block its sample needs with
+    /// the stamps it will take, taken now. Refused with [`PublishError::ExceedsCacheRoom`], letting
+    /// nothing go: under [`Overflow::RefuseNew`] when the queue keeps its depth with what it
+    /// admitted or the arena has no block free that holds it; under [`Overflow::EvictOldest`] when
+    /// it would have none with every sample of the queue let go of. Otherwise the queue's own
+    /// oldest samples go until the block is free: never another queue's.
+    // Out of line: a put's admission and a keep of a room that reserved nothing admit through this
+    // one body.
+    #[inline(never)]
+    pub(crate) fn admit(
+        &self,
+        table: &mut CacheTable,
+        body: &SampleBody<'_>,
+        overflow: Overflow,
+    ) -> Result<Reserved, PublishError> {
+        let refused = PublishError::ExceedsCacheRoom;
+        let need = Record::bytes(&sample_of("", body, None, None), shared_in(body))
+            .and_then(|bytes| bytes.checked_add(OWN_STAMPS + body.other_zid))
+            .ok_or(refused)?;
+        let queue = self.at(table);
+        // SAFETY: `Self::at`'s; read for this line alone.
+        let held = unsafe {
+            (*queue)
+                .chain
+                .len()
+                .saturating_add((*queue).admitted as usize)
+        };
+        let keeps = overflow == Overflow::RefuseNew;
+        if keeps && held >= self.max_samples as usize {
+            return Err(refused);
+        }
+        let mut evicting = false;
+        let (record, bytes) = loop {
+            if let Some(taken) = take(table, need) {
+                break taken;
+            }
+            // Asked once: a block that letting every sample go frees is free by the last of them.
+            evicting = evicting || !keeps && self.frees(table, need);
+            if !evicting || !self.evict_oldest(table) {
+                return Err(refused);
+            }
+        };
+        // SAFETY: `Self::at`'s.
+        unsafe { (*queue).admitted += 1 };
+        Ok(Reserved { record, bytes })
+    }
+
+    /// Whether letting every sample of the queue go frees a block of `bytes` bytes.
+    fn frees(&self, table: &CacheTable, bytes: usize) -> bool {
+        let shape = |block: NonNull<u8>| {
+            // SAFETY: a held block's shape, written by [`take`] and after it under the arena's lock
+            // alone, by the caller that reads it here.
+            unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape) }
+        };
+        let turn = |counted: bool| {
+            self.each_at(table, &mut |record| {
+                let shape = shape(record.cast());
+                // SAFETY: as above.
+                unsafe {
+                    shape.write(if counted {
+                        shape.read() | COUNTED
+                    } else {
+                        shape.read() & !COUNTED
+                    })
+                };
+            });
+        };
+        turn(true);
+        // SAFETY: as above.
+        let frees = table.would_hold(bytes, |block| unsafe { shape(block).read() } & COUNTED != 0);
+        turn(false);
+        frees
+    }
+
+    /// Give back the block [`Self::admit`] took for a put that failed after it and keeps nothing.
+    pub(crate) fn withdraw(&self, table: &mut CacheTable, reserved: Reserved) {
+        self.settle(table);
+        // SAFETY: the block was taken for this put alone and never linked into a queue; its shape
+        // says it holds nothing.
+        unsafe { give(table, reserved.record) };
+    }
+
+    /// Keep the sample `body` its put sent with `source_info` and `timestamp`, in the block it was
+    /// admitted to, as the queue's newest, letting its own oldest go past its depth. One longer
+    /// than it was admitted as is not kept.
+    pub(crate) fn keep(
+        &self,
+        table: &mut CacheTable,
+        reserved: Reserved,
+        body: &SampleBody<'_>,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        let sample = sample_of("", body, source_info, Some(timestamp));
+        if Record::bytes(&sample, shared_in(body)).is_none_or(|bytes| bytes > reserved.bytes) {
+            return self.withdraw(table, reserved);
+        }
+        self.settle(table);
+        while self.len(table) >= self.max_samples as usize && self.evict_oldest(table) {}
+        let area = table.area();
+        // SAFETY: the block taken for this sample, as long as its record is; then `Self::at`'s, the
+        // chain writing the samples' links and its own words alone.
+        unsafe {
+            write_body(at(area, reserved.record), body, &sample);
+            let chain = &mut (*self.at(table)).chain;
+            let last = chain.last;
+            chain.link_after(area, last, reserved.record);
+        }
+    }
+
+    /// Call `each` with every record the queue keeps, oldest first.
+    pub(crate) fn each_at(&self, table: &CacheTable, each: &mut dyn FnMut(NonNull<Record>)) {
+        // SAFETY: `Self::at`'s; read whole, for this line alone.
+        let mut next = unsafe { (*self.at(table)).chain }.first();
+        while let Some(id) = next {
+            next = Chain::next(table.area(), id);
+            each(at(table.area(), id));
+        }
+    }
+
+    /// One admitted put is kept or withdrawn.
+    fn settle(&self, table: &mut CacheTable) {
+        // SAFETY: `Self::at`'s; the reference is formed and read for this call alone.
+        let admitted = unsafe { &mut (*self.at(table)).admitted };
+        *admitted = admitted.saturating_sub(1);
+    }
+
+    /// Let the queue's oldest sample go and give its block back; `false` when it keeps none.
+    fn evict_oldest(&self, table: &mut CacheTable) -> bool {
+        // SAFETY: `Self::at`'s; the chain writes the samples' links and its own words alone.
+        let Some(oldest) = (unsafe { (*self.at(table)).chain.pop(table.area()) }) else {
+            return false;
+        };
+        // SAFETY: a kept sample's block, unlinked above and read no more.
+        unsafe { give(table, oldest) };
+        true
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -67,6 +67,7 @@ const LEAST: u32 = (LEAST_BLOCK / GRANULE) as u32;
 
 /// The allocator over one span: `SLI` the bits of its second level, `SHIFT` the width of its
 /// linear classes in bits of granules. Reached by one holder at a time (`&mut`).
+#[derive(Debug)]
 pub struct Tlsf<const SLI: u32, const SHIFT: u32> {
     /// The first granule of the blocks, after the control.
     area: NonNull<u8>,
@@ -160,6 +161,39 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         // SAFETY: the whole area as one block, no block before or after it.
         unsafe { tlsf.lay_free(0, granules) };
         Some(tlsf)
+    }
+
+    /// Where the blocks start: a block lies a whole number of granules past it.
+    pub const fn area(&self) -> NonNull<u8> {
+        self.area
+    }
+
+    /// Where the span starts, on a granule: what a holder that took the span of another arena gives
+    /// back by.
+    pub const fn base(&self) -> NonNull<u8> {
+        self.control.cast()
+    }
+
+    /// Whether blocks one after another, each free or one `counts` answers for, would hold a block
+    /// of `bytes` bytes once every one of them is free: what a holder asks before it gives any of
+    /// its own back for one take. A walk of every block.
+    pub fn would_hold(&self, bytes: usize, counts: impl Fn(NonNull<u8>) -> bool) -> bool {
+        let (mut at, mut run) = (0u32, 0usize);
+        while at < self.granules {
+            // SAFETY: the blocks lie one after another from the area's start, each as long as its
+            // head says, so this one is a block's start.
+            let (granules, free) = unsafe { (self.granules_of(at), self.is_free(at)) };
+            run = if free || counts(self.place(at)) {
+                run + granules as usize * GRANULE
+            } else {
+                0
+            };
+            if run >= bytes {
+                return true;
+            }
+            at += granules;
+        }
+        false
     }
 
     /// The bytes of the free blocks.

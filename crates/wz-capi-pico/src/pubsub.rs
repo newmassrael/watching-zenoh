@@ -494,20 +494,6 @@ impl SampleMarshal {
         unsafe { self.write_cell_over(dst, &ByteBuf::lent_in(parts.payload, parts.payload_cell)) }
     }
 
-    /// [`Self::write_cell_over`] into a cell of the caller's frame.
-    ///
-    /// # Safety
-    /// As [`Self::write_cell_over`]'s.
-    #[cfg(feature = "advanced")]
-    pub(crate) unsafe fn cell_over(&self, payload: &ByteBuf) -> SampleCell {
-        let mut cell = MaybeUninit::<SampleCell>::uninit();
-        // SAFETY: the caller's; the cell is written whole before it is read.
-        unsafe {
-            self.write_cell_over(cell.as_mut_ptr(), payload);
-            cell.assume_init()
-        }
-    }
-
     /// [`Self::write_cell`] into a cell of the caller's frame.
     pub(crate) fn cell(&self) -> SampleCell {
         let mut cell = MaybeUninit::<SampleCell>::uninit();
@@ -707,15 +693,15 @@ impl SampleMarshal {
     }
 
     /// Write the views of the sample's attachment and encoding over `attachment` and `schema` where
-    /// its lender lends them as the chain of the pieces they lie in (a held sample's, a reply its
-    /// own cache answers): the sample itself views a part only where it lies in one slice, and a
+    /// its lender lends them as the chain of the pieces they lie in (a reply its own cache
+    /// answers): the sample itself views a part only where it lies in one slice, and a
     /// part in one is left to its accessor, which views it there. A reader walks the pieces, and one
     /// that needs them in one slice copies them in its own call.
     ///
     /// # Safety
     /// No reader has asked for either view; `attachment` and `schema` hold no block, and they and
     /// the bytes they lend outlive the marshal.
-    #[cfg(any(feature = "query", feature = "advanced"))]
+    #[cfg(feature = "query")]
     pub(crate) unsafe fn bind_lent(&self, attachment: &ByteBuf, schema: &ByteBuf) {
         // SAFETY: the caller's.
         unsafe {
@@ -1231,37 +1217,6 @@ pub(crate) fn hand_sample(closure: &CClosure, sample: &SampleRef<'_>) {
         // SAFETY: the closure's own C function, with its own context.
         unsafe { marshal_sample(erase_sample_call(call), closure.context.0, sample, true) }
     }
-}
-
-/// [`hand_sample`] of a held or recovered sample whose payload, attachment and schema its lender
-/// lends as `lent`, in that order, each the chain of the pieces it lies in where it lies in
-/// several: the marshal lends them so, and the sample views each only where it lies in one slice.
-#[cfg(feature = "advanced")]
-pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, lent: [&ByteBuf; 3]) {
-    let Some(call) = closure.call else {
-        return;
-    };
-    let [payload, attachment, schema] = lent;
-    // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` and
-    // `lent` hold.
-    let marshal = unsafe { SampleMarshal::lent(sample, true) };
-    // SAFETY: no reader has the marshal yet; the payloads are lent and outlive it.
-    unsafe { marshal.bind_lent(attachment, schema) };
-    let mut cell = if payload.lent_flat().is_none() {
-        // SAFETY: `payload` outlives the cell.
-        unsafe { marshal.cell_over(payload) }
-    } else {
-        marshal.cell()
-    };
-    // SAFETY: the closure's own C function, with its own context; the marshal outlives the call,
-    // and the borrowed sample is valid only for its length (pico's contract).
-    unsafe {
-        crate::ffi::InCallback::call(
-            erase_sample_call(call),
-            lent_cell(&mut cell),
-            closure.context.0,
-        )
-    };
 }
 
 /// The cell a callback is lent, as the argument the port passes: made from a mutable place, as a
@@ -6380,72 +6335,31 @@ mod tests {
         }
     }
 
-    /// A held sample handed over a payload, an attachment and a schema of several pieces lends the
-    /// program each as that chain of pieces, the schema read joined, and a clone kept past the call
-    /// holds each whole; handed over parts of one piece, the sample's own slices. Turned red by
-    /// `hand_sample_over` viewing the sample's slice for a chain, a marshal that leaves a part's
-    /// pieces unbound (`SampleMarshal::bind_lent`), or a kept copy that reads the sample's slice
+    /// A held sample handed to an advanced subscriber's program lends it each part in one piece, the
+    /// schema read where it lies, and a clone kept past the call holds each whole. Turned red by a
+    /// marshal that drops a part, or a kept copy that reads a lender's slice past the call
     /// (`SampleParts::write_kept`).
     #[cfg(feature = "advanced")]
     #[test]
-    fn a_sample_handed_over_chains_lends_its_pieces() {
-        use wz_session_core::byte_run::laid_in_chunks;
+    fn a_held_sample_lends_the_program_each_part_in_one_piece() {
         use wz_session_core::reliability::Reliability;
         use wz_session_core::sample::SampleKind;
-        let (mut payload, mut attachment, mut schema) = ([0u8; 128], [0u8; 128], [0u8; 128]);
-        let payload = laid_in_chunks(&mut payload, 4, b"PAYLOAD").expect("a chain");
-        let attachment = laid_in_chunks(&mut attachment, 4, b"ATTACHED").expect("a chain");
-        let schema = laid_in_chunks(&mut schema, 4, b"utf8;x").expect("a chain");
-        let runs = [payload.run(), attachment.run(), schema.run()];
-        // SAFETY: the runs outlive the payloads lent over them.
-        let [payload, attachment, schema] =
-            [&runs[0], &runs[1], &runs[2]].map(|run| unsafe { ByteBuf::lent_run(run) });
-        assert!(
-            [&payload, &attachment, &schema]
-                .iter()
-                .all(|lent| lent.pieces() > 1),
-            "CONTROL: each lies in several chunks"
-        );
         let mut found = FoundParts::default();
         let closure = CClosure::uncounted(
             (&mut found as *mut FoundParts).cast::<c_void>(),
             Some(note_parts),
             None,
         );
-        let mut sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
-        sample.attachment = Some(b"");
-        sample.encoding = Some((0x0B, Some(b"")));
-        hand_sample_over(&closure, &sample, [&payload, &attachment, &schema]);
-        let chained = core::mem::take(&mut found);
-        // SAFETY: the bytes are the test's statics.
-        let one = unsafe { ByteBuf::lent(b"slice") };
-        let mut flat = SampleRef::new(
+        let mut sample = SampleRef::new(
             "demo/held",
             b"slice",
             SampleKind::Put,
             Reliability::Reliable,
         );
-        flat.attachment = Some(b"att");
-        flat.encoding = Some((0x0B, Some(b"s")));
-        // SAFETY: the bytes are the test's statics.
-        let [att, s] = [&b"att"[..], &b"s"[..]].map(|bytes| unsafe { ByteBuf::lent(bytes) });
-        hand_sample_over(&closure, &flat, [&one, &att, &s]);
+        sample.attachment = Some(b"att");
+        sample.encoding = Some((0x0B, Some(b"s")));
+        hand_sample(&closure, &sample);
         drop(closure);
-        let pieces = |lent: &ByteBuf| lent.pieces();
-        assert_eq!(
-            chained,
-            FoundParts {
-                payload: (pieces(&payload), b"PAYLOAD".to_vec()),
-                attachment: (pieces(&attachment), b"ATTACHED".to_vec()),
-                schema: (pieces(&schema), b"utf8;x".to_vec()),
-                joined: Some(b"utf8;x".to_vec()),
-                kept: Some((
-                    b"PAYLOAD".to_vec(),
-                    b"ATTACHED".to_vec(),
-                    b"utf8;x".to_vec()
-                )),
-            }
-        );
         assert_eq!(
             found,
             FoundParts {

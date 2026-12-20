@@ -61,7 +61,6 @@ use wz_ext_pubsub::advanced_subscriber::{
 use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-lent-storage")]
 use wz_session_core::bounded::ZeroOption;
-use wz_session_core::byte_run::RunRef;
 use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "entity-link-table")]
 use wz_session_core::link_restriction::LinkRestriction;
@@ -69,7 +68,6 @@ use wz_session_core::WhatAmI;
 
 use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
-use crate::bytes::ByteBuf;
 use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
@@ -523,7 +521,7 @@ unsafe fn advanced_publisher_options<'a>(
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
 /// `Z_EINVAL` where the session's outbound key gate judges keys; a session's cache memory with no
-/// chunk for the cache's queue, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, its own code); then the rest of the
+/// block for the cache's queue, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, its own code); then the rest of the
 /// block where it lies, as its cache's queryable and its heartbeat's job keep the place. Refused
 /// part way, what stood is retracted and the place let go of. Answers the state, bound where it
 /// lies.
@@ -1383,45 +1381,7 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
     let kept = unsafe {
         &*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>())
     };
-    let walked = sample.walked();
-    if let Some(view) = walked.lent() {
-        crate::pubsub::hand_sample(&kept.sample.closure, view);
-        return;
-    }
-    // A held or recovered sample is lent where its parts lie along the subscriber's chunks: its
-    // payload, attachment and schema each as the chain of the pieces it lies in, which a reader
-    // walks and one that needs them in one slice joins in its own call, and its key in one slice,
-    // as a C sample's key is read.
-    let [keyexpr, payload, attachment, schema] = walked.parts();
-    let mut room = [0u8; wz_session_core::caps::MAX_KEYEXPR_BYTES];
-    let Some(keyexpr) = key_in(&keyexpr, &mut room) else {
-        return;
-    };
-    // SAFETY: each run is this frame's, over the walked sample's chunks, which outlive the
-    // payloads lent over them, let go as this returns.
-    let lent = [&payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
-    let [payload, attachment, schema] = &lent;
-    let view = walked.view_over(
-        keyexpr,
-        payload.lent_flat().unwrap_or_default(),
-        attachment.lent_flat().unwrap_or_default(),
-        schema.lent_flat().unwrap_or_default(),
-    );
-    crate::pubsub::hand_sample_over(&kept.sample.closure, &view, [payload, attachment, schema]);
-}
-
-/// The key `run` lends, in one slice: where it lies, or copied out of the pieces it lies in into
-/// `room`, which holds the longest key a session stores and so every key the hold-back keeps
-/// (`wz_ext_pubsub`'s `Held::place`). `None` for a key longer than `room`, which it never
-/// keeps. Out of line: the one copy of a held sample's key.
-#[inline(never)]
-fn key_in<'a>(run: &'a RunRef<'_>, room: &'a mut [u8]) -> Option<&'a [u8]> {
-    if let Some(key) = run.flat() {
-        return Some(key);
-    }
-    let into = room.get_mut(..run.len())?;
-    run.copy_into(into);
-    Some(into)
+    sample.with_view(|view| crate::pubsub::hand_sample(&kept.sample.closure, view));
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the
@@ -4028,7 +3988,7 @@ mod tests {
     }
 
     /// A publisher whose cache's queryable is refused, on a session with no queryable left, answers
-    /// that queryable's own code and holds nothing: its place, its cache's chunks in the session's
+    /// that queryable's own code and holds nothing: its place, its cache's bytes in the session's
     /// memory and the bytes a program lent come back, and once a queryable is free the same
     /// declaration stands. Turned red by a refusal that leaves the cache no queryable stands for,
     /// or the keep parted for that queryable.
@@ -4072,7 +4032,7 @@ mod tests {
         let memory = EngineHold::as_ref(pico.engine)
             .with_places((), crate::session_places::PicoPlaces::cache_memory)
             .expect("the session keeps cache memory");
-        let (places, chunks) = (free(), memory.get().free());
+        let (places, bytes) = (free(), memory.get().free());
 
         // Every queryable the session has for a cache taken.
         let mut fillers = alloc::vec::Vec::new();
@@ -4124,7 +4084,7 @@ mod tests {
         };
         assert_eq!(code, refusal, "the queryable's own code");
         assert!(publisher.handle.is_null(), "nothing is handed back");
-        assert_eq!(memory.get().free(), chunks, "the cache's chunks came back");
+        assert_eq!(memory.get().free(), bytes, "the cache's bytes came back");
         assert_eq!(free(), places, "the place came back");
 
         let released = AtomicUsize::new(0);
@@ -4397,7 +4357,7 @@ mod tests {
             z_session_loan, z_session_loan_mut, z_session_move,
         };
         use std::sync::atomic::AtomicUsize;
-        use wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+        use wz_session_core::cache_arena::HOLD_BACK_BYTES;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -4405,7 +4365,7 @@ mod tests {
         // SAFETY: as above.
         let handle = unsafe { session_handle(loaned) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many chunks of the session's cache memory are free.
+        // How many bytes of the session's cache memory are free.
         let free = |engine: &EngineHold| {
             let memory = EngineHold::as_ref(engine)
                 .with_places((), crate::session_places::PicoPlaces::cache_memory);
@@ -4423,7 +4383,7 @@ mod tests {
         let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
         let before = free(&engine);
         assert!(
-            HOLD_BACK_CHUNKS > 0 && before >= HOLD_BACK_CHUNKS,
+            HOLD_BACK_BYTES > 0 && before >= HOLD_BACK_BYTES,
             "the memory holds a share for a subscriber"
         );
         let drops = AtomicUsize::new(0);
@@ -4443,7 +4403,7 @@ mod tests {
             assert_eq!(code, Z_OK);
             assert_eq!(
                 free(&engine),
-                before - HOLD_BACK_CHUNKS,
+                before - HOLD_BACK_BYTES,
                 "the subscriber holds its share"
             );
             // SAFETY: the subscriber is live and owned here, and given up by this call.

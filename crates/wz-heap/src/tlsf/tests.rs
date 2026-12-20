@@ -67,6 +67,52 @@ fn a_give_joins_the_free_block_after_before_and_both() {
     );
 }
 
+/// Turned red by a run that joins blocks a held one lies between, one that leaves a free block
+/// out, or a walk that starts again at each block it does not count.
+#[test]
+fn it_would_hold_what_the_free_and_the_counted_blocks_beside_each_other_do() {
+    let (_memory, at) = span(1024);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 1024) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    assert!(tlsf.would_hold(area, |_| false) && !tlsf.would_hold(area + 1, |_| true));
+    let [a, b, c] = [64, 48, 96].map(|bytes| tlsf.take(bytes).expect("a block").0);
+    let (rest, _) = tlsf.take(area - 64 - 48 - 96).expect("the rest");
+    assert!(!tlsf.would_hold(1, |_| false), "nothing is free");
+    assert!(tlsf.would_hold(64 + 48, |block| block == a || block == b));
+    assert!(!tlsf.would_hold(64 + 49, |block| block == a || block == b));
+    assert!(
+        !tlsf.would_hold(97, |block| block == a || block == c),
+        "a held block lies between them"
+    );
+    // SAFETY: a block this allocator handed out.
+    unsafe { tlsf.give(b) };
+    assert!(
+        tlsf.would_hold(64 + 48 + 96, |block| block == a || block == c),
+        "the block between them is free"
+    );
+    assert!(tlsf.would_hold(area, |block| block == a || block == c || block == rest));
+    // SAFETY: as above; taken again whole, as the answer said it could be.
+    unsafe {
+        tlsf.give(a);
+        tlsf.give(c);
+    }
+    assert_eq!(tlsf.take(64 + 48 + 96).map(|(at, _)| at), Some(a));
+}
+
+/// Turned red by an area or a base that is not where the span's blocks and the span itself start.
+#[test]
+fn the_area_is_where_the_blocks_start_and_the_base_where_the_span_does() {
+    let (_memory, at) = span(1024);
+    // SAFETY: the span past a word is inside the memory.
+    let skewed = unsafe { at.add(8) };
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<2, 1>::new(skewed, 1016) }.expect("an allocator");
+    // SAFETY: as above.
+    assert_eq!(tlsf.base(), unsafe { at.add(GRANULE) }, "the next granule");
+    assert_eq!(tlsf.take(1).map(|(at, _)| at), Some(tlsf.area()));
+}
+
 /// Turned red by a least block other than 32 bytes or a take of no bytes that takes one.
 #[test]
 fn the_least_block_is_32_bytes_and_no_bytes_take_nothing() {
