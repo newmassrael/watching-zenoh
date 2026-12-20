@@ -62,13 +62,10 @@ impl KeyexprState {
             Self::Own(text) => text,
             #[cfg(feature = "os-host")]
             Self::Declared { hold, .. } => {
-                // SAFETY: the hold was taken of `engine`'s session, which the key keeps standing.
-                let count = unsafe { hold.head() };
-                // SAFETY: the count is a row's of a session of the build's engine type, and the hold
-                // counted there is given back only as the key goes.
-                count.map_or("", |count| unsafe {
-                    crate::session::Engine::key_held(count)
-                })
+                // SAFETY: the hold was taken of `engine`'s session, of the build's engine type, which
+                // the key keeps standing, and it is given back only as the key goes.
+                hold.row_address()
+                    .map_or("", |at| unsafe { crate::session::Engine::key_held(at) })
             }
         }
     }

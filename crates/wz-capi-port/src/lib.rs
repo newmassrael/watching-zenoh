@@ -3450,7 +3450,7 @@ mod tests {
         )
         .expect("a row's bits");
         // SAFETY: the parts name no count, so no count is reached.
-        let hold = unsafe { KeyHold::from_parts(Some(row), 0) };
+        let hold = unsafe { KeyHold::from_parts(Some(row), None) };
         // SAFETY: the hold names no count, so no row is reached.
         let key = unsafe { WireKey::literal().handing_own(&hold) };
         assert!(key.hands_own(), "the hold is handed");
@@ -3677,17 +3677,20 @@ mod tests {
     fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
         // SAFETY: the parts name no count, so no count is reached.
-        let named = unsafe { KeyHold::from_parts(Some(row()), 0) };
+        let named = unsafe { KeyHold::from_parts(Some(row()), None) };
         // SAFETY: the hold names no count, so no row is reached.
         let id = unsafe { named.mapping_id() };
-        assert_eq!((id, named.row(), named.row_address()), (0, Some(row()), 0));
+        assert_eq!(
+            (id, named.row(), named.row_address()),
+            (0, Some(row()), None)
+        );
         // SAFETY: the hold names no count, so no row is reached.
         assert!(
             unsafe { named.head() }.is_none(),
             "a hold that names no count reaches none"
         );
         // SAFETY: as above.
-        unsafe { KeyHold::from_parts(Some(row()), 0) }.outlived_its_session();
+        unsafe { KeyHold::from_parts(Some(row()), None) }.outlived_its_session();
         assert!(
             session.released.read().is_empty(),
             "the naming gave no hold back"

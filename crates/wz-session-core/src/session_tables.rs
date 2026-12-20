@@ -1216,13 +1216,25 @@ impl KeyexprRules {
 /// A key expression the session declares. `Len` is the integer its key's length is kept in
 /// ([`Storage::KeyLen`]).
 #[derive(Debug)]
+#[repr(C)]
 pub struct KeyexprRow<Key, Len = caps::KeyLen> {
-    key: Key,
+    // First, so the row, its head and the facts a holder reads there ([`KeyexprFacts`]) lie at one
+    // address, and a pointer taken of the row reaches all three.
     head: KeyexprHead<Len>,
-    stage: KeyexprStage,
+    key: Key,
+    /// Written through the shared row: a holder's pointer to the row ([`KeyexprRow::held_at`])
+    /// outlives the table's borrow of it, and a `&mut` of the row would end what the pointer may
+    /// reach. The session's lock orders every access.
+    stage: core::cell::Cell<KeyexprStage>,
 }
 
 impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
+    /// The row by its address, as a holder keeps it: the facts it reads there, in a pointer taken
+    /// of the whole row, so the row's key is read at it too ([`SessionTables::row_held`]).
+    pub fn held_at(&self) -> core::ptr::NonNull<KeyexprFacts> {
+        core::ptr::NonNull::from(self).cast()
+    }
+
     /// The id the wire names it by.
     pub fn id(&self) -> ExprId {
         self.head.id()
@@ -1245,12 +1257,12 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
 
     /// Where the declaration stands toward the peers.
     pub fn stage(&self) -> KeyexprStage {
-        self.stage
+        self.stage.get()
     }
 
     /// Whether the peers were told the declaration, so its id may name a key on the wire.
     pub fn told(&self) -> bool {
-        self.stage != KeyexprStage::Local
+        self.stage() != KeyexprStage::Local
     }
 }
 
@@ -1340,6 +1352,7 @@ const _: () = {
     use core::mem::offset_of;
     macro_rules! leads {
         ($len:ty) => {
+            assert!(offset_of!(KeyexprRow<(), $len>, head) == 0);
             assert!(offset_of!(KeyexprHead<$len>, count) == offset_of!(KeyexprFacts, count));
             assert!(offset_of!(KeyexprHead<$len>, id) == offset_of!(KeyexprFacts, id));
             assert!(offset_of!(KeyexprHead<$len>, links) == offset_of!(KeyexprFacts, links));
@@ -1387,8 +1400,10 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// What a holder reads at the row's address ([`KeyexprFacts`]).
     pub fn facts(&self) -> &KeyexprFacts {
-        // SAFETY: the count is this head's, its first field.
-        unsafe { self.count.facts() }
+        // SAFETY: the facts' fields lie in this `repr(C)` head at the facts' own offsets (asserted
+        // beside `new`). The facts' bytes past their last field may be the head's key length, which
+        // no one writes while the row stands, so the shared read over them aliases no write.
+        unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
     }
 
     /// The links the declaration is told to: every link for one declared on none.
@@ -1414,31 +1429,6 @@ pub enum RowHoldRefused {
 }
 
 impl KeyexprCount {
-    /// The facts this count heads ([`KeyexprFacts`]), read at its address.
-    ///
-    /// # Safety
-    /// `self` is a count of a row's head, which every count is: a count is made only as the first
-    /// field of a `#[repr(C)]` head ([`KeyexprHead`]), whose first fields are the facts'.
-    pub unsafe fn facts(&self) -> &KeyexprFacts {
-        // The facts' bytes past their last field may be the head's key length, which no one
-        // writes while the row stands, so the shared read over them aliases no write.
-        // SAFETY: the caller's: the count leads its head, whose first fields lie where the facts'
-        // do (asserted beside `KeyexprHead::new`).
-        unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
-    }
-
-    /// How many bytes of a key the declaration covers ([`KeyexprHead::key_len`]), read at this
-    /// count's address over the head it leads.
-    ///
-    /// # Safety
-    /// As [`Self::facts`], and the head keeps its key's length as `Len` (its table's
-    /// [`Storage::KeyLen`]).
-    pub unsafe fn covers<Len: crate::bounded::KeyLength>(&self) -> usize {
-        // The key's length is written with the head and never again while the row stands.
-        // SAFETY: the caller's: the count leads a head of `Len`, at offset zero, as the facts do.
-        unsafe { (*core::ptr::from_ref(self).cast::<KeyexprHead<Len>>()).key_len() }
-    }
-
     /// The table's first hold of the declaration it put in `row`, at `row`'s generation.
     fn first_hold(&self, row: KeyexprHandle) {
         self.0.store(
@@ -1597,14 +1587,14 @@ pub const KEY_LOAN_WORDS: usize = 5;
 pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
 
 /// The words of a key loan ([`KeyLoan`]), in the order a C ABI's key keeps them: the key's text,
-/// the address of the count of the declaration it is lent with (`0` for none, its low bits left
-/// clear for the ABI's marks; how many bytes of the key the declaration covers is read at that
-/// count, [`KeyexprCount::covers`]), the owner, and the declaration's row.
+/// where the row of the declaration it is lent with lies ([`KeyexprRow::held_at`]; a zero word for
+/// none, its low bits left clear for the ABI's marks; how many bytes of the key the declaration
+/// covers is read there, [`SessionTables::row_held`]), the owner, and the declaration's row.
 #[repr(C)]
 struct LentKey {
     text: *const u8,
     len: usize,
-    count: usize,
+    at: Option<core::ptr::NonNull<KeyexprFacts>>,
     owner: usize,
     held: Option<KeyexprHandle>,
 }
@@ -1647,7 +1637,7 @@ pub trait KeyHolds: Send + Sync {
 /// to the session ([`KeyHolds::release_keyexpr`]).
 ///
 /// It is the row of the session's tables the hold was taken in, by which it is given back, and
-/// the address of that row's count, where the declaration's id is read: a declaration retracted
+/// where that row lies, its count and the declaration's id read there: a declaration retracted
 /// whatever held it leaves its id to a later one once the ids wrap, and the row, whose generation
 /// moved on, names no declaration but its own. Every ABI's object that holds a declaration keeps
 /// these two words and nothing else of it.
@@ -1658,7 +1648,7 @@ pub trait KeyHolds: Send + Sync {
 /// it is made. What a session records holds its declarations in the same count itself, and takes
 /// no hold.
 ///
-/// Every engine keeps its rows in place, so a hold names the address of its row's count
+/// Every engine keeps its rows in place, so a hold names where its row lies
 /// ([`Self::taken`]): a copy takes its hold, and a holder that is not the last gives its own
 /// back, at the row itself, with no lock of the session.
 #[must_use = "a hold is given back to its session (`KeyHold::release`), or its declaration stays"]
@@ -1666,78 +1656,91 @@ pub trait KeyHolds: Send + Sync {
 pub struct KeyHold {
     /// The row the hold was taken in; `None` for a hold that holds nothing.
     row: Option<KeyexprHandle>,
-    /// The address of the row's count of holders ([`KeyexprCount`]), `0` where the engine named
-    /// none or the hold holds nothing.
-    head: usize,
+    /// Where the row lies ([`KeyexprRow::held_at`]), `None` where the engine named none or the
+    /// hold holds nothing.
+    at: Option<core::ptr::NonNull<KeyexprFacts>>,
 }
+
+// SAFETY: what a hold reaches at its pointer is its row's count, an atomic word, and the facts
+// beside it, which no one writes while the row stands; the hold itself is moved whole.
+unsafe impl Send for KeyHold {}
+// SAFETY: as `Send`: a shared hold reads those facts and counts at that word alone.
+unsafe impl Sync for KeyHold {}
 
 impl KeyHold {
     /// The hold of no declaration: a key named whole, or a copy whose session is gone.
-    pub const NONE: Self = Self { row: None, head: 0 };
+    pub const NONE: Self = Self {
+        row: None,
+        at: None,
+    };
 
-    /// The hold an engine took in `row` of its tables, kept by this from here on, named by
-    /// `head`, the count of the row's head, where a copy takes its hold and a holder that is not
-    /// the last gives its own back.
+    /// The hold an engine took in `row` of its tables, kept by this from here on, named by `at`,
+    /// where the row lies: a copy takes its hold there, and a holder that is not the last gives
+    /// its own back there.
     ///
     /// # Safety
-    /// `head` is the count of the head of `row` ([`KeyexprHead::count`]), and stays at its
-    /// address while the row stands and the session's tables do: the engine's table keeps its rows
-    /// in place (a region, what it was lent, or the growable policy's chunks,
+    /// `at` is where `row` lies ([`KeyexprRow::held_at`]), and the row stays there while it
+    /// stands and the session's tables do: the engine's table keeps its rows in place (a region,
+    /// what it was lent, or the growable policy's chunks,
     /// [`Chunked`](crate::slot_map::Chunked)).
-    pub unsafe fn taken(row: KeyexprHandle, head: &KeyexprCount) -> Self {
+    pub unsafe fn taken(row: KeyexprHandle, at: core::ptr::NonNull<KeyexprFacts>) -> Self {
         Self {
             row: Some(row),
-            head: core::ptr::from_ref(head) as usize,
+            at: Some(at),
         }
     }
 
-    /// The address of the row's count ([`Self::taken`]), `0` for none: what a lent key names
-    /// its declaration by.
-    pub fn row_address(&self) -> usize {
-        self.head
+    /// Where the row lies ([`Self::taken`]), `None` for none: what a lent key names its
+    /// declaration by.
+    pub fn row_address(&self) -> Option<core::ptr::NonNull<KeyexprFacts>> {
+        self.at
     }
 
-    /// The row's count, reached with no lock of the session ([`Self::taken`]); `None` for a hold
-    /// that names none, which holds nothing.
+    /// What the row keeps for its holders, its count first, reached with no lock of the session
+    /// ([`Self::taken`]); `None` for a hold that names none, which holds nothing.
     ///
     /// # Safety
     /// The session this hold was taken of stands (the caller holds it), so its tables, and the
     /// row this hold counts, are where they were.
-    pub unsafe fn head<'a>(&self) -> Option<&'a KeyexprCount> {
-        if self.head == 0 {
-            return None;
-        }
-        // SAFETY: a non-zero address is the head `taken` was given, which stays where it is
-        // while the row stands, and the row stands while this hold counts it in tables the caller
-        // keeps standing.
-        Some(unsafe { &*(self.head as *const KeyexprCount) })
+    pub unsafe fn head<'a>(&self) -> Option<&'a KeyexprFacts> {
+        // SAFETY: the pointer is the one `taken` was given, to a row that stays where it is while
+        // it stands, and it stands while this hold counts it in tables the caller keeps standing.
+        self.at.map(|at| unsafe { at.as_ref() })
     }
 
-    /// The id of the declaration held, read at its row's count ([`KeyexprFacts`]), where the row
-    /// keeps it: `0` for a hold that names no count, which holds nothing.
+    /// The id of the declaration held, read where its row keeps it ([`KeyexprFacts`]): `0` for a
+    /// hold that names no row, which holds nothing.
     ///
     /// # Safety
     /// As [`Self::head`]: the session this hold was taken of stands.
     pub unsafe fn mapping_id(&self) -> ExprId {
-        // SAFETY: the caller's; every count lies first in its row's facts.
-        unsafe { self.head() }.map_or(0, |count| unsafe { count.facts() }.id())
+        // SAFETY: the caller's.
+        unsafe { self.head() }.map_or(0, KeyexprFacts::id)
     }
 
     /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
-    /// the address of the row's count ([`Self::row_address`]), still a hold, which nothing gives
-    /// back while it is apart; [`Self::from_parts`] makes it a hold again.
-    pub fn into_parts(self) -> (Option<KeyexprHandle>, usize) {
-        let Self { row, head } = self;
-        (row, head)
+    /// where that row lies ([`Self::row_address`]), still a hold, which nothing gives back while
+    /// it is apart; [`Self::from_parts`] makes it a hold again.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<KeyexprHandle>,
+        Option<core::ptr::NonNull<KeyexprFacts>>,
+    ) {
+        let Self { row, at } = self;
+        (row, at)
     }
 
     /// The hold [`Self::into_parts`] kept apart, a hold again.
     ///
     /// # Safety
-    /// `row` and `head` are what `into_parts` gave for a hold that has not been made one again
-    /// since, of a session that stands for the call, so a count it names lies where it was.
-    pub unsafe fn from_parts(row: Option<KeyexprHandle>, head: usize) -> Self {
-        Self { row, head }
+    /// `row` and `at` are what `into_parts` gave for a hold that has not been made one again
+    /// since, of a session that stands for the call, so a row it names lies where it was.
+    pub unsafe fn from_parts(
+        row: Option<KeyexprHandle>,
+        at: Option<core::ptr::NonNull<KeyexprFacts>>,
+    ) -> Self {
+        Self { row, at }
     }
 
     /// The row the hold was taken in, `None` when it holds nothing.
@@ -1753,7 +1756,7 @@ impl KeyHold {
             return;
         };
         // SAFETY: `session` is the session this hold was taken of, standing for the call.
-        if unsafe { self.head() }.is_some_and(|head| head.release_shared(row)) {
+        if unsafe { self.head() }.is_some_and(|facts| facts.count().release_shared(row)) {
             return;
         }
         session.release_keyexpr(row);
@@ -1762,14 +1765,14 @@ impl KeyHold {
     /// Let go of a hold whose session is gone: the count it was one of went with the session, so
     /// there is nothing to give it back to.
     pub fn outlived_its_session(self) {
-        let Self { row: _, head: _ } = self;
+        let Self { row: _, at: _ } = self;
     }
 
     /// Let go of a hold the session's record of an entity took over: the key the entity was
     /// declared with handed it and the declaration answered `Ok`, so the record gives it back with
     /// its row, and this holder gives it back to no one.
     pub fn handed_over(self) {
-        let Self { row: _, head: _ } = self;
+        let Self { row: _, at: _ } = self;
     }
 }
 
@@ -1786,21 +1789,25 @@ impl KeyLoan {
         unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
     }
 
-    /// Write the loan of `text`, lent with `held` (the declaration's row and the count of its
-    /// holders where the row keeps it), the text alone for none: every word but the owner's, which
-    /// stays as it was.
+    /// Write the loan of `text`, lent with `held` (the declaration's row and where it lies,
+    /// [`KeyexprRow::held_at`]), the text alone for none: every word but the owner's, which stays
+    /// as it was.
     ///
     /// # Safety
     /// No loan of the words was handed out yet and nothing else reaches them meanwhile; `text`
     /// stays where it is, and `held`'s row stands, for as long as the words are read.
-    pub unsafe fn lend(&self, text: &str, held: Option<(KeyexprHandle, &KeyexprCount)>) {
+    pub unsafe fn lend(
+        &self,
+        text: &str,
+        held: Option<(KeyexprHandle, core::ptr::NonNull<KeyexprFacts>)>,
+    ) {
         let at = self.0.get().cast::<LentKey>();
         // SAFETY: the caller's: the words are this call's alone, laid out as a `LentKey` is
         // (asserted beside it); each field is written where it lies, the owner left alone.
         unsafe {
             (*at).text = text.as_ptr();
             (*at).len = text.len();
-            (*at).count = held.map_or(0, |(_, count)| core::ptr::from_ref(count) as usize);
+            (*at).at = held.map(|(_, row)| row);
             (*at).held = held.map(|(handle, _)| handle);
         }
     }
@@ -2167,7 +2174,9 @@ impl FilterWords {
 
     /// The words of the loan, where they lie: at this value's own address.
     pub fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+        // Taken of the whole words, not of the loan's field: the facts beside the loan are read
+        // through this pointer too ([`FilterFacts::beside_loan`]), past the loan's own bytes.
+        core::ptr::NonNull::from(self).cast()
     }
 }
 
@@ -2799,7 +2808,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
     /// they lie: zero until that ABI writes them, and at this address while the row stands.
     pub fn key_loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.words.loan.words()
+        self.words.loan()
     }
 
     /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).
@@ -3836,22 +3845,9 @@ pub struct KeyexprDeclared {
     pub id: ExprId,
     /// Whether it is new, and so to be declared on every link.
     pub new: bool,
-    /// The address of the row's count of holders, read where the hold was taken, so a holder
-    /// names its row with no second look at the table ([`Self::count`]).
-    count: usize,
-}
-
-impl KeyexprDeclared {
-    /// The count of holders of the row the hold was taken in, where it lies.
-    ///
-    /// # Safety
-    /// The row stands (a hold of it is not given back) and the tables keep their rows in place
-    /// (a region, a lent span, or the growable policy's chunks), so the count is where it was read.
-    pub unsafe fn count<'a>(&self) -> &'a KeyexprCount {
-        // SAFETY: the caller's: the address is of the count of a row that still stands where it
-        // was when the hold was taken.
-        unsafe { &*(self.count as *const KeyexprCount) }
-    }
+    /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
+    /// names its row with no second look at the table ([`KeyHold::taken`]).
+    pub at: core::ptr::NonNull<KeyexprFacts>,
 }
 
 /// A declaration refused: why, and the callback it was handed, for the caller to drop. A refusal
@@ -4687,8 +4683,9 @@ trait KeyedRow {
     /// The key's text, where the row keeps it.
     fn key_text(&self) -> &str;
 
-    /// The loan of the key ([`KeyLoan`]), where the row keeps it.
-    fn loan(&self) -> &KeyLoan;
+    /// The words of the key's loan ([`KeyLoan`]), where the row keeps it, reaching what the ABI
+    /// reads beside them.
+    fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>;
 }
 
 impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
@@ -4696,8 +4693,8 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
         self.key.as_str()
     }
 
-    fn loan(&self) -> &KeyLoan {
-        &self.words.loan
+    fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.words.loan()
     }
 }
 
@@ -4706,8 +4703,8 @@ impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
         self.key.key.as_str()
     }
 
-    fn loan(&self) -> &KeyLoan {
-        &self.loan
+    fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
     }
 }
 
@@ -4747,7 +4744,7 @@ fn release_keyexpr<P: Storage>(
     handle: KeyexprHandle,
     retires: bool,
 ) -> Option<KeyexprGone> {
-    let mut entry = keyexprs.into_entry(handle)?;
+    let entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
     if !row.head.count().release() {
         return None;
@@ -4758,10 +4755,8 @@ fn release_keyexpr<P: Storage>(
         links: row.links(),
         told: row.told(),
     };
-    if RETIRES && retires && row.stage == KeyexprStage::OnWire {
-        if let Some(row) = entry.get_mut() {
-            row.stage = KeyexprStage::Retired;
-        }
+    if RETIRES && retires && row.stage() == KeyexprStage::OnWire {
+        row.stage.set(KeyexprStage::Retired);
         return None;
     }
     let _ = entry.discard();
@@ -4899,22 +4894,15 @@ impl<'a, P: Storage> Declaring<'a, P> {
     }
 }
 
-/// A declaration a row is to hold, found once at the row's admission: its handle and the count of
-/// holders at its row's address, which the row's put takes the row's hold of.
-#[derive(Clone, Copy)]
-struct FoundDeclaration<'a> {
-    handle: KeyexprHandle,
-    count: &'a KeyexprCount,
-}
-
 /// An entity's key as its admission kept it ([`admit_key`]), the id left for it (`0` for a row
 /// numbered by none), and the one declaration the row holds ([`EntityKey::holds`]), with room
 /// for its hold, which the row takes unless the caller handed the row its hold of it.
-struct KeyAdmitted<'a, Key> {
+struct KeyAdmitted<'a, Key, Len> {
     key: EntityKey<Key>,
     id: EntityId,
-    /// The declaration the row holds, its hold taken or handed: the one the key is lent with.
-    found: Option<FoundDeclaration<'a>>,
+    /// The declaration the row holds, found with its row, its hold taken or handed: the one the
+    /// key is lent with.
+    found: FoundKeyexpr<'a, Key, Len>,
     /// Whether the row takes its hold of it: not where the caller handed it one.
     takes_hold: bool,
 }
@@ -4932,29 +4920,25 @@ fn admit_key<'a, P: Storage>(
     next_entity: Option<&EntityIds>,
     text: &str,
     form: KeyForm,
-) -> Result<KeyAdmitted<'a, P::Key>, RegisterError> {
-    let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
-        handle,
-        count: row.head.count(),
-    };
+) -> Result<KeyAdmitted<'a, P::Key, P::KeyLen>, RegisterError> {
     let prefix = form.prefix.and_then(|prefix| {
         keyexprs
             .get(prefix)
             .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
-            .map(|row| found(prefix, row))
+            .map(|row| (prefix, row))
     });
     // The declaration of the entity's own key the form states.
     let named = form.own.and_then(|own| match prefix {
-        Some(prefix) if prefix.handle == own.handle => Some(prefix),
-        _ => Some(found(own.handle, keyexprs.get(own.handle)?)),
+        Some((handle, _)) if handle == own.handle => prefix,
+        _ => Some((own.handle, keyexprs.get(own.handle)?)),
     });
     // The one hold the row takes ([`EntityKey::holds`]), none where the caller handed it the hold,
     // which counts it already. A row that named a declaration whose count is full while holding
     // nothing would name one its last counted holder's going retracts, so it is refused here,
     // before anything is kept.
     let found = named.or(prefix);
-    let takes_hold = found.is_some_and(|found| Some(found.handle) != form.handed());
-    if found.is_some_and(|found| takes_hold && !found.count.has_room(found.handle)) {
+    let takes_hold = found.is_some_and(|(handle, _)| Some(handle) != form.handed());
+    if found.is_some_and(|(handle, row)| takes_hold && !row.head.count().has_room(handle)) {
         return Err(RegisterError::KeyexprHoldsFull);
     }
     let key = KeyMaker::key(keys, text).map_err(unkept)?;
@@ -4965,8 +4949,8 @@ fn admit_key<'a, P: Storage>(
     Ok(KeyAdmitted {
         key: EntityKey {
             key,
-            prefix: prefix.map(|prefix| prefix.handle),
-            named: named.map(|named| named.handle),
+            prefix: prefix.map(|(handle, _)| handle),
+            named: named.map(|(handle, _)| handle),
             retraction: form.retraction,
         },
         id,
@@ -4983,12 +4967,16 @@ fn admit_key<'a, P: Storage>(
 // Out of line: it is the same for every kind of row, so each kind a build links adds only the write
 // of its own row (`EntityPlace::put`), not another copy of the numbering and the holds.
 #[inline(never)]
-fn number_and_hold(ids: Option<&mut EntityIds>, id: EntityId, hold: Option<FoundDeclaration<'_>>) {
+fn number_and_hold(
+    ids: Option<&mut EntityIds>,
+    id: EntityId,
+    hold: Option<(KeyexprHandle, &KeyexprCount)>,
+) {
     if let Some(ids) = ids {
         ids.spend(id);
     }
-    if let Some(found) = hold {
-        let held = found.count.hold(found.handle);
+    if let Some((handle, count)) = hold {
+        let held = count.hold(handle);
         debug_assert_ne!(
             held,
             Err(RowHoldRefused::Full),
@@ -5007,7 +4995,7 @@ struct EntityPlace<'a, K, R, P: Storage> {
     id: EntityId,
     key: EntityKey<P::Key>,
     /// The declaration the row holds ([`KeyAdmitted::found`]), the row's loan is written with.
-    found: Option<FoundDeclaration<'a>>,
+    found: FoundKeyexpr<'a, P::Key, P::KeyLen>,
     /// Whether the put takes the row's hold of it ([`KeyAdmitted::takes_hold`]).
     takes_hold: bool,
 }
@@ -5039,28 +5027,25 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             found,
             takes_hold,
         } = self;
-        number_and_hold(ids, id, found.filter(|_| takes_hold));
+        let hold = found.filter(|_| takes_hold);
+        number_and_hold(
+            ids,
+            id,
+            hold.map(|(handle, row)| (handle, row.head.count())),
+        );
         let (handle, row) = vacant.insert(make(id, key));
         // The declaration the key is lent with is the one the row holds; one on a set names the
         // key only on the links of its set, so the program, which may name the key on any link,
         // is lent the text alone.
         let held = found
-            // SAFETY: a found declaration's count is one a row's head leads, in a table of this
-            // storage, and the row stands under the borrow the place was found in.
-            .filter(|found| {
-                unsafe { found.count.facts() }
-                    .links()
-                    .admits(FaceLink::UNNAMED)
-            })
-            .map(|found| (found.handle, found.count));
-        // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
-        // the row keeps it, and the row holds the declaration, for as long as the row stands.
-        unsafe { row.loan().lend(row.key_text(), held) };
-        let declared = Declared {
-            handle,
-            id,
-            loan: row.loan().words(),
-        };
+            .filter(|(_, row)| row.links().admits(FaceLink::UNNAMED))
+            .map(|(handle, row)| (handle, row.held_at()));
+        let loan = row.loan();
+        // SAFETY: the words are a `KeyLoan`'s, transparent over them. The row was written here, so
+        // no loan of it was handed out; its key stays where the row keeps it, and the row holds the
+        // declaration, for as long as the row stands.
+        unsafe { loan.cast::<KeyLoan>().as_ref().lend(row.key_text(), held) };
+        let declared = Declared { handle, id, loan };
         (declared, core::ptr::NonNull::from(row))
     }
 }
@@ -5616,15 +5601,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match found {
             // A retired declaration of the key is the peers' still, under its id: held again, it
             // is told nothing.
-            Some((handle, row)) if RETIRES && row.stage == KeyexprStage::Retired => {
-                let row = self.keyexpr_mut(handle).ok_or(RegisterError::TableFull)?;
-                row.stage = KeyexprStage::OnWire;
+            Some((handle, row)) if RETIRES && row.stage() == KeyexprStage::Retired => {
+                row.stage.set(KeyexprStage::OnWire);
                 row.head.count().first_hold(handle);
                 return Ok(KeyexprDeclared {
                     handle,
                     id: row.id(),
                     new: false,
-                    count: core::ptr::from_ref(row.head.count()) as usize,
+                    at: row.held_at(),
                 });
             }
             Some((handle, row)) => match row.head.count().hold(handle) {
@@ -5633,7 +5617,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         handle,
                         id: row.id(),
                         new: false,
-                        count: core::ptr::from_ref(row.head.count()) as usize,
+                        at: row.held_at(),
                     })
                 }
                 Err(RowHoldRefused::Full) => return Err(RegisterError::TableFull),
@@ -5655,16 +5639,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .vacant_in(lend)
             .ok_or(RegisterError::TableFull)?
             .insert(KeyexprRow {
-                key: kept,
                 head: KeyexprHead::new(id, key_len, links, table),
-                stage: self.keyexpr_rules.made(),
+                key: kept,
+                stage: core::cell::Cell::new(self.keyexpr_rules.made()),
             });
         row.head.count().first_hold(handle);
         Ok(KeyexprDeclared {
             handle,
             id,
             new: true,
-            count: core::ptr::from_ref(row.head.count()) as usize,
+            at: row.held_at(),
         })
     }
 
@@ -5727,20 +5711,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // table's lookup of its row again.
     #[inline(never)]
     pub fn tell_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
-        let row = self.keyexpr_mut(handle)?;
-        if row.stage != KeyexprStage::Local {
+        let row = self.keyexpr(handle)?;
+        if row.told() {
             return None;
         }
-        row.stage = KeyexprStage::OnWire;
+        row.stage.set(KeyexprStage::OnWire);
         Some(handle)
     }
 
     /// Hold the declaration in row `handle` `Local` again, as it was before
     /// [`Self::tell_keyexpr`] moved it, when no peer could be told it ([`Going::Untold`]).
     fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
-        if let Some(row) = self.keyexpr_mut(handle) {
-            if row.stage == KeyexprStage::OnWire {
-                row.stage = KeyexprStage::Local;
+        if let Some(row) = self.keyexpr(handle) {
+            if row.stage() == KeyexprStage::OnWire {
+                row.stage.set(KeyexprStage::Local);
             }
         }
     }
@@ -5754,7 +5738,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let handle = self
             .keyexpr_rows()
-            .find(|(_, row)| row.stage == KeyexprStage::Retired)
+            .find(|(_, row)| row.stage() == KeyexprStage::Retired)
             .map(|(handle, _)| handle)?;
         let entry = self.keyexprs_mut().into_entry(handle)?;
         let row = entry.get()?;
@@ -5769,23 +5753,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(gone)
     }
 
-    /// The key of the declaration `count` counts, read at its row with no lock of the session:
-    /// the head the count leads lies in its row beside the key, which no one writes while the row
-    /// stands, and a counted hold keeps the row standing where it is.
+    /// The row of the declaration that lies at `at`, reached with no lock of the session: its key
+    /// and its head are written as it is put and never again while it stands, and a counted hold
+    /// keeps it standing where it is.
     ///
     /// # Safety
-    /// `count` is the count of a row of tables of this policy `P`, and a hold counted there is
-    /// not given back, nor the tables let go of, while the key is read.
-    pub unsafe fn key_held<'c>(count: &KeyexprCount) -> &'c str {
-        let head = core::ptr::from_ref(count).cast::<u8>();
-        // SAFETY: the caller's: the count is the first field of a `repr(C)` head, the `head` of a
-        // row of `P`, read as the facts are read over the head (`KeyexprCount::facts`).
-        let row = unsafe {
-            &*head
-                .sub(core::mem::offset_of!(KeyexprRow<P::Key, P::KeyLen>, head))
-                .cast::<KeyexprRow<P::Key, P::KeyLen>>()
-        };
-        row.key()
+    /// `at` is where a row of tables of this policy `P` lies ([`KeyexprRow::held_at`]), and a
+    /// hold counted there is not given back, nor the tables let go of, while the row is read; its
+    /// stage, which the session's lock orders, is not read of it.
+    pub unsafe fn row_held<'c>(
+        at: core::ptr::NonNull<KeyexprFacts>,
+    ) -> &'c KeyexprRow<P::Key, P::KeyLen> {
+        // SAFETY: the caller's: the pointer was taken of the row.
+        unsafe { at.cast().as_ref() }
     }
 
     /// Take one more hold of the declaration `handle` names, for a holder of it that is copied,
@@ -8562,13 +8542,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The key expression declaration `handle` names, read in one call ([`SlotMap::get_in`]).
     pub fn keyexpr(&self, handle: KeyexprHandle) -> Option<&KeyexprRow<P::Key, P::KeyLen>> {
         self.keyexprs.get_in(self.keyexprs_lend(), handle)
-    }
-
-    /// The key expression declaration `handle` names, to change, in one call
-    /// ([`SlotMap::get_mut_in`]).
-    fn keyexpr_mut(&mut self, handle: KeyexprHandle) -> Option<&mut KeyexprRow<P::Key, P::KeyLen>> {
-        let lend = self.keyexprs_lend();
-        self.keyexprs.get_mut_in(lend, handle)
     }
 
     /// The key expression declarations, to change.

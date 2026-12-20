@@ -277,7 +277,7 @@ impl z_owned_slice_t {
 /// | slot | view (borrowed literal) | owned / entity key |
 /// |------|-------------------------|--------------------|
 /// | 0/1  | `{ start, len }` into the caller's storage | `{ start, len }` into the OWNED copy |
-/// | 2    | 0                       | the address of the declaration's count in the session's tables (`KeyexprCount`), 0 for none |
+/// | 2    | 0                       | where the declaration's row lies in the session's tables (`KeyexprFacts`), null for none |
 /// | 3    | null                    | the engine its text lies in, null for a key of no session, which is lent as a view |
 ///
 /// Slot 2 is where the declaration's count and id lie: a copy of the key takes its hold of the
@@ -300,7 +300,7 @@ impl z_owned_slice_t {
 pub struct z_loaned_keyexpr_t {
     pub(crate) _start: *const u8,
     pub(crate) _len: usize,
-    pub(crate) _handle: usize,
+    pub(crate) _handle: Option<core::ptr::NonNull<wz_session_core::session_tables::KeyexprFacts>>,
     pub(crate) _state: Handle,
 }
 
@@ -317,7 +317,7 @@ impl z_loaned_keyexpr_t {
         Self {
             _start: start,
             _len: len,
-            _handle: 0,
+            _handle: None,
             _state: core::ptr::null_mut(),
         }
     }
@@ -347,7 +347,7 @@ pub struct z_view_keyexpr_t {
 pub struct z_owned_keyexpr_t {
     pub(crate) _start: *const u8,
     pub(crate) _len: usize,
-    pub(crate) _handle: usize,
+    pub(crate) _handle: Option<core::ptr::NonNull<wz_session_core::session_tables::KeyexprFacts>>,
     pub(crate) _state: Handle,
     pub(crate) _pad: [usize; 2],
 }
@@ -364,7 +364,7 @@ impl z_owned_keyexpr_t {
         Self {
             _start: core::ptr::null(),
             _len: 0,
-            _handle: 0,
+            _handle: None,
             _state: core::ptr::null_mut(),
             _pad: [0usize; 2],
         }
@@ -2294,7 +2294,7 @@ mod tests {
         let mut src = z_owned_keyexpr_t {
             _start: 0x40 as *const u8,
             _len: 3,
-            _handle: 0,
+            _handle: None,
             _state: core::ptr::null_mut(),
             _pad: [5, 6],
         };
