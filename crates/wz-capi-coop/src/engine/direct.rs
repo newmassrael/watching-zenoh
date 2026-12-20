@@ -17373,8 +17373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "threads",
         debug_assertions,
-        not(any(feature = "listen", feature = "group")),
-        not(wz_one_lock)
+        wz_dial_alone
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let face = self.direct.dial();
@@ -17402,8 +17401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads",
         feature = "push",
         debug_assertions,
-        not(any(feature = "listen", feature = "group")),
-        not(wz_one_lock)
+        wz_dial_alone
     ))]
     pub(crate) fn holding_the_dial_send_place_as_its_read<U>(
         &self,
