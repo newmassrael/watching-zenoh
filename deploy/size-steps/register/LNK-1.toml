@@ -8,5 +8,7 @@ families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
 # Estimated from the line tables of main 88695c4b12.
+# Measured with scripts/size-verdict.sh at 289c3339ed against e8c2b408fe: nostd -1296, pdef -1696,
+# api -1760, ship -2860, RAM 0 in each.
 estimate = [800, 1600]
 deletes = ["StreamFlow::room_for", "StreamFlow::owes_held", "TxRegion::lend_clear"]
