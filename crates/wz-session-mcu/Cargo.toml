@@ -141,7 +141,10 @@ transport-multicast = [
 # waits on the socket until it takes the datagram, as zenoh-pico's group send blocks. The holder
 # of a shared stage keeps by the session's policy (`group_drive::ReadyDriver::over`) and a lent
 # transmit state always, so an image selects the hold by its build and a session by its policy.
-multicast-send-hold = ["wz-session-core/storage-profile"]
+multicast-send-hold = [
+    "wz-session-core/carries-multicast-send-hold",
+    "wz-session-core/storage-profile",
+]
 # A message pushed onto the group's stage may leave its frame open, outside a batch window, for the
 # messages pushed after it, the frame sent at the holder's next step (`GroupTxCore::push_riding`,
 # `GroupTxCore::offer_held`): a behaviour of a group's sends that zenoh-pico's does not have.
