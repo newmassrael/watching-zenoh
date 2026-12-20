@@ -1,0 +1,16 @@
+title = "the key and the row of every kind declared by one body, the key's declaration found once"
+design = "docs/design/one-decl-body.md"
+section = "5.2"
+status = "branch"
+branch = "decl-row-1220"
+change = "If7cb578ef67321fb5f592036695b3e2fa040ca1b"
+families = ["declare"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# Step 2 of ONE-decl-body. Its estimate was 2,800 on nostd or more and it deleted 332: the values
+# between the bodies are gone and their work moved into the bodies left (section 6 of the design).
+# Measured at 50d5e13e14 over 8b63f26613 with step 1, -1724, -2828, -2396 and -2564, less step 1's.
+# RAM +0 in all four.
+deletes = ["SessionTables::admit_listener", "own_key::DeclareOrder", "SessionTables::name_key", "Session::tell_keys", "session_tables::number_and_hold", "SessionTables::give_back", "own_key::Step", "own_key::KeyTold", "session_tables::KeyedRow", "session_tables::Declaring", "session_tables::EntityPlace", "session_tables::SubscriberPlace", "session_tables::KeyAdmitted"]
+measured = ["nostd=-332", "pdef=-36", "api=-236", "ship=-308"]
+after = ["ONE-decl-body-1"]

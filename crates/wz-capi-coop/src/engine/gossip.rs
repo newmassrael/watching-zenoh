@@ -260,10 +260,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut live) = self.live() else {
                 return;
             };
-            match live.0.engine.gossip.as_mut() {
-                Some(gossip) => gossip.begin_carry(),
-                None => return,
+            let engine = &mut live.0.engine;
+            let Some(gossip) = engine.gossip.as_mut() else {
+                return;
+            };
+            let carried = gossip.begin_carry();
+            // The session's due is read off whether the gossip owes (`Timing::quiet_due_us`), which
+            // a carrier's taking ends: uncounted, the let-go leaves the due owed at once, and the
+            // session's read waits for nothing until something else moves.
+            if carried.is_some() {
+                engine.ledger.moved();
             }
+            carried
         };
         let Some(carried) = carried else {
             return;
