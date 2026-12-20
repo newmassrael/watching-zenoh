@@ -594,6 +594,29 @@ mod models {
         }
     }
 
+    /// A timed take beside a holder that takes and lets go the lock in every schedule either takes
+    /// the lock, as one holder at a time, or gives up with nothing of it left in the word: what each
+    /// added is there once, and the lock is free after. Turned red by a timed take that gives up
+    /// counted in the word (the holder's release hands the lock to nobody and the last take
+    /// deadlocks), or one that takes a word handed to another (an addition lost).
+    #[test]
+    fn a_timed_take_beside_a_holder_takes_the_lock_or_leaves_no_trace() {
+        check(|| {
+            let lock = Mutex::new(0_u32);
+            let taken = AtomicBool::new(false);
+            model::scope(|threads| {
+                threads.spawn(|| *lock.lock() += 1);
+                if let Some(mut held) = lock.try_lock_for(1_000) {
+                    *held += 1;
+                    taken.store(true, Ordering::Relaxed);
+                }
+            });
+            let made = 1 + u32::from(taken.load(Ordering::Relaxed));
+            assert_eq!(*lock.lock(), made, "each take added once");
+            assert!(lock.try_lock().is_some(), "the lock is free after");
+        });
+    }
+
     /// A note left beside a holder's take and let go is made once in every schedule: by the leaver,
     /// which finds the lock free, or by the holder, whose let go fails on the note and is handed it,
     /// and no note is left after. Turned red by a release that frees a word with a note in it

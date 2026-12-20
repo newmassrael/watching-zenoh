@@ -678,11 +678,12 @@ impl<P: Storage> FinalHolds<P> {
         rid: RequestId,
         qos: QosLevel,
     ) -> Option<QosLevel> {
-        if self.at(generation, rid).is_none() {
-            return Some(self.dialect.final_qos(qos));
-        }
-        self.owe(generation, rid, qos);
-        self.release(generation, rid)
+        let qos = self.dialect.final_qos(qos);
+        let Some(at) = self.at(generation, rid) else {
+            return Some(qos);
+        };
+        self.holds.get_mut(at)?.owe(Some(qos));
+        self.release_at(at)
     }
 
     /// Hand each Final owed to link `generation` and kept in its row ([`Self::keeping_finals`]) to

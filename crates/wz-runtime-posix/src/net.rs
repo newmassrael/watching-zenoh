@@ -1299,6 +1299,18 @@ impl DatagramSocket for PosixUdpSocket {
         crate::hold_for(timeout_us)
     }
 
+    #[cfg(feature = "multicast-send-hold")]
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        crate::measured(|| poll_writable(self.fd, timeout_us))
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        #[cfg(feature = "multicast-send-hold")]
+        fn send_wait(&self) -> Option<WaitOn> {
+            wait_on(self.fd)
+        }
+    }
+
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, 0)
     }

@@ -924,19 +924,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     {
         read_for.actions.peer_deleted_transport();
     }
-    // A client's established session answers its peer's Close where its `loss-close` policy owes
-    // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
-    // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
-    // its read task's failure closes its transport with EXPIRED as every other failure does,
-    // letting the link go at once. The answer is written here and the machine is told the peer's
-    // Close: a session the peer closed waits for nothing more of its link.
-    #[cfg(feature = "codec-close")]
-    if matches!(facts, crate::inbound::ControlFacts::Close { .. })
-        && read_for.actions.is_established()
-        && failing_event(&read_for.actions.params, true, event) != event
-    {
-        read_for.actions.answer_peer_close();
-    }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm
 }
@@ -2084,11 +2071,24 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         }
     };
     if let Some(event) = decided {
-        step_session(
-            engine,
-            event,
-            &mut crate::face_read::walk::Around(&mut *on_event),
-        );
+        let mut sink = crate::face_read::walk::Around(&mut *on_event);
+        // A client's established session answers its peer's Close where its `loss-close` policy
+        // owes a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed
+        // read (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+        // `ret = _Z_ERR_CONNECTION_CLOSED;`), and its read task's failure closes its transport
+        // with EXPIRED as every other failure does, letting the link go at once. The answer is
+        // written here and the machine is told the peer's Close: a session the peer closed waits
+        // for nothing more of its link.
+        #[cfg(feature = "codec-close")]
+        if matches!(event, E::PeerClose)
+            && read_for.actions.is_established()
+            && failing_event(&read_for.actions.params, true, event) != event
+        {
+            crate::driver_loop::EventSink::sends(&mut sink, true, &mut || {
+                read_for.actions.answer_peer_close();
+            });
+        }
+        step_session(engine, event, &mut sink);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     // What the step left the link reading the build's key table by is told after it, once the
@@ -3560,7 +3560,7 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "session-reconnect")]
     let _ = actions.send_owed_retractions();
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
-    if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) {
+    if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) == Some(Ok(())) {
         crate::lease::KeepAliveCheckOutcome::Emitted
     } else {
         outcome
@@ -3570,8 +3570,9 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
 /// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
 /// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
-/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]): a tick the line spoke in waits for no
-/// other send.
+/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]), which a tick the line spoke in does
+/// not ask for, and which it waits for a bounded while in the hold's line: one that finds it held
+/// past that is owed, as one its link had no room for.
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -3595,12 +3596,19 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
             .tx
             .transmitted
             .end_tick(|| refused = actions.send_keep_alive(sink).err());
-        // A KeepAlive its link had no room for stays owed to the link's next turn
+        // A KeepAlive its link had no room for, or found held, stays owed to a later turn
         // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
         // sent owes none.
         crate::runtime_cell::FlagCell::store(
             &actions.link.tx.keep_alive_owed,
-            silent && refused == Some(crate::send_wire_error::SendWireError::NoRoom),
+            silent
+                && matches!(
+                    refused,
+                    Some(
+                        crate::send_wire_error::SendWireError::NoRoom
+                            | crate::send_wire_error::SendWireError::HeldConduit
+                    )
+                ),
             core::sync::atomic::Ordering::Relaxed,
         );
         emitted = silent && refused.is_none();
@@ -3609,7 +3617,8 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
-        sink.sends(&mut || {
+        // Tried, as the link's own is: a companion's that found the link held is due still.
+        sink.sends(false, &mut || {
             emitted |= actions
                 .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
                 .is_ok();
@@ -3705,7 +3714,7 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
-    sink.sends(&mut || {
+    sink.sends(true, &mut || {
         if let Some((cause, peer_close)) = end_cause_of(event) {
             engine.policy().actions().note_end(cause, peer_close);
         }

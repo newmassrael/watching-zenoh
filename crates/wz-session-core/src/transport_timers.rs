@@ -222,7 +222,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     if let Some(pace_ms) = actions.link_pace_due_ms() {
         let pace_ms = if judge.is_some() && now_ms >= pace_ms {
             if let Some(sink) = &mut judge {
-                sink.sends(&mut || actions.pace_link());
+                sink.sends(true, &mut || actions.pace_link());
             }
             actions.link_pace_due_ms()
         } else {
@@ -235,14 +235,24 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
         }
     }
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
-    // once would spin on a link whose room has not come back.
+    // once would spin on a link whose room has not come back. One that another send's hold kept
+    // out is due at once: the take that refused it waited its turn in the lock's line first, so the
+    // next one waits likewise, and a turn that only tried would miss every gap between two sends. A
+    // reading without a judge, which cannot tell the two apart, leaves an owed one to the turn at
+    // once, as it leaves a deadline reached: read by the deadlines alone it is due a tick on.
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
-        if actions.send_owed_keep_alive(sink) {
-            sink.event(IterationEvent::KeepAlive(
+        match actions.send_owed_keep_alive(sink) {
+            Some(Ok(())) => sink.event(IterationEvent::KeepAlive(
                 crate::lease::KeepAliveCheckOutcome::Emitted,
-            ));
+            )),
+            Some(Err(crate::send_wire_error::SendWireError::HeldConduit)) => {
+                due_ms = due_ms.min(now_ms);
+            }
+            _ => {}
         }
+    } else if actions.owes_keep_alive() {
+        reached = true;
     }
     // A retraction owed since its link had no room is not sent here. This step is the read's,
     // which in a runtime of face locks holds the reader's seat and the face's read slot and not

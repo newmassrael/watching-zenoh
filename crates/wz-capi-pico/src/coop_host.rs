@@ -180,6 +180,11 @@ mod os_host {
     pub(crate) type WithRaweth<G> =
         wz_capi_coop::raweth_group::RawethJoiner<G, wz_runtime_posix::raweth::PosixRawEthOpen>;
 
+    /// The socket a `reth/` group sends by.
+    #[cfg(all(feature = "raweth-transport", not(windows)))]
+    pub(crate) type RawethSocket =
+        wz_capi_coop::raweth_group::RawEthSocket<wz_runtime_posix::raweth::PosixRawEth>;
+
     /// `groups`, and the `reth/` groups beside them, each opened on a raw packet socket bound to
     /// the interface its endpoint names, as pico opens its raweth transport.
     #[cfg(all(feature = "raweth-transport", not(windows)))]

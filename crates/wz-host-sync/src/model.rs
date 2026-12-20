@@ -62,8 +62,16 @@
 //!
 //! A thread that is not a thread of a run (every thread of a test that does not call [`check`])
 //! waits, wakes and reads the clock through the host, as in a build without the feature. A run's
-//! threads must not wait on a thread outside it: such a wait is a deadlock to the model. One
-//! search runs at a time in a process.
+//! threads must not wait on a thread outside it: such a wait is a deadlock to the model, but for
+//! that of a lock of the process's, which a thread outside may hold as one of the run takes it. A
+//! lock's word is at any time the run's or the outside's, whole: a thread of the run that finds it
+//! held from outside reads it on the host's time until it is free, which is no step of the
+//! schedule, and a thread outside that finds it the run's reads it the same way and marks nothing
+//! in it. One search runs at a time in a process.
+//!
+//! A run that failed leaves no lock of the process's taken: each of its threads goes on outside
+//! the model until it has let go of the locks it holds or waits for, and then waits for good. A
+//! lock whose holder then waits for another thread of the run stays with it.
 
 extern crate std;
 
@@ -307,6 +315,9 @@ struct Run {
     locations: BTreeMap<usize, Location>,
     /// Each thread's fences, by its place.
     fences: Vec<Fences>,
+    /// The locks whose words are the run's now, by address: how many of its threads hold each or
+    /// wait for it.
+    locks: BTreeMap<usize, usize>,
 }
 
 /// What a thread's fences order.
@@ -347,6 +358,7 @@ impl Run {
             seq_cst_stores: Vec::new(),
             locations: BTreeMap::new(),
             fences: Vec::new(),
+            locks: BTreeMap::new(),
         }
     }
 
@@ -570,6 +582,10 @@ struct Member {
 
 std::thread_local! {
     static ME: Cell<Option<Member>> = const { Cell::new(None) };
+    /// How many locks the thread of a run holds or waits for.
+    static IN_LOCKS: Cell<usize> = const { Cell::new(0) };
+    /// Whether the thread left a run that failed, to let go of the locks it was in ([`leaves`]).
+    static LEFT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The calling thread as a thread of a run, if it is one.
@@ -586,20 +602,112 @@ fn run_of(guard: &mut Option<Run>, me: Member) -> Option<&mut Run> {
     guard.as_mut().filter(|run| run.id == me.run)
 }
 
-/// Wait until it is `me`'s turn. A thread of a run that failed waits for good: what it would do
-/// next is not part of any schedule.
+/// The run `me` is a thread of, unless it is over.
+fn run_under_way(guard: &mut Option<Run>, me: Member) -> Option<&mut Run> {
+    run_of(guard, me).filter(|run| run.outcome.is_none())
+}
+
+/// Wait until it is `me`'s turn. A thread of a run that failed waits for good, since what it would
+/// do next is not part of any schedule, but for one in a lock, which leaves the run first.
 fn wait_turn(
     mut guard: MutexGuard<'static, Option<Run>>,
     me: Member,
 ) -> MutexGuard<'static, Option<Run>> {
     loop {
-        if let Some(run) = guard.as_ref() {
-            if run.id == me.run && run.outcome.is_none() && run.current == me.place {
-                return guard;
+        match guard.as_ref().filter(|run| run.id == me.run) {
+            Some(run) if run.outcome.is_none() => {
+                if run.current == me.place {
+                    return guard;
+                }
+            }
+            _ => {
+                if leaves() {
+                    return guard;
+                }
             }
         }
         guard = TURN.wait(guard).unwrap_or_else(PoisonError::into_inner);
     }
+}
+
+/// The calling thread's run failed: whether the thread goes on outside it, being in a lock that a
+/// thread outside may need.
+fn leaves() -> bool {
+    if IN_LOCKS.with(Cell::get) == 0 {
+        return false;
+    }
+    ME.with(|me| me.set(None));
+    LEFT.with(|left| left.set(true));
+    true
+}
+
+/// The calling thread is to take the lock whose word is at `address`, or to wait for it: whether
+/// it is a thread of a run no other thread of which is in that lock, so that whoever holds it is
+/// outside the run.
+pub(crate) fn enter_lock(address: usize) -> bool {
+    let me = member();
+    if me.is_some() || LEFT.with(Cell::get) {
+        IN_LOCKS.with(|locks| locks.set(locks.get() + 1));
+    }
+    let Some(me) = me else {
+        return false;
+    };
+    run_of(&mut lock(), me).is_some_and(|run| {
+        let threads = run.locks.entry(address).or_default();
+        *threads += 1;
+        *threads == 1
+    })
+}
+
+/// The calling thread let go of the lock whose word is at `address`, or gave up its take of it. One
+/// that left its run, and is in no lock any more, waits for good.
+pub(crate) fn leave_lock(address: usize) {
+    let me = member();
+    let left = LEFT.with(Cell::get);
+    if me.is_none() && !left {
+        return;
+    }
+    if let Some(me) = me {
+        if let Some(run) = run_of(&mut lock(), me) {
+            if let Some(threads) = run.locks.get_mut(&address) {
+                *threads -= 1;
+                if *threads == 0 {
+                    run.locks.remove(&address);
+                }
+            }
+        }
+    }
+    let locks = IN_LOCKS.with(|locks| {
+        locks.set(locks.get().saturating_sub(1));
+        locks.get()
+    });
+    if left && locks == 0 {
+        wait_for_good();
+    }
+}
+
+/// What `mark`, an exchange of the calling thread on the word at `address` of a lock it found held,
+/// comes to: made at once by a thread of a run, and by a thread outside while no run has the lock.
+/// `None`, nothing marked, where one has.
+pub(crate) fn mark_lock<R>(address: usize, mark: impl FnOnce() -> R) -> Option<R> {
+    if member().is_some() {
+        return Some(mark());
+    }
+    // Held over the exchange, so no thread of a run enters the lock between the look and it.
+    let guard = lock();
+    if guard
+        .as_ref()
+        .is_some_and(|run| run.locks.contains_key(&address))
+    {
+        return None;
+    }
+    Some(mark())
+}
+
+/// A wait between two reads of a lock's word the other side holds, on the host's time: no point of
+/// the model.
+pub(crate) fn nap() {
+    std::thread::sleep(Duration::from_micros(20));
 }
 
 /// A point where the checker may run another thread of the calling thread's run. Nothing on a
@@ -619,14 +727,13 @@ fn step(yields: bool) {
         return;
     };
     let mut guard = lock();
-    let Some(run) = run_of(&mut guard, me) else {
-        return;
-    };
-    if run.choose(Some(me.place), yields) != Some(me.place) {
+    if let Some(run) = run_under_way(&mut guard, me) {
+        if run.choose(Some(me.place), yields) == Some(me.place) {
+            return;
+        }
         TURN.notify_all();
-        guard = wait_turn(guard, me);
     }
-    drop(guard);
+    drop(wait_turn(guard, me));
 }
 
 /// Sleep `me` on `on` until woken or until the deadline `deadline` makes of the clock, unless
@@ -639,7 +746,8 @@ fn sleep_on(
     still: impl FnOnce(&Run) -> bool,
 ) {
     let mut guard = lock();
-    let Some(run) = run_of(&mut guard, me) else {
+    let Some(run) = run_under_way(&mut guard, me) else {
+        drop(wait_turn(guard, me));
         return;
     };
     let deadline_ns = deadline(run.now_ns);
@@ -669,13 +777,19 @@ fn sleep_until_ended(me: Member, place: usize) {
         |_| None,
         |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
     );
+    if member().is_none() {
+        // The run failed, so the thread at `place` may never end, and its joiner must not go on as
+        // if it had.
+        wait_for_good();
+    }
     if let Some(run) = run_of(&mut lock(), me) {
         run.join(me.place, place);
     }
 }
 
 /// Wake at most `most` threads of the calling thread's run asleep on `on`. A wake from a thread
-/// outside a run wakes none of its threads: a run's threads never wait on one.
+/// outside a run wakes none of its threads: none of them sleeps on what one outside wakes, a lock
+/// held outside being read and not slept on ([`enter_lock`]).
 fn wake(on: Key, most: usize) {
     let Some(me) = member() else {
         return;
@@ -1154,6 +1268,7 @@ pub(crate) fn atomic_forget(address: usize) {
     };
     if let Some(run) = run_of(&mut lock(), me) {
         run.locations.remove(&address);
+        run.locks.remove(&address);
     }
 }
 
@@ -1393,7 +1508,10 @@ fn execute(
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
-    let Some(run) = guard.take() else {
+    let taken = guard.take();
+    // The threads of a run failed here, its turns standing still, are told that it is over.
+    TURN.notify_all();
+    let Some(run) = taken else {
         return (Vec::new(), Err(String::from("the run was lost")));
     };
     let outcome = match run.outcome {
@@ -1819,6 +1937,8 @@ pub(crate) mod hooked {
             Thread::Model(place) => {
                 if let Some(me) = member() {
                     super::sleep_until_ended(me, place);
+                } else if super::LEFT.with(super::Cell::get) {
+                    super::wait_for_good();
                 }
             }
         }

@@ -1360,15 +1360,17 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
-    /// Pace the fragments the link writes as `pacer` says, the `datagram-fragment-pacing`
-    /// policy of its established session being on: whether the link does. A link that does keeps
-    /// a fragment that is not due yet in its own queue, behind which every later frame waits, and
-    /// writes it once the session tells it a time at or past its due ([`Self::pace_to`]); a
-    /// sender waits only while that queue is full. The default paces nothing: a link whose writer
+    /// Pace the fragments the link writes as `pacer` says, where the `datagram-fragment-pacing`
+    /// policy of its established session is on, and answer whether the link keeps frames it must
+    /// be told the time for: one that paces, and one that keeps what its socket had no room for
+    /// (`multicast-send-hold`), whatever the pacer. A link that paces keeps a fragment that is not
+    /// due yet in its own queue, behind which every later frame waits, and writes it once the
+    /// session tells it a time at or past its due ([`Self::pace_to`]); a sender waits only while
+    /// that queue is full. The default paces nothing: a link whose writer
     /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
     /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
     #[cfg(feature = "fragment-pacing")]
-    fn pace_fragments(&self, pacer: crate::fragment_pacing::FragmentPacer) -> bool {
+    fn pace_fragments(&self, pacer: Option<crate::fragment_pacing::FragmentPacer>) -> bool {
         let _ = pacer;
         false
     }
@@ -1381,8 +1383,8 @@ pub trait BoxedLinkDriver {
         let _ = now_us;
     }
 
-    /// When the first frame a link that paces its fragments keeps is due, on the session's clock
-    /// in microseconds: `None` where it keeps none, or where what it keeps waits behind a frame
+    /// When the first frame the link keeps is due, on the session's clock in microseconds: `None`
+    /// where it keeps none, or where what it keeps waits behind a frame
     /// its session has not handed it yet, whose hand-over tells the link the time.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
@@ -2776,8 +2778,9 @@ pub struct LocalHeld;
 /// holds the rest of the session: each is reached by several of its holders on paths of their own
 /// (a send, the link's writer, the read's own sends), and a try of it that finds another holder is
 /// part of what the value means, or is reached by holders with no lock in common. The values:
-/// - a transmit conduit ([`TxConduits`](crate::transport_tx::TxConduits)), where a dropping send
-///   gives up on a conduit another send holds;
+/// - with `tx-conduit-lock`, a transmit conduit ([`TxConduits`](crate::transport_tx::TxConduits)),
+///   which a read that waits for no send writes beside one, and where a dropping send gives up on a
+///   conduit another send holds;
 /// - the session's facts (`SessionFacts`), by which the read's step judges a handshake and a
 ///   frame, a publish's leg names its key, and the session's calls write;
 /// - the shape of a transport's queues (`TxQueueShape`), settled where the link is established

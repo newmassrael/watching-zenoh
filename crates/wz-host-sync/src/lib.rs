@@ -345,12 +345,30 @@ impl RawLock {
     pub fn lock(&self) {
         preempt();
         if !self.take_free() {
-            let notes = self.lock_contended();
+            let notes = self.lock_contended(None);
             debug_assert!(
-                notes == 0,
+                notes == Some(0),
                 "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
             );
         }
+    }
+
+    /// [`Self::lock`] for no longer than `wait_ns`: whether the lock was taken. A thread that waits
+    /// is in the lock's line as one that takes it does, so a release that comes within the wait
+    /// hands it the lock however soon the holder takes it again; one whose time runs out counts
+    /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
+    #[inline(never)]
+    pub fn try_lock_for(&self, wait_ns: u64) -> bool {
+        preempt();
+        if self.take_free() {
+            return true;
+        }
+        let notes = self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)));
+        debug_assert!(
+            notes.is_none_or(|notes| notes == 0),
+            "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
+        );
+        notes.is_some()
     }
 
     /// [`Self::lock`], answering the notes left to the hold the take was handed
@@ -363,7 +381,7 @@ impl RawLock {
         if self.take_free() {
             0
         } else {
-            self.lock_contended()
+            self.lock_contended(None).unwrap_or(0)
         }
     }
 
@@ -371,17 +389,23 @@ impl RawLock {
     /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
     /// a release hands it the lock; while it is handed to a sleeper, wait for that sleeper's take
     /// first. Out of line, so a take inlines its exchange alone. The notes left to a handed word
-    /// are answered, taken out with it.
+    /// are answered, taken out with it. A take with a deadline (on [`monotonic_ns`]) that comes
+    /// before the lock does counts itself out of the word and answers `None`; one with none
+    /// always takes the lock.
     #[cold]
     #[inline(never)]
-    fn lock_contended(&self) -> u8 {
+    fn lock_contended(&self, deadline_ns: Option<u64>) -> Option<u8> {
+        let passed = || deadline_ns.is_some_and(|at| monotonic_ns() >= at);
         let mut state = self.spin();
         // Take a free word, or count this thread in one that is held. A thread is counted only in
         // a held word, so a count above zero always finds the lock taken by someone, whom its
         // release makes hand it over, and every value a counted thread sleeps on is a held one.
         loop {
             if state & HANDED != 0 {
-                state = self.await_take(state);
+                if passed() {
+                    return None;
+                }
+                state = self.await_take(state, deadline_ns);
                 continue;
             }
             let next = if state == UNLOCKED {
@@ -389,11 +413,8 @@ impl RawLock {
             } else {
                 state + SLEEPER
             };
-            match self
-                .state
-                .compare_exchange(state, next, Ordering::Acquire, Ordering::Relaxed)
-            {
-                Ok(_) if state == UNLOCKED => return 0,
+            match self.mark(state, next, Ordering::Acquire) {
+                Ok(_) if state == UNLOCKED => return Some(0),
                 Ok(_) => {
                     state = next;
                     break;
@@ -402,39 +423,63 @@ impl RawLock {
             }
         }
         // Asleep until a release hands the lock over. Only a thread that comes back from its
-        // sleep takes a handed word, and it counts itself out as it takes it.
+        // sleep takes a handed word, and it counts itself out as it takes it. One whose deadline
+        // came counts itself out of a word that is not handed: a release that handed it the lock
+        // first fails that exchange, and the lock is taken after all.
         loop {
-            sys::wait(&self.state, state, None);
+            sys::wait(&self.state, state, deadline_ns);
             match self.take_handed(self.state.load(Ordering::Relaxed)) {
-                Ok(notes) => return notes,
+                Ok(notes) => return Some(notes),
                 Err(now) => state = now,
+            }
+            if passed() {
+                match self.state.compare_exchange(
+                    state,
+                    state - SLEEPER,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return None,
+                    Err(now) => state = now,
+                }
             }
         }
     }
 
     /// The word, as `state` read it, is handed to a sleeper: mark it awaited and sleep on
-    /// `taken` until that sleeper's take moves it, then answer the word as read again. A word
-    /// no longer handed is answered as it is.
-    fn await_take(&self, mut state: u32) -> u32 {
+    /// `taken` until that sleeper's take moves it, or until `deadline_ns`, then answer the word
+    /// as read again. A word no longer handed is answered as it is.
+    fn await_take(&self, mut state: u32, deadline_ns: Option<u64>) -> u32 {
         let taken = self.taken.load(Ordering::Relaxed);
         while state & HANDED != 0 {
             // Written even on a word another thread has marked: this exchange, read by the take's
             // acquire, is what puts the read of `taken` above before the take moves it, so the
             // wait below either sees the move or is woken by it.
-            match self.state.compare_exchange(
-                state,
-                state | AWAITED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
+            match self.mark(state, state | AWAITED, Ordering::Release) {
                 Ok(_) => {
-                    sys::wait(&self.taken, taken, None);
+                    sys::wait(&self.taken, taken, deadline_ns);
                     return self.state.load(Ordering::Relaxed);
                 }
                 Err(now) => state = now,
             }
         }
         state
+    }
+
+    /// The exchange by which a thread that waits for the lock marks the word so, or takes it where
+    /// it came free. With the model checker a word a run has is marked by no thread outside the
+    /// run, whose wait it could not see.
+    #[inline(always)]
+    fn mark(&self, state: u32, next: u32, order: Ordering) -> Result<u32, u32> {
+        #[cfg(feature = "model")]
+        {
+            self.state.mark_lock(state, next, order)
+        }
+        #[cfg(not(feature = "model"))]
+        {
+            self.state
+                .compare_exchange(state, next, order, Ordering::Relaxed)
+        }
     }
 
     /// Take a handed word as a sleeper counted in it: clear the hand-over and its mark, count
@@ -487,15 +532,27 @@ impl RawLock {
         if self.state.reads_stale(|state| state != UNLOCKED) {
             return false;
         }
-        self.take_free()
+        let taken = self.take_free();
+        #[cfg(feature = "model")]
+        if !taken {
+            self.state.leave_lock();
+        }
+        taken
     }
 
     /// Take the lock if its word is free: whether it was.
     #[inline(always)]
     fn take_free(&self) -> bool {
-        self.state
-            .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        #[cfg(feature = "model")]
+        {
+            self.state.take_lock(UNLOCKED, LOCKED)
+        }
+        #[cfg(not(feature = "model"))]
+        {
+            self.state
+                .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        }
     }
 
     /// Whether a thread sleeps on the hold the calling thread has. One that still spins is not
@@ -526,6 +583,8 @@ impl RawLock {
                 "a lock with a note left is let go of by `unlock_noted`"
             );
         }
+        #[cfg(feature = "model")]
+        self.state.leave_lock();
     }
 
     /// [`Self::unlock`] where a note may have been left to the hold ([`NotedRawMutex::unlock_noted`]):
@@ -545,9 +604,16 @@ impl RawLock {
             .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
+            #[cfg(feature = "model")]
+            self.state.leave_lock();
             return 0;
         }
-        self.release_noted()
+        let left = self.release_noted();
+        #[cfg(feature = "model")]
+        if left == 0 {
+            self.state.leave_lock();
+        }
+        left
     }
 
     /// A release that found the word other than held alone: take out the notes left to the hold
@@ -610,6 +676,8 @@ impl RawLock {
     /// the sleeper's take is handed the note.
     pub fn leave(&self, notes: u8) -> bool {
         preempt();
+        #[cfg(feature = "model")]
+        self.state.enter_lock();
         let note = u32::from(notes & NOTE_BITS) << NOTE_SHIFT;
         let mut state = self.state.load(Ordering::Relaxed);
         loop {
@@ -625,7 +693,13 @@ impl RawLock {
                 .state
                 .compare_exchange(state, next, order, Ordering::Relaxed)
             {
-                Ok(_) => return free,
+                Ok(_) => {
+                    #[cfg(feature = "model")]
+                    if !free {
+                        self.state.leave_lock();
+                    }
+                    return free;
+                }
                 Err(now) => state = now,
             }
         }
@@ -684,6 +758,11 @@ unsafe impl RawMutex for RawLock {
     #[inline]
     fn try_lock(&self) -> bool {
         RawLock::try_lock(self)
+    }
+
+    #[inline]
+    fn try_lock_for(&self, wait_ns: u64) -> bool {
+        RawLock::try_lock_for(self, wait_ns)
     }
 
     #[inline]
@@ -1252,7 +1331,7 @@ where
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,
     body: F,
-) -> Option<Thread> {
+) -> Result<Thread, ThreadRefused> {
     let number = role.next_number();
     spawn_fn(move || {
         role.name_this_thread(number);
@@ -1270,7 +1349,7 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     _role: &'static ThreadRole,
     body: F,
-) -> Option<Thread> {
+) -> Result<Thread, ThreadRefused> {
     spawn_fn(body)
 }
 
@@ -1439,17 +1518,26 @@ where
     thread
 }
 
+/// Why no thread was started, its body then dropped: a program short of memory and a system that
+/// gives no thread are two answers of a C ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadRefused {
+    /// The heap has no room for the thread's record.
+    NoRoom,
+    /// The system gave no thread, or the build is of one thread.
+    NoThread,
+}
+
 /// Run `body` on a thread of the system whose record lies in a block of the heap the record's
 /// last end gives back: FreeRTOS's `xTaskCreate` beside [`spawn_on`]'s `xTaskCreateStatic`, for a
 /// thread whose owner cannot keep its record until it ends (one that may drop the last hold of
-/// what it runs, or one dropped unjoined). The thread, or `None` when the heap has no room for the
-/// record or the system gave no thread, `body` then dropped here. A build of one thread refuses
-/// every thread.
+/// what it runs, or one dropped unjoined). The thread, or why there is none, `body` then dropped
+/// here. A build of one thread refuses every thread.
 #[cfg(all(
     any(unix, windows),
     any(feature = "alloc", feature = "std-thread", test)
 ))]
-pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
+pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Result<Thread, ThreadRefused> {
     spawn_in_heap(body, |record| {
         // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
         unsafe { start(record) }
@@ -1464,7 +1552,7 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     role: Option<&'static ThreadRole>,
     stack_bytes: usize,
     body: F,
-) -> Option<Thread> {
+) -> Result<Thread, ThreadRefused> {
     let start = move |record| {
         // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
         unsafe { start_sized(record, stack_bytes) }
@@ -1490,14 +1578,14 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     any(unix, windows),
     any(feature = "alloc", feature = "std-thread", test)
 ))]
-fn spawn_in_heap<F, S>(body: F, start: S) -> Option<Thread>
+fn spawn_in_heap<F, S>(body: F, start: S) -> Result<Thread, ThreadRefused>
 where
     F: FnOnce() + Send + 'static,
     S: FnOnce(NonNull<ThreadRecord>) -> Option<Thread>,
 {
     // SAFETY: a record's layout has a size.
     let block = unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<ThreadRecord>()) };
-    let record = NonNull::new(block.cast::<ThreadRecord>())?;
+    let record = NonNull::new(block.cast::<ThreadRecord>()).ok_or(ThreadRefused::NoRoom)?;
     // SAFETY: the block is the record's, aligned and sized for it, and no one else's.
     unsafe { record.as_ptr().write(ThreadRecord::new()) };
     // SAFETY: the record is free and lies in its own block, which only its give-back lets go.
@@ -1506,7 +1594,7 @@ where
         // SAFETY: no end held the record, so the block is this spawn's to give back.
         unsafe { given_back_to_the_heap(record) };
     }
-    thread
+    thread.ok_or(ThreadRefused::NoThread)
 }
 
 /// The give-back of a record [`spawn_fn`] laid in a block of the heap: the block goes back.
@@ -1875,6 +1963,64 @@ mod tests {
         assert!(lock.try_lock(), "a free lock is taken by a try");
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
+    }
+
+    /// A timed take of a lock held past its wait is refused, and counts itself out of the word as
+    /// it gives up: the word is held with no sleeper, and the release frees it. Turned red by a
+    /// timed take that never ends (no deadline given to its sleep), or one that leaves its count
+    /// in the word, so the release hands the lock to nobody and a try after it is refused.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_timed_take_of_a_lock_held_past_its_wait_is_refused_and_counts_itself_out() {
+        let lock = Arc::new(RawLock::new());
+        lock.lock();
+        let taker = {
+            let lock = lock.clone();
+            std::thread::spawn(move || lock.try_lock_for(20_000_000))
+        };
+        assert!(!taker.join().expect("the taker ran"), "the take is refused");
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            LOCKED,
+            "held, with nobody counted"
+        );
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert!(lock.try_lock(), "the release freed the word");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+    }
+
+    /// A timed take that sleeps on a held lock is in its line: the release within its wait hands
+    /// it the lock, so the releaser's try just after is refused and the timed take answers taken.
+    /// CONTROL: the take had counted itself on the word. Turned red by a timed take that only
+    /// tries, which a holder that takes the lock again at once keeps out for good.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_timed_take_is_handed_a_lock_let_go_within_its_wait() {
+        let lock = Arc::new(RawLock::new());
+        lock.lock();
+        let taker = {
+            let lock = lock.clone();
+            std::thread::spawn(move || {
+                let taken = lock.try_lock_for(5_000_000_000);
+                if taken {
+                    // SAFETY: this thread holds it.
+                    unsafe { lock.unlock() };
+                }
+                taken
+            })
+        };
+        until_a_sleeper_is_counted(&lock);
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        let again = lock.try_lock();
+        assert!(!again, "the release handed the lock to the timed take");
+        assert!(
+            taker.join().expect("the taker ran"),
+            "the timed take has it"
+        );
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
     }
 
     /// A release that finds a sleeper counted hands the lock to it: the word stays taken, so the
@@ -2428,7 +2574,9 @@ mod tests {
 
     /// The name the thread `spawn` starts reads for itself, joined before it is answered.
     #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
-    fn seen_on(spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Option<Thread>) -> [u8; 16] {
+    fn seen_on(
+        spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Result<Thread, ThreadRefused>,
+    ) -> [u8; 16] {
         let seen = Arc::new(Mutex::new([0u8; 16]));
         spawn(seen.clone()).expect("a host gives a thread").join();
         let mut name = [0u8; 16];
@@ -2769,6 +2917,20 @@ mod tests {
         assert_eq!(counted, (1, 1), "one block taken and given back");
     }
 
+    /// A heap with no room for a thread's record starts no thread and says it was the heap, the
+    /// body dropped. Turned red by the two refusals answered as one, or the body kept.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_heap_with_no_room_for_a_record_is_told_from_a_system_with_no_thread() {
+        let witness = Arc::new(());
+        let held = witness.clone();
+        REFUSING.with(|refusing| refusing.set(true));
+        let refused = spawn_fn(move || drop(held));
+        REFUSING.with(|refusing| refusing.set(false));
+        assert_eq!(refused.err(), Some(ThreadRefused::NoRoom));
+        assert_eq!(Arc::strong_count(&witness), 1, "the body was dropped");
+    }
+
     /// A body as large as the room reaches its thread whole: every byte it was made with. Turned
     /// red by a room that keeps less than `BODY_BYTES` or a move that copies less.
     #[cfg(not(feature = "one-thread"))]
@@ -2851,10 +3013,11 @@ mod tests {
     std::thread_local! {
         static COUNTING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
         static RELEASING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+        static REFUSING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     /// The test binary's allocator: the system's, counting on a thread that asked
-    /// ([`allocations`]).
+    /// ([`allocations`]) and refusing one that asked (`REFUSING`).
     struct Counting;
 
     // SAFETY: every call is the system allocator's; the count is a thread's own cell.
@@ -2865,6 +3028,9 @@ mod tests {
                     count.set(Some(seen.saturating_add(1)));
                 }
             });
+            if REFUSING.try_with(core::cell::Cell::get) == Ok(true) {
+                return core::ptr::null_mut();
+            }
             // SAFETY: the caller's.
             unsafe { std::alloc::System.alloc(layout) }
         }
@@ -2984,8 +3150,9 @@ mod tests {
         fn a_one_thread_build_refuses_a_thread_and_drops_its_body() {
             let witness = std::sync::Arc::new(());
             let held = witness.clone();
-            assert!(
-                spawn_fn(move || drop(held)).is_none(),
+            assert_eq!(
+                spawn_fn(move || drop(held)).err(),
+                Some(ThreadRefused::NoThread),
                 "a build of one thread starts no thread"
             );
             assert_eq!(

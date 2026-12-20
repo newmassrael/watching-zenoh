@@ -108,6 +108,60 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
+/// A queryable's callback that closes its session ends its query there: the close answers with no
+/// lock of the query's in its way, neither the next queryable the query reached nor its Final
+/// follows, and the reply made before the close is not doubled. The CONTROL is the same two
+/// queryables with no close, whose replies and Final all reach the router. Turned red by a
+/// dispatch that owes its Final without asking whether the session is closed
+/// (`Session::hand_query`), or that holds the session's lock across its calls.
+#[test]
+fn a_queryables_callback_that_closes_its_session_ends_its_query_unanswered() {
+    for closes in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            let asked = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+            for keyexpr in ["demo/shut/**", "demo/shut/*"] {
+                let asked = Arc::clone(&asked);
+                declare(&engine, keyexpr, move |engine, query, row| {
+                    asked.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+                    if closes {
+                        SessionDrive::close(&**engine);
+                    }
+                });
+            }
+            sim.steps_until(&engine, 0, "the router to see the queryables", || {
+                router.seen(|s| s.declares) >= 2
+            });
+            router.send(Command::Query(61, "demo/shut/a"));
+            let calls = || asked.load(core::sync::atomic::Ordering::Relaxed);
+            sim.reads_until(&engine, "the query to reach its queryable", || calls() >= 1);
+            assert_eq!(SessionDrive::is_closed(&*engine), closes);
+            if closes {
+                let _ = SessionDrive::read(&*engine, false);
+                sim.turn();
+                assert_eq!(calls(), 1, "no callback after the close");
+                assert_eq!(
+                    router.seen(|s| s.answers.clone()),
+                    vec!["reply"],
+                    "a Final, or a second reply, after the close"
+                );
+            } else {
+                sim.reads_until(&engine, "CONTROL: the replies and the final", || {
+                    router.seen(|s| s.answers.len()) >= 3
+                });
+                assert_eq!(
+                    router.seen(|s| s.answers.clone()),
+                    vec!["reply", "reply", "final"],
+                    "CONTROL: the session left open"
+                );
+            }
+        });
+    }
+}
+
 /// A query no queryable of the session matches is answered by its Final alone, which its own
 /// dispatch lets go of: nothing read after it ends what it owes. The CONTROL is a query the
 /// queryable matches, answered by its reply and then its Final. Turned red by a Request's dispatch

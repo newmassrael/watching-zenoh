@@ -118,6 +118,29 @@ pub trait BufferSource<F: CellFlag>: Copy + Default {
         lent: usize,
         tx: TxAsk,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError>;
+
+    /// The outbound storage of the link a group is sent through, of the length `groups` states and
+    /// not the links': a claim of the table `groups` holds, or a ring of the heap where it holds
+    /// none and a link's buffers may be taken of the heap ([`Self::FROM_HEAP`]);
+    /// [`LinkOpenError::Exhausted`] when there is none to give.
+    #[cfg(feature = "session-unicast")]
+    fn group_ring(
+        &self,
+        groups: &impl crate::group_transport::GroupSource<F>,
+    ) -> Result<TxRegion<F>, LinkOpenError> {
+        let slot_len = groups.slot_len();
+        match groups.rings() {
+            Some(rings) => rings
+                .claim()
+                .map(|ring| TxRegion::slotted(ring, slot_len))
+                .ok_or(LinkOpenError::Exhausted),
+            None if Self::FROM_HEAP => {
+                TxRegion::try_heap(wz_session_core::caps::LINK_TX_BATCHES, slot_len)
+                    .ok_or(LinkOpenError::NoMemory)
+            }
+            None => Err(LinkOpenError::Exhausted),
+        }
+    }
 }
 
 /// The tables a session lent, while it lent some: a link claims its buffers there, and one they
@@ -430,6 +453,15 @@ impl<F: CellFlag> BufferSource<F> for PipelineBuffers<F> {
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         let tx = TxRegion::lanes(self.record_len(lent, tx)).ok_or(LinkOpenError::NoMemory)?;
         Ok((RxRegion::absent(), tx))
+    }
+
+    #[cfg(feature = "session-unicast")]
+    #[inline(always)]
+    fn group_ring(
+        &self,
+        groups: &impl crate::group_transport::GroupSource<F>,
+    ) -> Result<TxRegion<F>, LinkOpenError> {
+        TxRegion::lanes(groups.slot_len()).ok_or(LinkOpenError::NoMemory)
     }
 }
 

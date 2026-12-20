@@ -276,12 +276,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..record
         };
         let rid = query.rid();
-        self.plane
-            .with_holds(|holds| holds.calling(from.generation, rid));
+        // Only a build whose replies may wait for their Final raises the hold a call marks.
+        const MARKS: bool = cfg!(feature = "query-replies-with-final");
+        if MARKS {
+            self.plane
+                .with_holds(|holds| holds.calling(from.generation, rid));
+        }
         self.ask_queryable(call, &record, from.generation);
-        if self
-            .plane
-            .with_holds(|holds| holds.take_raised(from.generation, rid))
+        if MARKS
+            && self
+                .plane
+                .with_holds(|holds| holds.take_raised(from.generation, rid))
         {
             self.answer(from.generation, rid, super::query::Release::Turn, true);
         }
@@ -338,15 +343,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if replies {
             self.answer(generation, rid, super::query::Release::Turn, true);
         }
-        // A session closed by a callback sends nothing more.
-        let live = self.live();
-        if live.is_some() {
+        // A session closed by a callback sends nothing more. The query's row lies under the plane's
+        // own lock and the Final's send asks the session again, so the session is taken here only
+        // where its lock is what the held replies are let go of under.
+        #[cfg(all(
+            wz_one_lock,
+            feature = "query-replies-with-final",
+            not(wz_holds_in_call)
+        ))]
+        let _held = self.lock_called();
+        if !self.is_closed() {
             records.owe_query_final(rid, qos);
         }
-        #[cfg(wz_one_lock)]
-        let _closed = live.is_none().then(|| self.lock());
-        #[cfg(not(wz_one_lock))]
-        drop(live);
         #[cfg(not(wz_holds_in_call))]
         records.release_answers(replies);
         #[cfg(all(test, not(wz_holds_in_call)))]

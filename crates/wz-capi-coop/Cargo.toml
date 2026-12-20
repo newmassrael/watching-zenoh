@@ -927,10 +927,8 @@ lease-expiry-close = ["wz-session-core/lease-expiry-close"]
 # next), as the tokio engine's writers pace them: the link keeps a fragment not due yet in its ring
 # and writes it at its due, which the session's timers hold with the lease's, and a sender waits
 # only while that ring is full, in place by the host socket's measured hold where sends wait in
-# place. A group's fragments are paced by its driver (`wz-session-mcu`'s), a fragment not due
-# refused as a full socket refuses it, kept by the send place or waited out in the transport's
-# hold. Without it a session under the policy is refused by its name; off by default, as
-# zenoh-pico paces nothing. A build that sends only from lent slots, one whose senders wait in
+# place. A group's fragments are paced by its link as any datagram link's are. Without it a
+# session under the policy is refused by its name; off by default, as zenoh-pico paces nothing. A build that sends only from lent slots, one whose senders wait in
 # place over a datagram socket that cannot hold, and a stack whose groups cannot hold a sender,
 # refuse the policy at the open.
 fragment-pacing = [
@@ -1006,16 +1004,19 @@ query-replies-with-final = [
     "wz-session-core/query-replies-with-final",
     "wz-session-core/carries-query-replies-with-final",
 ]
-# `multicast-send-hold`: a group's send socket with no room for a datagram keeps it in the group's
-# send place and the send returns, the next send offering it first and waiting for the socket
-# within its own wait (`wz-session-core`'s `send_place`). A behaviour of a group's sends that
+# `multicast-send-hold`: a group's link keeps a datagram its socket had no room for in the link's
+# ring and the send returns, the next send offering it first and waiting for the socket within its
+# own wait (`wz-runtime-coop`'s `stream_link`). A behaviour of a group's sends that
 # zenoh-pico's does not have. Off, a send waits on the socket until it takes the datagram, as
 # zenoh-pico's group send blocks on its socket, and nothing is kept. A session's group keeps
-# only while its policy of the same name is on (`group_drive::ReadyDriver::over`), whose
+# only while its policy of the same name is on (`engine::direct`'s `place_group_link`), whose
 # `on` this feature puts in the policy's domain (`wz-session-core`'s
 # `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
 # among them, may turn it on. It changes nothing in a build that joins no group.
 multicast-send-hold = [
+    "wz-session-core/fragment-pacing",
+    "wz-runtime-coop/multicast-send-hold",
+    "wz-runtime-posix?/multicast-send-hold",
     "wz-session-mcu?/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
 ]
@@ -1149,7 +1150,13 @@ face-send-places = ["reader-never-waits"]
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
 # (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
-reader-never-waits = ["wz-session-core/tx-kept-chain", "wz-runtime-coop/keeps-rest"]
+# The read writes on its link beside a send that holds it, so the link's conduits keep a lock of
+# their own (`wz-session-core/tx-conduit-lock`).
+reader-never-waits = [
+    "wz-session-core/tx-kept-chain",
+    "wz-session-core/tx-conduit-lock",
+    "wz-runtime-coop/keeps-rest",
+]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
 # place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,

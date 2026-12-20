@@ -399,8 +399,9 @@ fn pico_group(
 /// `keyed`, the group the keys name if any, with `rows` after it, each a join of the session's
 /// `profile` and `declarations` with what its row states over them: the member cap, the batch
 /// its Join advertises and its sockets' loopback, in the slot of its place among the session's
-/// groups (`crate::session_groups::slot_of`). `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
-/// room for the list.
+/// groups (`crate::session_groups::slot_of`). No list, and nothing of the heap, where the config
+/// names no row: the open then reads `keyed` where it lies. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the
+/// heap has no room for the list.
 #[cfg(feature = "session-groups")]
 pub(crate) fn session_group_joins<'a>(
     keyed: Option<wz_capi_port::group::GroupJoin<&'a str>>,
@@ -409,8 +410,11 @@ pub(crate) fn session_group_joins<'a>(
     declarations: wz_capi_port::group::GroupDeclarations,
 ) -> Result<Vec<wz_capi_port::group::GroupJoin<&'a str>>, ZResult> {
     let mut joins = Vec::new();
+    if rows.is_empty() {
+        return Ok(joins);
+    }
     joins
-        .try_reserve(rows.len().saturating_add(1))
+        .try_reserve_exact(rows.len().saturating_add(1))
         .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     joins.extend(keyed);
     for (at, row) in rows.iter().enumerate() {
@@ -777,12 +781,19 @@ type BuildPlace = WrappedPlace;
 /// beside them where the build has serial links. A `ws/` link runs over the host's own TCP
 /// stream, which that place holds already.
 #[cfg(feature = "transport-link-serial")]
-type TtyPlace = wz_capi_coop::OneOf<
-    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
-    crate::coop_host::SerialStream,
->;
+type TtyPlace = wz_capi_coop::OneOf<GroupsPlace, crate::coop_host::SerialStream>;
 #[cfg(not(feature = "transport-link-serial"))]
-type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
+type TtyPlace = GroupsPlace;
+
+/// The place of the host's sockets, and of the raw packet socket a `reth/` group sends by beside
+/// them where the build joins such groups (`coop_host::with_raweth`).
+#[cfg(all(feature = "raweth-transport", not(windows)))]
+type GroupsPlace = wz_capi_coop::OneOf<
+    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
+    crate::coop_host::RawethSocket,
+>;
+#[cfg(not(all(feature = "raweth-transport", not(windows))))]
+type GroupsPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
@@ -5555,7 +5566,7 @@ unsafe fn place_session(
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
     #[cfg(feature = "multicast-transport")]
-    let groups = group.map(|endpoint| wz_capi_port::group::GroupJoin {
+    let keyed = group.map(|endpoint| wz_capi_port::group::GroupJoin {
         endpoint,
         profile: pico_group(sn_resolution, limits),
         is_shm: false,
@@ -5567,14 +5578,22 @@ unsafe fn place_session(
     // The groups the config's rows join, after the key's, each in the slot its place names and
     // with what its row states over the session's.
     #[cfg(feature = "session-groups")]
-    let groups = session_group_joins(
-        groups,
+    let listed = session_group_joins(
+        keyed,
         &session_groups,
         pico_group(sn_resolution, limits),
         group_declarations(&policy),
     )?;
     #[cfg(not(feature = "multicast-transport"))]
-    let groups = None;
+    let keyed = None;
+    #[cfg(feature = "session-groups")]
+    let groups = if listed.is_empty() {
+        keyed.as_slice()
+    } else {
+        listed.as_slice()
+    };
+    #[cfg(not(feature = "session-groups"))]
+    let groups = keyed.as_slice();
     // The unicast endpoints: none beside a group, and otherwise those the reading left to dial,
     // which a lookup's walk writes in their place where it states none, and the one it states to
     // listen on.
@@ -5822,7 +5841,7 @@ unsafe fn place_session(
                 accept_pending,
                 max_faces,
                 // The group the listen endpoint names, when it names one.
-                groups: groups.as_slice().len(),
+                groups: groups.len(),
                 // A session on a time base waits for the program's word that its time moved on
                 // as well as for its links.
                 clock_moves,
@@ -5898,7 +5917,7 @@ unsafe fn place_session(
                 // config: a field read before a call that follows it is first copied aside.
                 limits: *limits,
             },
-            endpoints: unicast_endpoints(&dial_views, &listen_text, groups.as_slice()),
+            endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
@@ -7078,6 +7097,7 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
         // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
         // refused to the process, the task's thread then not started.
@@ -8750,7 +8770,8 @@ mod read_task_start_codes {
     /// made from the task's own thread `_Z_ERR_INVALID`, and a system that gave no thread
     /// `_Z_ERR_SYSTEM_GENERIC`
     /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_GENERIC = -80,`),
-    /// which is what `pthread_create`'s refusal becomes there.
+    /// which is what `pthread_create`'s refusal becomes there, and a heap with no room for the
+    /// thread's record its out of memory.
     #[test]
     fn each_answer_of_a_start_is_picos_code() {
         assert_eq!(read_task_start_code(Ok(())), Z_OK);
@@ -8762,6 +8783,7 @@ mod read_task_start_codes {
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
             -80
         );
+        assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::NoRoom)), -78);
         #[cfg(feature = "task-deadlines")]
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::TimedOut)),
@@ -9324,6 +9346,12 @@ mod socket_place_tests {
                 "dtls sockets",
                 size_of::<crate::coop_host::DtlsSockets<SessionClockOf>>(),
                 align_of::<crate::coop_host::DtlsSockets<SessionClockOf>>(),
+            ),
+            #[cfg(all(feature = "raweth-transport", not(windows)))]
+            (
+                "raw packet socket",
+                size_of::<crate::coop_host::RawethSocket>(),
+                align_of::<crate::coop_host::RawethSocket>(),
             ),
             #[cfg(feature = "app-transport")]
             (
