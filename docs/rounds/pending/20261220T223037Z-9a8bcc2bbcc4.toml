@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A paced link indexes its ring with one const function that wraps without a remainder, so the forms where the ring holds one record build with -D warnings.
+'''
+changes = '''
+stream_link/paced.rs: the two % PACED_FRAMES are one const fn ring_index(from, ahead), a wrapping add and a checked subtract; a test steps each record in turn and wraps at the end.
+'''
+verification = '''
+clippy -D warnings passes for the wz-capi-pico form 80ccec16 that failed with modulo_one; the new test runs 1 ok.
+'''
+carry = '''
+Build fix: no lint is allowed away; image bytes not measured, the index is a compare instead of a remainder.
+'''
