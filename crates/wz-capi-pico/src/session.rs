@@ -57,6 +57,8 @@ use crate::endpoint::Side;
 use crate::ffi::guarded;
 use crate::open_purpose::OpenOf;
 use crate::option_defaults::{write_defaults, Defaults};
+// The list of the groups the config's rows join, the one value of the open the heap holds here.
+#[cfg(feature = "session-groups")]
 use crate::prelude::*;
 // The read-task doors' refusal, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
@@ -393,25 +395,26 @@ fn pico_group(
     }
 }
 
-/// `joins`, the group the keys name if any, with `rows` after it, each a join of the session's
+/// `keyed`, the group the keys name if any, with `rows` after it, each a join of the session's
 /// `profile` and `declarations` with what its row states over them: the member cap, the batch
 /// its Join advertises and its sockets' loopback, in the slot of its place among the session's
 /// groups (`crate::session_groups::slot_of`). `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
 /// room for the list.
 #[cfg(feature = "session-groups")]
-pub(crate) fn session_group_joins(
-    mut joins: Vec<wz_capi_port::group::GroupJoin>,
-    rows: Vec<crate::session_groups::SessionGroup>,
-    keyed: bool,
+pub(crate) fn session_group_joins<'a>(
+    keyed: Option<wz_capi_port::group::GroupJoin<&'a str>>,
+    rows: &'a [crate::session_groups::SessionGroup],
     profile: wz_capi_port::group::GroupProfile,
     declarations: wz_capi_port::group::GroupDeclarations,
-) -> Result<Vec<wz_capi_port::group::GroupJoin>, ZResult> {
+) -> Result<Vec<wz_capi_port::group::GroupJoin<&'a str>>, ZResult> {
+    let mut joins = Vec::new();
     joins
-        .try_reserve(rows.len())
+        .try_reserve(rows.len().saturating_add(1))
         .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    for (at, row) in rows.into_iter().enumerate() {
+    joins.extend(keyed);
+    for (at, row) in rows.iter().enumerate() {
         joins.push(wz_capi_port::group::GroupJoin {
-            endpoint: row.endpoint,
+            endpoint: row.endpoint.as_str(),
             profile: wz_capi_port::group::GroupProfile {
                 max_sessions: row.options.members.map(usize::from),
                 batch_size: row.options.batch_bytes.unwrap_or(profile.batch_size),
@@ -419,7 +422,7 @@ pub(crate) fn session_group_joins(
             },
             is_shm: false,
             declarations,
-            slot: crate::session_groups::slot_of(keyed, at),
+            slot: crate::session_groups::slot_of(keyed.is_some(), at),
             loopback: row.options.loopback,
         });
     }
@@ -3637,10 +3640,12 @@ mod dial_set_tests {
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
+    groups: &'a [wz_capi_port::group::GroupJoin<&'a str>],
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
     wz_capi_coop::open_source::OpenEndpoints {
         dial,
         listen: listen.as_slice(),
+        groups,
     }
 }
 
@@ -3669,7 +3674,7 @@ mod unicast_endpoint_tests {
     #[test]
     fn the_stated_dial_is_dialled_and_the_listen_one_listened_on() {
         let listen = Some("tcp/0.0.0.0:7448");
-        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen);
+        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen, &[]);
         assert_eq!(endpoints.dial, ["tcp/10.0.0.1:7447"]);
         assert_eq!(endpoints.listen, ["tcp/0.0.0.0:7448"]);
     }
@@ -3683,7 +3688,7 @@ mod unicast_endpoint_tests {
         let (dial, counted) = stated_dials(stated.iter().copied(), &mut views);
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
         assert_eq!(counted.count, stated.len(), "every one stated is counted");
-        let endpoints = unicast_endpoints(dial, &None);
+        let endpoints = unicast_endpoints(dial, &None, &[]);
         assert_eq!(endpoints.dial, dial);
         assert!(endpoints.listen.is_empty());
     }
@@ -5478,30 +5483,26 @@ unsafe fn place_session(
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
     #[cfg(feature = "multicast-transport")]
-    let groups: Vec<_> = match group {
-        Some(endpoint) => vec![wz_capi_port::group::GroupJoin {
-            endpoint: String::from(endpoint),
-            profile: pico_group(sn_resolution, limits),
-            is_shm: false,
-            declarations: group_declarations(&policy),
-            // The one group the listen key names is the first of the session's groups.
-            slot: wz_session_core::link_restriction::LinkSlot::group(0),
-            loopback: None,
-        }],
-        _ => Vec::new(),
-    };
+    let groups = group.map(|endpoint| wz_capi_port::group::GroupJoin {
+        endpoint,
+        profile: pico_group(sn_resolution, limits),
+        is_shm: false,
+        declarations: group_declarations(&policy),
+        // The one group the listen key names is the first of the session's groups.
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
+    });
     // The groups the config's rows join, after the key's, each in the slot its place names and
     // with what its row states over the session's.
     #[cfg(feature = "session-groups")]
     let groups = session_group_joins(
         groups,
-        session_groups,
-        group.is_some(),
+        &session_groups,
         pico_group(sn_resolution, limits),
         group_declarations(&policy),
     )?;
     #[cfg(not(feature = "multicast-transport"))]
-    let groups: Vec<wz_capi_port::group::GroupJoin> = Vec::new();
+    let groups = None;
     // The unicast endpoints: none beside a group, and otherwise those the config states to dial,
     // which a lookup's walk writes in their place where it states none, and the one it states to
     // listen on.
@@ -5716,7 +5717,7 @@ unsafe fn place_session(
                 accept_pending,
                 max_faces,
                 // The group the listen endpoint names, when it names one.
-                groups,
+                groups: groups.as_slice().len(),
                 // A session on a time base waits for the program's word that its time moved on
                 // as well as for its links.
                 clock_moves,
@@ -5790,7 +5791,7 @@ unsafe fn place_session(
                 // zenoh-pico keeps no transport counters.
                 stats: None,
             },
-            endpoints: unicast_endpoints(dial_texts, &listen_text),
+            endpoints: unicast_endpoints(dial_texts, &listen_text, groups.as_slice()),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]

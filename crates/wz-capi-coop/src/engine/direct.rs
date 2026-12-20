@@ -8394,7 +8394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !crate::arena::dials_of(
                 usize::from(core.dial_walks()),
                 core.engine.transport.endpoints.listens(),
-                core.engine.config.groups.len(),
+                core.engine.config.groups,
             ) || core.starts_alone()
             {
                 // A dial role that dials nothing has no link to look at and no time of its own:
@@ -12121,9 +12121,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let held = face.hold_slot();
             let mut locked = self.lock_called();
             let core = &mut locked.0;
-            if let Err(refused) = core.plan_group(at) {
+            if let Some(Err(why)) = groups_of(&core.faces).join(at).map(|join| &join.endpoint) {
                 // A group passed over has no face.
-                core.group_judged(at, refused)?;
+                let refused = EndpointRefusal::new(EndpointAt::Group(at), *why);
+                core.group_judged(at, OpenError::Group(refused))?;
                 continue;
             }
             core.make_group_face(at, at_place)?;
@@ -12137,7 +12138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_life(face, 0);
             // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
             // does. The endpoint is read from the group's plan, the session's one copy of its
-            // text: the config's was let go of when the plan took it.
+            // text.
             #[cfg(feature = "link-tasks")]
             self.paths.place(
                 at_place,

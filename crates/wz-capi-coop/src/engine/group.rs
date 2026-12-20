@@ -28,7 +28,7 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "reassembly-router")]
 use super::SessionReassembly;
-use wz_capi_port::group::GroupDeclarations;
+use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
@@ -241,11 +241,11 @@ pub(super) struct GroupSlot<
     /// `G`), from which `L` is not found (`K` and `G` are its associated types), so the
     /// row's type cannot be named here without every type of this module taking `L`.
     row_place: Cell<Option<RowPlaceRef<K, C, G>>>,
-    /// What each join of the group is opened from, read once at the session's open
-    /// (`Groups::plan_group`): the endpoint as written, the session's one copy of its text, which a
-    /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
-    /// group whose endpoint was refused.
-    plan: core::cell::UnsafeCell<Option<GroupPlan>>,
+    /// The group as the open was handed it, its endpoint read once into what each join is opened
+    /// from (`GroupRows::state`): the session's one copy of the group, its endpoint's text as
+    /// written in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
+    /// endpoint names no group. `None` before the open states it.
+    join: Option<GroupJoin<Result<GroupPlan, super::Refusal>>>,
 }
 
 impl<
@@ -273,7 +273,7 @@ impl<
                 .write(core::cell::UnsafeCell::new(GroupPlace::empty()));
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
-            core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
+            core::ptr::addr_of_mut!((*at).join).write(None);
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -668,6 +668,31 @@ impl<
         Self { rows: table }
     }
 
+    /// State the group `join` in row `row`, its endpoint read into what its joins are opened from,
+    /// `stated` the statement made for it. A refusal is kept beside the group's facts: the open
+    /// judges it where it joins the group (`Groups::group_judged`). A row past the table states
+    /// none, whose place the open refuses.
+    pub(super) fn state(
+        &mut self,
+        row: usize,
+        join: &GroupJoin<&str>,
+        #[cfg(feature = "link-settings")] stated: wz_session_core::link_settings::LinkSettings,
+    ) {
+        let options = wz_runtime_coop::group_transport::GroupOptions {
+            loopback: join.loopback,
+        };
+        if let Some(slot) = self.rows.get_mut(row) {
+            slot.join = Some(join.with_endpoint(|endpoint| {
+                GroupPlan::read(
+                    endpoint,
+                    options,
+                    #[cfg(feature = "link-settings")]
+                    stated,
+                )
+            }));
+        }
+    }
+
     /// The face table's groups' store over these rows: what an open lays the table's store over
     /// once the rows are made (`FaceTable::replace_group_store`).
     pub(super) fn places(&self) -> GroupPlaces<K, C, G, Abi> {
@@ -782,13 +807,18 @@ impl<
         self.at(0)
     }
 
-    /// What the joins of the config's group `row` are opened from; `None` past the rows, or
-    /// before it is read.
+    /// The group the session joins by row `row`, as its open was handed it; `None` past the rows.
+    pub(super) fn join(
+        self,
+        row: usize,
+    ) -> Option<&'a GroupJoin<Result<GroupPlan, super::Refusal>>> {
+        self.row(row).and_then(|slot| slot.join.as_ref())
+    }
+
+    /// What the joins of the group `row` are opened from; `None` past the rows, or for an
+    /// endpoint that names no group.
     pub(super) fn plan(self, row: usize) -> Option<&'a GroupPlan> {
-        // SAFETY: the plan is written only with the face table borrowed unique
-        // (`GroupsMut::set_plan`), so no unique borrow of it is live beside this shared one.
-        self.row(row)
-            .and_then(|slot| unsafe { &*slot.plan.get() }.as_ref())
+        self.join(row)?.endpoint.as_ref().ok()
     }
 
     /// The handle on the row of the config's group `row`; `None` past the rows.
@@ -849,7 +879,7 @@ impl<
 }
 
 /// [`Groups`], to change: made of the face table borrowed unique (`super::groups_of_mut`), so it
-/// is the one borrow of every group's join and plan while it stands.
+/// is the one borrow of every group's join while it stands.
 pub(super) struct GroupsMut<
     'a,
     K: ?Sized + DynSink + 'static,
@@ -882,15 +912,6 @@ impl<
             // SAFETY: the face table is borrowed unique for `'a` (`Self::of`), so this is the one
             // borrow of the row's join.
             unsafe { *slot.held.get() = Some(group) };
-        }
-    }
-
-    /// Keep `plan`, read at the session's open, as what the joins of the config's group `row`
-    /// are opened from.
-    pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
-        if let Some(slot) = self.0.row(row) {
-            // SAFETY: as in `Self::hold`, for the row's plan.
-            unsafe { *slot.plan.get() = Some(plan) };
         }
     }
 
@@ -1735,6 +1756,12 @@ pub(super) trait GroupFaces<
         row: usize,
         plan: &GroupPlan,
     ) -> Result<MulticastParams, super::TransportRefusal>;
+
+    /// The shared memory of the session where its group `row` is one of shared memory: the
+    /// group's join says the session's transports on it are (`GroupJoin::is_shm`) and the session
+    /// holds shared memory to read and send through. `None` for any other group.
+    #[cfg(feature = "transport-shm")]
+    fn group_shm(&self, row: usize) -> Option<&crate::SessionShm>;
 }
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
@@ -1745,11 +1772,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let endpoint = super::groups_of(&self.faces)
             .plan(row)
             .map_or("", |plan| plan.locator().endpoint());
-        let is_shm = self
-            .engine
-            .config
-            .groups
-            .get(row)
+        let is_shm = super::groups_of(&self.faces)
+            .join(row)
             .is_some_and(|group| group.is_shm);
         // The list's rows are fewer than the build's task cells; a row past a handle names no
         // endpoint, and reads as none.
@@ -1769,11 +1793,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         use super::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
         // The group's row of the session's table of groups, made at the open for each group the
         // config states up to the build's task cells, which a join of the group again finds as the
-        // join before left it; the config's one copy of the group, which no join copies; and the
-        // plan the group's joins are opened from, read once at the open (`Groups::plan_group`).
+        // join before left it; the group as the open was handed it, which no join copies; and the
+        // plan the group's joins are opened from, read once at the open (`GroupRows::state`).
         let (Some(slot), Some(group), Some(plan)) = (
             super::groups_of(&self.faces).slot(row),
-            self.engine.config.groups.get(row),
+            super::groups_of(&self.faces).join(row),
             super::groups_of(&self.faces).plan(row),
         ) else {
             return Err(TransportRefusal::NoTask(
@@ -1847,7 +1871,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "link-times")]
             keep_alives: plan.stated().group_keep_alive(),
             #[cfg(feature = "transport-shm")]
-            shm: self.engine.group_shm(row).is_some(),
+            shm: self.group_shm(row).is_some(),
         };
         // The link lies in the group's row, opened by the session as its link and closed by the face
         // once the session's end was read, and the driver the group's sends leave by sends on it
@@ -1969,13 +1993,21 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         Ok(())
     }
 
+    #[cfg(feature = "transport-shm")]
+    fn group_shm(&self, row: usize) -> Option<&crate::SessionShm> {
+        super::groups_of(&self.faces)
+            .join(row)
+            .filter(|group| group.is_shm)
+            .and(self.engine.config.shared_memory.as_ref())
+    }
+
     fn group_params(
         &self,
         row: usize,
         plan: &GroupPlan,
     ) -> Result<MulticastParams, super::TransportRefusal> {
         use super::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
-        let Some(group) = self.engine.config.groups.get(row) else {
+        let Some(group) = super::groups_of(&self.faces).join(row) else {
             return Err(TransportRefusal::NoTask(
                 wz_runtime_core::error::SpawnRefusal::NoTaskCell,
             ));

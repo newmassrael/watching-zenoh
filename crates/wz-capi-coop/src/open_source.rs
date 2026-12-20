@@ -12,9 +12,8 @@
 //! body that writes the rows is the engine's, and the rows are the one place the session reads an
 //! endpoint from once it is open.
 
-#[cfg(wz_on_use)]
-use wz_runtime_coop::faces::EndpointTextRefused;
-use wz_runtime_coop::faces::EndpointTexts;
+use wz_capi_port::group::GroupJoin;
+use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::locator_directory::LocatorText;
 
@@ -64,7 +63,7 @@ impl Counted {
 }
 
 /// The texts of a session's endpoints where the ABI keeps them: the endpoints to dial, in the
-/// order the session dials them, then those to listen on. A value of no
+/// order the session dials them, then those to listen on, and the groups it joins. A value of no
 /// type of the ABI's, so the open writes the rows in one body for every ABI.
 #[derive(Clone, Copy)]
 pub struct OpenEndpoints<'a> {
@@ -72,6 +71,9 @@ pub struct OpenEndpoints<'a> {
     pub dial: &'a [&'a str],
     /// The endpoints to listen on, as views of where the ABI keeps them.
     pub listen: &'a [&'a str],
+    /// The groups to join, in the order of their rows, each endpoint a view of where the ABI
+    /// keeps it.
+    pub groups: &'a [GroupJoin<&'a str>],
 }
 
 impl OpenEndpoints<'static> {
@@ -79,73 +81,66 @@ impl OpenEndpoints<'static> {
     pub const NONE: Self = Self {
         dial: &[],
         listen: &[],
+        groups: &[],
     };
 }
 
 impl OpenEndpoints<'_> {
-    /// Judge every text before the open takes anything: each to dial and then each to listen on
-    /// has a row of `rows`, the rows the plan counts for each role (dials, listens), and states
-    /// nothing its reader refuses; or answer the refusal of the first that does not, by the role
-    /// it is written as and its row of the list. What [`Self::write_into`] writes afterwards is
-    /// refused nothing but memory an allocator had no room for.
-    pub(crate) fn admit(
-        &self,
-        rows: (usize, usize),
-        #[cfg(feature = "link-settings")] batch: u16,
-    ) -> Result<(), OpenError> {
-        self.walk(&mut |role, row, endpoint| {
-            admit_text(
-                role,
-                row,
-                endpoint,
-                #[cfg(feature = "link-settings")]
-                batch,
-            )?;
-            let (limit, asked, room) = match role {
-                EndpointRole::Dial => (ArenaLimit::MaxStaticConnect, self.dial.len(), rows.0),
-                EndpointRole::Listen => (ArenaLimit::MaxAdminLocators, self.listen.len(), rows.1),
-            };
-            if row >= room {
-                return Err(OpenError::Arena(ArenaRefused::Limit {
-                    limit,
-                    why: UnlentRows::OverCeiling {
-                        value: asked,
-                        ceiling: room,
-                    },
-                }));
-            }
-            Ok(())
-        })
-    }
-
-    /// Read each text the open admitted ([`Self::admit`]) and write it into `rows`, the rows the
-    /// open lent, every one to dial and then every one to listen on. Refused nothing where the
-    /// rows lie in the session's arena; where they are taken of the allocator at the first text
-    /// of their role, refused as the memory that had none to give.
+    /// Read each text, every one to dial and then every one to listen on, judge it and write it
+    /// into its row of `rows`, the rows the plan counts for each role (`room`: dials, listens);
+    /// or answer the refusal of the first that has no row or states what its reader refuses, by
+    /// the role it is written as and its row of the list. The one reading of them the open makes:
+    /// what it took by then is given back by what holds it, as at its other refusals.
     pub(crate) fn write_into(
         &self,
         rows: &mut EndpointTexts<crate::StatePolicy>,
-    ) -> Result<(), Unwritten> {
-        #[cfg(not(wz_on_use))]
-        {
-            let walked = self.walk(&mut |role, _, endpoint| {
-                let Ok(()) = write_text(rows, role, endpoint);
-                Ok(())
-            });
-            debug_assert!(
-                walked.is_ok(),
-                "a write of admitted texts is refused nothing"
-            );
-            Ok(())
-        }
-        #[cfg(wz_on_use)]
-        self.walk(&mut |role, _, endpoint| write_text(rows, role, endpoint))
+        room: (usize, usize),
+        #[cfg(feature = "link-settings")] batch: u16,
+    ) -> Result<(), OpenError> {
+        self.walk(&mut |role, row, endpoint| {
+            let mut made = LocatorText::new();
+            let too_long = || refused(role, row, Refusal::TextTooLong);
+            let kept = row_text(endpoint, &mut made).ok_or_else(too_long)?;
+            // A batch the endpoint states past `batch`, the bytes each link of the session is
+            // lent, one that is no batch, or a word its key does not take, is a value of the text
+            // its reader refuses, here before any link reads it
+            // (`LinkSettings::with_endpoint_config`).
+            #[cfg(feature = "link-settings")]
+            if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept, batch)
+                .is_err()
+            {
+                let bad =
+                    Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress);
+                return Err(refused(role, row, bad));
+            }
+            match rows.write(role, kept) {
+                Ok(_) => Ok(()),
+                Err(EndpointTextRefused::TooLong { .. }) => Err(too_long()),
+                Err(EndpointTextRefused::Full) => {
+                    let (limit, value, ceiling) = match role {
+                        EndpointRole::Dial => {
+                            (ArenaLimit::MaxStaticConnect, self.dial.len(), room.0)
+                        }
+                        EndpointRole::Listen => {
+                            (ArenaLimit::MaxAdminLocators, self.listen.len(), room.1)
+                        }
+                    };
+                    Err(OpenError::Arena(ArenaRefused::Limit {
+                        limit,
+                        why: UnlentRows::OverCeiling { value, ceiling },
+                    }))
+                }
+                Err(EndpointTextRefused::NoMemory { bytes }) => {
+                    Err(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
+                }
+            }
+        })
     }
 
     /// Hand `visit` each text, every one to dial and then every one to listen on, with its role
     /// and its row of its role's list, until `visit` answers a refusal, which this answers. The
-    /// one walk of the two roles' lists that the open's admission and its write each make: out of line and generic over
-    /// nothing, the one body of every ABI and every engine the open is made over.
+    /// one walk of the two roles' lists: out of line and generic over nothing, the one body of
+    /// every ABI and every engine the open is made over.
     #[inline(never)]
     fn walk(
         &self,
@@ -169,74 +164,10 @@ impl OpenEndpoints<'_> {
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen {
-            // A text past a row's room has no row: the open refuses it when it admits the texts.
+            // A text past a row's room has no row: the open refuses it as it writes the texts.
             if let Some(text) = row_text(endpoint, &mut LocatorText::new()) {
                 read(text);
             }
-        }
-    }
-}
-
-/// Why an admitted text is not written ([`OpenEndpoints::write_into`]): none where the rows lie in
-/// the session's arena, whose plan counted them and which [`OpenEndpoints::admit`] judged every
-/// text against.
-#[cfg(not(wz_on_use))]
-pub(crate) type Unwritten = core::convert::Infallible;
-
-/// Why an admitted text is not written ([`OpenEndpoints::write_into`]): the rows of its role are
-/// taken of the allocator at its first text, which had no room for them.
-#[cfg(wz_on_use)]
-pub(crate) type Unwritten = OpenError;
-
-/// Judge `endpoint`, the config's in row `row` of the list of `role`, as its row will hold it
-/// ([`row_text`]): a text longer than a row is refused as the role it is written as, and so is a
-/// text that states a value its reader refuses.
-fn admit_text(
-    role: EndpointRole,
-    row: usize,
-    endpoint: &str,
-    #[cfg(feature = "link-settings")] batch: u16,
-) -> Result<(), OpenError> {
-    let mut made = LocatorText::new();
-    let kept = row_text(endpoint, &mut made)
-        .filter(|kept| kept.len() <= wz_session_core::caps::MAX_LOCATOR_LEN)
-        .ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
-    // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
-    // that is no batch, or a word its key does not take, is a value of the text its reader
-    // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
-    #[cfg(feature = "link-settings")]
-    if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept, batch).is_err() {
-        let bad = Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress);
-        return Err(refused(role, row, bad));
-    }
-    #[cfg(not(feature = "link-settings"))]
-    let _ = kept;
-    Ok(())
-}
-
-/// Write `endpoint`, an admitted text of `role`, into the next row of `role` in `rows` as its row
-/// holds it ([`row_text`]).
-fn write_text(
-    rows: &mut EndpointTexts<crate::StatePolicy>,
-    role: EndpointRole,
-    endpoint: &str,
-) -> Result<(), Unwritten> {
-    let mut made = LocatorText::new();
-    let Some(kept) = row_text(endpoint, &mut made) else {
-        debug_assert!(false, "an admitted text has a row");
-        return Ok(());
-    };
-    match rows.write(role, kept) {
-        Ok(_) => Ok(()),
-        #[cfg(wz_on_use)]
-        Err(EndpointTextRefused::NoMemory { bytes }) => {
-            Err(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
-        }
-        // A text too long for a row, or one past the rows, which `admit` refused before the open
-        // took them.
-        Err(why) => {
-            debug_assert!(false, "an admitted text is written: {why:?}");
-            Ok(())
         }
     }
 }
@@ -336,18 +267,18 @@ pub struct OpenInput<'a> {
 }
 
 impl<'a> OpenInput<'a> {
-    /// The input of `config` whose endpoints' texts are `dial` and `listen`, held as views by
-    /// the ABI, in the order the session dials and listens on them, and which states no link apart
-    /// from the session's. The config counts the lists as they are, so its count is never another
-    /// list's.
-    pub fn of(config: CoopConfig, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
+    /// The input of `config` over `endpoints`, views the ABI holds in the order the session
+    /// dials, listens on and joins them, and which states no link apart from the session's. The
+    /// config counts the lists as they are, so its count is never another list's.
+    pub fn of(config: CoopConfig, endpoints: OpenEndpoints<'a>) -> Self {
         Self {
             config: CoopConfig {
-                endpoints: Counted::of(dial.iter().copied()),
-                listen: Counted::of(listen.iter().copied()),
+                endpoints: Counted::of(endpoints.dial.iter().copied()),
+                listen: Counted::of(endpoints.listen.iter().copied()),
+                groups: endpoints.groups.len(),
                 ..config
             },
-            endpoints: OpenEndpoints { dial, listen },
+            endpoints,
             #[cfg(feature = "link-settings")]
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
         }

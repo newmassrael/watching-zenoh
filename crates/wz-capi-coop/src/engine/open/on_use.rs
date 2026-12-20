@@ -77,14 +77,6 @@ pub(in crate::engine) fn lend_session<
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,
     )?;
-    // The texts of the endpoints, each judged against the rows the plan counts for its role before
-    // the open takes anything: a text that has no row, or states what its reader refuses, is
-    // refused here with nothing to give back.
-    texts.admit(
-        plan.transport().endpoint_rows(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
@@ -314,9 +306,13 @@ pub(in crate::engine) fn lend_session<
         claim,
     };
     // The texts of the endpoints, each read and written once into the row the plan counted for
-    // it, before anything is bound or dialled. Admitted at the start, so only the memory the rows
-    // are taken of at a role's first text can refuse them.
-    texts.write_into(held.endpoints())?;
+    // it, before anything is bound or dialled.
+    texts.write_into(
+        held.endpoints(),
+        plan.transport().endpoint_rows(),
+        #[cfg(feature = "link-settings")]
+        config.batch_size,
+    )?;
     // The gossip's rows, each filled before the table is made over them: a fill the allocator
     // refuses is memory the open could not be given.
     #[cfg(wz_gossip_rows)]
