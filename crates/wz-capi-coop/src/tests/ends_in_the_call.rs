@@ -160,6 +160,53 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
     }
 }
 
+/// No get ends as answered while a reply its queryable was answered `Ok` for is missing: the
+/// stream takes nothing while the first replies are made, each a message its whole wait lets go of,
+/// and takes all again before the last, whose Final then leaves. CONTROL: replies were lost, and the
+/// Final was heard, or not sent for the loss. Turned red by a reply its link let go of answered
+/// `Ok` with the Final sent behind it.
+#[test]
+fn no_final_follows_a_lost_reply_answered_as_sent() {
+    /// Of a reply each: one a small message, the others more than one batch together.
+    const CASES: [(usize, usize, usize); 2] = [(3, 1, 64), (200, 130, 1024)];
+    for (replies, room_at, len) in CASES {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, client) = opened(&sim, true);
+            let made: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = made.clone();
+            declare(&client, "demo/lost/**", move |engine, query, row| {
+                for n in 0..replies {
+                    if n == room_at {
+                        room_again(STAND_IN_AT);
+                    }
+                    let answer = reply_own(engine, query, row, &vec![0x5a; len]);
+                    into.lock().unwrap().push(answer.is_ok());
+                }
+            });
+            sim.rest(&client);
+            sim.withhold_room(STAND_IN_AT);
+            router.send(Command::Query(70, "demo/lost/a"));
+            sim.steps_until(&client, 0, "every reply to be made", || {
+                made.lock().unwrap().len() == replies
+            });
+            sim.rest(&client);
+            assert!(!SessionDrive::is_closed(&*client), "the session is kept");
+            let told = made.lock().unwrap().iter().filter(|ok| **ok).count();
+            let (heard, finals) = router.seen(|s| {
+                let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
+                (of("reply"), of("final"))
+            });
+            assert!(heard < replies, "CONTROL: a reply was lost");
+            assert!(
+                finals == 0 || heard == told,
+                "{replies} replies of {len} B: {told} answered as sent, {heard} heard, \
+                 and {finals} Final"
+            );
+        });
+    }
+}
+
 /// While a program's blocking put waits for its link's room, the session's own lock is free, so
 /// the read of the session's other links goes on. CONTROL: the put waited. Turned red by a put
 /// that waits with the session held.
