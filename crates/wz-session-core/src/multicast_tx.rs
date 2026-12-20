@@ -191,18 +191,13 @@ pub fn multicast_tx_publication<R>(
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
         crate::lent_push::write_publication(sink, mapping_id, suffix, kind, &run, meta)
     };
-    // The attachment is counted as far as the build writes it.
-    #[cfg(all(feature = "transport-stats", feature = "pubsub-attachment"))]
-    let attachment = meta.attachment.map_or(0, <[u8]>::len);
-    #[cfg(all(feature = "transport-stats", not(feature = "pubsub-attachment")))]
-    let attachment = 0;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::publication_stats_class(
         mapping_id,
         suffix,
         kind,
         value.len(),
-        attachment,
+        meta,
         |_| None,
     );
     #[cfg(not(feature = "transport-stats"))]

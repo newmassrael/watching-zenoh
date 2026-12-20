@@ -13066,11 +13066,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         let form = parts.form(key)?;
-        // The network counters classify a publication by its owned message.
-        #[cfg(all(feature = "transport-stats", feature = "transport-tx-lend"))]
-        if matches!(form, PushForm::Publication(..)) {
-            return None;
-        }
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
         #[cfg(wz_egress_gate)]
@@ -14345,8 +14340,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// `None`, with nothing sent, where the owned message is what goes out
     /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]): a publication of a build that writes
-    /// none from its parts, one the counters classify by its owned message (`transport-stats`),
-    /// and every Push of a session that rewrites what it originates
+    /// none from its parts, and every Push of a session that rewrites what it originates
     /// ([`Self::rewrites_originated_keys`]), which the caller then sends. A Push the gate refuses
     /// is answered [`Probed::Sent`]: it is dropped by a rule that is not congestion.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -14407,14 +14401,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let qos = push_qos(parts.meta.qos);
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         #[cfg(feature = "transport-stats")]
-        let class = match form {
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(..) => return None,
-            PushForm::Head(_) | PushForm::Plain => self.stats_keys_of(
-                crate::network_message::named_put_stats_class(key.text(), value.len()),
-                || Some(key.text()),
+        let class = self.stats_keys_of(
+            crate::network_message::publication_stats_class(
+                0,
+                Some(key.text()),
+                parts.kind,
+                value.len(),
+                parts.meta,
+                |_| None,
             ),
-        };
+            || Some(key.text()),
+        );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let write = PushWire {
