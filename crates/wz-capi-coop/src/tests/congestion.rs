@@ -3499,6 +3499,10 @@ mod stalled_link {
         closed: bool,
     }
 
+    /// How far into a droppable publish's wait its peer reads again, in microseconds: within
+    /// zenoh's `wait_before_drop` of a millisecond.
+    const CHAIN_READ_US: u64 = 100;
+
     /// A client publisher whose queue is `tx_queue`, each lane two batches long, dials a
     /// stand-in on TCP and publishes [`DROPPABLE_CHAIN`] droppable. Unless the link has room
     /// throughout, it takes nothing more from before the publish, so the chain fills the lane and
@@ -3521,11 +3525,11 @@ mod stalled_link {
         if room != ChainRoom::Always {
             sim.withhold_room(STAND_IN_AT);
         }
-        if room == ChainRoom::Back {
-            sim.beside_withheld_room(|| super::super::sim::room_again(STAND_IN_AT));
-        }
         let clock = sim.clock();
         let started = clock.now_us();
+        if room == ChainRoom::Back {
+            sim.room_again_at(STAND_IN_AT, started + CHAIN_READ_US);
+        }
         let answer = publisher.publish_on_wire_all(
             "demo/chain",
             &WireKey::literal(),

@@ -2542,6 +2542,18 @@ impl PlaceState {
             self.loss.fragment(span.first, span.more);
             let may_wait = deadline.ask().wait_us() > 0;
             self.send_batch(io, may_wait);
+            // Nothing of a chain goes out behind a fragment of it its link lost: the receiver lets
+            // go of what it staged at the first number missing, and zenoh-pico's chain ends there
+            // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+            // `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+            if self.lost {
+                #[cfg(feature = "link-loss-count")]
+                if span.more {
+                    self.loss.fragment(false, false);
+                    self.settle_loss(io, lane, false, 0);
+                }
+                break;
+            }
             // Where a send ends in its call each fragment has the message's whole wait, as each
             // write of zenoh-pico's chain has its socket's whole timeout: no ask spent any of it
             // (`RingLend::lend`) but the wait behind a kept datagram.
