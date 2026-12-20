@@ -65,7 +65,9 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
-        groups,
+        member_keys,
+        #[cfg(all(feature = "group", feature = "link-settings"))]
+        statements,
         tables,
         clock,
     } = asks;
@@ -332,7 +334,15 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "listen", feature = "group"))]
     held.lay_places_over(&faces);
     #[cfg(feature = "group")]
-    let group_table = held.group_table(groups.0, groups.1)?;
+    let group_table = held.group_table(
+        crate::arena::group_rows(texts.groups.len()),
+        group::read_joins(
+            texts.groups,
+            #[cfg(feature = "link-settings")]
+            statements,
+        ),
+        member_keys,
+    )?;
     // SAFETY: the hold holds the state the lend wrote whole, its places' field among it, reached
     // by this write alone; the block is held by the state's held parts after its other parts,
     // which holds the plane's owner, and neither moves nor goes back before it.
@@ -450,15 +460,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         debug_assert!(laid.is_ok(), "no place is held at the open");
     }
 
-    /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies and
-    /// kept there for the session's life, their member tables hashing under `member_keys`.
+    /// The table of `rows` groups' rows, taken of the allocator now, one made where it lies for each
+    /// of `joins` and kept there for the session's life, their member tables hashing under
+    /// `member_keys`.
     #[cfg(feature = "group")]
     fn group_table(
         &mut self,
         rows: usize,
+        joins: impl Iterator<Item = group::ReadJoin>,
         member_keys: group::MemberKeys,
     ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
-        group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(rows, self.chains(), member_keys)
+        group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(
+            rows,
+            joins,
+            self.chains(),
+            member_keys,
+        )
     }
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, what was

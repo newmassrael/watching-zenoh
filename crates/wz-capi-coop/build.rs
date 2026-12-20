@@ -645,6 +645,7 @@ fn main() {
         || [
             "CARGO_FEATURE_INTEREST_ANSWER",
             "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
+            "CARGO_FEATURE_KEYEXPR_DECLARE_ON_INTEREST",
             "CARGO_FEATURE_INTERCEPTORS",
             "CARGO_FEATURE_GROUP",
         ]

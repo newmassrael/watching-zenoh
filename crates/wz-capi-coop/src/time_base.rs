@@ -20,7 +20,8 @@ use crate::{ClockMoves, ClockMovesWord, ClockSource};
 /// A copy, holding no time base: every generic body of the engine copies and drops its clock, and
 /// a hold's count and its last drop would be linked into each of them. A session on a time base
 /// holds it through the room its word is watched from ([`clock_moves`]), which its engine keeps
-/// for as long as it runs; the clock reads past every deadline once no hold remains.
+/// for as long as it runs and lets go of after every other part of its state; the clock reads
+/// past every deadline once no hold remains.
 #[derive(Clone, Copy)]
 pub enum TimeBaseClock<H> {
     /// The host's clock, which moves by itself.
@@ -42,9 +43,18 @@ impl<H: ClockSource> ClockSource for TimeBaseClock<H> {
 
 impl<H> TimeBaseClock<H> {
     /// The clock of a session given `time_base`, or `host` when it was given none.
-    pub fn of(time_base: Option<&TimeBaseHold>, host: H) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// As `TimeBaseHold::time`: every reading of the clock and of its copies happens before the
+    /// last hold of the time base is dropped, or after that drop returned. An engine opened with
+    /// the clock and with the word of the same time base ([`clock_moves`]) keeps it: every copy of
+    /// the clock lies in the session's state or in a thread that holds the engine, and the state
+    /// lets go of the word's room, a hold, after every other part of it.
+    pub unsafe fn of(time_base: Option<&TimeBaseHold>, host: H) -> Self {
         match time_base {
-            Some(time_base) => Self::Program(time_base.time()),
+            // SAFETY: the caller's.
+            Some(time_base) => Self::Program(unsafe { time_base.time() }),
             None => Self::Host(host),
         }
     }
@@ -132,7 +142,9 @@ pub fn link_clock(
             watch: Lock::new(None),
             room: time_base.reserve(0, 1)?,
         },
-        time: time_base.time(),
+        // SAFETY: the clock's room is a hold of the time base for as long as the clock is, and
+        // every reading of the reference borrows the clock (`LinkClock::now_ns`).
+        time: unsafe { time_base.time() },
     });
     Ok(Some(clock))
 }
@@ -184,7 +196,9 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = TimeBaseClock::of(Some(&time_base), Host(1));
+        // SAFETY: the test reads the clock on its own thread alone, before the last hold goes or after
+        // its drop returned.
+        let clock = unsafe { TimeBaseClock::of(Some(&time_base), Host(1)) };
         assert_eq!(clock.now_us(), 7_000);
         program.now_ns.store(9_000_000, Ordering::SeqCst);
         assert_eq!(clock.now_us(), 9_000, "the program's time moved it");
@@ -193,7 +207,8 @@ mod tests {
             "a session on a time base waits for the program's word"
         );
 
-        let host = TimeBaseClock::of(None, Host(1));
+        // SAFETY: no time base.
+        let host = unsafe { TimeBaseClock::of(None, Host(1)) };
         assert_eq!(
             host.now_us(),
             1,
@@ -218,7 +233,9 @@ mod tests {
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base =
             unsafe { wz_node_time::time_base::over_calls(context, read, Some(dropped)) };
-        let clock = TimeBaseClock::of(Some(&time_base), Host(1));
+        // SAFETY: the test reads the clock on its own thread alone, before the last hold goes or after
+        // its drop returned.
+        let clock = unsafe { TimeBaseClock::of(Some(&time_base), Host(1)) };
         let moves = clock_moves(Some(&time_base))
             .expect("the heap gives the room of the word")
             .expect("a session on a time base has the program's word");

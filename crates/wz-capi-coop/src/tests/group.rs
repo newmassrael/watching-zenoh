@@ -944,12 +944,11 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
 }
 
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
-/// it is opened from that plan: once the open returns the config keeps no copy of the text and the
-/// row's plan holds it as written, a member joined again is joined by the stack with the
+/// it is opened from that plan: the session's config counts the group and names none, and the
+/// row's plan holds the endpoint as written, a member joined again is joined by the stack with the
 /// endpoint as written (the stack refuses any other), and its member's link is reported by that
-/// endpoint. Turned red by a join again that reads the config's text (`GroupFaces::join_group`
-/// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
-/// open that keeps the config's copy beside the plan, or by a report read from another copy.
+/// endpoint. Turned red by a join again opened from another reading than the row's plan, by an open
+/// that leaves the row's plan without the endpoint's text, or by a report read from another copy.
 #[test]
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
@@ -962,8 +961,8 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     assert_eq!(
-        second.group_endpoint_copies(),
-        (vec![String::new()], vec![String::from(GROUP)]),
+        second.group_endpoints(),
+        vec![String::from(GROUP)],
         "the row's plan is the one copy of the endpoint, as written"
     );
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -9259,6 +9258,8 @@ mod searches {
         every_schedule(|_| {
             let network = Arc::new(Network::default());
             let member = open_member(&network, 1, member_config(1, GROUP)).expect("it joins");
+            #[cfg(wz_owners)]
+            crate::tests::sim::owned_in_the_search(&member);
             let filter = member
                 .declare_write_filter(
                     FilterPlane::Subscribers,

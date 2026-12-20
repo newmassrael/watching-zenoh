@@ -475,6 +475,7 @@ mod advanced_block;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -487,6 +488,7 @@ mod advanced_refusals;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -935,17 +937,17 @@ pub mod history_queryables;
 #[cfg(feature = "object-pool-region")]
 pub mod session_region;
 // How the session a config opens is driven, and the drive thread of one the application drives:
-// a wz door (`zext.h`) of the multi-threaded arm, beside the step.
-#[cfg(feature = "multi-thread")]
+// a wz door (`zext.h`) beside the step, in either threading arm. The multi-threaded arm keeps the
+// session's drive (its config's choice) whether or not the door is built.
+#[cfg(any(feature = "multi-thread", feature = "config-drive"))]
 pub mod drive_mode;
-// One step of a session the program runs on its own cycle, opened without its read task: a wz
-// door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session and
-// needs none of it.
+// One step of a session the program runs on its own cycle: a wz door (`zext.h`) in either
+// threading arm, opened without the read task in the multi-threaded one.
 #[cfg(feature = "session-step")]
 pub mod session_step;
 // The tasks of a session, run on threads the program makes: wz doors (`zext.h`) of the
 // multi-threaded arm, beside the step.
-#[cfg(feature = "session-step")]
+#[cfg(all(feature = "session-step", feature = "multi-thread"))]
 pub mod session_task;
 // The attributes of the threads the library starts for a session's tasks, stated by the program
 // task by task: a wz door (`zext.h`) beside the session task doors.
@@ -966,6 +968,9 @@ pub mod transmit_hold;
     feature = "connectivity",
     feature = "time-base"
 ))]
+// The one-thread arm's tests (`drive_mode::one_thread_world_tests`) step a world's nodes and use
+// little else of it; the faults, dials and closes are of tests that need the other arm.
+#[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
 mod sim_world;
 // The simulated world as a function written against the C ABI alone reaches it: by the symbols
 // `zext_internal_sim_world_*`, of the test build alone.
@@ -976,6 +981,7 @@ mod sim_world;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base",
     feature = "transfer-endpoint",
@@ -992,6 +998,7 @@ mod sim_world_surface;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -1004,6 +1011,7 @@ mod redial_world;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base",
     feature = "query"
