@@ -1092,6 +1092,8 @@ impl Held {
     }
 
     /// What a send that came to `sent` took, or the error the link's end makes of it.
+    // In line: two words of the answer a link's write makes each frame.
+    #[inline(always)]
     fn taken(&self, sent: Sent) -> Result<usize, AppLinkError> {
         match sent {
             Sent::Took(taken) => Ok(taken),
