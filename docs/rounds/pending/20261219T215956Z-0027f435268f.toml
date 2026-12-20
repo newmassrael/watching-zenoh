@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's row is read in one match that writes its kind and its end together, and the listeners are told by one walk.
+'''
+changes = '''
+wz-capi-pico and wz-capi-coop: Pick and the second match that read the picked row again are deleted; ReadRow's kind and told columns are one pair; the listener walk's two unrolled orders are one walk. The item stands on the connectivity steps before it.
+'''
+verification = '''
+Against main: nostd -48, pdef -480, api -1872, ship -1280, static RAM +0; this step's own share of api is -1440. Instructions in host-peer-admin, net of the empty call: against main at 0d886102a7, put 2393.4 to 2395.2, get 13679.9 to 13683.4, the answering peer 11508.8 to 11509.3, a received declaration 3534.6 to 3535.0. The watched-group, short-write, multilink, face listener, face plane and connectivity tests and four clippy forms pass.
+'''
+carry = '''
+The router form was not built. Next are the two copies of a link's end texts.
+'''
