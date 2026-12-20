@@ -1529,6 +1529,58 @@ fn a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link() {
     });
 }
 
+/// A client's one link that refused a declaration of its replay left the view, as one that refused
+/// a retraction did ([`a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link`]),
+/// so a declaration made before the link is gone is told to no link and stands for its next one.
+/// The link's writer is lost (`Sim::lose_writes_to`) once the router opened it and before the
+/// session read that it did: the replay's first declaration is dropped, which closes the session's
+/// gate, and its second is refused at it. The CONTROL is the link not up when its writer is lost.
+/// Turned red by a refused replay that ends the link and leaves its face in the view
+/// (`at_once::transfer` where each change is told as it is made).
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_clients_declaration_after_a_refused_replay_waits_for_the_next_link() {
+    use super::sim::STAND_IN_AT;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            whatami: WhatAmI::Client,
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config
+        }));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        for key in ["demo/r/a", "demo/r/b"] {
+            declare_subscriber(&engine, key, &dropped).expect("a row is free");
+        }
+        sim.reads_until(&engine, "the router to see both subscribers", || {
+            router.seen(|s| s.declares) >= before + 2
+        });
+        engine
+            .set_replay_pacing(None)
+            .expect("every build tells a replay in one turn");
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let next = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the router to open the next link", || {
+            next.establishes_unread()
+        });
+        assert_eq!(engine.faces_up(), 0, "CONTROL: the session has not read it");
+        sim.lose_writes_to(STAND_IN_AT);
+        sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
+        let third = declare_subscriber(&engine, "demo/r/c", &dropped);
+        assert!(third.is_ok(), "the declaration stands: {third:?}");
+        assert_eq!(
+            engine.excluded_faces(),
+            1,
+            "the link that refused the replay left the view"
+        );
+    });
+}
+
 /// A declaration a stream that ended refuses fails whole in a client's session and stands in a
 /// peer's, as one a datagram link refuses does
 /// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]), and leaves

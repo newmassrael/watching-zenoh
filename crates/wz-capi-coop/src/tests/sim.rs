@@ -5081,6 +5081,21 @@ impl StandIn {
         self.seen(|seen| seen.read_a_close)
     }
 
+    /// Have the stand-in answer what reached it, and nothing the world turns it for (it is frozen
+    /// but here): whether its session is established by it, its answer to the last message of the
+    /// handshake sent and not read yet.
+    #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+    pub(super) fn establishes_unread(&self) -> bool {
+        self.inner.frozen.set(false);
+        self.inner.turn();
+        self.freeze();
+        WORLD.with(World::moved);
+        match &*self.inner.link.borrow() {
+            StandInLink::Running(running) => running.session.actions.is_established(),
+            StandInLink::Listening(_) | StandInLink::Closed => false,
+        }
+    }
+
     /// Whether the stand-in's session has ended: over a datagram link, by the session's Close alone,
     /// as the stand-in's own lease is counted on the clock the test moves.
     pub(super) fn ended(&self) -> bool {
