@@ -9,7 +9,7 @@
 //! leave the group.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
@@ -27,8 +27,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::group_said::subscribe;
 use super::group_stack::{
-    member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
-    GROUP,
+    member_config, open_member, open_member_under, profile, source, Engine, Network, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -685,89 +684,6 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         .expect("CONTROL: each on a port of its own, and port 0");
     assert_eq!(network.joins_of(1), 3, "CONTROL: the stack joined each");
     SessionDrive::close(&*member);
-}
-
-/// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
-/// heap refuse the join's batch (the bytes of the group's send place, one datagram of it,
-/// `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
-/// the group and before the group's face is made. The first allocation of the batch's layout after
-/// the stack joined is the batch's: the transport's record of the link the stack answered (the
-/// `Rc` of the link's hold that `AppGroupTransport::join_bounded` makes) is of another layout.
-/// Were the two to meet, that infallible `Rc` would be refused and the test would abort rather
-/// than pass.
-struct BatchRefusedAtJoin(MemberStack);
-
-impl AppPort for BatchRefusedAtJoin {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        let opened = self.0.open(link, kind, locator);
-        if opened == ProgramOpen::Up {
-            let batch = usize::from(profile().batch_size.min(UDP_GROUP_DATAGRAM));
-            let layout = std::alloc::Layout::array::<u8>(batch).expect("a batch's layout");
-            super::redial_heap::refuse_after(layout, 0);
-        }
-        opened
-    }
-
-    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        self.0.send(link, bytes)
-    }
-
-    fn close(&self, link: LinkHandle) {
-        self.0.close(link);
-    }
-}
-
-/// A join the heap refuses after the member's stack joined the group and before the group's face
-/// is made refuses the open by the group's row, as the heap's refusal, and lets the stack's join go: the stack holds no link of
-/// the group and was told once to leave it. The CONTROL is the same member's open over the same
-/// network with the heap's room, which joins. Turned red by a refused join that keeps the stack's
-/// link (the group's transport not let go with the refused batch, `GroupRow::place`), and made
-/// moot, which its own assertion tells, by a join that takes its batch before the stack joins.
-#[test]
-fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
-    let network = Arc::new(Network::default());
-    let config = member_config(1, GROUP);
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
-        AppLinkTable::new(),
-        Box::new(BatchRefusedAtJoin(MemberStack {
-            network: Arc::clone(&network),
-            member: 1,
-            transport: Arc::clone(&own),
-        })),
-    ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
-    let links = app_links(SessionTransport::new(transport, &config.limits));
-    let refused = Engine::open_stated(links, host::Clock, host::Entropy, config).err();
-    let owed = super::redial_heap::refusal_owed();
-    let Some(OpenError::Group(refused)) = refused else {
-        panic!("refused as {refused:?}");
-    };
-    assert_eq!(refused.endpoint, crate::EndpointAt::Group(0), "{refused}");
-    assert_eq!(
-        refused.why,
-        crate::Refusal::Link(wz_session_core::transport_refusal::LinkOpenError::NoMemory),
-        "refused by the heap"
-    );
-    assert!(!owed, "the heap refused the join's batch");
-    assert_eq!(
-        network.joins_of(1),
-        1,
-        "the stack joined the group before the refusal"
-    );
-    assert!(
-        network.joined.lock().unwrap().is_empty(),
-        "the refused join holds no link of the stack's"
-    );
-    assert_eq!(
-        network.leaves.load(Ordering::SeqCst),
-        1,
-        "the stack was told once to leave the group"
-    );
-    let held = open_member(&network, 1, member_config(1, GROUP))
-        .expect("CONTROL: the member joins with the heap's room");
-    assert_eq!(network.joins_of(1), 2);
-    SessionDrive::close(&*held);
 }
 
 /// Put `payload` on `keyexpr` from `engine`, for its peers alone.
@@ -5148,8 +5064,9 @@ mod cut {
         }
     }
 
-    /// A member over a [`Gated`] stack, whose lanes hold one batch each, and whose group holds
-    /// what its full socket refuses as its `multicast-send-hold` says.
+    /// A member over a [`Gated`] stack, whose lanes hold two batches each, one for a
+    /// chain and one for its stop, and whose group holds what its full socket refuses as its
+    /// `multicast-send-hold` says.
     struct GatedMember {
         engine: EngineHold<Engine>,
         transport: Arc<AppTransport>,
@@ -5193,7 +5110,7 @@ mod cut {
             *own.lock().unwrap() = Arc::downgrade(&transport);
             let mut config = member_config(member, GROUP).with(|config| CoopConfig {
                 tx_queue: TxQueueConf {
-                    sizes: [1; Priority::NUM],
+                    sizes: [2; Priority::NUM],
                     wait_before_drop_us: 20_000,
                     no_progress_us: None,
                     // Zenoh's queue, whose chains draw on the session's fragment budget

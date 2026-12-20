@@ -12444,6 +12444,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn look(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) -> Option<Looked> {
         #[cfg(feature = "group")]
         let grouped = face.words.read.marks.kind() == RowKind::Group;
+        #[cfg(all(test, feature = "group"))]
+        if grouped {
+            self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
+        }
         // The row's send place holds the link of a group's join: taken before the session's lock,
         // as every send on the row takes them, and waited for, since a group's look is made only
         // where its join changes. The session's lock keeps it where no send waits for a place.
@@ -12453,10 +12457,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut placing = grouped.then(|| face.site.hold_for_placing());
         #[cfg(all(not(feature = "group"), wz_place_waits))]
         let mut placing = None;
-        #[cfg(all(test, feature = "group"))]
-        if grouped {
-            self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
-        }
         let mut held = self.live()?;
         let core = &mut held.0;
         // Whether the session goes on without the group is read of what it holds now.
@@ -16037,13 +16037,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> Option<GroupsSent> {
         let mut send = match self.leg_place_of(row, at, droppable) {
-            Ok(send) => send?,
+            Ok(Some(send)) => send,
+            Ok(None) => return self.lost_group(row),
             Err(told) => return Some(GroupsSent::row(self.dropped_on_face(told), false)),
         };
         let group = send.tx()?.group()?;
         // Let go of before the send, so the mark is cleared under the hold.
         let _put = PutOnRow::enter(&row.words.put_holds);
         Some(self.group_leg_held(group, at, put))
+    }
+
+    /// What a put comes to on a group's row whose place holds no send part: the loss of the
+    /// group's link, told by every put until the group is joined again, as zenoh-pico's put
+    /// answers a send its multicast link failed. `None` for a group not joined yet, which lost
+    /// nothing, and for a closed session.
+    // Out of line: no put on a joined group enters it.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn lost_group(&self, row: &DirectFace<L, C, Abi>) -> Option<GroupsSent> {
+        (row.words.gate.0.link_went() && !self.closed.load(Ordering::Acquire))
+            .then(|| GroupsSent::row(Err(FanoutError::LinkLost), false))
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place
@@ -16090,8 +16104,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let Some(mut send) = row.site.hold_send() else {
+                let lost = self.lost_group(row);
                 #[cfg(wz_write_reports)]
-                Self::note_group(put, at, None);
+                Self::note_group(put, at, lost.as_ref());
+                if let Some(lost) = lost {
+                    sent.and_row(lost);
+                }
                 continue;
             };
             let Some(group) = send.tx().and_then(|tx| tx.group()) else {
@@ -16243,6 +16261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         match lent {
             Lend::Lent(Some(sent)) => sent,
+            Lend::Empty => self.lost_group(row).unwrap_or(GroupsSent::NONE),
             _ => GroupsSent::NONE,
         }
     }

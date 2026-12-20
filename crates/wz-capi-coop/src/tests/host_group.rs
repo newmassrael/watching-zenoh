@@ -366,7 +366,8 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
 }
 
 /// A group in memory that names the addresses its datagrams go to and leave from, so the registry
-/// counts it, and whose carrier a test drops, over the clock the test moves.
+/// counts it, whose carrier a test drops and whose link a test refuses, over the clock the test
+/// moves.
 #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
 mod counted_when_lost {
     use super::*;
@@ -387,7 +388,8 @@ mod counted_when_lost {
     /// How long after its loss the group is joined again, in milliseconds.
     const REJOIN_MS: u16 = 10_000;
 
-    struct Sender(Arc<AtomicBool>);
+    /// The half that sends, with what its link is refused as, where a test refuses it.
+    struct Sender(Arc<AtomicBool>, Option<LinkOpenError>);
 
     impl GroupTransport for Sender {
         fn open(&mut self) -> bool {
@@ -429,6 +431,9 @@ mod counted_when_lost {
             _holds: bool,
             over: O,
         ) -> Result<(), LinkOpenError> {
+            if let Some(refused) = self.1 {
+                return Err(refused);
+            }
             let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
             let socket = host::UdpSocket::bind(at).map_err(|_| LinkOpenError::Refused)?;
             let group = socket.local();
@@ -440,9 +445,10 @@ mod counted_when_lost {
         type Receive = Receiver;
     }
 
-    /// Joins every group, and keeps the carrier of each join in the order they were made.
+    /// Joins every group, and keeps the carrier of each join in the order they were made, the link
+    /// of every join refused as the second field states, where it states one.
     #[derive(Clone, Default)]
-    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>, Option<LinkOpenError>);
 
     impl<L: RxBytes> GroupJoiner<L> for InMemory {
         type Transport = Sender;
@@ -456,7 +462,7 @@ mod counted_when_lost {
             let carrier = Arc::new(AtomicBool::new(true));
             self.0.lock().unwrap().push(Arc::clone(&carrier));
             Ok(GroupHalves {
-                transport: Sender(Arc::clone(&carrier)),
+                transport: Sender(Arc::clone(&carrier), self.1),
                 receive: Receiver(carrier),
             })
         }
@@ -469,6 +475,67 @@ mod counted_when_lost {
         InMemory,
         crate::LinkCount,
     > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
+
+    type Member = EngineHold<Session<InMemoryLinks, crate::tests::sim::SetClock>>;
+
+    /// A peer whose one transport is its group, joined by `joins`.
+    fn member(sim: &Sim, joins: &InMemory) -> Result<Member, crate::OpenError> {
+        let config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
+            stats: Some(crate::SessionStats {
+                filters: Default::default(),
+                registry: true,
+            }),
+            groups: vec![GroupJoin {
+                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                profile: profile(),
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }],
+            ..config
+        });
+        let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .with_groups(joins.clone())
+            .closed()
+            .drawing();
+        Session::open_stated_under(
+            links,
+            sim.clock(),
+            sim.entropy(),
+            config,
+            SessionPolicy::defaults(),
+        )
+    }
+
+    /// A join whose link is refused after the stack joined the group refuses the open by the
+    /// group's row, with why, and lets go of both halves of the stack's join. The CONTROL is the
+    /// same open whose link is not refused, which holds both. Turned red by a refused join kept in
+    /// the group's row (`GroupFaces::join_group`), or refused as anything but the group's link.
+    #[test]
+    fn a_join_whose_link_is_refused_lets_the_stacks_join_go() {
+        let refusing = InMemory(Arc::default(), Some(LinkOpenError::NoMemory));
+        let Err(crate::OpenError::Group(refused)) = member(&Sim::new(0x5eed_9058), &refusing)
+        else {
+            panic!("the open is refused by its group");
+        };
+        assert_eq!(refused.endpoint, crate::EndpointAt::Group(0), "{refused}");
+        assert_eq!(refused.why, crate::Refusal::Link(LinkOpenError::NoMemory));
+        let holders = |joins: &InMemory| {
+            let joins = joins.0.lock().unwrap();
+            joins.iter().map(Arc::strong_count).collect::<Vec<_>>()
+        };
+        assert_eq!(holders(&refusing), [1], "joined once, and no half is held");
+
+        let joins = InMemory::default();
+        let held = member(&Sim::new(0x5eed_9058), &joins).expect("CONTROL: the member joins");
+        assert!(holders(&joins)[0] > 1, "CONTROL: a join held is held here");
+        wz_capi_port::SessionDrive::close(&*held);
+    }
 
     /// The transports `registry` counts as open, and whether it keeps one marked disconnected.
     fn counted(registry: StatsRegistry) -> (String, bool) {
@@ -499,33 +566,7 @@ mod counted_when_lost {
     fn a_lost_group_is_no_open_transport_until_it_is_joined_again() {
         let sim = Sim::new(0x5eed_9057);
         let joins = InMemory::default();
-        let policy = SessionPolicy::defaults();
-        let config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
-            stats: Some(crate::SessionStats {
-                filters: Default::default(),
-                registry: true,
-            }),
-            groups: vec![GroupJoin {
-                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
-                profile: profile(),
-                is_shm: false,
-                declarations: GroupDeclarations::Entities,
-                slot: wz_session_core::link_restriction::LinkSlot::group(0),
-                loopback: None,
-            }],
-            ..config
-        });
-        let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
-            .waited_by_owner()
-            .with_groups(joins.clone())
-            .closed()
-            .drawing();
-        let member: EngineHold<Session<InMemoryLinks, _>> =
-            Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
-                .expect("the member joins the group in memory");
+        let member = member(&sim, &joins).expect("the member joins the group in memory");
         let read = || counted(member.stats_registry().expect("the registry is kept"));
         let step = |ms: u64| {
             for _ in 0..4 {
