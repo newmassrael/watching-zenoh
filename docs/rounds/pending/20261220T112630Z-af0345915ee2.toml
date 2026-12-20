@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+The single-thread form carries an application-driven step: session-step and config-drive no longer pull multi-thread in, the program transport records the opening thread, and the six drive calls are the drive thread's alone (refused elsewhere with ZEXT_ERR_NOT_DRIVE_THREAD, zp_spin_once answering false), while every other door keeps the pico single-thread contract. A node that calls the library on one thread no longer needs the multi-thread form to be stepped.
+'''
+changes = '''
+- wz-capi-pico: drive_call and driven() route zp_read, zp_spin_once, zp_send_keep_alive and zp_send_join; config.rs and session.rs hold the drive in either arm; app_transport.rs records the opening thread in the single-thread form.
+- session.h states the single-thread application-drive contract in one paragraph.
+- deploy/wz-config.toml, Kconfig and Cargo: session-step and config-drive stop implying multi-thread; task-attributes implies session-step and multi-thread.
+- Tests that need multi-thread name it in their cfg; one row for one_thread_world_tests in system-layer.tsv.
+'''
+verification = '''
+- size-verdict against 16efe94ab8: nostd, pdef, api and ship (host-peer-admin) flash, RAM and symbols +0.
+- Single-thread drive_mode tests 8 of 8 pass, including the_calls_that_drive_a_session_are_refused_off_its_drive_thread and a_put_made_in_turn_on_another_thread_goes_out_at_the_next_step; the multi-thread filter runs 18 of 18.
+- Mutants red: refusal removed, thread reader None, step and close refusals removed.
+- clippy -D warnings rc 0 for wz-capi-pico default and single-thread forms and wz-capi-core; static gates 15 and wz-verify four rc 0; pico_windows_package --selftest fails the same two lines on main.
+'''
+carry = '''
+- Instruction counts of the multi-thread and single-thread application-driven forms, measured side by side, for the owner's choice of the package's form.
+- The time base and link wake keep read-modify-write operations in the single-thread form (time_base.rs installed, fetch_max, holders; app_link.rs beside_written).
+'''
