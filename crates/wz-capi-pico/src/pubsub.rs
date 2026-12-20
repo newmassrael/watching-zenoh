@@ -4703,10 +4703,12 @@ mod put_options_tests {
                 "let go once, when dropped"
             );
 
+            // One pointer for the bytes and their release: a second borrow would end the first.
+            let at = bytes.as_mut_ptr();
             let held = ByteBuf::aliased(
-                bytes.as_ptr(),
+                at.cast_const(),
                 bytes.len(),
-                Release::new(Some(count), bytes.as_mut_ptr().cast(), context),
+                Release::new(Some(count), at.cast(), context),
             )
             .expect("room for the record of the bytes");
             let mut lent = z_moved_bytes_t {
