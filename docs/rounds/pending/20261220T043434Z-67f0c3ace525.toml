@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The host group tests name the interface they join on, which a build asks for by default.
+'''
+changes = '''
+wz-capi-coop tests: host_group.rs.
+'''
+verification = '''
+The two legs of the host group run 6 and 3 tests, all passed. No image's source changes.
+'''
+carry = '''
+One test of a face and a group in one run is not compiled by a form that builds on main.
+'''
