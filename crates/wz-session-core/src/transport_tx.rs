@@ -3951,6 +3951,9 @@ fn hold_conduit<R: SessionRuntime, U>(
 }
 
 /// [`hold_conduit`] that waits for no holder: `None`, and `f` not run, where another has it.
+// Built where one of its takers is: `try_with_conduit` (batching or a data send),
+// `room_is_owed` (`wz_chain_to_end`), and the kept chain's two asks, which a data send gates.
+#[cfg(any(feature = "transport-batching", wz_data_send, wz_chain_to_end))]
 #[inline(always)]
 fn try_conduit<R: SessionRuntime, U>(
     conduit: &HeldConduit<R>,
