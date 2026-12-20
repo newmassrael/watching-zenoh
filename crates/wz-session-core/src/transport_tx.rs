@@ -2637,8 +2637,8 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// Whether its sender is told that its link failed it: a publication's, a query's and that of
-    /// an interest asked once, for what is declared now. A declaration, and an interest that
+    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's and
+    /// that of an interest asked once, for what is declared now. A declaration, and an interest that
     /// stands, is the session's, which keeps it for the link that comes next, and no other message
     /// has a caller that waits for its answer.
     pub told: bool,
@@ -2704,7 +2704,7 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(Outbound::own_band(qos, reliable, size), class, body)
+        Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
     }
 
     /// The final of a query's replies, on the band of the query's QoS as its replies ride: a pure

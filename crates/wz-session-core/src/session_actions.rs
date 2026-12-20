@@ -3514,29 +3514,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send the reply of `parts` as [`ResponseSink::send_reply_parts`] does: what went to the link,
     /// the reply's own parts or, where its own bytes cannot be written, the Err in its place
-    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where neither could be written.
-    /// The reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
+    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where nothing did: neither could be
+    /// written, or, where every send ends in its call (`SessionRuntime::SENDS_END_IN_CALL`), the link
+    /// did not take what was, which no one writes again. An unwritable reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
     /// or not. A caller that holds a reply its link had no room for holds what this names. The
     /// parts stay the caller's: they are lent to the writers, and none of them is copied here.
     pub fn send_reply_or_err(
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
     ) -> Option<SentReply> {
-        if self.dispatch_reply_parts(parts).is_ok() {
-            return Some(SentReply::Own);
+        if let Ok(went) = self.dispatch_reply_parts(parts) {
+            return went.then_some(SentReply::Own);
         }
         self.note_unwritable_reply(parts.rid);
         self.send_err_in_place(parts)
     }
 
-    /// Send the Err in the place of the reply of `parts`: `None` where there is none or its own
-    /// bytes cannot be written either. Out of line where the build writes one, so the Err's parts
+    /// Send the Err in the place of the reply of `parts`: `None` where there is none, its own bytes
+    /// cannot be written either, or it did not go. Out of line where the build writes one, so the Err's parts
     /// take no room in the frame every reply is sent from.
     #[cfg_attr(feature = "query-reply-err", inline(never))]
     fn send_err_in_place(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> Option<SentReply> {
         let err = parts.err_in_place()?;
-        self.dispatch_reply_parts(&err).ok()?;
-        Some(SentReply::ErrInPlace)
+        let went = self.dispatch_reply_parts(&err).ok()?;
+        went.then_some(SentReply::ErrInPlace)
     }
 
     /// One reply the session could not write, of the request `rid`: counted, and told.
@@ -3548,9 +3549,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // A reply is written as the codec's borrowed `Response` from the parts it was described
     // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
     // `dispatch_response` routes a response: on the band and with the express bit of the
-    // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
-    // surface has no error channel, so a transport-down reject drops the emit as the dead
-    // link would.
+    // reply's own `ext_qos`, reliable, and an express reply drains the open batch.
     //
     // The same writer serves both storage policies, and a reply the wire cannot carry is
     // refused under either: the owned path refuses the same replies (a reply that names no
@@ -3562,18 +3561,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // classify the reply off its parts, as they classify the owned record of the same parts.
     // Out of line: each reply a queryable writes where it is made sends through
     // this one body rather than a copy of the writer and the dispatch apiece. `Err` for a reply
-    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers.
+    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers, and
+    // otherwise whether it went ([`Self::reply_went`]).
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     #[inline(never)]
     fn dispatch_reply_parts(
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
-    ) -> Result<(), UnwritableReply> {
+    ) -> Result<bool, UnwritableReply> {
         // A buffer of shared memory goes as its descriptor where the face can read it; the lent
         // writer below writes a reply's bytes.
         #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
-        if self.send_reply_as_descriptor(parts) {
-            return Ok(());
+        if let Some(sent) = self.send_reply_as_descriptor(parts) {
+            return Ok(Self::reply_went(sent));
         }
         // The parts as the wire carries them: an Err in the form the session's policy states.
         let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
@@ -3584,8 +3584,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let response = crate::query::QueryReply::from_parts(&wire)
                 .into_response()
                 .map_err(|_| UnwritableReply)?;
-            self.send_response(response);
-            return Ok(());
+            return Ok(Self::reply_went(self.try_send_response(response)));
         }
         let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
             return Err(UnwritableReply);
@@ -3611,16 +3610,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer)
                 .on(self.reply_conduit(qos.priority(), true)),
         );
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() {
-            let _ = self.flush_express(qos.priority());
-        }
-        // A refusal of the reply's own bytes is the reply's; any other is the link's, which drops
-        // it as a dead link would.
+        // A refusal of the reply's own bytes is the reply's; any other is the link's.
         if matches!(sent, Err(SendWireError::Codec(_))) {
             return Err(UnwritableReply);
         }
-        Ok(())
+        let sent = sent.map(|_| ());
+        #[cfg(feature = "transport-batching")]
+        let sent = if qos.is_express() {
+            sent.and(self.flush_express(qos.priority()))
+        } else {
+            sent
+        };
+        Ok(Self::reply_went(sent))
+    }
+
+    /// Whether a reply `sent` so went: where every send ends in its call, one its link did not
+    /// take is on no wire and kept by no one, so its queryable is answered the failure, as
+    /// zenoh-pico's is (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). Elsewhere its caller reads the link's refusal and holds
+    /// the reply for it ([`Self::take_room_refused`]).
+    fn reply_went(sent: Result<(), SendWireError>) -> bool {
+        !R::SENDS_END_IN_CALL || sent.is_ok()
     }
 }
 
@@ -9271,33 +9281,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// once the link took the frame, and given back by the reservation's drop when the policy
     /// denies the reply or the link refuses it.
     #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
-    fn send_reply_as_descriptor(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> bool {
+    fn send_reply_as_descriptor(
+        &self,
+        parts: &crate::reply_stage::ReplyParts<'_>,
+    ) -> Option<Result<(), SendWireError>> {
         let crate::reply_stage::PartsKind::Reply {
             body: crate::reply_stage::PartsBody::Shared(handle),
             ..
         } = &parts.kind
         else {
-            return false;
+            return None;
         };
         if !self.shm_admits(handle.protocol()) {
-            return false;
+            return None;
         }
         let Ok((response, reservation)) = crate::query::QueryReply::from_parts(parts)
             .into_response_shm(|protocol| self.shm_admits(protocol))
         else {
-            return true;
+            return Some(Ok(()));
         };
         // Asked before the send, which reports a denied reply as taken: the reservation is
         // dropped with a reply the policy denies.
         let Some(response) = self.reply_egress_verdict(response) else {
-            return true;
+            return Some(Ok(()));
         };
         #[cfg(feature = "shared-key-ids")]
         let response = self.mirror_reply_key(response);
-        if let (Ok(()), Some(reservation)) = (self.send_response_admitted(response), reservation) {
+        let sent = self.send_response_admitted(response);
+        if let (Ok(()), Some(reservation)) = (&sent, reservation) {
             reservation.commit();
         }
-        true
+        Some(sent)
     }
 
     /// transport-shm -- acknowledge one shared-memory slice this peer sent, of priority `band`,

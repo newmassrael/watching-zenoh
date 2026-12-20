@@ -160,51 +160,117 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
     }
 }
 
+/// The answers one callback makes to a query whose link takes nothing while the first are made.
+struct Answers {
+    replies: usize,
+    /// The reply the stream takes bytes again before.
+    room_at: usize,
+    /// The payload of the first reply, and of each after it.
+    lens: (usize, usize),
+    /// Each is an Err of the query.
+    errs: bool,
+    /// The stream takes one write first: the first fragment of a reply longer than a batch.
+    one_write: bool,
+}
+
 /// No get ends as answered while a reply its queryable was answered `Ok` for is missing: the
-/// stream takes nothing while the first replies are made, each a message its whole wait lets go of,
-/// and takes all again before the last, whose Final then leaves. CONTROL: replies were lost, and the
-/// Final was heard, or not sent for the loss. Turned red by a reply its link let go of answered
-/// `Ok` with the Final sent behind it.
+/// stream takes nothing while the first answers are made, each a message its whole wait lets go of,
+/// and takes all again before the rest, whose Final then leaves. Each answer its link let go of is
+/// refused to the callback in the call that makes it, a reply, an Err and a reply cut after its
+/// first fragment alike, and each after it is heard, though the numbers of the lost are never seen.
+/// CONTROL: an answer was lost. Turned red by an answer its link let go of answered `Ok` with the
+/// Final sent behind it.
 #[test]
 fn no_final_follows_a_lost_reply_answered_as_sent() {
-    /// Of a reply each: one a small message, the others more than one batch together.
-    const CASES: [(usize, usize, usize); 2] = [(3, 1, 64), (200, 130, 1024)];
-    for (replies, room_at, len) in CASES {
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let (router, client) = opened(&sim, true);
-            let made: Arc<Mutex<Vec<bool>>> = Arc::default();
-            let into = made.clone();
-            declare(&client, "demo/lost/**", move |engine, query, row| {
-                for n in 0..replies {
-                    if n == room_at {
-                        room_again(STAND_IN_AT);
-                    }
-                    let answer = reply_own(engine, query, row, &vec![0x5a; len]);
-                    into.lock().unwrap().push(answer.is_ok());
-                }
-            });
-            sim.rest(&client);
-            sim.withhold_room(STAND_IN_AT);
-            router.send(Command::Query(70, "demo/lost/a"));
-            sim.steps_until(&client, 0, "every reply to be made", || {
-                made.lock().unwrap().len() == replies
-            });
-            sim.rest(&client);
-            assert!(!SessionDrive::is_closed(&*client), "the session is kept");
-            let told = made.lock().unwrap().iter().filter(|ok| **ok).count();
-            let (heard, finals) = router.seen(|s| {
-                let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
-                (of("reply"), of("final"))
-            });
-            assert!(heard < replies, "CONTROL: a reply was lost");
-            assert!(
-                finals == 0 || heard == told,
-                "{replies} replies of {len} B: {told} answered as sent, {heard} heard, \
-                 and {finals} Final"
-            );
-        });
+    let long = 2 * usize::from(super::client_config().batch_size) + 100;
+    let small = Answers {
+        replies: 3,
+        room_at: 1,
+        lens: (64, 64),
+        errs: false,
+        one_write: false,
+    };
+    for case in [
+        Answers {
+            errs: true,
+            ..small
+        },
+        Answers {
+            lens: (long, 64),
+            one_write: true,
+            ..small
+        },
+        // More than a batch together.
+        Answers {
+            replies: 200,
+            room_at: 130,
+            lens: (1024, 1024),
+            ..small
+        },
+        small,
+    ] {
+        answered_through_a_loss(&case);
     }
+}
+
+fn answered_through_a_loss(case: &Answers) {
+    use wz_session_core::query_sink::{ErrParts, ReplyError, ReplyFrom};
+    let Answers {
+        replies,
+        room_at,
+        lens,
+        errs,
+        one_write,
+    } = *case;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim, true);
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        declare(&client, "demo/lost/**", move |engine, query, row| {
+            for n in 0..replies {
+                if n == room_at {
+                    room_again(STAND_IN_AT);
+                }
+                let payload = vec![0x5a; if n == 0 { lens.0 } else { lens.1 }];
+                let answer = if errs {
+                    let err = ErrParts::new(None, None, &payload);
+                    engine.reply_query(row, query.keyexpr, &err.into(), ReplyFrom::default())
+                } else {
+                    reply_own(engine, query, row, &payload)
+                };
+                into.lock().unwrap().push(answer);
+            }
+        });
+        sim.rest(&client);
+        sim.withhold_room(STAND_IN_AT);
+        if one_write {
+            super::sim::room_for_one_write(STAND_IN_AT);
+        }
+        router.send(Command::Query(70, "demo/lost/a"));
+        sim.steps_until(&client, 0, "every reply to be made", || {
+            made.lock().unwrap().len() == replies
+        });
+        sim.rest(&client);
+        assert!(!SessionDrive::is_closed(&*client), "the session is kept");
+        let made = made.lock().unwrap().clone();
+        let (heard, finals) = router.seen(|s| {
+            let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
+            (of("reply"), of("final"))
+        });
+        assert!(heard < replies, "CONTROL: an answer was lost");
+        let told = made.iter().filter(|answer| answer.is_ok()).count();
+        assert_eq!(
+            (heard, finals),
+            (told, 1),
+            "{replies} answers of {lens:?} B: the answers told as sent, and the Final"
+        );
+        let lost = Err(ReplyError::NoRoom);
+        assert!(
+            made.iter().take(room_at).all(|answer| *answer == lost),
+            "each made while the link took nothing is refused: {made:?}"
+        );
+    });
 }
 
 /// While a program's blocking put waits for its link's room, the session's own lock is free, so

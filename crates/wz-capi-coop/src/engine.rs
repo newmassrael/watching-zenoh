@@ -20880,10 +20880,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no plan sends each reply at once under the hold the operation takes
         // (`Self::live_on_link`), where no wait may be made, so every writer of it keeps the reply
         // as the reader does, and one past the places held is refused to it.
-        // Where every send ends in its call it is sent here, the link's room waited for.
+        // Where every send ends in its call it is sent here, the link's room waited for, and one the
+        // link did not take is refused to its caller, as zenoh-pico's reply is
+        // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
         #[cfg(wz_owes_answers)]
         let reads = !cfg!(wz_plans) || self.waits_for_no_room();
-        #[cfg(wz_owes_answers)]
         let unsent = core::cell::Cell::new(false);
         #[cfg(wz_owes_answers)]
         let to =
@@ -20896,11 +20897,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held.set(actions.hold_replies());
             }
             #[cfg(wz_owes_answers)]
-            if !self.reply_behind_owed(actions, to, parts, reads) {
+            let went = self.reply_behind_owed(actions, to, parts, reads);
+            #[cfg(not(wz_owes_answers))]
+            let went = actions.send_reply_or_err(parts).is_some();
+            if !went {
                 unsent.set(true);
             }
-            #[cfg(not(wz_owes_answers))]
-            let _ = actions.send_reply_or_err(parts);
             true
         };
         // A query that came in on a group is answered through the group's send part, under the
@@ -20926,7 +20928,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if held.get() {
             raised.set(true);
         }
-        #[cfg(wz_owes_answers)]
         if unsent.get() {
             return Err(ReplyError::NoRoom);
         }

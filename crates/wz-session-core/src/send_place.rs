@@ -1848,6 +1848,18 @@ impl PlaceState {
             }
             #[cfg(not(any(wz_link_parks, test)))]
             self.send_batch(io, may_wait);
+            // The message goes no further than the batch its link failed, whose loss is its answer:
+            // written all the same, it would be answered as failed and reach the peer
+            // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+            // `_Z_RETURN_IF_ERR(_z_transport_tx_flush_buffer(ztc, peers));`).
+            if io.tells_loss() && self.take_lost() {
+                #[cfg(feature = "link-loss-count")]
+                {
+                    self.loss.opened();
+                    self.settle_loss(io, lane, false, 1);
+                }
+                return Ok(PushOutcome::Lost);
+            }
             if !self.room(io, &mut deadline) {
                 return Ok(PushOutcome::Congested);
             }
@@ -5861,6 +5873,51 @@ mod tests {
             );
         }
         assert_eq!(socket.lost.get(), 1, "the second chain lost nothing");
+    }
+
+    /// A message of a window whose open batch has no room for it goes no further where the link fails
+    /// that batch: it is answered lost and is on no wire, so no message told as failed reaches the
+    /// peer, and the one after it opens a frame of its own. CONTROL: the same overflow on a link that
+    /// takes the batch sends both. Turned red by a message written into a new batch behind the one
+    /// its link failed.
+    #[test]
+    fn a_message_behind_a_batch_its_link_failed_is_written_nowhere() {
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let overflow = |fails: bool| {
+            let socket = Socket::with_room(8);
+            if fails {
+                socket.fail_offers.borrow_mut().push(0);
+            }
+            let mut window = place(16, false);
+            let mut answers = Vec::new();
+            for bytes in [b"first....", b"second...", b"third...."] {
+                let answer = ride(&mut window, &socket, message(true, false), bytes, windowed);
+                answers.push(answer.expect("a typed outcome"));
+            }
+            window.flush(&socket);
+            let seen = socket.seen();
+            let reached = |bytes: &[u8]| {
+                seen.iter()
+                    .any(|datagram| datagram.windows(bytes.len()).any(|at| at == bytes))
+            };
+            (
+                answers,
+                [reached(b"first"), reached(b"second"), reached(b"third")],
+            )
+        };
+        use PushOutcome::{Lost, Pushed};
+        assert_eq!(
+            overflow(false),
+            (vec![Pushed, Pushed, Pushed], [true, true, true]),
+            "CONTROL: a link that takes each batch"
+        );
+        assert_eq!(
+            overflow(true),
+            (vec![Pushed, Lost, Pushed], [false, false, true])
+        );
     }
 
     /// Of the messages lost, those told apart as data a frame had taken: the data messages of a
