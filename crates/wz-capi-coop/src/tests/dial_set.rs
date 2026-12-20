@@ -12,12 +12,14 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
-use super::sim::{each_seed, Sim, STAND_IN_AT};
+use super::sim::{each_seed, DialPlan, Dials, Sim, STAND_IN_AT};
 use super::{config, open_with, open_with_result, CatchAll, Router, Stages, LOOPBACK};
 use crate::{
     CoopConfig, DialSet, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry,
     Refusal,
 };
+use wz_runtime_coop::session_drive::Locator;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::WhatAmI;
 
 /// The second node is another node: a session holds one face for each zid.
@@ -153,6 +155,54 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
             ]),
     );
     assert_eq!(engine.faces_up(), 1);
+}
+
+/// How long a host that tries a refused connect again takes to answer it, in the test below:
+/// longer than [`LATE_RETRY_MS`], so that no retry is left once the first refusal is read, and
+/// shorter than the second a stand-in waits to be spoken to.
+const REFUSAL_MS: u64 = 500;
+
+/// The open's retry in the test below.
+const LATE_RETRY_MS: u64 = 250;
+
+/// An endpoint whose host answers its refusal late is dialled twice by the open and each dial is
+/// waited for to its answer, the open's retry bounding neither: zenoh-pico's peer connects each
+/// pending locator in turn, reads its connect timeout between two rounds alone, and tries every
+/// locator left over once more before its open returns
+/// (`vendor/zenoh-pico/src/net/session.c` @ `_z_open_connect_locator(`,
+/// `vendor/zenoh-pico/src/transport/manager.c` @ `_z_add_peers_impl(`). So the open takes the two
+/// refusals' time and returns on the face that answered, at any retry shorter than them.
+#[test]
+fn an_endpoint_refused_late_holds_the_open_for_two_refusals() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _answers = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), DialPlan::RefusedAfter(REFUSAL_MS));
+        sim.spend_idle_waits();
+        let start = sim.clock().now_us();
+        let engine = sim.open_dialling(
+            sim.config()
+                .with(|config| CoopConfig {
+                    dial_set: DialSet::Every,
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::For { ms: LATE_RETRY_MS },
+                        ..OpenPersistence::default()
+                    },
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{SECOND_AT}"),
+                    format!("udp/{STAND_IN_AT}"),
+                ]),
+            &dials,
+        );
+        let took_us = sim.clock().now_us() - start;
+        assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
+        assert_eq!(dials.count(), 2, "seed {seed:#x}");
+        assert_eq!(took_us, 2 * REFUSAL_MS * 1_000, "seed {seed:#x}");
+    });
 }
 
 /// The dial role's link of alternatives whose first refuses its dial is to the endpoint that
