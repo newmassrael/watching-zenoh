@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A kept sample is one record of one layout, held by the cache, the hold-back and the heap store alike; the chain of chunks is deleted.
+'''
+changes = '''
+Record is written and read by one body in wz-ext-pubsub. The chunk queue, its runs and stream, the sample head codec, the walked view and the pool calls that chained chunks are deleted, 2,000 lines fewer.
+'''
+verification = '''
+Against main with step 1 of the declaration body: nostd -1,976, pdef -3,720 and api -8,672 bytes of flash, RAM unchanged. An advanced put takes 5,126.7 instructions, 5,412.7 on main; a put 2,073.2, a get 12,012.5 and its answer 10,589.9. The thirty forms of gate 1l compile at the tip.
+'''
+carry = '''
+A full cache gives its oldest block to the new record in place, and a put sends from the record: both later steps.
+'''
