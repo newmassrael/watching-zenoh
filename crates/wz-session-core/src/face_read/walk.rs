@@ -282,8 +282,9 @@ impl<R: HandedRx, B> FaceRead<R, B> {
 }
 
 /// The hand a walk run through another's is handed (`FaceRead::walk_beside_through`), as the walk
-/// reads it: every call is that hand's own, so what it answers is what the walk reads.
-struct Around<'a, S: EventSink + ?Sized>(&'a mut S);
+/// reads it, and the one a link's timers tell (`transport_timers::TransportTimers::fire_due`): every
+/// call is that hand's own, so what it answers is what the walk reads.
+pub(crate) struct Around<'a, S: EventSink + ?Sized>(pub(crate) &'a mut S);
 
 impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     fn event(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
@@ -292,6 +293,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
 
     fn hold(&mut self) {
         self.0.hold();
+    }
+
+    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+        self.0.sends(waits, step)
     }
 
     fn room_for_member(&self) -> bool {
@@ -1576,17 +1581,26 @@ mod tests {
         assert_eq!((read.taken(), read.rx().held), (1, 2));
     }
 
-    /// The hand a wrapping read passes on takes the session's lock where the walk asks for it.
-    /// Turned red by an `Around` that does not pass the asking on.
+    /// The hand a wrapping read passes on takes the session's lock where the walk asks for it, and
+    /// holds its sends round a step of the read that writes on the link. Turned red by an
+    /// `Around` that does not pass either asking on.
     #[test]
     fn a_walk_through_another_hand_asks_that_hand_to_hold_its_lock() {
-        struct Asked(usize);
+        struct Asked(usize, usize);
 
         impl EventSink for Asked {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
             fn hold(&mut self) {
                 self.0 += 1;
+            }
+
+            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+                self.1 += 1;
+                if waits {
+                    step();
+                }
+                waits
             }
 
             // A test hand: each unit is a take of its own.
@@ -1597,9 +1611,16 @@ mod tests {
             fn takes_units(&mut self, _begun: bool) {}
         }
 
-        let mut asked = Asked(0);
+        let mut asked = Asked(0, 0);
+        let mut stepped = 0;
         Around(&mut asked).hold();
-        assert_eq!(asked.0, 1);
+        assert!(Around(&mut asked).sends(true, &mut || stepped += 1));
+        assert!(
+            !Around(&mut asked).sends(false, &mut || stepped += 1),
+            "a step the hand did not run is told so"
+        );
+        assert_eq!((asked.0, asked.1), (1, 2));
+        assert_eq!(stepped, 1, "the step that waits is run once");
     }
 
     /// A take of whole units through a wrapping read runs on and begins and ends as the hand the

@@ -714,6 +714,10 @@ path = "docs/size/steps/links-pico.md"
 about = "the links job as zenoh-pico's: every call of a link ends in the call, one send, one open, one close; structural replacement LNK"
 
 [[document]]
+path = "docs/size/steps/put-locks.md"
+about = "the locks of one put: what each send takes and which can go to zenoh-pico's one transmit lock, and the read's bounded wait for it; step SND-2b"
+
+[[document]]
 path = "docs/size/steps/send-pico.md"
 about = "the send as zenoh-pico's: one lock, one frame, one write, every message through it; structural replacement SND"
 

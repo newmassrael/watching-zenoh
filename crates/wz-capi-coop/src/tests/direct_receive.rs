@@ -2449,7 +2449,12 @@ fn a_step_that_found_nothing_ends_at_its_wait() {
 /// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
 /// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
 /// write owed (`Session::face_entries` leaving `SiteFacts::owes_write` out).
-#[cfg(all(feature = "threads", feature = "push", feature = "listen"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "push",
+    feature = "listen",
+    wz_runtime_link_owes
+))]
 #[test]
 fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
     each_seed(|seed| {

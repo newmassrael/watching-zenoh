@@ -59,6 +59,10 @@ pub(crate) const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 /// their bytes (`1` it does): where it does not, no run of Pushes is ever kept.
 pub(crate) const WALK_REPEATS: &str = "DEP_WZ_SESSION_CORE_WALK_REPEATS";
 
+/// The runtime's statement of whether a link may be left owing its stack the rest of what it was
+/// handed (`1` it may): where it may not, nothing counts, tells or waits for a write owed.
+pub(crate) const LINK_OWES: &str = "DEP_WZ_RUNTIME_COOP_LINK_OWES";
+
 /// Every session of the engine batches, fragments, keeps its lease, reads Close and carries Put,
 /// Delete and a Put's time, whatever the build names, so a router of the engine routes them.
 const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
@@ -68,7 +72,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// built for; of the runtime, which items of a face's session and of the transport's state the
 /// engine implements and writes; of the session core, the Interests it answers and keeps; of the
 /// open plan, which capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 52] = [
+pub(crate) const STATEMENTS: [Statement; 53] = [
     // A face's session reads what its link counted, and its parts keep that count, where the
     // runtime asks it of them: another crate of the graph can ask the runtime for it while this
     // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
@@ -112,6 +116,18 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
         var: "DEP_WZ_RUNTIME_COOP_ROOM_PROMISES",
         cfg: Some("wz_runtime_room_promises"),
         asked_by: Asker::Nobody,
+    },
+    // The faces count the writes their links are left owing, and the reader and a client's flush
+    // wait for them, where a link of the runtime may owe one: another crate of the graph can turn
+    // that on (a `ws/` link keeps the rest of a frame) while this crate's features that ask for it
+    // are off.
+    Statement {
+        var: LINK_OWES,
+        cfg: Some("wz_runtime_link_owes"),
+        asked_by: Asker::Feature(&[
+            "CARGO_FEATURE_READER_NEVER_WAITS",
+            "CARGO_FEATURE_APP_TRANSPORT",
+        ]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",

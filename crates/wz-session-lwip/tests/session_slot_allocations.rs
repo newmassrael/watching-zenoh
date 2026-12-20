@@ -704,9 +704,13 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
         );
     }
     let ((), n) = m.count("a keep-alive each way", || {
-        let _ = initiator.actions.send_keep_alive();
+        let _ = initiator
+            .actions
+            .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
         acceptor.step();
-        let _ = acceptor.actions.send_keep_alive();
+        let _ = acceptor
+            .actions
+            .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
         initiator.step();
     });
     costs.check_free("a KeepAlive each way", n);

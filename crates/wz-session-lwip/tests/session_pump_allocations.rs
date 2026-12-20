@@ -795,9 +795,9 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
         println!("a Put refused as past the link: {n} allocation(s)");
     }
     let ((), n) = m.count("a keep-alive each way", || {
-        let _ = initiator_actions.send_keep_alive();
+        let _ = initiator_actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
         pass(&local);
-        let _ = acceptor_actions.send_keep_alive();
+        let _ = acceptor_actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
         pass(&local);
     });
     costs.check_slot("a KeepAlive each way", n);

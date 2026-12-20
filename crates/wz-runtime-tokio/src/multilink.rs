@@ -1524,19 +1524,28 @@ mod tests {
         }
         assert_eq!(engine.get_current_state(), S::Established);
         assert!(
-            !wz_session_core::drive::check_out_of_band(other, &mut engine),
+            !wz_session_core::drive::check_out_of_band(
+                other,
+                &mut engine,
+                &mut wz_session_core::driver_loop::Unread
+            ),
             "nothing asked of the session yet"
         );
 
         primary.peer_deleted_transport();
         assert!(wz_session_core::drive::check_out_of_band(
             other,
-            &mut engine
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
         ));
         assert_eq!(engine.get_current_state(), S::Closed);
         assert_eq!(other.trace_snapshot().send_close_frame_with_reason, 0);
         assert!(
-            !wz_session_core::drive::check_out_of_band(other, &mut engine),
+            !wz_session_core::drive::check_out_of_band(
+                other,
+                &mut engine,
+                &mut wz_session_core::driver_loop::Unread
+            ),
             "the deletion is raised once"
         );
     }

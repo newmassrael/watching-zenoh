@@ -251,6 +251,9 @@ std = [
 # so it names itself and has a chain its link found no room for kept for it
 # (`wz-session-core/tx-kept-chain`). A session whose one thread runs its links, as many as it
 # has, sends in place and leaves it out, unless `reader-never-waits` names it.
+# On a target with no host lock (`wz_one_lock`) beside a stream link (`link-tcp`), name
+# `reader-never-waits` too: without it a reply answered `Ok` may be lost and the read waits for a full
+# link under the session's lock (docs/size/steps/links-pico.md, section 8).
 threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
@@ -1147,7 +1150,13 @@ face-send-places = ["reader-never-waits"]
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
 # (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
-reader-never-waits = ["wz-session-core/tx-kept-chain", "wz-runtime-coop/keeps-rest"]
+# The read writes on its link beside a send that holds it, so the link's conduits keep a lock of
+# their own (`wz-session-core/tx-conduit-lock`).
+reader-never-waits = [
+    "wz-session-core/tx-kept-chain",
+    "wz-session-core/tx-conduit-lock",
+    "wz-runtime-coop/keeps-rest",
+]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
 # place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,
