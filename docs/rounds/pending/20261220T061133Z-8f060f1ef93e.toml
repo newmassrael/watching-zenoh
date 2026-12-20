@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing's plan of forms asks nothing of a crate only a board builds.
+'''
+changes = '''
+scripts/lib/leg_forms.py: a staticlib alone whose target in deploy/crate_layers.toml is not the host's is named as a board's image and no clippy of the host is planned for it. Such a form could pass for no change, and it returned every batch that touched one.
+'''
+verification = '''
+The selftest holds the four cases. The plan of the key form's change names the two Zephyr images and keeps its 379 forms.
+'''
+carry = '''
+none
+'''
