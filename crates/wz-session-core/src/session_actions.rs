@@ -5619,7 +5619,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             want,
             &write,
         ) {
-            crate::transport_tx::Lend::Sent => Ok(()),
+            // A message the link let go of is lost as one lost on the wire is: the handshake's wait
+            // for its answer settles it.
+            crate::transport_tx::Lend::Sent | crate::transport_tx::Lend::Dropped => Ok(()),
             crate::transport_tx::Lend::NoSlot | crate::transport_tx::Lend::Refused(_) => {
                 Err(self.tx.refuse(crate::link::LinkDropCause::NoTxSlot))
             }

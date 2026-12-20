@@ -1700,28 +1700,70 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         any(feature = "transport-keepalive", feature = "codec-close")
     ))]
     pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) -> bool {
-        let (reliability, priority, hand) = match message {
+        let (reliability, priority) = match message {
             #[cfg(feature = "transport-keepalive")]
-            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, Handover::Urgent),
+            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control),
             #[cfg(feature = "codec-close")]
             Unframed::Close => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Background,
-                Handover::Last,
             ),
             #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
             Unframed::CloseAtOnce => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Control,
-                Handover::LastAtOnce,
             ),
         };
-        #[cfg(feature = "fragment-pacing")]
-        self.tell_own_time();
-        let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
-        #[cfg(feature = "fragment-pacing")]
-        self.hold_own_paced_due();
-        sent == Some(true)
+        // Where the link lends its ring's record for every frame, its own messages are written in
+        // that record and committed from it as every frame is, as zenoh-pico encodes each transport
+        // message into its one write buffer and sends it from there
+        // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+        // `static z_result_t _z_transport_tx_send_t_msg_inner(`). Not where the link paces its
+        // fragments, which writes what it kept before a Close, nor where a Close the record has no
+        // room for is kept by the link for its close (`carries-close-tells-peers`).
+        #[cfg(all(
+            wz_ring_place,
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+            not(feature = "fragment-pacing"),
+            not(feature = "carries-close-tells-peers")
+        ))]
+        {
+            let write = lent_write(|room: &mut [u8]| {
+                let to = room
+                    .get_mut(..bytes.len())
+                    .ok_or(sce_forge_runtime::codec::CodecError::BufferOverflow)?;
+                to.copy_from_slice(bytes);
+                Ok(bytes.len())
+            });
+            matches!(
+                self.send_lent_on(self.own, reliability, priority, bytes.len(), &write),
+                Lend::Sent
+            )
+        }
+        #[cfg(not(all(
+            wz_ring_place,
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+            not(feature = "fragment-pacing"),
+            not(feature = "carries-close-tells-peers")
+        )))]
+        {
+            let hand = match message {
+                #[cfg(feature = "transport-keepalive")]
+                Unframed::KeepAlive(_) => Handover::Urgent,
+                #[cfg(feature = "codec-close")]
+                Unframed::Close => Handover::Last,
+                #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+                Unframed::CloseAtOnce => Handover::LastAtOnce,
+            };
+            #[cfg(feature = "fragment-pacing")]
+            self.tell_own_time();
+            let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
+            #[cfg(feature = "fragment-pacing")]
+            self.hold_own_paced_due();
+            sent == Some(true)
+        }
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
@@ -1976,7 +2018,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// the slot asked for ([`Self::lease_on`]), `write` putting the message into it, and the
     /// slot sent through `TransportTx::emit_on_link`. A link that lent no slot is `Lend::NoSlot`; a
     /// message `write` refused, a slot too short for it among the reasons, is `Lend::Refused`,
-    /// and the lease's drop gives the slot back unsent.
+    /// and the lease's drop gives the slot back unsent. A record of the link's ring the link let go
+    /// of unwritten is `Lend::Dropped`.
     ///
     /// Out of line, with the message's writer a trait object: every such send is this one body,
     /// and none carries the lend, the refusal and the emit again.
@@ -2016,16 +2059,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 return Lend::NoSlot;
             }
             match write.write_lent(crate::send_place::BatchBytes::bytes(&mut record)) {
-                Ok(len) => {
-                    crate::send_place::BatchLend::offer(
-                        &mut record,
-                        &wire,
-                        len,
-                        priority,
-                        reliable,
-                    );
-                    Lend::Sent
-                }
+                Ok(len) => match crate::send_place::BatchLend::offer(
+                    &mut record,
+                    &wire,
+                    len,
+                    priority,
+                    reliable,
+                ) {
+                    crate::send_place::PlaceOffer::Sent => Lend::Sent,
+                    _ => Lend::Dropped,
+                },
                 Err(why) => {
                     crate::send_place::BatchLend::release(&mut record, &wire);
                     Lend::Refused(why)
@@ -3491,6 +3534,8 @@ impl FrameLendCounts {
 pub(crate) enum Lend<E> {
     /// Sent as the slot.
     Sent,
+    /// Written in the record its link lent, which the link let go of unwritten.
+    Dropped,
     /// No slot was lent.
     NoSlot,
     /// A slot was lent and given back unsent, for this reason.
