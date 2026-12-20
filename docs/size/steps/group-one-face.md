@@ -1021,6 +1021,21 @@ goes through the face's sink.
 `api` -576 on 2.11's tip: `StageReplies::offer` -583 with its closure -360, the one body +384, the
 rest in the layout. `pdef` -576, `nostd` 0.
 
+### 2.13 G0-u: what a group sends written once, not counted first
+
+Each of a group's sends (a put, a get, a declaration, an INTEREST, a reply, a Final) laid its message
+out twice: `encoded_size` ran the writer over a counting sink, and the push ran it again into the
+frame. The count chose between a refusal and the push, and a build that sizes no frame by it
+(`tx-lend-only`) had no other use for it. The count is made now only inside `size_hint`, where a frame
+is sized by it, as a link's is. A message its writer refuses is answered by the push,
+`PushOutcome::Refused`, with nothing framed and no number taken; a put and a get read it there.
+
+`lend_declaration` had one body for the two passes of a declaration, so it goes with the first.
+
+`api` -960 on 2.12's tip: `GroupTx::publish` -170, `StageReplies::offer` -156, `try_encoded_len` -126,
+`lend_declaration` -124 and its callers' closures -110, `RequestWriter::encoded_len` -109,
+`tell_group` -50, `LendTx`'s call -49, `issue_order` -30, the rest in the layout.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
