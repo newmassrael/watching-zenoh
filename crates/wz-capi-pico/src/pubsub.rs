@@ -2598,6 +2598,7 @@ impl PlainPublisher {
         // anything, and sends the general way by where it is not plain on the node. One whose
         // publisher carries more than those facts (its record, the session's time) is sent with
         // all of it.
+        let none;
         let general;
         let _general_lending;
         let write = match opts.as_deref() {
@@ -2607,7 +2608,9 @@ impl PlainPublisher {
                     FilteredWrite::Bare(facts)
                 }
                 _ => {
-                    let mut bare = put_options();
+                    // SAFETY: null options, which hold nothing.
+                    none = unsafe { SendParts::of(core::ptr::null(), &PUBLISHER_PUT_SEND) };
+                    let mut bare = none.options(SampleKind::Put);
                     _general_lending = match self.apply(engine, &mut bare) {
                         Ok(lending) => lending,
                         Err(code) => return code,
@@ -3655,40 +3658,45 @@ impl SendParts {
         }
     }
 
-    /// Lay what the options carried over `opts`, each read once where it lies, and answer whether
-    /// they carried anything beside their levels: the moved attachment and encoding, sent from
-    /// where they lie for as long as these parts are, the stamps, and the levels where the row
-    /// reads them. One body for the four write doors, out of line so that no door holds a copy of
-    /// the setters.
+    /// Whether the options carried anything beside their levels: a moved attachment or encoding, or
+    /// a stamp. What a publisher's write is sent with its options for; one that carries nothing is
+    /// sent by the publisher's own facts, and no options are made for it ([`send_on_publisher`]).
+    #[inline(always)]
+    fn carry(&self) -> bool {
+        !self.options.is_null()
+            && (!matches!(&*self.attachment, Ok(None))
+                || self.encoding.is_some()
+                || self.timestamp().is_some()
+                || self.source_info().is_some())
+    }
+
+    /// The options a write of `kind` is sent with: what every put starts from ([`put_options`])
+    /// with what these parts carry over it, the moved attachment and encoding sent from where they
+    /// lie for as long as these parts are, the stamps, and the levels where the row reads them. One
+    /// body for the four write doors, out of line so that no door holds a copy of it.
     #[inline(never)]
-    fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
-        let attachment = self.sent_attachment().ok().flatten();
-        let encoding = self.encoding();
-        let timestamp = self.timestamp();
-        let source_info = self.source_info();
-        let carried = attachment.is_some()
-            || encoding.is_some()
-            || timestamp.is_some()
-            || source_info.is_some();
-        if let Some(attachment) = attachment {
+    fn options(&self, kind: SampleKind) -> PublishOptions<'_> {
+        let mut opts = put_options();
+        opts.kind = kind;
+        if let Some(attachment) = self.sent_attachment().ok().flatten() {
             opts.set_attachment(attachment);
         }
-        if let Some(encoding) = encoding {
+        if let Some(encoding) = self.encoding() {
             opts.set_encoding_ref(encoding);
         }
-        if let Some(ts) = timestamp {
+        if let Some(ts) = self.timestamp() {
             opts.set_timestamp(ts);
         }
         // A source info is read only where the option field exists, and the setter it reaches is
         // linked only there: without the unstable API the row names no such field.
         #[cfg(feature = "unstable-api")]
-        if let Some(si) = source_info {
+        if let Some(si) = self.source_info() {
             opts.set_source_info(si);
         }
         if let Some(levels) = self.levels() {
-            levels.apply(opts);
+            levels.apply(&mut opts);
         }
-        carried
+        opts
     }
 }
 
@@ -3736,9 +3744,6 @@ pub(crate) mod send_rows {
 /// switch it is `Any`, and the session's own subscribers are reached ONCE, through the
 /// registry's local plane (faces take the remote half, the plane the local one), inside
 /// the call and on the calling thread, which is where pico delivers them.
-///
-/// Out of line: five doors start from it, and each copy inlined wrote the whole options value.
-#[inline(never)]
 fn put_options() -> PublishOptions<'static> {
     let mut opts = PublishOptions::default()
         .with_reliability(Reliability::Reliable)
@@ -3749,6 +3754,8 @@ fn put_options() -> PublishOptions<'static> {
 
 #[cfg(test)]
 mod put_options_tests {
+    use wz_session_core::sample::SampleKind;
+
     use super::{
         put_options, z_delete_options_default, z_delete_options_t,
         z_publisher_delete_options_default, z_publisher_delete_options_t,
@@ -4313,11 +4320,9 @@ mod put_options_tests {
             del.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
             del.is_express = true;
             let put_parts = parts_of(&put, &PUT_SEND);
-            let mut stated_put = put_options();
-            put_parts.fold(&mut stated_put);
+            let stated_put = put_parts.options(SampleKind::Put);
             let del_parts = parts_of(&del, &DELETE_SEND);
-            let mut stated_del = put_options();
-            del_parts.fold(&mut stated_del);
+            let stated_del = del_parts.options(SampleKind::Put);
             assert!(stated_put.qos.is_some(), "the stated QoS is set");
             assert_eq!(stated_put.qos, stated_del.qos);
             assert_eq!(stated_put.reliability, stated_del.reliability);
@@ -4327,8 +4332,7 @@ mod put_options_tests {
             );
             del.priority = 6;
             let again = parts_of(&del, &DELETE_SEND);
-            let mut restated = put_options();
-            again.fold(&mut restated);
+            let restated = again.options(SampleKind::Put);
             assert_ne!(
                 restated.qos, stated_put.qos,
                 "the delete's own priority is read"
@@ -4729,6 +4733,46 @@ mod put_options_tests {
         }
     }
 
+    /// A payload a writer was handed whole, its table of one piece, is sent as that piece's bytes,
+    /// the caller's and a borrow alike. Turned red by a send that reads a table as a piece: a
+    /// table starts at no bytes.
+    #[test]
+    fn a_table_of_one_piece_is_sent_as_its_piece() {
+        use super::read_moved_bytes;
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+        use crate::bytes::{ByteBuf, ChainWriter};
+        let table = || {
+            let mut writer = ChainWriter::new();
+            writer
+                .append(&ByteBuf::copy_of(b"whole").expect("room"))
+                .expect("room for its table");
+            writer.finish()
+        };
+        // SAFETY: every pointer handed over points at a live value of its type that outlives the
+        // call, and `held` outlives the borrow read of it.
+        unsafe {
+            let mut owned = z_owned_bytes_t::null_value();
+            let stored = crate::bytes::store_owned_bytes(&mut owned, Ok(table()));
+            assert_eq!(stored, crate::result::Z_OK);
+            let mut moved = z_moved_bytes_t { _this: owned };
+            let sent = read_moved_bytes(&mut moved)
+                .expect("an owned payload is taken")
+                .joined_for_send()
+                .expect("room");
+            assert_eq!(sent.to_vec(), b"whole");
+
+            let held = table();
+            let mut lent = z_moved_bytes_t {
+                _this: z_owned_bytes_t::borrowed(&held),
+            };
+            let sent = read_moved_bytes(&mut lent)
+                .expect("a borrow is read")
+                .joined_for_send()
+                .expect("room");
+            assert_eq!(sent.to_vec(), b"whole");
+        }
+    }
+
     /// A moved payload of the caller's own is let go when what read it is dropped, and not
     /// before: the release its constructor was handed runs then, once. A borrow is its marshal's
     /// and is let go with it. Turned red by a drop that leaves an owned payload's storage held, or
@@ -4824,27 +4868,26 @@ mod put_options_tests {
         assert_eq!(other.reliability, Reliability::Reliable);
     }
 
-    /// A publisher's put whose options carry nothing folds nothing in, NULL ones and default ones
-    /// alike, and is sent from what its publisher was declared with; one whose options carry a
-    /// timestamp folds it in.
+    /// A publisher's put whose options carry nothing, NULL ones and default ones alike, is sent from
+    /// what its publisher was declared with, no options made for it; one whose options carry a
+    /// timestamp is sent with it. Turned red by a stamp `SendParts::carry` does not read, or by
+    /// one it reads where the options state none.
     #[test]
-    fn put_options_that_carry_nothing_fold_to_none() {
+    fn put_options_that_carry_nothing_are_not_sent() {
         // SAFETY: each pointer handed over is null or points at a live value of its type, which
         // outlives the call.
         unsafe {
             let parts = SendParts::of(core::ptr::null(), &PUBLISHER_PUT_SEND);
-            let mut sent = put_options();
-            assert!(!parts.fold(&mut sent), "NULL options carry nothing");
+            assert!(!parts.carry(), "NULL options carry nothing");
             let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
             z_publisher_put_options_default(&mut options);
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut sent = put_options();
-            assert!(!parts.fold(&mut sent), "default options carry nothing");
+            assert!(!parts.carry(), "default options carry nothing");
             let mut ts = stamp(42);
             options.timestamp = &mut ts;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut carried = put_options();
-            assert!(parts.fold(&mut carried), "a timestamp is carried");
+            assert!(parts.carry(), "a timestamp is carried");
+            let carried = parts.options(SampleKind::Put);
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
         }
     }
@@ -4865,8 +4908,7 @@ mod put_options_tests {
             put.timestamp = &mut ts;
             put.is_express = true;
             let parts = parts_of(&put, &PUT_SEND);
-            let mut carried = put_options();
-            parts.fold(&mut carried);
+            let carried = parts.options(SampleKind::Put);
             assert_eq!(carried.attachment, Some(&b"session"[..]));
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
             assert_eq!(
@@ -4881,8 +4923,8 @@ mod put_options_tests {
             z_publisher_put_options_default(&mut options);
             options.attachment = &mut attachment;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut carried = put_options();
-            assert!(parts.fold(&mut carried), "an attachment is carried");
+            assert!(parts.carry(), "an attachment is carried");
+            let carried = parts.options(SampleKind::Put);
             assert_eq!(carried.attachment, Some(&b"publisher"[..]));
             assert!(carried.timestamp.is_none());
             assert!(attachment._this.handle.is_null(), "the attachment is spent");
@@ -4921,8 +4963,8 @@ mod put_options_tests {
             z_publisher_put_options_default(&mut options);
             options.attachment = &mut attachment;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut opts = put_options();
-            assert!(parts.fold(&mut opts), "an attachment is carried");
+            assert!(parts.carry(), "an attachment is carried");
+            let opts = parts.options(SampleKind::Put);
             assert_eq!(opts.attachment, Some(&b"held"[..]));
             drop(opts);
             assert_eq!(
@@ -4961,19 +5003,15 @@ mod put_options_tests {
             z_publisher_put_options_default(&mut options);
             options.source_info = &mut info;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut carried = put_options();
-            assert!(parts.fold(&mut carried), "a source info is carried");
+            assert!(parts.carry(), "a source info is carried");
+            let carried = parts.options(SampleKind::Put);
             let source = carried.source_info.as_ref().expect("the source info");
             assert_eq!((source.eid, source.sn), (0x5150, 9001));
             assert_eq!(source.zid, [0xa1; 16]);
             let mut unset = z_source_info_t::empty();
             options.source_info = &mut unset;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut sent = put_options();
-            assert!(
-                !parts.fold(&mut sent),
-                "pico's null source info is no source info"
-            );
+            assert!(!parts.carry(), "pico's null source info is no source info");
         }
     }
 
@@ -4988,18 +5026,15 @@ mod put_options_tests {
             let mut put = core::mem::zeroed::<z_put_options_t>();
             z_put_options_default(&mut put);
             let parts = parts_of(&put, &PUT_SEND);
-            let mut stated = put_options();
-            parts.fold(&mut stated);
+            let stated = parts.options(SampleKind::Put);
             assert!(stated.source_info.is_none());
             let parts = SendParts::of(core::ptr::null(), &PUT_SEND);
-            let mut stated = put_options();
-            parts.fold(&mut stated);
+            let stated = parts.options(SampleKind::Put);
             assert!(stated.source_info.is_none());
             let mut delete = core::mem::zeroed::<z_delete_options_t>();
             z_delete_options_default(&mut delete);
             let parts = parts_of(&delete, &DELETE_SEND);
-            let mut stated = put_options();
-            parts.fold(&mut stated);
+            let stated = parts.options(SampleKind::Put);
             assert!(stated.source_info.is_none());
         }
     }
@@ -5018,15 +5053,14 @@ mod put_options_tests {
             del.timestamp = &mut ts;
             del.is_express = true;
             let parts = parts_of(&del, &DELETE_SEND);
-            let mut sent = put_options();
-            parts.fold(&mut sent);
+            let sent = parts.options(SampleKind::Del);
+            assert_eq!(sent.kind, SampleKind::Del, "the options name the kind");
             assert_eq!(sent.timestamp.as_ref().map(|ts| ts.time), Some(42));
             assert_eq!(sent.qos.map(|qos| qos.is_express()), Some(true));
             assert!(sent.attachment.is_none());
             assert!(sent.encoding.is_none());
             let parts = SendParts::of(core::ptr::null(), &DELETE_SEND);
-            let mut bare = put_options();
-            parts.fold(&mut bare);
+            let bare = parts.options(SampleKind::Del);
             assert!(bare.timestamp.is_none());
         }
     }
@@ -5043,8 +5077,8 @@ mod put_options_tests {
             z_publisher_delete_options_default(&mut options);
             options.timestamp = &mut ts;
             let parts = parts_of(&options, &PUBLISHER_DELETE_SEND);
-            let mut sent = put_options();
-            assert!(parts.fold(&mut sent), "a timestamp is carried");
+            assert!(parts.carry(), "a timestamp is carried");
+            let sent = parts.options(SampleKind::Put);
             assert_eq!(sent.timestamp.as_ref().map(|ts| ts.time), Some(77));
             assert!(sent.attachment.is_none());
             assert!(sent.qos.is_none(), "the publisher lays its own");
@@ -5460,9 +5494,6 @@ pub(crate) unsafe fn write_family(
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
-        let mut opts = put_options();
-        opts.kind = write.kind;
-        let carried = parts.fold(&mut opts);
         let buf = if write.kind == SampleKind::Put {
             let Some(buf) = read_moved_bytes(payload) else {
                 return Z_ERR_NULL;
@@ -5485,10 +5516,6 @@ pub(crate) unsafe fn write_family(
             Ok(links) => links,
             Err(code) => return code,
         };
-        #[cfg(feature = "switch-doors")]
-        {
-            opts.links = links;
-        }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
         let retry = match retry.admitted() {
@@ -5496,23 +5523,25 @@ pub(crate) unsafe fn write_family(
             Err(code) => return code,
         };
         match source {
-            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
-                zs,
-                keyexpr,
-                payload,
-                &mut opts,
-                retry,
-                stated,
-                #[cfg(feature = "congestion-control-check")]
-                parts.congestion(),
-            ),
-            WriteSource::Publisher(publisher) => {
-                // A delete always sends its options, which name its kind; a put sends them when
-                // they carry something, or when the door states something beside them.
-                let carried = carried || write.kind == SampleKind::Del || stated.states_anything();
-                send_on_publisher(
-                    publisher, write.kind, payload, &mut opts, carried, retry, stated,
+            WriteSource::Session { zs, keyexpr, .. } => {
+                let mut opts = parts.options(write.kind);
+                #[cfg(feature = "switch-doors")]
+                {
+                    opts.links = links;
+                }
+                send_on_session(
+                    zs,
+                    keyexpr,
+                    payload,
+                    &mut opts,
+                    retry,
+                    stated,
+                    #[cfg(feature = "congestion-control-check")]
+                    parts.congestion(),
                 )
+            }
+            WriteSource::Publisher(publisher) => {
+                send_on_publisher(publisher, write.kind, payload, &parts, retry, stated)
             }
             // The block sends with the options it stamps, carrying what the parts moved in.
             #[cfg(feature = "advanced")]
@@ -5655,9 +5684,10 @@ unsafe fn send_on_session<'a>(
     publish_code(sent)
 }
 
-/// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
-/// carry nothing (`carried` false) are not sent: the put goes the plain way the publisher's filter
-/// keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let a
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A put whose
+/// options carry nothing ([`SendParts::carry`]), where the door states nothing beside them, is made
+/// none: it goes the plain way the publisher's filter keeps ([`PlainPublisher::publish_stated`]). A
+/// delete always has its options made, which name its kind. A retry the publisher's session does not let a
 /// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
 /// then sends even where they carry nothing else. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
@@ -5670,8 +5700,7 @@ unsafe fn send_on_publisher<'a>(
     publisher: *const z_loaned_publisher_t,
     kind: SampleKind,
     payload: &[u8],
-    opts: &mut PublishOptions<'a>,
-    carried: bool,
+    parts: &'a SendParts,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
 ) -> ZResult {
@@ -5682,15 +5711,18 @@ unsafe fn send_on_publisher<'a>(
         return Z_ERR_SESSION_CLOSED;
     };
     #[cfg(feature = "publish-retry")]
-    if let Some(retry) = retry {
-        if !handle.publisher.admits_retry(&handle.engine) {
-            return crate::result::ZEXT_ERR_POLICY_OFF;
-        }
-        opts.admission_retry = Some(retry);
+    if retry.is_some() && !handle.publisher.admits_retry(&handle.engine) {
+        return crate::result::ZEXT_ERR_POLICY_OFF;
     }
-    let opts = (carried || retry.is_some()).then_some(opts);
+    let mut opts =
+        (kind == SampleKind::Del || retry.is_some() || stated.states_anything() || parts.carry())
+            .then(|| parts.options(kind));
+    #[cfg(feature = "publish-retry")]
+    if let Some(opts) = &mut opts {
+        opts.admission_retry = retry;
+    }
     // A publisher's write is admitted by no session's policy (`crate::publication`).
-    if let Err(code) = stated.admitted(opts.as_deref(), None) {
+    if let Err(code) = stated.admitted(opts.as_ref(), None) {
         return code;
     }
     // A set of nodes is admitted by what the publisher kept of its session's policy as it was
@@ -5710,15 +5742,13 @@ unsafe fn send_on_publisher<'a>(
             return crate::config_e2e::put_protected(judge, key, payload, |frame| {
                 handle
                     .publisher
-                    .publish_stated(&handle.engine, frame, opts, Some(stated))
+                    .publish_stated(&handle.engine, frame, opts.as_mut(), Some(stated))
             });
         }
     }
-    #[cfg(not(feature = "config-e2e"))]
-    let _ = kind;
     handle
         .publisher
-        .publish_stated(&handle.engine, payload, opts, Some(stated))
+        .publish_stated(&handle.engine, payload, opts.as_mut(), Some(stated))
 }
 
 /// Publish a payload on a session (pico `z_put`). Consumes the moved payload, and the options'

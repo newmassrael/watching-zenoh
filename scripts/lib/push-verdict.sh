@@ -11,7 +11,11 @@
 #   fi
 #   _prepush_settle                                  # end the hook when anything was recorded
 #
-# Held by scripts/lib/push_verdict_gate.py, which runs these functions.
+# and, where the queue's integrator pushes again what this hook passed already:
+#
+#   if _prepush_passed_before <local object> <remote ref> <remote object>; then ...
+#
+# Held by scripts/lib/push_verdict_gate.py, which runs these functions and the hook.
 #
 # The landing queue's integrator judges a candidate by that status (bx RFC 0024, 4.5): 0 it passes,
 # 1 it breaks a gate, 2 or more it was not judged. The first two decide the candidate, and a
@@ -29,11 +33,47 @@ prepush_refused=0
 prepush_unjudged=0
 prepush_status=0
 
-# Run a gate's command, keep its status for `_prepush_refuse`, and return it.
+# Run a gate's command, keep its status for `_prepush_refuse`, and return it. What it prints goes to
+# a file and is said on stderr when it ends: git reads a hook's pipe until every process that holds
+# it is gone, so a process the command leaves running must not be handed that pipe, or the push
+# waits for it after the hook has ended.
 _prepush_judged() {
+    local _prepush_said
     prepush_status=0
-    "$@" || prepush_status=$?
+    if ! _prepush_said="$(mktemp "${TMPDIR:-/tmp}/wz-pre-push.XXXXXX")"; then
+        echo "pre-push: no file could be made to keep what a gate prints; it did not run: $1" >&2
+        prepush_status=2
+        return 2
+    fi
+    "$@" </dev/null >"$_prepush_said" 2>&1 || prepush_status=$?
+    cat "$_prepush_said" >&2
+    rm -f "$_prepush_said"
     return "$prepush_status"
+}
+
+# Whether this hook passed a line of the push before: the queue's push names in
+# BX_LAND_PRE_PUSH_VERDICT a file of the lines its hook passed already, in the judgment or in an
+# earlier try of the same push (bx RFC 0024, 4.6a). A line is told by what it moves, the last three
+# of its four fields: the first is a name the pusher chose. A file of another form, or one that
+# cannot be read, says nothing. The variable is the environment's, so a hook asks this of a line only
+# after it has admitted the clone as the integrator's (pre-push gate 0p).
+_prepush_passed_before() {
+    local file="${BX_LAND_PRE_PUSH_VERDICT:-}" form said_ref said_object said_remote said_from said_more
+    if [[ -z "$file" || ! -f "$file" || ! -r "$file" ]]; then
+        return 1
+    fi
+    {
+        if ! IFS= read -r form || [[ "$form" != "bx-land-pre-push-verdict 1" ]]; then
+            return 1
+        fi
+        while read -r said_ref said_object said_remote said_from said_more; do
+            if [[ -n "$said_ref" && -z "$said_more" && "$said_object" == "$1" \
+                && "$said_remote" == "$2" && "$said_from" == "$3" ]]; then
+                return 0
+            fi
+        done
+    } <"$file"
+    return 1
 }
 
 # Record that a gate did not pass. Its status is the argument, else the one `_prepush_judged` kept.

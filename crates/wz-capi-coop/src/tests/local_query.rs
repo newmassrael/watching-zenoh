@@ -882,6 +882,67 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
     });
 }
 
+/// A queryable undeclared by the one before it in the table, inside the walk of one own get that
+/// reached both, is not called: its row stands until the walk has passed it, its callback is let
+/// go of once, and the get ends once with the answer of the first. The CONTROL is the get before
+/// it, which both answered in the table's order. Turned red by a walk that calls a row undeclared
+/// since it was pinned, or by one that loses the get's Final with it.
+#[test]
+fn a_queryable_undeclared_inside_the_walk_of_an_own_get_is_not_called() {
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let later: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        declare(&engine, "demo/lq/pair/**", Locality::Any, {
+            let later = later.clone();
+            move |engine, query, row| {
+                let id = later.lock().unwrap().take();
+                if let Some(id) = id {
+                    engine.undeclare_entity(id);
+                }
+                reply_own(engine, query, row, b"first").expect("a reply on the query's own key");
+            }
+        });
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = Dropped(dropped.clone());
+        let second = declare(&engine, "demo/lq/pair/**", Locality::Any, {
+            move |engine, query, row| {
+                let _held = &guard;
+                reply_own(engine, query, row, b"second").expect("a reply on the query's own key");
+            }
+        });
+        let opts = get_for(Locality::SessionLocal);
+        let (issued, seen) = ask_seen(&engine, "demo/lq/pair/a", &opts, |_| {});
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            seen.replies(),
+            [
+                (ReplyKind::Put, b"first".to_vec()),
+                (ReplyKind::Put, b"second".to_vec()),
+            ],
+            "CONTROL: both answer, in the table's order"
+        );
+        *later.lock().unwrap() = Some(second);
+        let (issued, seen) = ask_seen(&engine, "demo/lq/pair/b", &opts, |_| {});
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            seen.replies(),
+            [(ReplyKind::Put, b"first".to_vec())],
+            "the one undeclared inside the walk is not called"
+        );
+        assert_eq!(seen.dropped(), 1, "the get ended, once");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
+    });
+}
+
 /// A get for the session alone whose body the codec refuses (a source info that names no zid) asks
 /// none of the session's queryables, and its Final comes inside the call, as for a get no queryable
 /// matched. CONTROL: the same get with a source info that names a zid is answered.

@@ -461,9 +461,10 @@ pub(crate) fn monotonic_ns() -> u64 {
     };
     // SAFETY: a live local the call writes; the clock always exists.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    // The clock starts near naught with the host, so centuries pass before the sum wraps.
     (now.tv_sec as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(now.tv_nsec as u64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(now.tv_nsec as u64)
 }
 
 /// A thread of the system, by its pthread.
@@ -676,7 +677,10 @@ mod cpus_tests {
 /// library's sleep does. Out of line: the millisecond sleep is this body too.
 #[inline(never)]
 pub(crate) fn sleep_us(us: u64) {
-    let mut ask = timespec_of(us.saturating_mul(1_000));
+    let mut ask = libc::timespec {
+        tv_sec: libc::time_t::try_from(us / 1_000_000).unwrap_or(libc::time_t::MAX),
+        tv_nsec: (us % 1_000_000 * 1_000) as libc::c_long,
+    };
     let mut left = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

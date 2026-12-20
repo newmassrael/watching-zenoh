@@ -626,40 +626,24 @@ where
     type Listener = Timed<D, C, H>;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_for(to, DialPeer::NONE)
-    }
-
-    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
-        let (dialer, roots) = self.material_of(peer)?;
-        state_the_time::<H>(roots);
-        dialer.dial_for(to, peer)
-    }
-
-    fn dial_within_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait_ms: u64,
-    ) -> Result<Self::Stream, LinkOpenError> {
-        let (dialer, roots) = self.material_of(peer)?;
-        state_the_time::<H>(roots);
-        dialer.dial_within_for(to, peer, wait_ms)
+        self.dial_for(to, DialPeer::NONE, Some(u64::MAX))
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_started_for(to, DialPeer::NONE)
+        self.dial_for(to, DialPeer::NONE, None)
     }
 
-    // The roots are told the time when the dial begins, as for a waiting dial: the chain is
-    // verified in a handshake step of the same dial, moments later.
-    fn dial_started_for(
+    // The roots are told the time when the dial begins, waited for or not: the chain is verified in
+    // a handshake step of the same dial, moments later.
+    fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
+        wait: Option<u64>,
     ) -> Result<Self::Stream, LinkOpenError> {
         let (dialer, roots) = self.material_of(peer)?;
         state_the_time::<H>(roots);
-        dialer.dial_started_for(to, peer)
+        dialer.dial_for(to, peer, wait)
     }
 
     fn listen(&self, at: SocketAddr) -> Result<Timed<D, C, H>, LinkOpenError> {

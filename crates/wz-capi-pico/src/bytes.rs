@@ -1586,8 +1586,12 @@ impl Flat {
 
 impl core::ops::Deref for Flat {
     type Target = [u8];
+    /// Its piece's bytes, which a table of one piece holds in that piece and not at its own start.
+    // Out of line: every sender reads its payload here, and the walk to the piece inlined at each
+    // is several times the call.
+    #[inline(never)]
     fn deref(&self) -> &[u8] {
-        self.0.one()
+        self.0.flat().unwrap_or_default()
     }
 }
 
@@ -4142,6 +4146,91 @@ pub(crate) mod block_tests {
             [b"whole".to_vec()]
         );
         assert!(walk(ByteBuf::new()).is_empty());
+    }
+
+    /// A table of one piece, as a payload appended to an empty writer leaves it and as a writer cut
+    /// back to its first piece does, is read as that piece by every door that reads a payload: the
+    /// slice, the text, the clone, the iterator, the contiguous view and a reader of one slice.
+    /// Turned red by a reader that takes the table's own start, which is no byte's.
+    #[test]
+    fn a_table_of_one_piece_is_read_as_its_piece_by_every_door() {
+        let appended = || {
+            let mut writer = ChainWriter::new();
+            writer
+                .append(&ByteBuf::copy_of(b"piece").expect("room"))
+                .expect("room");
+            writer.finish()
+        };
+        let cut_back = || {
+            let mut writer = ChainWriter::new();
+            writer.write_all(b"piece").expect("room");
+            writer.write_all(b"more").expect("room");
+            assert_eq!(writer.pieces(), 2, "CONTROL: a piece past the first");
+            writer.cut_back(5, 0);
+            writer.finish()
+        };
+        for made in [appended, cut_back] as [fn() -> ByteBuf; 2] {
+            let table = made();
+            assert!(table.table().is_some(), "CONTROL: a table");
+            assert_eq!(table.piece_bufs().len(), 1, "CONTROL: of one piece");
+            assert_eq!(walk(table), [b"piece".to_vec()]);
+            let table = made();
+            let at = table.piece(0).expect("one piece").as_ptr();
+            let lent = Flat::of_ref(&table).expect("one piece");
+            assert_eq!((&**lent, lent.as_ptr()), (&b"piece"[..], at), "not copied");
+            let sent = Flat::of(table).expect("nothing to join");
+            assert_eq!((&*sent, sent.as_ptr()), (&b"piece"[..], at), "not copied");
+            // SAFETY: values this test owns, each dropped once, and views read while they live.
+            unsafe {
+                let mut owned = z_owned_bytes_t::null_value();
+                assert_eq!(store_bytes(&mut owned, Ok(made())), Z_OK);
+                let loaned = z_bytes_loan(&owned);
+
+                let mut slice: z_owned_slice_t = core::mem::zeroed();
+                assert_eq!(z_bytes_to_slice(loaned, &mut slice), Z_OK);
+                let lent = z_slice_loan(&slice);
+                assert_eq!(
+                    core::slice::from_raw_parts(z_slice_data(lent), z_slice_len(lent)),
+                    b"piece"
+                );
+                z_slice_drop(z_slice_move(&mut slice));
+
+                let mut text: z_owned_string_t = core::mem::zeroed();
+                assert_eq!(z_bytes_to_string(loaned, &mut text), Z_OK);
+                let lent = z_string_loan(&text);
+                assert_eq!(
+                    core::slice::from_raw_parts(
+                        z_string_data(lent).cast::<u8>(),
+                        z_string_len(lent)
+                    ),
+                    b"piece"
+                );
+                z_string_drop(z_string_move(&mut text));
+
+                let mut clone = z_owned_bytes_t::null_value();
+                assert_eq!(z_bytes_clone(&mut clone, loaned), Z_OK);
+                assert_eq!(
+                    bytes_of(bytes_ref(z_bytes_loan(&clone)).expect("a payload")),
+                    b"piece"
+                );
+                z_bytes_drop(z_bytes_move(&mut clone));
+
+                #[cfg(feature = "unstable-api")]
+                {
+                    let mut view = z_view_slice_t {
+                        _start: core::ptr::null(),
+                        _len: 0,
+                        _pad: [0; 2],
+                    };
+                    assert_eq!(z_bytes_get_contiguous_view(loaned, &mut view), Z_OK);
+                    assert_eq!(
+                        core::slice::from_raw_parts(view._start, view._len),
+                        b"piece"
+                    );
+                }
+                z_bytes_drop(z_bytes_move(&mut owned));
+            }
+        }
     }
 
     /// The contiguous view answers a payload of one piece where it lies and an empty one with an
