@@ -446,9 +446,12 @@ mod counted_when_lost {
     }
 
     /// Joins every group, and keeps the carrier of each join in the order they were made, the link
-    /// of every join refused as the second field states, where it states one.
+    /// of a join made while the second field states a refusal refused as it states.
     #[derive(Clone, Default)]
-    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>, Option<LinkOpenError>);
+    struct InMemory(
+        Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+        Arc<Mutex<Option<LinkOpenError>>>,
+    );
 
     impl<L: RxBytes> GroupJoiner<L> for InMemory {
         type Transport = Sender;
@@ -462,7 +465,7 @@ mod counted_when_lost {
             let carrier = Arc::new(AtomicBool::new(true));
             self.0.lock().unwrap().push(Arc::clone(&carrier));
             Ok(GroupHalves {
-                transport: Sender(Arc::clone(&carrier), self.1),
+                transport: Sender(Arc::clone(&carrier), *self.1.lock().unwrap()),
                 receive: Receiver(carrier),
             })
         }
@@ -518,7 +521,8 @@ mod counted_when_lost {
     /// the group's row (`GroupFaces::join_group`), or refused as anything but the group's link.
     #[test]
     fn a_join_whose_link_is_refused_lets_the_stacks_join_go() {
-        let refusing = InMemory(Arc::default(), Some(LinkOpenError::NoMemory));
+        let refusing = InMemory::default();
+        *refusing.1.lock().unwrap() = Some(LinkOpenError::NoMemory);
         let Err(crate::OpenError::Group(refused)) = member(&Sim::new(0x5eed_9058), &refusing)
         else {
             panic!("the open is refused by its group");
@@ -559,7 +563,8 @@ mod counted_when_lost {
 
     /// A lost group is no open transport of the registry from the read of its end until the group
     /// is joined again, however often the registry is read meanwhile, and is one again after. The
-    /// CONTROLs are the group counted while it is up, and the lost join kept marked disconnected,
+    /// join made at once on the loss is refused here, so the group is joined again at its own wait.
+    /// The CONTROLs are the group counted while it is up, and the lost join kept marked disconnected,
     /// which says its end was read. Turned red by a read of the registry that takes the counts of
     /// an ended join its row still holds (`Session::stats_registry`), which registers it again.
     #[test]
@@ -577,6 +582,7 @@ mod counted_when_lost {
         step(50);
         assert_eq!(read(), (String::from("1"), false), "CONTROL: the group up");
 
+        *joins.1.lock().unwrap() = Some(LinkOpenError::Refused);
         joins.0.lock().unwrap()[0].store(false, Ordering::SeqCst);
         step(50);
         for nth in ["first", "second"] {
@@ -586,10 +592,11 @@ mod counted_when_lost {
                 "the {nth} read after the loss"
             );
         }
-        assert_eq!(joins.0.lock().unwrap().len(), 1, "not joined again yet");
+        assert_eq!(joins.0.lock().unwrap().len(), 2, "tried at once, refused");
 
+        *joins.1.lock().unwrap() = None;
         step(u64::from(REJOIN_MS) / 2);
-        assert_eq!(joins.0.lock().unwrap().len(), 2, "joined again");
+        assert_eq!(joins.0.lock().unwrap().len(), 3, "joined again");
         assert_eq!(read().0, "1", "the group joined again is counted");
         wz_capi_port::SessionDrive::close(&*member);
     }
