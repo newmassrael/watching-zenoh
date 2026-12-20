@@ -270,7 +270,10 @@ pub fn row_text(endpoint: &str) -> Option<RowText<'_>> {
 /// without the keys of its material, which the open reads apart from it, and where its transport
 /// is `dtls` the `dtls/` locator of its address; any other `read` as it is. `None` for a text made
 /// past a locator's room, which is past a row's too.
-#[inline]
+// One body in a build that makes a text, which each of its callers would hold in full; nothing but
+// `read` in one that makes none.
+#[cfg_attr(any(feature = "tls-mbedtls", feature = "tls-rustls"), inline(never))]
+#[cfg_attr(not(any(feature = "tls-mbedtls", feature = "tls-rustls")), inline)]
 pub fn row_text_of<'a>(endpoint: &'a str, read: &'a str) -> Option<RowText<'a>> {
     #[cfg(feature = "link-dtls")]
     if let Some(address) = wz_runtime_coop::locator_text::dtls_address_of_tls(endpoint) {
