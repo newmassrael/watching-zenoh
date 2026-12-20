@@ -101,7 +101,9 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
-        groups,
+        member_keys,
+        #[cfg(all(feature = "group", feature = "link-settings"))]
+        statements,
         tables,
         clock,
         #[cfg(feature = "app-transport")]
@@ -512,11 +514,18 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "reassembly-router")]
         chains,
     );
-    // The table of the config's groups over the rows lent above, each made where it lies, their
-    // member tables hashing under the keys drawn for them.
+    // The table of the session's groups over the rows lent above, each made where it lies with its
+    // group's endpoint read into it, their member tables hashing under the keys drawn for them.
     #[cfg(feature = "group")]
     let group_table = group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
-        group_rows, groups.0, chains, groups.1,
+        group_rows,
+        group::read_joins(
+            texts.groups,
+            #[cfg(feature = "link-settings")]
+            statements,
+        ),
+        chains,
+        member_keys,
     );
     // SAFETY: the state's places were placed above and its faces' field is reached by this write
     // alone; the block is held by the state's held parts after its other parts, which holds the

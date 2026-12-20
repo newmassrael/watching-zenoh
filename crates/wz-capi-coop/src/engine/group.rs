@@ -242,10 +242,10 @@ pub(super) struct GroupSlot<
     /// row's type cannot be named here without every type of this module taking `L`.
     row_place: Cell<Option<RowPlaceRef<K, C, G>>>,
     /// The group as the open was handed it, its endpoint read once into what each join is opened
-    /// from (`GroupRows::state`): the session's one copy of the group, its endpoint's text as
-    /// written in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
-    /// endpoint names no group. `None` before the open states it.
-    join: Option<GroupJoin<Result<GroupPlan, super::Refusal>>>,
+    /// from ([`read_joins`]): the session's one copy of the group, its endpoint's text as written
+    /// in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
+    /// endpoint names no group.
+    join: ReadJoin,
 }
 
 impl<
@@ -261,6 +261,7 @@ impl<
     /// the session's.
     fn init_in(
         slot: &mut core::mem::MaybeUninit<Self>,
+        join: ReadJoin,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) {
@@ -273,7 +274,7 @@ impl<
                 .write(core::cell::UnsafeCell::new(GroupPlace::empty()));
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
-            core::ptr::addr_of_mut!((*at).join).write(None);
+            core::ptr::addr_of_mut!((*at).join).write(join);
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -444,6 +445,31 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
 /// The face table's groups' store: each place a group's row, of the rows the session's groups'
 /// owner holds ([`GroupRows`]), one after another.
 pub(super) type GroupPlaces<K, C, G, Abi> = Strided<GroupSlot<K, C, G, Abi>>;
+
+/// A group a session joins, its endpoint read into what its joins are opened from, or why the
+/// endpoint names no group: a refusal the open judges where it joins the group
+/// (`Groups::group_judged`).
+pub(super) type ReadJoin = GroupJoin<Result<GroupPlan, super::Refusal>>;
+
+/// Each of `joins` with its endpoint read, once, beside the statement `statements` makes for it.
+pub(super) fn read_joins<'a>(
+    joins: &'a [GroupJoin<&'a str>],
+    #[cfg(feature = "link-settings")]
+    statements: &'a wz_session_core::link_settings::LinkStatements,
+) -> impl Iterator<Item = ReadJoin> + 'a {
+    joins.iter().map(move |join| {
+        join.with_endpoint(|endpoint| {
+            GroupPlan::read(
+                endpoint,
+                wz_runtime_coop::group_transport::GroupOptions {
+                    loopback: join.loopback,
+                },
+                #[cfg(feature = "link-settings")]
+                statements.of(Some(endpoint)),
+            )
+        })
+    })
+}
 
 /// The groups' rows: lent by the arena at the open, or, where the tables take their memory on use,
 /// taken of the allocator at the open, all at once, as a counted table's first push takes its
@@ -618,26 +644,27 @@ impl<
         LentGroupRows(laid.unmade(at, rows))
     }
 
-    /// The rows `lent` holds, `rows` of them made where each lies.
+    /// The rows `lent` holds, one of them made where it lies for each of `joins`.
     #[cfg(not(wz_on_use))]
     pub(super) fn over(
         lent: LentGroupRows<K, C, G, Abi>,
-        rows: usize,
+        joins: impl Iterator<Item = ReadJoin>,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Self {
-        Self::filled(lent.0.table(), rows, chains, member_keys)
+        Self::filled(lent.0.table(), joins, chains, member_keys)
     }
 
-    /// The rows of `rows` groups, taken of the allocator now, each made where it lies. Refused
-    /// when the allocator has no room for them.
+    /// The rows of `rows` groups, taken of the allocator now, one made where it lies for each of
+    /// `joins`, as many. Refused when the allocator has no room for them.
     #[cfg(wz_on_use)]
     pub(super) fn counted(
         rows: usize,
+        joins: impl Iterator<Item = ReadJoin>,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Result<Self, ArenaRefused> {
-        let made = Self::filled(BoundedVec::counted(rows), rows, chains, member_keys);
+        let made = Self::filled(BoundedVec::counted(rows), joins, chains, member_keys);
         if made.rows.len() < rows {
             return Err(ArenaRefused::NoMemory {
                 bytes: rows.saturating_mul(core::mem::size_of::<GroupSlot<K, C, G, Abi>>()),
@@ -646,19 +673,19 @@ impl<
         Ok(made)
     }
 
-    /// `rows` rows made in `table`, as many as it takes and the build's groups count
+    /// A row made in `table` for each of `joins`, as many as it takes and the build's groups count
     /// (`GROUP_FACES`), its members' buffers claimed of `chains` and their tables hashing under
     /// `member_keys`.
     fn filled(
         mut table: GroupRowStore<K, C, G, Abi>,
-        rows: usize,
+        joins: impl Iterator<Item = ReadJoin>,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Self {
-        for _ in 0..rows.min(crate::arena::GROUP_FACES) {
+        for join in joins.take(crate::arena::GROUP_FACES) {
             let keys = member_keys.clone();
             let made = |row: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
-                GroupSlot::init_in(row, chains, keys);
+                GroupSlot::init_in(row, join, chains, keys);
             };
             // SAFETY: `made` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(made) }.is_none() {
@@ -666,31 +693,6 @@ impl<
             }
         }
         Self { rows: table }
-    }
-
-    /// State the group `join` in row `row`, its endpoint read into what its joins are opened from,
-    /// `stated` the statement made for it. A refusal is kept beside the group's facts: the open
-    /// judges it where it joins the group (`Groups::group_judged`). A row past the table states
-    /// none, whose place the open refuses.
-    pub(super) fn state(
-        &mut self,
-        row: usize,
-        join: &GroupJoin<&str>,
-        #[cfg(feature = "link-settings")] stated: wz_session_core::link_settings::LinkSettings,
-    ) {
-        let options = wz_runtime_coop::group_transport::GroupOptions {
-            loopback: join.loopback,
-        };
-        if let Some(slot) = self.rows.get_mut(row) {
-            slot.join = Some(join.with_endpoint(|endpoint| {
-                GroupPlan::read(
-                    endpoint,
-                    options,
-                    #[cfg(feature = "link-settings")]
-                    stated,
-                )
-            }));
-        }
     }
 
     /// The face table's groups' store over these rows: what an open lays the table's store over
@@ -808,11 +810,8 @@ impl<
     }
 
     /// The group the session joins by row `row`, as its open was handed it; `None` past the rows.
-    pub(super) fn join(
-        self,
-        row: usize,
-    ) -> Option<&'a GroupJoin<Result<GroupPlan, super::Refusal>>> {
-        self.row(row).and_then(|slot| slot.join.as_ref())
+    pub(super) fn join(self, row: usize) -> Option<&'a ReadJoin> {
+        self.row(row).map(|slot| &slot.join)
     }
 
     /// What the joins of the group `row` are opened from; `None` past the rows, or for an
@@ -1794,7 +1793,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // The group's row of the session's table of groups, made at the open for each group the
         // config states up to the build's task cells, which a join of the group again finds as the
         // join before left it; the group as the open was handed it, which no join copies; and the
-        // plan the group's joins are opened from, read once at the open (`GroupRows::state`).
+        // plan the group's joins are opened from, read once at the open ([`read_joins`]).
         let (Some(slot), Some(group), Some(plan)) = (
             super::groups_of(&self.faces).slot(row),
             super::groups_of(&self.faces).join(row),

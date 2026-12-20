@@ -15047,7 +15047,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "reassembly-router")]
                 policy: &policy,
                 #[cfg(feature = "group")]
-                groups: (crate::arena::group_rows(config.groups), member_keys),
+                member_keys,
+                #[cfg(all(feature = "group", feature = "link-settings"))]
+                statements: &link_settings,
                 tables,
                 clock: &clock,
                 #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -15056,21 +15058,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-admission")]
             admit,
         )?;
-        // Each group the session joins goes into its row, its endpoint read there once, before the
-        // rows are named to the faces.
-        #[cfg(feature = "group")]
-        let group_rows = {
-            let mut rows = group_rows;
-            for (row, join) in endpoints.groups.iter().enumerate() {
-                rows.state(
-                    row,
-                    join,
-                    #[cfg(feature = "link-settings")]
-                    link_settings.of(Some(join.endpoint)),
-                );
-            }
-            rows
-        };
         // The authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
         // room the links' buffers hold: the config the engine keeps holds no password and no
