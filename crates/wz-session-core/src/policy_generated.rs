@@ -23,7 +23,6 @@
 
 use super::{build_policy_defaults_only, policy_bool, policy_choice, policy_defaults_only};
 
-use crate::name_text::{text_len, NameText};
 use crate::policy_binding::{
     default_is_allowed, field_held, Binding, Bound, Domain, FieldAt, HeldAt, Mutability,
     OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,
@@ -20259,9 +20258,192 @@ pub enum SnapshotField {
 }
 
 impl SnapshotField {
-    /// The policy's id, then each value's after a NUL: the field's row of `FIELD_NAMES`.
+    /// The policy's id, then each value's after a NUL.
     pub(crate) const fn names(self) -> &'static str {
-        FIELD_NAMES.get(self as usize)
+        match self {
+            #[cfg(feature = "carries-multicast-loopback")]
+            Self::MulticastLoopback => MulticastLoopback::NAMES,
+            Self::TcpKeepalive => TcpKeepalive::NAMES,
+            Self::UdpInterfaceBind => UdpInterfaceBind::NAMES,
+            Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
+            Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
+            Self::SendWithoutLink => SendWithoutLink::NAMES,
+            Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
+            Self::DeclarationSyncFinalInBurst => DeclarationSyncFinalInBurst::NAMES,
+            Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
+            Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
+            Self::ListenPortZero => ListenPortZero::NAMES,
+            Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
+            #[cfg(feature = "carries-switch-doors")]
+            Self::EntityLinkRestriction => EntityLinkRestriction::NAMES,
+            Self::TargetedQuery => TargetedQuery::NAMES,
+            Self::TargetedPublication => TargetedPublication::NAMES,
+            Self::PublisherAdmissionRetry => PublisherAdmissionRetry::NAMES,
+            Self::MultiRouteAtomicTx => MultiRouteAtomicTx::NAMES,
+            Self::EntityTimestampOptIn => EntityTimestampOptIn::NAMES,
+            Self::ReplyAutoTimestamp => ReplyAutoTimestamp::NAMES,
+            Self::SubscriberOverload => SubscriberOverload::NAMES,
+            Self::KeySet => KeySet::NAMES,
+            Self::SnResolution => SnResolution::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::JoinSnResolution => JoinSnResolution::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::OpenInitialSn => OpenInitialSn::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::LinkLease => LinkLease::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Droppable => Droppable::NAMES,
+            Self::SupervisionAfterExpiry => SupervisionAfterExpiry::NAMES,
+            Self::E2eSupervisionNotify => E2eSupervisionNotify::NAMES,
+            Self::ReplayReplyShape => ReplayReplyShape::NAMES,
+            Self::ReplayServeHoldsSends => ReplayServeHoldsSends::NAMES,
+            Self::ReplayLiveBeforeAnswer => ReplayLiveBeforeAnswer::NAMES,
+            Self::EventRingFull => EventRingFull::NAMES,
+            Self::ClockQualityStamping => ClockQualityStamping::NAMES,
+            Self::RoutingFaceDrive => RoutingFaceDrive::NAMES,
+            Self::RoutingTableSharing => RoutingTableSharing::NAMES,
+            Self::ReassemblyPoolOverflow => ReassemblyPoolOverflow::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::FragmentFirstAfterGap => FragmentFirstAfterGap::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::StaleSnChain => StaleSnChain::NAMES,
+            Self::LinkTieOrder => LinkTieOrder::NAMES,
+            Self::CrossingLinks => CrossingLinks::NAMES,
+            Self::QueryUnanswerableFinal => QueryUnanswerableFinal::NAMES,
+            Self::ZidDerivation => ZidDerivation::NAMES,
+            Self::HandshakeStrayMessage => HandshakeStrayMessage::NAMES,
+            Self::HandshakeCookie => HandshakeCookie::NAMES,
+            Self::KeyWireForm => KeyWireForm::NAMES,
+            #[cfg(feature = "carries-declaration-sync-lose-link")]
+            Self::DeclarationSyncTimeout => DeclarationSyncTimeout::NAMES,
+            #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+            Self::KeyDeclarationDemand => KeyDeclarationDemand::NAMES,
+            Self::HeldPublishDrop => HeldPublishDrop::NAMES,
+            Self::WriteFilterScope => WriteFilterScope::NAMES,
+            Self::QuerierMatchingIncludes => QuerierMatchingIncludes::NAMES,
+            Self::AggregateFilterMatch => AggregateFilterMatch::NAMES,
+            #[cfg(feature = "carries-multicast-declarations")]
+            Self::MulticastDeclarations => MulticastDeclarations::NAMES,
+            #[cfg(feature = "carries-local-subscriber")]
+            Self::LocalSubscriber => LocalSubscriber::NAMES,
+            #[cfg(feature = "carries-local-queryable")]
+            Self::LocalQueryable => LocalQueryable::NAMES,
+            #[cfg(feature = "carries-advanced-source-retention")]
+            Self::AdvancedSourceRetention => AdvancedSourceRetention::NAMES,
+            #[cfg(feature = "carries-advanced-node-clock")]
+            Self::AdvancedNodeClock => AdvancedNodeClock::NAMES,
+            #[cfg(feature = "carries-advanced-time-grammar")]
+            Self::AdvancedTimeGrammar => AdvancedTimeGrammar::NAMES,
+            #[cfg(feature = "carries-scout-group-socket")]
+            Self::ScoutGroupSocket => ScoutGroupSocket::NAMES,
+            #[cfg(feature = "carries-scout-wildcard-ask")]
+            Self::ScoutWildcardAsk => ScoutWildcardAsk::NAMES,
+            Self::ScoutMulticastInterfaces => ScoutMulticastInterfaces::NAMES,
+            #[cfg(feature = "carries-scout-rx-verdicts")]
+            Self::ScoutRxVerdicts => ScoutRxVerdicts::NAMES,
+            #[cfg(feature = "carries-scouting-ext-read-past")]
+            Self::ScoutingExtReadPast => ScoutingExtReadPast::NAMES,
+            #[cfg(feature = "carries-tx-fragment-credit")]
+            Self::TxFragmentCredit => TxFragmentCredit::NAMES,
+            #[cfg(feature = "carries-tx-held-wait")]
+            Self::TxHeldWait => TxHeldWait::NAMES,
+            #[cfg(feature = "carries-dial-in-flight")]
+            Self::DialInFlight => DialInFlight::NAMES,
+            #[cfg(feature = "carries-dial-address-reader")]
+            Self::DialAddressReader => DialAddressReader::NAMES,
+            #[cfg(feature = "carries-handshake-sieve")]
+            Self::HandshakeSieve => HandshakeSieve::NAMES,
+            #[cfg(feature = "carries-interest-future")]
+            Self::InterestFuture => InterestFuture::NAMES,
+            #[cfg(feature = "carries-interest-answer")]
+            Self::InterestAnswer => InterestAnswer::NAMES,
+            Self::RepeatedCurrentInterest => RepeatedCurrentInterest::NAMES,
+            Self::LookupAfterLoss => LookupAfterLoss::NAMES,
+            #[cfg(feature = "carries-reconnect-pace")]
+            Self::Reconnect => Reconnect::NAMES,
+            #[cfg(feature = "carries-connect-holds-endpoint")]
+            Self::ClientConnectHoldsEndpoint => ClientConnectHoldsEndpoint::NAMES,
+            #[cfg(feature = "carries-peer-close-final")]
+            Self::PeerCloseIsFinal => PeerCloseIsFinal::NAMES,
+            Self::LossClose => LossClose::NAMES,
+            #[cfg(feature = "carries-listen-in-background")]
+            Self::ListenInBackground => ListenInBackground::NAMES,
+            #[cfg(feature = "carries-accept-pending-close")]
+            Self::AcceptPendingClose => AcceptPendingClose::NAMES,
+            #[cfg(feature = "carries-concurrent-reads")]
+            Self::ConcurrentReads => ConcurrentReads::NAMES,
+            #[cfg(feature = "carries-query-replies-with-final")]
+            Self::QueryRepliesWithFinal => QueryRepliesWithFinal::NAMES,
+            #[cfg(feature = "carries-reassembly-router")]
+            Self::ReassemblyRouter => ReassemblyRouter::NAMES,
+            #[cfg(feature = "carries-multicast-send-hold")]
+            Self::MulticastSendHold => MulticastSendHold::NAMES,
+            #[cfg(feature = "carries-group-tx-coalesce")]
+            Self::GroupTxCoalesce => GroupTxCoalesce::NAMES,
+            #[cfg(feature = "carries-connect-joins-group")]
+            Self::ConnectJoinsGroup => ConnectJoinsGroup::NAMES,
+            #[cfg(feature = "carries-access-acl-multicast")]
+            Self::GovernMulticast => GovernMulticast::NAMES,
+            #[cfg(feature = "carries-link-admission")]
+            Self::LinkAdmission => LinkAdmission::NAMES,
+            #[cfg(feature = "carries-link-takeover")]
+            Self::LinkTakeover => LinkTakeover::NAMES,
+            #[cfg(feature = "carries-handshake-regions")]
+            Self::HandshakeRegions => HandshakeRegions::NAMES,
+            #[cfg(feature = "carries-ext-body-rules")]
+            Self::ExtBodyRules => ExtBodyRules::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::ReplyExtChain => ReplyExtChain::NAMES,
+            #[cfg(feature = "carries-outbound-key-canon")]
+            Self::OutboundKeyCanon => OutboundKeyCanon::NAMES,
+            #[cfg(feature = "carries-tls-material-at-link")]
+            Self::TlsMaterialAtLink => TlsMaterialAtLink::NAMES,
+            #[cfg(feature = "carries-tls-empty-roots-refused")]
+            Self::TlsEmptyRootsRefused => TlsEmptyRootsRefused::NAMES,
+            Self::DeclareQosExt => DeclareQosExt::NAMES,
+            Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
+            Self::ConsolidationTie => ConsolidationTie::NAMES,
+            Self::HeldPayloadPieces => HeldPayloadPieces::NAMES,
+            Self::KeyexprCanonicalOnly => KeyexprCanonicalOnly::NAMES,
+            Self::RouterDeclaredKey => RouterDeclaredKey::NAMES,
+            Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
+            Self::ReplyErrKey => ReplyErrKey::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::ReplyErrQos => ReplyErrQos::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::RequestTarget => RequestTarget::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::ConsolidationNumbering => ConsolidationNumbering::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::LivelinessInterestQos => LivelinessInterestQos::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::ClosedEntityKey => ClosedEntityKey::NAMES,
+            Self::LivelinessInterestKeyexprs => LivelinessInterestKeyexprs::NAMES,
+            Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
+            Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
+            Self::RetractionNaming => RetractionNaming::NAMES,
+            Self::EntityKeyDeclaration => EntityKeyDeclaration::NAMES,
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => CloseTellsPeers::NAMES,
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
+            #[cfg(feature = "carries-congestion-control-check")]
+            Self::CongestionControlCheck => CongestionControlCheck::NAMES,
+            Self::InitialPushInterestId => InitialPushInterestId::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::InitialPushRemote => InitialPushRemote::NAMES,
+            Self::LinkRefusal => LinkRefusal::NAMES,
+            Self::EstablishmentFailure => EstablishmentFailure::NAMES,
+            Self::LinkActivation => LinkActivation::NAMES,
+            Self::LeaseExpiry => LeaseExpiry::NAMES,
+            Self::EndpointPairRule => EndpointPairRule::NAMES,
+            Self::KnownPeerMismatch => KnownPeerMismatch::NAMES,
+            Self::GroupJoinRule => GroupJoinRule::NAMES,
+            Self::PeerAsksPeersEntities => PeerAsksPeersEntities::NAMES,
+            Self::PeerEndsAsksOnPeers => PeerEndsAsksOnPeers::NAMES,
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            Self::KeepAlivePace => KeepAlivePace::NAMES,
+        }
     }
 
     /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.
@@ -20457,198 +20639,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(PeerEndsAsksOnPeers, peer_ends_asks_on_peers),
     #[cfg(feature = "carries-keep-alive-after-send")]
     field_held!(KeepAlivePace, keep_alive_pace),
-];
-
-/// Each field's names ([`SnapshotField::names`]), in the order of [`SnapshotField`]: one text and
-/// the end of each name in it, laid out when the build is compiled. Not a match that answers
-/// a name: its arms would be a table of addresses a shared library's loader relocates.
-static FIELD_NAMES: NameText<POLICY_COUNT, { text_len(&FIELD_NAME_LIST) }> =
-    NameText::new(FIELD_NAME_LIST);
-
-/// The names [`FIELD_NAMES`] is laid out of, read as the build compiles.
-const FIELD_NAME_LIST: [&str; POLICY_COUNT] = [
-    #[cfg(feature = "carries-multicast-loopback")]
-    MulticastLoopback::NAMES,
-    TcpKeepalive::NAMES,
-    UdpInterfaceBind::NAMES,
-    TxNoProgressDeadline::NAMES,
-    TxExpiryKeepsSession::NAMES,
-    SendWithoutLink::NAMES,
-    DeclarationSyncPacing::NAMES,
-    DeclarationSyncFinalInBurst::NAMES,
-    DatagramFragmentPacing::NAMES,
-    MulticastLinkRequiresIface::NAMES,
-    ListenPortZero::NAMES,
-    ReliableGapReconnect::NAMES,
-    #[cfg(feature = "carries-switch-doors")]
-    EntityLinkRestriction::NAMES,
-    TargetedQuery::NAMES,
-    TargetedPublication::NAMES,
-    PublisherAdmissionRetry::NAMES,
-    MultiRouteAtomicTx::NAMES,
-    EntityTimestampOptIn::NAMES,
-    ReplyAutoTimestamp::NAMES,
-    SubscriberOverload::NAMES,
-    KeySet::NAMES,
-    SnResolution::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    JoinSnResolution::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    OpenInitialSn::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    LinkLease::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    Droppable::NAMES,
-    SupervisionAfterExpiry::NAMES,
-    E2eSupervisionNotify::NAMES,
-    ReplayReplyShape::NAMES,
-    ReplayServeHoldsSends::NAMES,
-    ReplayLiveBeforeAnswer::NAMES,
-    EventRingFull::NAMES,
-    ClockQualityStamping::NAMES,
-    RoutingFaceDrive::NAMES,
-    RoutingTableSharing::NAMES,
-    ReassemblyPoolOverflow::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    FragmentFirstAfterGap::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    StaleSnChain::NAMES,
-    LinkTieOrder::NAMES,
-    CrossingLinks::NAMES,
-    QueryUnanswerableFinal::NAMES,
-    ZidDerivation::NAMES,
-    HandshakeStrayMessage::NAMES,
-    HandshakeCookie::NAMES,
-    KeyWireForm::NAMES,
-    #[cfg(feature = "carries-declaration-sync-lose-link")]
-    DeclarationSyncTimeout::NAMES,
-    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
-    KeyDeclarationDemand::NAMES,
-    HeldPublishDrop::NAMES,
-    WriteFilterScope::NAMES,
-    QuerierMatchingIncludes::NAMES,
-    AggregateFilterMatch::NAMES,
-    #[cfg(feature = "carries-multicast-declarations")]
-    MulticastDeclarations::NAMES,
-    #[cfg(feature = "carries-local-subscriber")]
-    LocalSubscriber::NAMES,
-    #[cfg(feature = "carries-local-queryable")]
-    LocalQueryable::NAMES,
-    #[cfg(feature = "carries-advanced-source-retention")]
-    AdvancedSourceRetention::NAMES,
-    #[cfg(feature = "carries-advanced-node-clock")]
-    AdvancedNodeClock::NAMES,
-    #[cfg(feature = "carries-advanced-time-grammar")]
-    AdvancedTimeGrammar::NAMES,
-    #[cfg(feature = "carries-scout-group-socket")]
-    ScoutGroupSocket::NAMES,
-    #[cfg(feature = "carries-scout-wildcard-ask")]
-    ScoutWildcardAsk::NAMES,
-    ScoutMulticastInterfaces::NAMES,
-    #[cfg(feature = "carries-scout-rx-verdicts")]
-    ScoutRxVerdicts::NAMES,
-    #[cfg(feature = "carries-scouting-ext-read-past")]
-    ScoutingExtReadPast::NAMES,
-    #[cfg(feature = "carries-tx-fragment-credit")]
-    TxFragmentCredit::NAMES,
-    #[cfg(feature = "carries-tx-held-wait")]
-    TxHeldWait::NAMES,
-    #[cfg(feature = "carries-dial-in-flight")]
-    DialInFlight::NAMES,
-    #[cfg(feature = "carries-dial-address-reader")]
-    DialAddressReader::NAMES,
-    #[cfg(feature = "carries-handshake-sieve")]
-    HandshakeSieve::NAMES,
-    #[cfg(feature = "carries-interest-future")]
-    InterestFuture::NAMES,
-    #[cfg(feature = "carries-interest-answer")]
-    InterestAnswer::NAMES,
-    RepeatedCurrentInterest::NAMES,
-    LookupAfterLoss::NAMES,
-    #[cfg(feature = "carries-reconnect-pace")]
-    Reconnect::NAMES,
-    #[cfg(feature = "carries-connect-holds-endpoint")]
-    ClientConnectHoldsEndpoint::NAMES,
-    #[cfg(feature = "carries-peer-close-final")]
-    PeerCloseIsFinal::NAMES,
-    LossClose::NAMES,
-    #[cfg(feature = "carries-listen-in-background")]
-    ListenInBackground::NAMES,
-    #[cfg(feature = "carries-accept-pending-close")]
-    AcceptPendingClose::NAMES,
-    #[cfg(feature = "carries-concurrent-reads")]
-    ConcurrentReads::NAMES,
-    #[cfg(feature = "carries-query-replies-with-final")]
-    QueryRepliesWithFinal::NAMES,
-    #[cfg(feature = "carries-reassembly-router")]
-    ReassemblyRouter::NAMES,
-    #[cfg(feature = "carries-multicast-send-hold")]
-    MulticastSendHold::NAMES,
-    #[cfg(feature = "carries-group-tx-coalesce")]
-    GroupTxCoalesce::NAMES,
-    #[cfg(feature = "carries-connect-joins-group")]
-    ConnectJoinsGroup::NAMES,
-    #[cfg(feature = "carries-access-acl-multicast")]
-    GovernMulticast::NAMES,
-    #[cfg(feature = "carries-link-admission")]
-    LinkAdmission::NAMES,
-    #[cfg(feature = "carries-link-takeover")]
-    LinkTakeover::NAMES,
-    #[cfg(feature = "carries-handshake-regions")]
-    HandshakeRegions::NAMES,
-    #[cfg(feature = "carries-ext-body-rules")]
-    ExtBodyRules::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ReplyExtChain::NAMES,
-    #[cfg(feature = "carries-outbound-key-canon")]
-    OutboundKeyCanon::NAMES,
-    #[cfg(feature = "carries-tls-material-at-link")]
-    TlsMaterialAtLink::NAMES,
-    #[cfg(feature = "carries-tls-empty-roots-refused")]
-    TlsEmptyRootsRefused::NAMES,
-    DeclareQosExt::NAMES,
-    HeldRepliesAtDeadline::NAMES,
-    ConsolidationTie::NAMES,
-    HeldPayloadPieces::NAMES,
-    KeyexprCanonicalOnly::NAMES,
-    RouterDeclaredKey::NAMES,
-    RedeclaredKeyAnnounce::NAMES,
-    ReplyErrKey::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ReplyErrQos::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    RequestTarget::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ConsolidationNumbering::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    LivelinessInterestQos::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ClosedEntityKey::NAMES,
-    LivelinessInterestKeyexprs::NAMES,
-    DeclaredKeyAnnounce::NAMES,
-    DeclaredKeyRetire::NAMES,
-    RetractionNaming::NAMES,
-    EntityKeyDeclaration::NAMES,
-    #[cfg(feature = "carries-close-tells-peers")]
-    CloseTellsPeers::NAMES,
-    #[cfg(feature = "carries-initial-final-every-peer-link")]
-    InitialFinalEveryPeerLink::NAMES,
-    #[cfg(feature = "carries-congestion-control-check")]
-    CongestionControlCheck::NAMES,
-    InitialPushInterestId::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    InitialPushRemote::NAMES,
-    LinkRefusal::NAMES,
-    EstablishmentFailure::NAMES,
-    LinkActivation::NAMES,
-    LeaseExpiry::NAMES,
-    EndpointPairRule::NAMES,
-    KnownPeerMismatch::NAMES,
-    GroupJoinRule::NAMES,
-    PeerAsksPeersEntities::NAMES,
-    PeerEndsAsksOnPeers::NAMES,
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    KeepAlivePace::NAMES,
 ];
 
 /// How many policies the build has: those the declaration states, but one whose capability the

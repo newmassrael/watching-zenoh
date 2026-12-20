@@ -66,36 +66,21 @@ impl<const N: usize, const LEN: usize> NameText<N, LEN> {
         Self { text, ends }
     }
 
-    /// The name at `at`, `""` past the last. A `const fn`, so a constant reads a name of a text
-    /// as code does.
-    pub const fn get(&self, at: usize) -> &str {
+    /// The name at `at`, `""` past the last.
+    pub fn get(&self, at: usize) -> &str {
         let start = match at.checked_sub(1) {
             None => 0,
-            Some(before) => match end_at(&self.ends, before) {
-                Some(end) => end,
-                None => 0,
-            },
+            Some(before) => self.ends.get(before).map_or(0, |end| usize::from(*end)),
         };
-        let Some(end) = end_at(&self.ends, at) else {
+        let Some(end) = self.ends.get(at) else {
             return "";
         };
-        let Some((head, _)) = self.text.split_at_checked(end) else {
-            return "";
-        };
-        match head.split_at_checked(start) {
+        match self.text.get(start..usize::from(*end)) {
             // SAFETY: `new` laid each name's bytes, whole, between the end before it and its own
             // end, so the bytes between two ends are one name's, which a `&str` held as UTF-8.
-            Some((_, name)) => unsafe { core::str::from_utf8_unchecked(name) },
+            Some(name) => unsafe { core::str::from_utf8_unchecked(name) },
             None => "",
         }
-    }
-}
-
-/// The end at `at` of `ends`, none past the last.
-const fn end_at(ends: &[u16], at: usize) -> Option<usize> {
-    match ends.split_at_checked(at) {
-        Some((_, [end, ..])) => Some(*end as usize),
-        _ => None,
     }
 }
 
@@ -105,9 +90,6 @@ mod tests {
 
     const NAMES: [&str; 4] = ["tout", "", "iface", "j\u{f6}in"];
     static TEXT: NameText<4, { text_len(&NAMES) }> = NameText::new(NAMES);
-    // Numbers, not the names: a constant that holds a reference into a static stops clippy.
-    const FOURTH_LEN: usize = TEXT.get(3).len();
-    const PAST_LEN: usize = TEXT.get(4).len();
 
     /// Each name reads back as written, an empty one and one of more than one byte a character
     /// among them, and a place past the last reads as no name. Turned red by an end laid one byte
@@ -120,14 +102,5 @@ mod tests {
         assert_eq!(TEXT.get(NAMES.len()), "");
         assert_eq!(TEXT.get(usize::MAX), "");
         assert_eq!(text_len(&NAMES), 4 + 5 + 5);
-    }
-
-    /// A constant reads a name of a text as code does, and none past the last. Turned red by a
-    /// `get` that is no `const fn`, which does not compile, or one that reads otherwise there.
-    #[test]
-    fn a_constant_reads_the_name_code_reads() {
-        assert_eq!(FOURTH_LEN, TEXT.get(3).len());
-        assert_eq!(FOURTH_LEN, "j\u{f6}in".len());
-        assert_eq!(PAST_LEN, 0);
     }
 }
