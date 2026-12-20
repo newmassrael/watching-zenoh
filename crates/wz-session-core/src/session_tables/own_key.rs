@@ -28,7 +28,7 @@ use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
     KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
-    OwnDeclaration, Plane, Retraction, RowCallbacks, RowFacts, SessionTables,
+    OwnDeclaration, Plane, Retraction, RowCallbacks, RowFacts, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -513,10 +513,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// row, its key named and owned as the declaration left it and retracted as its kind names.
     ///
     /// A listener's ask leaves the caller's place, and its row's callback is made of it by `make`
-    /// once, into `left`, where a refusal leaves it for the caller to let go of where it holds no
-    /// lock. Made, the declarations its key is named by are moved to the wire with it and named in
-    /// the order they are told ([`Made::told`]), nothing of it told yet: the caller tells them,
-    /// then the entity, and takes the row back where a client's one link refuses one
+    /// once; a refused row leaves it in `left`, for the caller to let go of where it holds no lock.
+    /// Made, the declarations its key is named by are moved to the wire with it and named in the
+    /// order they are told ([`Made::told`]), nothing of it told yet: the caller tells them, then
+    /// the entity, and takes the row back where a client's one link refuses one
     /// ([`Going::Untold`](super::Going::Untold)). Refused, what it took is given back here: the
     /// entity's id, and its hold of the own declaration, with its row where it was made now
     /// ([`KeyGoes::WithRow`]); no peer was told any of it, so nothing is left to retract but
@@ -540,7 +540,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
         evicted: &mut Option<KeyexprGone>,
-        left: &mut Option<ListenerCallback<F>>,
+        left: &mut Option<TakenRow<F>>,
     ) -> Result<Made, RefusedAt> {
         let refused = |why| stated.refused(key, longest, why);
         let table = |why| RefusedAt::Entity(Unnamed::Table(why));
@@ -627,8 +627,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                                 && side.stands_on(key, Some(ask.facts.origin))),
                         ..ask.facts
                     };
-                    *left = Some(make(ask.callback));
-                    self.write_listener(key, form, &facts, left)
+                    self.write_listener(key, form, &facts, make(ask.callback), left)
                         .map(|declared| declared.entity_in(DeclaredTable::of_listener(facts.kind)))
                         .map_err(table)
                 }

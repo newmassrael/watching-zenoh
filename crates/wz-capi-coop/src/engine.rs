@@ -106,15 +106,15 @@ use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallbac
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;
 use wz_session_core::session_tables::own_key::{
-    Asking, DeclareSide, KeyStated, Made, RefusedAt, RowAsk, Unnamed,
+    Asking, DeclareSide, KeyStated, RefusedAt, RowAsk, Unnamed,
 };
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
-    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going, InterestKind, KeyGoes,
-    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, MatchingOn, Plane, Refused,
-    Retracting, RowCallbacks, SessionTables, StaleWord, Undone, Watching, WriteFilterHandle,
-    WRITE_FILTERS_KEEP_PEERS,
+    kind, DeclaredEntity, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going,
+    InterestKind, KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle,
+    MatchingOn, Plane, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
+    WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -6328,13 +6328,6 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// of the callback while none runs (`PinReach::Verdict`), and the last call of a
 /// row undeclared meanwhile lets it go (`Session::entity_call_ended`).
 pub(crate) type ListenerRow<M> = RowRecord<M>;
-
-/// What the tables answer a matching listener's declaration: the row and the Interest it opened,
-/// or the refusal, which hands its callback back.
-type MatchingDeclared<Abi> = Result<
-    Watching<kind::MatchingListener>,
-    Refused<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
->;
 
 /// The row `id` names, as its handle's word (`Handle::to_word`) or [`EntityRow::row_id`] made it;
 /// `None` for an id no handle is made of. The handle's generation tells the id of an undeclared
@@ -19307,11 +19300,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !closing && link_sets::refuses_rule(links) {
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
-        // The row of a declaration that failed whole once made, the program's callback with it, and
-        // the callback of one the tables refused: let go of as this call ends, past the lock, where
-        // the take wrote them.
+        // What the tables refused or a declaration that failed whole once made took back, the
+        // program's callback with it: let go of as this call ends, past the lock, where the take
+        // wrote it.
         let mut refused = None;
-        let mut left = None;
         // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
         let mut matched = false;
         // The id of the session's own token this declares, told to its own liveliness subscribers
@@ -19328,7 +19320,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let take = |core: &mut EngineState<L, C, Abi>,
                     legs: &mut Legs<'_, C, L, Abi>|
-         -> Result<(Made, EntityRow), DeclareRefusal> {
+         -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
             // What the row's making reads of the session, read before the tables are taken.
             let exposed = exposed_by(&core.engine.policy);
             // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -19377,7 +19369,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     usable,
                     &mut side,
                     &mut evicted,
-                    &mut left,
+                    &mut refused,
                 );
                 #[cfg(feature = "open-plan")]
                 {
@@ -19387,7 +19379,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             // The declaration a full table evicted on the way is retracted first, whether the
             // entity was refused or not: what the step took besides was told to no peer yet.
-            if let Some(evicted) = &evicted {
+            if let Some(evicted) = evicted.as_ref().filter(|_| RETIRES) {
                 core.tell_key_gone(evicted, legs);
             }
             let made = made.map_err(step_refusal)?;
@@ -19487,7 +19479,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.counted_locally(row.table) {
                 matched = self.read_matching(core);
             }
-            Ok((made, entity_row(&core.app, row)))
+            Ok((declared, made.made, entity_row(&core.app, row)))
         };
         let declared = if closing {
             None
@@ -19495,7 +19487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.planned_whole(take)
         };
         // The row it was made in and its id, and the word the port names it by.
-        let ((stepped, word), refused_at_write) = match declared {
+        let ((entity, made_key, word), refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
             None => return Err(not_taken(Unnamed::Closed)),
@@ -19504,10 +19496,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused under the lock does, taken back as an undeclaration, which tells each destination
         // the decision told it, a group among them, its retraction, and lets its callback go. The
         // key the declaration declared went first, and goes with the row that holds it.
-        let made = (stepped.entity.row, stepped.entity.id);
+        let made = (entity.row, entity.id);
         if refused_at_write {
             self.undeclare_row(made.0);
-            return Err(if stepped.made {
+            return Err(if made_key {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)
             } else {
                 DeclareRefusal::Entity(Declined::ExceedsCapacity)
@@ -19554,7 +19546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             _ => word,
         };
-        Ok((word, stepped.entity.loan))
+        Ok((word, entity.loan))
     }
 
     /// Undeclare the entity `row` names, of any kind, its kind read off its table: the one body
@@ -21446,7 +21438,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sink: Abi::Matching,
     ) -> Result<MatchId, Declined> {
         let on_filter = matches!(on, MatchingOn::Filter(_));
-        let declare = |core: &mut EngineState<L, C, Abi>| -> MatchingDeclared<Abi> {
+        // The listener's callback the tables refuse, let go of once neither is held: the
+        // declaration answers only why, so its answer carries no callback.
+        let mut refused_call = None;
+        let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
             let on = match on {
                 MatchingOn::Key {
                     plane,
@@ -21461,19 +21456,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
                 on => on,
             };
-            tables_mut(&mut core.app).declare_matching(on, ListenerRow::listening(sink))
-        };
-        // The listener's callback the tables refuse, let go of once neither is held: the
-        // declaration answers only why, so its answer carries no callback.
-        let mut refused_call = None;
-        let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
-            let watching = match declare(core) {
-                Ok(watching) => watching,
-                Err(refused) => {
-                    refused_call = Some(refused.callback);
-                    return Err(Declined::from(refused.why));
-                }
-            };
+            let sink = ListenerRow::listening(sink);
+            let watching =
+                tables_mut(&mut core.app).declare_matching(on, sink, &mut refused_call)?;
             // The listener's row holds a place in the replay's order that tells nothing, counted
             // by each face as it is declared, so the places after it stay where the faces count
             // them; then a listener on a key asks its own Interest of each link from its row, and
@@ -24035,7 +24020,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let declared = key_step(core, |tables, usable, _| {
                 tables.declare_own(keyexpr, set, usable, &mut evicted)
             });
-            if let Some(evicted) = &evicted {
+            if let Some(evicted) = evicted.as_ref().filter(|_| RETIRES) {
                 core.tell_key_gone(evicted, legs);
             }
             let declared = declared?;

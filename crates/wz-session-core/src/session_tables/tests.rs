@@ -314,6 +314,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map(|gone| gone.id)
     }
 
+    /// A matching listener declared on the write filter `filter` ([`Self::declare_matching`]),
+    /// what it left handed back with the refusal.
+    pub(super) fn declare_matching_listener(
+        &mut self,
+        filter: WriteFilterHandle,
+        callback: F::Matching,
+    ) -> Result<MatchingListenerHandle, Refused<TakenRow<F>>> {
+        let mut left = None;
+        self.declare_matching(MatchingOn::Filter(filter), callback, &mut left)
+            .map(|watching| watching.handle)
+            .map_err(|why| Refused::new(why, left.expect("the callback left")))
+    }
+
     /// The key expressions the session declared, as the id space a peer's key is resolved in.
     #[cfg(all(feature = "alloc", feature = "storage-profile"))]
     fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
@@ -644,7 +657,7 @@ fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
         refused,
         Err(RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull)))
     );
-    assert!(matches!(left, Some(Listener::Samples(80))), "left whole");
+    assert!(matches!(left, Some(TakenRow::Subscriber(80))), "left whole");
     let (refused, left) = declare(&mut tables, "b", &mut None);
     assert_eq!(refused, Err(RefusedAt::Entity(Unnamed::NotBuilt)));
     assert!(left.is_none(), "an empty place makes nothing");
@@ -3061,7 +3074,7 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
         .unwrap()
         .handle;
     let on_filter = tables
-        .declare_matching(MatchingOn::Filter(filter), 1)
+        .declare_matching(MatchingOn::Filter(filter), 1, &mut None)
         .expect("room for a listener");
     assert_eq!(
         on_filter.interest, None,
@@ -3076,14 +3089,14 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
     #[cfg(feature = "key-matching-listener")]
     {
         let asking = tables
-            .declare_matching(on_key(true), 2)
+            .declare_matching(on_key(true), 2, &mut None)
             .expect("room for a key's listener");
         assert!(
             asking.interest.is_some(),
             "one that counts the peers asks them"
         );
         let local = tables
-            .declare_matching(on_key(false), 3)
+            .declare_matching(on_key(false), 3, &mut None)
             .expect("room for a local listener");
         assert_eq!(
             local.interest, None,
@@ -3093,7 +3106,7 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
     #[cfg(not(feature = "key-matching-listener"))]
     {
         let refused = tables
-            .declare_matching(on_key(true), 2)
+            .declare_matching(on_key(true), 2, &mut None)
             .map(|_| ())
             .expect_err("no filter of a key's listener");
         assert_eq!(
@@ -8855,6 +8868,7 @@ fn a_key_listeners_own_filter_asks_no_group() {
                 peers: true,
             },
             6,
+            &mut None,
         )
         .unwrap();
     assert!(listener.interest.is_some(), "it spent an id for its links");
@@ -9066,6 +9080,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
                 peers: true,
             },
             6,
+            &mut None,
         )
         .unwrap();
     let opened = alone.interest.expect("a new Interest");
@@ -9137,6 +9152,7 @@ fn a_listeners_own_filter_is_no_entitys() {
                 peers: true,
             },
             6,
+            &mut None,
         )
         .unwrap();
     let own = tables
@@ -9175,6 +9191,7 @@ fn a_listener_on_a_key_counts_the_peers_by_the_matching_rule() {
                 peers: true,
             },
             6,
+            &mut None,
         )
         .unwrap();
     let own = tables
@@ -9227,8 +9244,10 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
                 peers: true,
             },
             1,
+            &mut None,
         )
         .expect("the publishers' bound does not hold a listener's filter");
+    let mut left = None;
     let refused = tables
         .declare_matching(
             MatchingOn::Key {
@@ -9238,11 +9257,12 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
                 peers: true,
             },
             2,
+            &mut left,
         )
         .unwrap_err();
     assert_eq!(
-        (refused.why, handed(refused.callback)),
-        (RegisterError::TableFull, 2)
+        (refused, left.map(handed)),
+        (RegisterError::TableFull, Some(2))
     );
     assert_eq!(
         held_interests(&tables),
@@ -9261,6 +9281,7 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
                     peers: true,
                 },
                 3,
+                &mut None,
             )
             .is_ok(),
         "the row it gave back takes the next"
@@ -9292,6 +9313,7 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
                 peers: false,
             },
             1,
+            &mut None,
         )
         .unwrap();
     let blind = tables
@@ -9303,6 +9325,7 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
                 peers: false,
             },
             2,
+            &mut None,
         )
         .unwrap();
     assert!(local.interest.is_none() && blind.interest.is_none());
@@ -9360,6 +9383,7 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
                 peers: false,
             },
             3,
+            &mut None,
         )
         .is_ok());
     assert_eq!(
@@ -9372,9 +9396,9 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
                     peers: true,
                 },
                 4,
+                &mut None,
             )
-            .unwrap_err()
-            .why,
+            .unwrap_err(),
         RegisterError::TableFull,
         "a local listener's filter is held to the key listeners' rows"
     );
@@ -9402,6 +9426,7 @@ fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_de
                 peers: false,
             },
             1,
+            &mut None,
         )
         .unwrap();
     let filter = tables
@@ -12870,6 +12895,7 @@ fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
                 peers: true,
             },
             6,
+            &mut None,
         )
         .unwrap();
     let asked = asked_id(
@@ -13536,11 +13562,12 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
         )
         .expect("a filter with room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
-        (handle, own_of(&tables, &made))
+        (handle, made)
     };
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    let (every, _) = declare(None);
-    let (filter, own) = declare(Some(node));
+    let (every, first) = declare(None);
+    let (filter, _) = declare(Some(node));
+    let own = own_of(&tables, &first);
     let plain = |tables: &Tables, filter| tables.write_filters().get(filter).unwrap().plain();
     assert!(
         plain(&tables, every).is_some(),
@@ -15110,7 +15137,7 @@ type OrderOf<F> = EntityCallback<
 /// A declaration refused: why, and the callback made of its ask, left in the caller's place.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
-    left: Option<ListenerCallback<F>>,
+    left: Option<TakenRow<F>>,
 }
 
 impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
@@ -15742,7 +15769,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull))
     );
     assert!(
-        matches!(refused.left, Some(Listener::Samples(7))),
+        matches!(refused.left, Some(TakenRow::Subscriber(7))),
         "its callback left in the caller's place"
     );
     assert!(tables.keyexprs().is_empty(), "nothing left declared");

@@ -1134,7 +1134,7 @@ pub enum KeyexprStage {
 /// undeclaration (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `z_result_t _z_undeclare_resource(_z_session_t *zn, uint16_t rid) {`), so where neither holds
 /// no row is retired, and neither the revival of one nor the eviction of one is linked.
-const RETIRES: bool = cfg!(feature = "close-undeclarations")
+pub const RETIRES: bool = cfg!(feature = "close-undeclarations")
     || DeclaredKeyRetire::DOMAIN.contains_index(DeclaredKeyRetire::AtClose as usize);
 
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
@@ -5691,12 +5691,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // ---- entities --------------------------------------------------------------------------
 
     /// Declare the entity of the kind `facts` names on `key` in the one table of entities, its key
-    /// kept and named as `form` asks, its row calling what `callback` holds: the one admission, under
-    /// the kind's own bound, and the one write of every kind's row. Its slot is taken first, then
-    /// its key, its id and its hold ([`admit_key`]), past which nothing refuses it and the callback
-    /// leaves its place; refused, nothing is kept, held or numbered and the callback stays there,
-    /// for the caller to let go of where it holds no lock. A subscriber's row moves the epoch a
-    /// sample's match cache is read under; no other kind's is reached by a sample.
+    /// kept and named as `form` asks, its row calling `callback`: the one admission, under the
+    /// kind's own bound, and the one write of every kind's row. Its slot is taken first, then its
+    /// key, its id and its hold ([`admit_key`]), past which nothing refuses it; refused, nothing is
+    /// kept, held or numbered, and what the caller lets go of where it holds no lock is written to
+    /// `left`. A subscriber's row moves the epoch a sample's match cache is read under; no other
+    /// kind's is reached by a sample.
     // Out of line: the table's insert is then one body for every kind's declaration.
     #[inline(never)]
     fn write_listener(
@@ -5704,7 +5704,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         form: KeyForm,
         facts: &RowFacts,
-        callback: &mut Option<ListenerCallback<F>>,
+        mut callback: ListenerCallback<F>,
+        left: &mut Option<TakenRow<F>>,
     ) -> Result<Declared<kind::Subscriber>, RegisterError> {
         let RowFacts {
             kind,
@@ -5715,28 +5716,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "declaration-aggregation")]
             untold,
         } = *facts;
-        self.entity_room(kind, history)?;
+        debug_assert_eq!(callback.kind(), kind, "declared as another kind");
         let (keyexprs, entities) = (self.keyexprs_lend(), self.subscribers_lend());
-        let vacant = self
-            .subscribers
-            .vacant_in(entities)
-            .ok_or(RegisterError::TableFull)?;
-        let Some(called) = callback.as_mut() else {
-            return Err(RegisterError::TableFull);
+        let admitted = self.entity_room(kind, history).and_then(|()| {
+            let vacant = self
+                .subscribers
+                .vacant_in(entities)
+                .ok_or(RegisterError::TableFull)?;
+            let admitted = admit_key::<P>(
+                &self.keys,
+                self.keyexprs.lend_ref(keyexprs),
+                // A listener is named on no wire, so it spends none of the bounded ids.
+                (kind != ListenerKind::Matching).then_some(&mut self.next_entity),
+                key,
+                form,
+            )?;
+            Ok((vacant, admitted))
+        });
+        let (vacant, (key, id, lent)) = match admitted {
+            Ok(admitted) => admitted,
+            Err(why) => {
+                *left = Some(TakenRow::of_listener(callback));
+                return Err(why);
+            }
         };
-        debug_assert_eq!(called.kind(), kind, "declared as another kind");
-        let (key, id, lent) = admit_key::<P>(
-            &self.keys,
-            self.keyexprs.lend_ref(keyexprs),
-            // A listener is named on no wire, so it spends none of the bounded ids.
-            (kind != ListenerKind::Matching).then_some(&mut self.next_entity),
-            key,
-            form,
-        )?;
-        called.numbered(id);
-        let Some(callback) = callback.take() else {
-            return Err(RegisterError::TableFull);
-        };
+        callback.numbered(id);
         let (handle, row) = vacant.insert(SubscriberRow {
             facts: KeyFacts::of(key.as_str()),
             id,
@@ -5766,7 +5770,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(Declared { handle, id, loan })
     }
 
-    /// [`Self::write_listener`] of a callback handed by value, back with a refusal.
+    /// [`Self::write_listener`], what it left handed back with the refusal.
     fn put_listener(
         &mut self,
         key: &str,
@@ -5774,12 +5778,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         facts: &RowFacts,
         callback: ListenerCallback<F>,
     ) -> Result<Declared<kind::Subscriber>, Refused<TakenRow<F>>> {
-        let mut place = Some(callback);
-        self.write_listener(key, form, facts, &mut place)
-            .map_err(|why| {
-                let left = place.map_or(TakenRow::Token, TakenRow::of_listener);
-                Refused::new(why, left)
-            })
+        let mut left = None;
+        self.write_listener(key, form, facts, callback, &mut left)
+            .map_err(|why| Refused::new(why, left.unwrap_or(TakenRow::Token)))
     }
 
     /// Declare a subscriber on `key`, hearing what `origin` admits, its callback handed by value
@@ -6576,7 +6577,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // the one declaration its key is named by: the caller's own hold of it where the caller
         // hands it.
         let form = KeyForm {
-            own: form.own.filter(|own| Some(own.handle) == form.prefix),
+            own: form
+                .own
+                .filter(|own| own.handed && Some(own.handle) == form.prefix),
             ..form
         };
         let (key, id, lent) = admit_key::<P>(
@@ -6638,34 +6641,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(Declared { handle, id, loan })
     }
 
-    /// Declare a matching listener on the write filter `filter`, whose kind, key and Interest it
-    /// reads and with which it goes: it asks the peers nothing of its own, as zenoh-pico's
-    /// listener is a callback of its entity's filter
-    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`). It starts
-    /// as not matching: the first [`Self::next_matching_change`] tells it otherwise where it
-    /// matches. Refused with [`RegisterError::OwnerGone`] when `filter` names no filter, the
-    /// callback handed back.
-    pub fn declare_matching_listener(
-        &mut self,
-        filter: WriteFilterHandle,
-        callback: F::Matching,
-    ) -> Result<MatchingListenerHandle, Refused<TakenRow<F>>> {
-        if self.kept_write_filter(filter).is_none() {
-            return Err(Refused::new(
-                RegisterError::OwnerGone,
-                TakenRow::Matching(callback),
-            ));
-        }
-        self.attach_listener(MatchingRow::on(filter, callback))
-    }
-
     /// Put `row` in the one table of entities, a row of the listeners' kind under their bound,
     /// counted on its filter's row: written as every kind is (`Self::write_listener`), on an empty
     /// key and numbered by no id, as no peer is told of it.
     fn attach_listener(
         &mut self,
         row: Matching<F>,
-    ) -> Result<MatchingListenerHandle, Refused<TakenRow<F>>> {
+        left: &mut Option<TakenRow<F>>,
+    ) -> Result<MatchingListenerHandle, RegisterError> {
         let filter = row.filter;
         #[cfg(feature = "filter-listeners")]
         {
@@ -6673,20 +6656,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .kept_write_filter(filter)
                 .map_or(0, WriteFilterRow::listeners_owed);
             if let Err(why) = self.listeners_fit(filter, 1, owed.saturating_sub(1)) {
-                return Err(Refused::new(why, TakenRow::Matching(row.callback)));
+                *left = Some(TakenRow::Matching(row.callback));
+                return Err(why);
             }
         }
         // Tables that keep no write filter keep no listener of one.
         let row = match <F::FilterPresence as Presence>::called(row) {
             Ok(row) => row,
             Err(row) => {
-                let callback = TakenRow::Matching(row.callback);
-                return Err(Refused::new(RegisterError::TableFull, callback));
+                *left = Some(TakenRow::Matching(row.callback));
+                return Err(RegisterError::TableFull);
             }
         };
         let facts = RowFacts::of_origin(ListenerKind::Matching, Locality::Any);
-        let declared =
-            self.put_listener("", KeyForm::default(), &facts, Listener::Matching(row))?;
+        let declared = self.write_listener(
+            "",
+            KeyForm::default(),
+            &facts,
+            Listener::Matching(row),
+            left,
+        )?;
         if let Some(row) = self.kept_write_filter_mut(filter) {
             row.listeners = row.listeners.saturating_add(1);
         }
@@ -6695,83 +6684,74 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Declare a matching listener `on` a write filter or a key, its callback `callback`: the one
     /// declaration of every matching listener. One on a filter reads the filter's kind, key and
-    /// Interest and goes with it, asking the peers nothing of its own
-    /// ([`Self::declare_matching_listener`]). One on a key owns a filter of its own, whose
+    /// Interest and goes with it, asking the peers nothing of its own, as zenoh-pico's listener is
+    /// a callback of its entity's filter (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `_z_write_filter_ctx_add_callback`); refused with [`RegisterError::OwnerGone`] where it
+    /// names no filter. One on a key owns a filter of its own, whose
     /// Interest names `key` whole where it counts the peers, and which
     /// asks nothing and takes no id where it counts the session's own entities alone, as zenoh's
     /// status of an entity that sends to its own session alone reads that session's subscribers
     /// and queryables (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). Either starts
     /// as not matching: the first [`Self::next_matching_change`] tells it otherwise where it
-    /// matches. Refused, the callback handed back and nothing held, where its table or the key
-    /// listeners' filters have no room, the key arena none for its key, or no id is left for its
-    /// Interest; a build that keeps no filter of a listener on a key (`key-matching-listener`)
+    /// matches. Refused, the callback written to `left` and nothing held, where its table or the
+    /// key listeners' filters have no room, the key arena none for its key, or no id is left for
+    /// its Interest; a build that keeps no filter of a listener on a key (`key-matching-listener`)
     /// has no room for one.
     pub fn declare_matching(
         &mut self,
         on: MatchingOn<'_>,
         callback: F::Matching,
-    ) -> Result<Watching<kind::MatchingListener>, Refused<TakenRow<F>>> {
-        match on {
-            MatchingOn::Filter(filter) => {
-                self.declare_matching_listener(filter, callback)
+        left: &mut Option<TakenRow<F>>,
+    ) -> Result<Watching<kind::MatchingListener>, RegisterError> {
+        let why = match on {
+            MatchingOn::Filter(filter) if self.kept_write_filter(filter).is_some() => {
+                return self
+                    .attach_listener(MatchingRow::on(filter, callback), left)
                     .map(|handle| Watching {
                         handle,
                         interest: None,
-                    })
+                    });
             }
+            MatchingOn::Filter(_) => RegisterError::OwnerGone,
             #[cfg(feature = "key-matching-listener")]
             MatchingOn::Key {
                 plane,
                 key,
                 count_local,
                 peers,
-            } => self.declare_key_listener(plane, key, count_local, peers, callback),
-            #[cfg(not(feature = "key-matching-listener"))]
-            MatchingOn::Key { .. } => Err(Refused::new(
-                RegisterError::TableFull,
-                TakenRow::Matching(callback),
-            )),
-        }
-    }
-
-    /// The body of both listeners on a key: one that counts the peers (`peers`) asks them by an
-    /// Interest of its own; one that does not asks nothing.
-    #[cfg(feature = "key-matching-listener")]
-    fn declare_key_listener(
-        &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
-        peers: bool,
-        callback: F::Matching,
-    ) -> Result<Watching<kind::MatchingListener>, Refused<TakenRow<F>>> {
-        if let Err(why) = self.entity_room(ListenerKind::Matching, false) {
-            return Err(Refused::new(why, TakenRow::Matching(callback)));
-        }
-        let filter = match self.declare_filter(
-            plane,
-            key,
-            count_local,
-            peers.then_some(false),
-            None,
-            FilterOwner::KeyListener { peers },
-        ) {
-            Ok(filter) => filter,
-            Err(why) => return Err(Refused::new(why, TakenRow::Matching(callback))),
-        };
-        match self.attach_listener(MatchingRow {
-            owns_filter: true,
-            ..MatchingRow::on(filter.handle, callback)
-        }) {
-            Ok(handle) => Ok(Watching {
-                handle,
-                interest: filter.interest,
-            }),
-            Err(refused) => {
-                let _ = self.undeclare(DeclaredRow::of(filter.handle), Going::Untold(&[]));
-                Err(refused)
+            } => {
+                let filter = self
+                    .entity_room(ListenerKind::Matching, false)
+                    .and_then(|()| {
+                        // One that counts the peers asks them by an Interest of its own.
+                        let owner = FilterOwner::KeyListener { peers };
+                        let ask = peers.then_some(false);
+                        self.declare_filter(plane, key, count_local, ask, None, owner)
+                    });
+                match filter {
+                    Ok(filter) => {
+                        let row = MatchingRow {
+                            owns_filter: true,
+                            ..MatchingRow::on(filter.handle, callback)
+                        };
+                        let attached = self.attach_listener(row, left);
+                        if attached.is_err() {
+                            let filter = DeclaredRow::of(filter.handle);
+                            let _ = self.undeclare(filter, Going::Untold(&[]));
+                        }
+                        return attached.map(|handle| Watching {
+                            handle,
+                            interest: filter.interest,
+                        });
+                    }
+                    Err(why) => why,
+                }
             }
-        }
+            #[cfg(not(feature = "key-matching-listener"))]
+            MatchingOn::Key { .. } => RegisterError::TableFull,
+        };
+        *left = Some(TakenRow::Matching(callback));
+        Err(why)
     }
 
     /// A matching listener declared on the write filter `filter`, the first the one table of
