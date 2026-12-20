@@ -7083,8 +7083,11 @@
 # A stream link built without the handshake sieve (`handshake-sieve`, a default of the crate, left
 # out, as the zenoh-pico preset builds the cooperative engine): a handshake message longer than
 # the buffer ends the link as any unit past it does, as zenoh-pico refuses a length its buffer
-# cannot take. The same test in the default build keeps the link from reading through.
-"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534" = "wz-runtime-coop|hook|stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer|"
+# cannot take. The same test in the default build keeps the link from reading through. The leg
+# runs every test of a stream link, as it is the one build of the crate's tests whose link keeps
+# no rest of a frame (`keeps-rest` left out), the link every library of `wz-capi-pico` that
+# names no `reader-never-waits` is built with (`stream_link::in_call`).
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 -default" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast" = ""
