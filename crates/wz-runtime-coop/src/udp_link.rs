@@ -856,10 +856,18 @@ pub(crate) fn kind_ends_fit(
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub const PORT_PEER_BACKLOG: usize = 64;
 
-/// How long, in milliseconds, a link's read pauses between taking the `InitSyn` of a new source
-/// off the socket it shares with its port and telling the port of it (`UdpPort::sort`): a span
-/// in which another thread's take of the port finds no source and its wait on the socket finds
-/// no datagram. None but where a test widens it ([`pause_new_source_sorts`]).
+/// The port a test hands its new sources to its links' reads on (`hand_new_sources_to_links`),
+/// 0 for none.
+#[cfg(all(
+    feature = "model",
+    feature = "udp-listen",
+    not(feature = "session-slot"),
+    any(unix, windows)
+))]
+static NEW_SOURCE_PORT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How long, in milliseconds, a link's read of the port `NEW_SOURCE_PORT` pauses between taking
+/// the `InitSyn` of a new source off the socket and telling the port of it (`UdpPort::sort`).
 #[cfg(all(
     feature = "model",
     feature = "udp-listen",
@@ -869,7 +877,7 @@ pub const PORT_PEER_BACKLOG: usize = 64;
 static NEW_SOURCE_PAUSE_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// How many reads paused (`NEW_SOURCE_PAUSE_MS`) since the last call of
-/// [`pause_new_source_sorts`].
+/// [`hand_new_sources_to_links`].
 #[cfg(all(
     feature = "model",
     feature = "udp-listen",
@@ -878,10 +886,12 @@ static NEW_SOURCE_PAUSE_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::
 ))]
 static NEW_SOURCE_PAUSES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Have every link's read of the process pause `ms` milliseconds before it tells its port of a
-/// new source (`NEW_SOURCE_PAUSE_MS`), 0 for none: a door for a test of the reads of a session
-/// across that span, in a build a test turns `model` on in. Answers how many reads paused since
-/// the last call.
+/// Have the port bound at `port` leave its socket to its links' reads, its own look taking only
+/// what they sorted (`UdpPort::take_fresh`), and each such read pause `pause_ms` milliseconds
+/// before it tells the port of a new source: the span in which the port names a wait on a socket
+/// the datagram is no longer on. Port 0 for none. A door for a test of the reads of a session
+/// across that span, in a build a test turns `model` on in; no other port is touched. Answers
+/// how many reads paused since the last call.
 #[cfg(all(
     feature = "model",
     feature = "udp-listen",
@@ -889,8 +899,9 @@ static NEW_SOURCE_PAUSES: core::sync::atomic::AtomicU32 = core::sync::atomic::At
     any(unix, windows)
 ))]
 #[doc(hidden)]
-pub fn pause_new_source_sorts(ms: u32) -> u32 {
-    NEW_SOURCE_PAUSE_MS.store(ms, Ordering::Relaxed);
+pub fn hand_new_sources_to_links(port: u16, pause_ms: u32) -> u32 {
+    NEW_SOURCE_PAUSE_MS.store(pause_ms, Ordering::Relaxed);
+    NEW_SOURCE_PORT.store(u32::from(port), Ordering::Relaxed);
     NEW_SOURCE_PAUSES.swap(0, Ordering::Relaxed)
 }
 
@@ -1512,6 +1523,14 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
         self.socket.step_due_ms()
     }
 
+    /// Whether a test handed the port's new sources to its links' reads
+    /// ([`hand_new_sources_to_links`]).
+    #[cfg(all(feature = "model", any(unix, windows)))]
+    fn handed_to_links(&self) -> bool {
+        let port = NEW_SOURCE_PORT.load(Ordering::Relaxed);
+        port != 0 && port == u32::from(self.local().port())
+    }
+
     /// Whether a source whose `InitSyn` opened a link may wait for the listener to take it: told
     /// as a read sorts one, whichever read, and cleared by a take that finds none
     /// ([`Self::take_fresh`]).
@@ -1541,6 +1560,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// was read: what a listener takes. `Ok(None)` when no new source waits; the socket's error
     /// when the read failed and no new source waits either.
     pub fn take_fresh(port: &CellRc<Self, N>) -> Result<Option<PortPeer<S, N, P>>, S::Error> {
+        #[cfg(all(feature = "model", any(unix, windows)))]
+        let pumped = if port.handed_to_links() {
+            Ok(())
+        } else {
+            port.pump(None)
+        };
+        #[cfg(not(all(feature = "model", any(unix, windows))))]
         let pumped = port.pump(None);
         let next = port.with_book(|book| {
             let next = book.rows.take_fresh(port.id);
@@ -1632,9 +1658,9 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
             return;
         }
         let mut woken = None;
-        // A test's widening of the span before the port is told (`pause_new_source_sorts`).
+        // A test's widening of the span before the port is told (`hand_new_sources_to_links`).
         #[cfg(all(feature = "model", any(unix, windows)))]
-        if reader.is_some() && is_init_syn(rx.read(len)) {
+        if reader.is_some() && self.handed_to_links() && is_init_syn(rx.read(len)) {
             let pause_ms = NEW_SOURCE_PAUSE_MS.load(Ordering::Relaxed);
             if pause_ms != 0 {
                 NEW_SOURCE_PAUSES.fetch_add(1, Ordering::Relaxed);

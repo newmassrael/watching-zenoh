@@ -1963,34 +1963,39 @@ fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
 
 /// A `udp/` listener whose reads lead and follow each other takes a new peer whose `InitSyn` the
 /// read of another peer's link took off the port's one socket, however long that read takes to
-/// tell the port of it (`udp_link::pause_new_source_sorts`): the entries the reader's wait keeps,
-/// the port's on a socket the datagram is no longer on, are put anew, and the port is asked for
-/// the source. CONTROL: a link's read took a new source in the run. Turned red by a step that
-/// leaves those entries kept once its link holds a new source (`Session::walk` telling
-/// `waits_moved` nothing): the second peer's open is answered at no step.
+/// tell the port of it: the entries the reader's wait keeps, the port's on a socket the datagram
+/// is no longer on, are put anew, and the port is asked for the source. The port leaves its socket
+/// to its links' reads once its first peer is up, so the second peer's `InitSyn` is a link's
+/// read's each round (`udp_link::hand_new_sources_to_links`). CONTROL: a link's read took the
+/// second peer's source in every round. Turned red by a step that leaves those entries kept once
+/// its link holds a new source (`Session::walk` telling `waits_moved` nothing): the second
+/// peer's open is answered at no step.
 #[cfg(all(feature = "udp-listen", feature = "model", wz_leaders))]
 #[test]
 fn a_udp_listener_takes_a_peer_whose_init_a_link_s_read_took_off_its_socket() {
     const ROUNDS: usize = 8;
     const PUTS: usize = 4;
-    use wz_runtime_coop::udp_link::pause_new_source_sorts;
-    /// The pause ends with the test, however it ends: other tests of the process read sockets too.
-    struct Paused;
-    impl Drop for Paused {
+    use wz_runtime_coop::udp_link::hand_new_sources_to_links;
+    /// The port is its own again once the round ends, however it ends.
+    struct Handed;
+    impl Drop for Handed {
         fn drop(&mut self) {
-            pause_new_source_sorts(0);
+            hand_new_sources_to_links(0, 0);
         }
     }
-    let _paused = Paused;
-    pause_new_source_sorts(20);
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
             config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
             config.idle_wait_ms = 60_000;
             config.lease_ms = 240_000;
         });
+        let port: u16 = endpoint
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .expect("the endpoint names its port");
         let heard = hearing(&listener);
-        let peers = [0xc1, 0xc2].map(|id| {
+        let peer = |id| {
             Stepped::new(open_with(
                 client_config()
                     .with(|config| CoopConfig {
@@ -2000,19 +2005,24 @@ fn a_udp_listener_takes_a_peer_whose_init_a_link_s_read_took_off_its_socket() {
                     })
                     .dial(vec![endpoint.clone()]),
             ))
-        });
-        for peer in &peers {
-            until_known(peer);
-        }
+        };
+        let first = peer(0xc1);
+        until_known(&first);
+        let handed = Handed;
+        hand_new_sources_to_links(port, 20);
+        let second = peer(0xc2);
+        until_known(&second);
+        assert!(
+            hand_new_sources_to_links(0, 0) > 0,
+            "CONTROL: a link's read took the second peer's source in round {round}"
+        );
+        drop(handed);
+        let peers = [first, second];
         for n in 0..PUTS {
             put(&peers[n % peers.len()]);
             until("the put heard", || heard.load(Ordering::SeqCst) == n + 1);
         }
     }
-    assert!(
-        pause_new_source_sorts(0) > 0,
-        "CONTROL: a link's read took a new source"
-    );
 }
 
 /// The read task of a session with one reader (its `concurrent-reads` policy off) sits in the

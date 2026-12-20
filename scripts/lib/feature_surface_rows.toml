@@ -1224,7 +1224,7 @@
 "off_axis wz-runtime-coop listen-in-background" = ""
 
 # `model` joins: the door a test of the crates over this one widens the span of a link's read
-# of a new source through (`udp_link::pause_new_source_sorts`, `#[doc(hidden)]`), in a build
+# of a new source through (`udp_link::hand_new_sources_to_links`, `#[doc(hidden)]`), in a build
 # only a test turns `model` on in; no library a program links carries it.
 "off_axis wz-runtime-coop model" = ""
 "off_axis wz-runtime-coop queryable" = ""
