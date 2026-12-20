@@ -3188,7 +3188,8 @@ mod tests {
             Some(second),
             "the slot given back is taken again"
         );
-        let outside = NonNull::new(memory.0[bytes..].as_mut_ptr()).expect("an array");
+        // Of the pools' base: a fresh borrow of the memory would end the pointer the pools hold.
+        let outside = NonNull::new(base.as_ptr().wrapping_add(bytes)).expect("an array");
         assert!(!pools.give_back(outside), "past the pools' memory");
         let mut elsewhere = 0u128;
         assert!(!pools.give_back(NonNull::from(&mut elsewhere).cast()));
