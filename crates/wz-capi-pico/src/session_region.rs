@@ -478,7 +478,9 @@ mod tests {
                     "no mark was written over byte {set}'s head"
                 );
                 assert_eq!(state(base.cast_const()), Err(Z_EINVAL));
-                memory.0[set] = 0;
+                // Through the region's pointer: a write by its name would end the pointer the
+                // door is handed again below.
+                base.cast::<u8>().add(set).write(0);
                 assert_eq!(
                     zext_config_set_session_region(config, base, len),
                     Z_OK,
