@@ -7953,6 +7953,21 @@
       "carry_forward_bullets": [
         "The instructions of a put and a receive in the single thread form are measured once this is in the queue."
       ]
+    },
+    "Round 6706": {
+      "decision_summary": "A test that reads a refused matching listener reads the refusal and the callback where the declaration leaves them now.",
+      "changes_bullets": [
+        "The arm of the test for a build without key-matching-listener reads RegisterError::TableFull and the callback in its place, as the arm with the feature does. The type lost its fields in 68756cdd94."
+      ],
+      "verification_bullets": [
+        "clippy of wz-session-core over all targets passes in the default set and the full set, each without key-matching-listener, where both failed before. 277 session_tables tests pass in the default set without it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
