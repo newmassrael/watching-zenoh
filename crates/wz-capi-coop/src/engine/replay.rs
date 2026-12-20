@@ -103,6 +103,7 @@ use wz_session_core::session_actions::DeclaredKind;
 use wz_session_core::session_tables::told::Owed;
 use wz_session_core::session_tables::told::Telling;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
+#[cfg(any(feature = "interest-answer", feature = "group", feature = "liveliness"))]
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(
     feature = "interest-answer",
