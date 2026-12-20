@@ -17646,9 +17646,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The row an entity's word names while it stands, at the word's whole generation
-    /// (`SessionTables::row_of_entity_word`), read under a hold of the session as an operation on
+    /// (`SessionTables::row_of_entity_word`), read under a hold of its own as an operation on
     /// its rows takes one ([`Self::planned`]): of an open session, or of one a step ended that its
-    /// close has not let go of. `None` once the close let the session go.
+    /// close has not let go of. `None` once the close let the session go. What an operation that
+    /// takes the session's rows needs no more of than its own hold reads
+    /// ([`Self::undeclare_row_as`]).
+    #[cfg(any(feature = "router", feature = "set-reads"))]
     fn standing(&self, row: EntityRow) -> Option<Result<DeclaredRow, StaleWord>> {
         if let Some(live) = self.live() {
             return Some(tables(&live.0.app).row_of_entity_word(row.bits()));
@@ -19692,21 +19695,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
     #[inline(always)]
     fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
-        self.undeclare_row_as::<false>(row)
+        self.undeclare_row_as::<false>(row, None)
     }
 
     /// [`Self::undeclare_row`], which with `DETACHED` waits for none of the row's calls in flight
     /// on other threads: the call that ends last lets the row go, as one inside a callback does
     /// ([`Self::undeclare_entity_detached`]).
+    ///
+    /// `word`, where the port named the row by one, is read under the hold that takes the row out:
+    /// a word whose whole generation names no row standing undeclares nothing, answered as that
+    /// close's where it is one of a session its engine's row held before this one, and as unknown
+    /// otherwise. A row the close kept for its key goes here (`closed-entity-key` = `keep`).
     // Out of line: the port's undeclarations of every kind are this one call. A build that never
     // undeclares detached holds the one body of `false` alone, as it held before the detached
     // form was asked for.
     #[inline(never)]
-    fn undeclare_row_as<const DETACHED: bool>(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+    fn undeclare_row_as<const DETACHED: bool>(
+        &self,
+        row: DeclaredRow,
+        word: Option<u64>,
+    ) -> wz_capi_port::Retraction {
         let joins = !DETACHED && self.joins();
-        // The router hands the row nothing more once it no longer hosts it.
+        // The router hands the row nothing more once it no longer hosts it. It names the row by its
+        // handle, so a word is looked up before it: a session that routes alone is held once more
+        // for it.
         #[cfg(feature = "router")]
-        self.unhost_in_router(row);
+        if self.router.get().is_some()
+            && word.is_none_or(|word| {
+                !matches!(self.standing(EntityRow::from_bits(word)), Some(Err(_)))
+            })
+        {
+            self.unhost_in_router(row);
+        }
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
         let mut matched = false;
@@ -19720,8 +19740,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The aggregates the row's going retired, which the router hosted for it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut retired: Vec<DeclaredRow> = Vec::new();
-        // What the tables found of the row, `None` for no row: on an open session, or on one a
-        // step ended, which the program's close has not let go of yet. `None` whole once it has.
+        // What the tables found of the row, or of its word: on an open session, or on one a step
+        // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
             let found = match self.planned(|core, legs| {
                 #[cfg(feature = "liveliness-to-self")]
@@ -19736,12 +19756,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         own_token = Some(u64::from(token.id()));
                     }
                 }
-                let removed = core.undo(row, Going::Told, joins, legs);
+                let removed = Self::undo_named(core, row, word, joins, legs);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that
                 // did may now match no more.
-                if removed.is_some() && self.counted_locally(row.table) {
+                if matches!(removed, Ok(Some(_))) && self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
                 removed
@@ -19750,9 +19770,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // On a session a step ended the row goes all the same, through the same body, through
                 // legs that tell no one.
                 None => self.unreleased().map(|mut core| {
-                    let taken =
-                        core.0
-                            .undo(row, Going::Told, joins, &mut Legs::untold(self.unheld_tx()));
+                    let mut untold = Legs::untold(self.unheld_tx());
+                    let taken = Self::undo_named(&mut core.0, row, word, joins, &mut untold);
                     #[cfg(all(feature = "router", feature = "open-plan"))]
                     retired.extend(core.0.engine.aggregation.take_retired());
                     taken
@@ -19762,10 +19781,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it go: its callback let go of after the lock and waited for, as zenoh-pico's filter
             // takes its callbacks with it.
             match found {
-                Some(Some(Err(listener))) => {
-                    let _ = self.undeclare_row_as::<DETACHED>(DeclaredRow::of(listener));
+                Some(Ok(Some(Err(listener)))) => {
+                    let _ = self.undeclare_row_as::<DETACHED>(DeclaredRow::of(listener), None);
                 }
-                found => break found.map(|found| found.and_then(Result::ok)),
+                found => break found,
             }
         };
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
@@ -19774,37 +19793,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for aggregate in retired {
             self.unhost_in_router(aggregate);
         }
-        let retraction = match found {
-            Some(Some((Some(taken), _))) => {
-                drop(taken);
-                wz_capi_port::Retraction::Retracted
-            }
-            Some(Some((None, joined))) => {
-                self.release_joined(row, joined);
-                wz_capi_port::Retraction::Retracted
-            }
-            Some(None) => wz_capi_port::Retraction::Unknown,
-            // The close took the session's rows of the one table of entities: this one is out of
-            // its table once the close's walk reached it, and let go of once its last call ended.
-            // Out of its table, the row is dropped by whoever took it, after the lock: settled, no
-            // drop is under way. A write filter's row is of no such table
-            // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
-            // table, where no call of it runs, so its going waits for nothing.
-            None => {
-                if !DETACHED && row.table.listener().is_some() {
-                    self.join(&mut || {
-                        let still_held = {
-                            let guard = self.lock_called();
-                            tables(&guard.0.app).holds_row(row)
-                        };
-                        still_held || !self.releases().settled()
-                    });
+        let retraction =
+            match found {
+                Some(Ok(Some(Ok((Some(taken), _))))) => {
+                    drop(taken);
+                    wz_capi_port::Retraction::Retracted
                 }
-                wz_capi_port::Retraction::Closed
-            }
-        };
+                Some(Ok(Some(Ok((None, joined))))) => {
+                    self.let_go_when_joined(joined, |tables| tables.release_entity(row));
+                    wz_capi_port::Retraction::Retracted
+                }
+                Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
+                Some(_) => wz_capi_port::Retraction::Unknown,
+                // The close took the session's rows of the one table of entities: this one is out of
+                // its table once the close's walk reached it, and let go of once its last call ended.
+                // Out of its table, the row is dropped by whoever took it, after the lock: settled, no
+                // drop is under way. A write filter's row is of no such table
+                // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
+                // table, where no call of it runs, so its going waits for nothing.
+                None => {
+                    // A row the close kept for its key goes at its handle's undeclaration, what is
+                    // left of its callback dropped after the lock.
+                    #[cfg(feature = "zenoh-session-rules")]
+                    drop(self.kept_past_close().and_then(|mut core| {
+                        tables_mut(&mut core.0.app).release_closed(row, word?)
+                    }));
+                    if !DETACHED && row.table.listener().is_some() {
+                        self.join(&mut || {
+                            let still_held = {
+                                let guard = self.lock_called();
+                                tables(&guard.0.app).holds_row(row, word)
+                            };
+                            still_held || !self.releases().settled()
+                        });
+                    }
+                    wz_capi_port::Retraction::Closed
+                }
+            };
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) = own_token {
+        if let Some(token_id) =
+            own_token.filter(|_| matches!(retraction, wz_capi_port::Retraction::Retracted))
+        {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Delete,
                 keyexpr: own_key.as_str(),
@@ -19815,6 +19844,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_matching(matched);
         }
         retraction
+    }
+
+    /// Take `row` out of the tables of `core` (`undo`), where `word`, the one the
+    /// port named it by, names it still; what the word is of where it does not.
+    // Out of line: an open session's undeclaration and one a step ended take the row by it.
+    #[inline(never)]
+    fn undo_named(
+        core: &mut EngineState<L, C, Abi>,
+        row: DeclaredRow,
+        word: Option<u64>,
+        joins: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<Option<Result<TakenEntity<Abi>, MatchingListenerHandle>>, StaleWord> {
+        if let Some(word) = word {
+            tables(&core.app).row_of_entity_word(word)?;
+        }
+        Ok(core.undo(row, Going::Told, joins, legs))
     }
 
     /// The drops under way of the rows taken out of their tables, which an undeclaration after the
@@ -23741,51 +23787,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         // A matching listener on a filter is a row of the one table of entities, named by its
-        // word under a tag of its own, which the port keeps.
-        if let Some(word) = row.as_matching() {
-            return match self.retracting(word, |table| table == DeclaredTable::MatchingListeners) {
-                Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
-                Err(found) => found,
-            };
-        }
-        // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
-        // off the row: a write filter's row, a key's, or a word no row writes, is let be.
-        match self.retracting(row.bits(), |table| table.listener().is_some()) {
-            Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
-            Err(found) => {
-                // A row the close kept for its key goes at its handle's undeclaration, what is
-                // left of its callback dropped after the lock.
-                #[cfg(feature = "zenoh-session-rules")]
-                if matches!(found, wz_capi_port::Retraction::Closed) {
-                    drop(self.kept_past_close().and_then(|mut core| {
-                        tables_mut(&mut core.0.app).release_closed(row.bits())
-                    }));
-                }
-                found
-            }
-        }
-    }
-
-    /// The row a declaration's `word` names while it stands, of a table `of` admits, as an
-    /// undeclaration takes it; what the undeclaration answers where it names none: a word of a
-    /// session its engine's row held before this one, or of a session the close let go of, as
-    /// that close's, and any other, of another table among them, as unknown.
-    fn retracting(
-        &self,
-        word: u64,
-        of: impl FnOnce(DeclaredTable) -> bool,
-    ) -> Result<DeclaredRow, wz_capi_port::Retraction> {
+        // word under a tag of its own, which the port keeps. Every other kind is a row of that
+        // table too, whose kind `undeclare_row` reads off the row: a write filter's row, a key's,
+        // or a word no row writes, is let be.
+        let matching = row.as_matching();
+        let word = matching.unwrap_or(row.bits());
         match DeclaredRow::in_word(word) {
-            Some((named, _)) if of(named.table) => {
-                match self.standing(EntityRow::from_bits(word)) {
-                    Some(Ok(declared)) => Ok(declared),
-                    Some(Err(StaleWord::Unknown)) => Err(wz_capi_port::Retraction::Unknown),
-                    Some(Err(StaleWord::EarlierSession)) | None => {
-                        Err(wz_capi_port::Retraction::Closed)
-                    }
-                }
+            Some((named, _))
+                if match matching {
+                    Some(_) => named.table == DeclaredTable::MatchingListeners,
+                    None => named.table.listener().is_some(),
+                } =>
+            {
+                self.undeclare_row_as::<DETACHED>(named, Some(word))
             }
-            _ => Err(wz_capi_port::Retraction::Unknown),
+            _ => wz_capi_port::Retraction::Unknown,
         }
     }
 
