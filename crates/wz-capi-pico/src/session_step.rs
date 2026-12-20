@@ -12,7 +12,8 @@
 //! once a cycle. In the step the session reads what its links hold, keeps each lease, dials a lost
 //! link again, runs what is due and hands what it read to the callbacks, on the caller's thread.
 //! A step is refused while the read task runs, whether the open started it or
-//! `zp_start_read_task` did since.
+//! `zp_start_read_task` did since. The single-threaded arm has no read task: there the step is
+//! `zp_spin_once` with a bound on its wait and a report of what it left.
 
 use crate::result::{
     ZResult, ZEXT_ERR_READ_TASK_RUNS, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
@@ -129,6 +130,7 @@ pub unsafe extern "C" fn zext_session_step(
 fn step_unreported(handle: &crate::session::PicoSessionHandle, timeout_ms: u32) -> ZResult {
     // A session the application drives is stepped on its drive thread alone, and never from
     // inside its own step or a call into its transport.
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     if let Some(drive_thread) = handle.drive_thread.as_ref() {
         if let Some(code) = drive_thread.refuses_step() {
             return code;
@@ -146,6 +148,7 @@ fn step_reported(
     let reported = {
         let engine = crate::session::engine_held(handle);
         let step = || engine.step_reported(timeout_ms);
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         let (stepped, sends_not_made) = match handle.drive_thread.as_ref() {
             Some(drive_thread) => {
                 if let Some(code) = drive_thread.refuses_step() {
@@ -155,6 +158,9 @@ fn step_reported(
             }
             None => (step(), 0),
         };
+        // A build of one thread with no drive door has no drive thread to answer for.
+        #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+        let (stepped, sends_not_made) = (step(), 0);
         stepped.map(|done| zext_session_step_report_t {
             next_due_ms: done.next_due_ms,
             sends_not_made,

@@ -4,19 +4,25 @@
 //! `zext_config_set_drive`: how the session a config opens is driven, chosen at the open, and the
 //! drive thread of a session the application drives.
 //!
-//! A door wz has and zenoh-pico does not, declared in `zext.h` beside `zext_session_step`, in the
-//! multi-threaded arm whose read task it rules out. A session is driven by the library (the read
-//! task, as before: the default) or by the application (`docs/design/app-driven-session.md`).
+//! A door wz has and zenoh-pico does not, declared in `zext.h` beside `zext_session_step`, in
+//! either threading arm. A session is driven by the library (the read task, as before: the
+//! default) or by the application (`docs/design/app-driven-session.md`).
 //! Driven by the application, the session starts no read task whatever the open's options say,
 //! and the thread that opened it is its drive thread: every call into the program's transport is
 //! made on it (`wz_session_core::app_transport`, the transport bound to it), and the calls whose
 //! work is the drive's own (a step, the close) are refused on any other thread. The open only
 //! begins its dial, the steps complete the handshake, and a write made while no link is up is
 //! refused and counted (`wz_capi_coop::OpenUntil::DialBegun`).
+//!
+//! The single-threaded arm drives such a session with the same step. Its library takes one call
+//! at a time, so its own calls that drive a session (`zp_read`, `zp_spin_once`,
+//! `zp_send_keep_alive`, `zp_send_join`) are the drive thread's too ([`drive_call`]); another
+//! thread's other calls, made in turn, reach the program's transport as they do in the
+//! multi-threaded arm, held for the drive thread's next step.
 
 #[cfg(feature = "app-transport")]
 use alloc::sync::Arc;
-#[cfg(feature = "session-step")]
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "app-transport")]
@@ -30,7 +36,7 @@ use crate::config::ConfigState;
 use crate::ffi::guarded;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_NOT_DRIVE_THREAD;
-#[cfg(feature = "session-step")]
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
 use crate::result::ZEXT_ERR_STEP_REENTERED;
 #[cfg(feature = "config-drive")]
 use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_OK};
@@ -102,7 +108,7 @@ pub(crate) struct DriveThread {
     #[cfg(feature = "app-transport")]
     transport: Option<Arc<AppTransport>>,
     /// Whether a step of the session is under way, on the drive thread.
-    #[cfg(feature = "session-step")]
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     stepping: AtomicBool,
 }
 
@@ -127,7 +133,7 @@ impl DriveThread {
             word,
             #[cfg(feature = "app-transport")]
             transport: transport.cloned(),
-            #[cfg(feature = "session-step")]
+            #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
             stepping: AtomicBool::new(false),
         })
     }
@@ -144,7 +150,7 @@ impl DriveThread {
 
     /// The refusal of a step: off the drive thread, or made from inside a step or a call into the
     /// program's transport, which a step re-entered there would take the session under.
-    #[cfg(feature = "session-step")]
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
         if !self.here() {
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
@@ -176,7 +182,7 @@ impl DriveThread {
 
     /// Run `step` as the session's step: marked as under way for its length, however it ends, and
     /// begun and ended with what other threads left due on the program's transport made.
-    #[cfg(feature = "session-step")]
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
         struct Stepping<'a>(&'a DriveThread);
         impl Drop for Stepping<'_> {
@@ -207,6 +213,25 @@ impl DriveThread {
         wz_session_core::diag::flush();
         stepped
     }
+}
+
+/// Run `call`, a call of the single-threaded arm that drives the session (`zp_read`,
+/// `zp_spin_once`, `zp_send_keep_alive`, `zp_send_join`), as the session's drive allows it: for a
+/// session the application drives, refused off its drive thread or from inside its step or a call
+/// into its transport, and otherwise run as its step is ([`DriveThread::step`]); for one the
+/// library drives, as it is.
+#[cfg(not(feature = "multi-thread"))]
+pub(crate) fn drive_call<R>(
+    drive_thread: Option<&DriveThread>,
+    call: impl FnOnce() -> R,
+) -> Result<R, ZResult> {
+    let Some(drive_thread) = drive_thread else {
+        return Ok(call());
+    };
+    if let Some(code) = drive_thread.refuses_step() {
+        return Err(code);
+    }
+    Ok(drive_thread.step(call))
 }
 
 /// The session lets the transport's binding go; what other threads left due is made then.
@@ -328,6 +353,7 @@ mod tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -1307,5 +1333,226 @@ mod settle_tests {
         let unwound = unwound.expect("the step ran");
         assert!(result.is_err());
         assert_eq!(closes.made(), [failed, unwound], "made by an unwound step");
+    }
+}
+
+/// Sessions the application drives in the single-threaded arm, in the simulated world
+/// (`crate::sim_world`): its calls that drive a session are the drive thread's alone, and another
+/// thread's put, made in turn, goes out at the drive thread's next step.
+#[cfg(all(
+    test,
+    not(feature = "multi-thread"),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod one_thread_world_tests {
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+    use crate::session::{engine_held, session_handle};
+    use crate::session_step::zext_session_step;
+    use crate::sim_world::{Node, World};
+    use crate::{
+        z_close, z_closure_sample, z_closure_sample_move, z_declare_subscriber,
+        z_owned_closure_sample_t, z_owned_session_t, z_owned_subscriber_t, z_put, z_session_loan,
+        z_session_loan_mut, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t, zp_read, zp_send_join, zp_send_keep_alive,
+        zp_spin_once,
+    };
+
+    /// How many links of `node`'s session are up.
+    fn faces_up(node: &Node) -> usize {
+        // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+        unsafe { session_handle(z_session_loan(node.place())) }
+            .map_or(0, |handle| engine_held(handle).faces_up())
+    }
+
+    /// A put of one byte on `demo/a` on the session at `at`, and what it answered.
+    fn put_at(at: usize) -> ZResult {
+        let session = at as *const z_owned_session_t;
+        // SAFETY: a session of the world's, standing for the call; every other pointer is to a
+        // value of this frame.
+        unsafe {
+            let mut owned = z_owned_bytes_t::null_value();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_buf(&mut owned, b"v".as_ptr(), 1),
+                Z_OK
+            );
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+            let mut payload = z_moved_bytes_t { _this: owned };
+            z_put(
+                z_session_loan(session),
+                z_view_keyexpr_loan(&key),
+                &mut payload,
+                core::ptr::null(),
+            )
+        }
+    }
+
+    /// One more sample heard, on the counter `context` names.
+    unsafe extern "C" fn count_sample(
+        _sample: *const crate::pubsub::z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the counter of the test that declared the subscriber, which stands until the
+        // subscriber is let go of.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A subscriber of `demo/a` on `node`'s session, counting what it hears into `heard`, which
+    /// stands until the subscriber is let go of.
+    fn subscribe(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
+        let context = core::ptr::from_ref(heard).cast_mut().cast::<c_void>();
+        // SAFETY: every pointer is to a live value of this frame or the node's session; each
+        // owned block starts null.
+        unsafe {
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(count_sample), None, context),
+                Z_OK
+            );
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(node.place()),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    }
+
+    /// The six calls of the single-threaded arm that drive a session, made on the thread whose
+    /// session lies at `at`: the codes of the step, the read, the keep-alive, the join and the
+    /// close, and what the spin answered.
+    fn drive_calls(at: usize) -> ([ZResult; 5], bool) {
+        let session = at as *mut z_owned_session_t;
+        // SAFETY: a session of the world's, standing for the calls, one at a time.
+        unsafe {
+            let codes = [
+                zext_session_step(z_session_loan(session), 0, core::ptr::null_mut()),
+                zp_read(z_session_loan(session), core::ptr::null()),
+                zp_send_keep_alive(z_session_loan(session), core::ptr::null()),
+                zp_send_join(z_session_loan(session), core::ptr::null()),
+                z_close(z_session_loan_mut(session), core::ptr::null()),
+            ];
+            (codes, zp_spin_once(z_session_loan(session)))
+        }
+    }
+
+    /// Each call that drives an application-driven session is refused on another thread, the
+    /// spin answering false, and the session is left open and stepped by its drive thread. The
+    /// CONTROL is the drive thread's step, read, keep-alive and spin after it. Turned red by any
+    /// of the six reaching the session off the drive thread (`drive_call`, the close's
+    /// `refuses_call`, the step's `refuses_step`).
+    #[test]
+    fn the_calls_that_drive_a_session_are_refused_off_its_drive_thread() {
+        let world = World::new();
+        let listening = world.listening();
+        let driven = world.driven();
+        world.turns_until("the driven session's link to come up", || {
+            faces_up(&driven) == 1
+        });
+        let at = driven.place() as usize;
+        let elsewhere = std::thread::scope(|scope| {
+            scope
+                .spawn(move || drive_calls(at))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(elsewhere, ([ZEXT_ERR_NOT_DRIVE_THREAD; 5], false));
+        assert_eq!(
+            faces_up(&driven),
+            1,
+            "the refused close left the session open"
+        );
+        let session = driven.place();
+        // SAFETY: the test's session, on its drive thread.
+        unsafe {
+            assert_eq!(
+                zext_session_step(z_session_loan(session), 0, core::ptr::null_mut()),
+                Z_OK,
+                "CONTROL: the drive thread steps"
+            );
+            assert_ne!(
+                zp_read(z_session_loan(session), core::ptr::null()),
+                ZEXT_ERR_NOT_DRIVE_THREAD,
+                "CONTROL: the drive thread reads"
+            );
+            assert_eq!(
+                zp_send_keep_alive(z_session_loan(session), core::ptr::null()),
+                Z_OK,
+                "CONTROL: the drive thread keeps the link alive"
+            );
+            assert!(
+                zp_spin_once(z_session_loan(session)),
+                "CONTROL: the drive thread spins"
+            );
+        }
+        world.end([driven, listening]);
+    }
+
+    /// A put another thread makes in turn with the drive thread is taken and held: no byte of it
+    /// reaches the program's transport there, so the listener hears nothing, however often it
+    /// is stepped, until the drive thread's step writes it. The CONTROL is the listener's steps
+    /// before the drive thread's. Turned red by a put refused off the drive thread, and by one
+    /// sent from the thread that made it.
+    #[test]
+    fn a_put_made_in_turn_on_another_thread_goes_out_at_the_next_step() {
+        let world = World::new();
+        let listening = world.listening();
+        let driven = world.driven();
+        world.turns_until("the driven session's link to come up", || {
+            faces_up(&driven) == 1
+        });
+        let heard = AtomicUsize::new(0);
+        let mut subscriber = subscribe(&listening, &heard);
+        world.turns_until("the subscriber to be told to the driven session", || {
+            put_at(driven.place() as usize);
+            heard.load(Ordering::SeqCst) > 0
+        });
+        // Every put of the drive thread's heard before the one of the other thread is made.
+        world.turns_to_rest();
+        heard.store(0, Ordering::SeqCst);
+        let at = driven.place() as usize;
+        let put = std::thread::scope(|scope| {
+            scope
+                .spawn(move || put_at(at))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(put, Z_OK, "the put is taken off the drive thread");
+        for _ in 0..4 {
+            // SAFETY: the listening session, which the library drives, stepped from the test.
+            let stepped = unsafe {
+                zext_session_step(z_session_loan(listening.place()), 0, core::ptr::null_mut())
+            };
+            assert_eq!(stepped, Z_OK);
+        }
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            0,
+            "CONTROL: nothing of the put left the other thread"
+        );
+        world.turns_until("the held put to be heard", || {
+            heard.load(Ordering::SeqCst) > 0
+        });
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "the put went out once");
+        // SAFETY: the subscriber declared above, let go of once, before its counter.
+        unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+        world.end([driven, listening]);
     }
 }
