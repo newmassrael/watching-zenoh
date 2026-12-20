@@ -408,6 +408,10 @@ look bounded at nothing, by the stacks:
 
 A wait over both answered every link of the program's once anything had come; it answers what came.
 
+Measured over main `1ff2802d48` with step 2c-1, flash: nostd +0, pdef -32, api -64, ship -48; RAM +0
+in each. None of the four holds the program's transport, so what the marks took away is not in
+these; what an empty step executes there is counted apart.
+
 2b-2 is the rest of step 2: the slot of a row in a session with one reader, the one hold of a step
 that finds input, and the refusal by name.
 
