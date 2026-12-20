@@ -533,6 +533,27 @@ mod tests {
         a_take_holds_until_its_guard_drops::<OneThread>();
     }
 
+    /// A value lent under its caller's own guard is reached and written, and the lock is free again
+    /// once the lend ends; one lent beside a holder fails at once. Turned red by a lend that waits
+    /// for the holder, or that reaches the value beside it (`super::lend_guarded`).
+    #[cfg(all(feature = "threads", feature = "std", debug_assertions))]
+    #[test]
+    fn a_value_is_lent_under_its_callers_guard_and_never_beside_a_holder() {
+        use super::{lend_guarded, try_lock_ranked, PlacedLock};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use wz_runtime_coop::sync::HoldRank;
+        let slot = PlacedLock::new(0_u32);
+        // SAFETY: this thread alone reaches the lock, which no hold or lend is made of meanwhile.
+        *unsafe { lend_guarded(&slot, HoldRank::ReadSlot) } = 7;
+        let held = try_lock_ranked(&slot, HoldRank::ReadSlot).expect("the lend is over");
+        assert_eq!(*held, 7, "what the lend wrote");
+        let beside = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: the lend fails before it reaches the value, which is what is asked.
+            let _ = unsafe { lend_guarded(&slot, HoldRank::ReadSlot) };
+        }));
+        assert!(beside.is_err(), "a lend beside a holder");
+    }
+
     /// A lock of `F` made in two steps, its value written after at the place the lock handed back,
     /// holds it and lets go as one made with a maker, and the place lies inside the lock's bytes.
     fn a_lock_made_in_two_steps_holds_what_was_written<F: LockForm>() {
