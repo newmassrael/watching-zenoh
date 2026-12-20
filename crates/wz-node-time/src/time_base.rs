@@ -36,22 +36,13 @@
 //! waits until it is told, on a waker it watches the time base with ([`TimeBaseWatch`]), which
 //! each word wakes, so the engine's one wait (over its links) is ended by the word too.
 //!
-//! A word wakes in place. The waits lie in a table kept in order of deadline, the latest first, so
-//! the ones whose time has come are taken from its end, earliest first; the watches lie in a list
-//! threaded through the watches themselves, each kept in place by its owner. The wakers then run
-//! with no lock of the time base held, at most `WAKE_BATCH` at a time from a batch on the stack
-//! of the caller, so a word takes no memory however many it wakes.
-//!
-//! ## Room
-//!
-//! The waits lie in a table of the time base. A session that takes no memory once it is open sets
-//! aside, when it opens, the slots its waits will use ([`TimeBaseHold::reserve`]): the table grows
-//! then, and a wait made from the room it is given ([`TimeBaseRoom`]) lies in one of those slots
-//! and never grows it. One past the room's slots is refused and counted
-//! ([`TimeBaseHold::refused`]), and ends at once, as one whose time has come does. A wait made with
-//! no room ([`TimeBaseRef::sleep_until`]) grows a full table, for an engine whose timers start
-//! while it runs and have no count at its open. A watch takes no slot and no memory of the time
-//! base, however many sessions watch it: its owner's memory is its place in the list.
+//! A word wakes in place. The waits and the watches lie in two lists threaded through themselves,
+//! each in its owner's memory, kept where it is while it is linked: a wait polled is pinned, and a
+//! watch given a waker is too. So neither takes memory of the time base, however many sessions
+//! wait on it. The waits are kept in order of deadline, the earliest first, so the ones whose time
+//! has come are taken from the start of their list. The wakers then run with no lock of the time
+//! base held, at most `WAKE_BATCH` at a time from a batch on the stack of the caller, so a word
+//! takes no memory however many it wakes.
 //!
 //! ## Holding
 //!
@@ -77,7 +68,6 @@ use core::ptr;
 use core::task::{Context, Poll, Waker};
 
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 
 use wz_host_sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "threads")]
@@ -136,88 +126,75 @@ impl Program {
     }
 }
 
-/// How many wakers a word takes from the tables at a time, to wake once it has let go of their
+/// How many wakers a word takes from the lists at a time, to wake once it has let go of their
 /// lock: the batch lies on the stack of the caller.
 const WAKE_BATCH: usize = 16;
 
-/// A wait registered for a time.
-struct Sleeper {
-    id: u64,
-    deadline_ns: u64,
-    waker: Waker,
-    /// Whether it lies in a slot a room set aside ([`TimeBaseRoom`]).
-    roomed: bool,
-}
-
-/// A watch as its time base links it ([`TimeBaseWatch`]): read and written under the time base's
-/// lock alone.
-struct WatchLink {
-    /// The waker each word wakes: some while the watch is linked, none before it is and after.
+/// A wait or a watch as its time base links it ([`ProgramSleep`], [`TimeBaseWatch`]), in its
+/// owner's memory: read and written under the time base's lock alone, but for a wait's deadline,
+/// written once as the wait is made.
+struct Link {
+    /// A wait's deadline, which its list is kept in the order of; a watch's last word, the one
+    /// that took a clone of its waker, so a word that resumes after a batch wakes each watch once,
+    /// though the list changed between its batches.
+    key: u64,
+    /// The waker the time base wakes: some while the wait or watch is linked, none before and
+    /// after.
     waker: Option<Waker>,
-    /// The last word that took a clone of the waker, so a word that resumes after a batch wakes
-    /// each watch once, though the list changed between its batches.
-    woken: u64,
-    /// The watch linked before this one, null at the list's end.
-    next: *const UnsafeCell<WatchLink>,
+    /// The link after this one in its list, null at the list's end.
+    next: *const UnsafeCell<Link>,
 }
 
-/// The slots the rooms of a time base set aside in its table of waits, and how many of them hold
-/// a wait.
-#[derive(Clone, Copy)]
-struct Slots {
-    set_aside: usize,
-    taken: usize,
-}
-
-impl Slots {
-    const NONE: Self = Self {
-        set_aside: 0,
-        taken: 0,
-    };
-
-    /// The slots set aside that hold no entry. A room let go of while a wait of it still waits
-    /// leaves more taken than set aside until that wait ends, and none free.
-    fn free(self) -> usize {
-        self.set_aside.saturating_sub(self.taken)
-    }
-
-    fn take(&mut self) {
-        self.taken += 1;
-    }
-
-    fn give(&mut self) {
-        self.taken = self.taken.saturating_sub(1);
+impl Link {
+    const fn new(key: u64) -> UnsafeCell<Self> {
+        UnsafeCell::new(Self {
+            key,
+            waker: None,
+            next: ptr::null(),
+        })
     }
 }
 
-/// The waits and the watches a time base holds. The table's capacity is at least its length and
-/// its free slots ([`Slots::free`]) together, so a wait of a room is placed with no allocation.
+/// Unlink `link` from the list `head` starts, if it is linked: its waker, to let go of after the
+/// lock.
+///
+/// # Safety
+///
+/// Under the time base's lock, and `link` is of that list while it has a waker. Every link of
+/// the list stands until it unlinks itself under the lock.
+unsafe fn unlink(head: *mut *const UnsafeCell<Link>, link: &UnsafeCell<Link>) -> Option<Waker> {
+    let this = ptr::from_ref(link);
+    // SAFETY: the caller's. A link with a waker is in the list, so the walk reaches it, and it is
+    // read only through `link`.
+    unsafe {
+        let waker = (*link.get()).waker.take()?;
+        let mut at = head;
+        while *at != this {
+            at = &raw mut (*(**at).get()).next;
+        }
+        *at = (*link.get()).next;
+        (*link.get()).next = ptr::null();
+        Some(waker)
+    }
+}
+
+/// The waits and the watches a time base links, each in its owner's memory, so neither takes any
+/// of the time base's however many there are.
 struct Sleepers {
-    next_id: u64,
-    /// In order of deadline, the latest first; of two with one deadline, the one registered first
-    /// is nearer the end, and is woken first.
-    waiting: Vec<Sleeper>,
-    wait_slots: Slots,
-    /// The waits refused for want of a slot, under the current lease.
-    refused: u64,
+    /// The wait of the earliest deadline, which links the next; of two with one deadline, the one
+    /// linked first comes first. Null when none is linked.
+    waits: *const UnsafeCell<Link>,
     /// The watch linked last, which links the one before it; null when none is.
-    watches: *const UnsafeCell<WatchLink>,
+    watches: *const UnsafeCell<Link>,
     /// The words begun, the last of them the number a word marks the watches it takes with.
     words: u64,
 }
 
-// SAFETY: the watches the list links are read and written under the time base's lock alone, and
-// a watch may be woken and let go of from any thread (`TimeBaseWatch` is `Send + Sync`).
+// SAFETY: the waits and watches the lists link are read and written under the time base's lock
+// alone, and a waker may be woken and let go of from any thread.
 unsafe impl Send for Sleepers {}
 
-/// Why a time base gave no room.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoomRefused {
-    /// The heap refused the growth of the table a reservation asked for; nothing was set aside.
-    NoMemory,
-}
-
-/// The wakers taken from the tables under their lock, to wake after it: the first `len` slots
+/// The wakers taken from the lists under their lock, to wake after it: the first `len` slots
 /// hold one each, and the rest were never written, so making a batch writes nothing but its length.
 struct WakeBatch {
     wakers: [MaybeUninit<Waker>; WAKE_BATCH],
@@ -371,93 +348,38 @@ impl WakeSection {
 impl Sleepers {
     const fn new() -> Self {
         Self {
-            next_id: 0,
-            waiting: Vec::new(),
-            wait_slots: Slots::NONE,
-            refused: 0,
+            waits: ptr::null(),
             watches: ptr::null(),
             words: 0,
         }
     }
 
-    /// An id no wait of the time base has had, across leases too, so a wait of an earlier lease
-    /// removes nothing of a later one.
-    fn next_id(&mut self) -> u64 {
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        id
-    }
-
-    /// Set aside `waits` slots of waits, the table grown to hold them; `NoMemory`, with nothing
-    /// set aside, when the heap refuses.
-    fn set_aside(&mut self, waits: usize) -> Result<(), RoomRefused> {
-        let wait_slots = Slots {
-            set_aside: self
-                .wait_slots
-                .set_aside
-                .checked_add(waits)
-                .ok_or(RoomRefused::NoMemory)?,
-            ..self.wait_slots
-        };
-        self.waiting
-            .try_reserve(wait_slots.free())
-            .map_err(|_| RoomRefused::NoMemory)?;
-        self.wait_slots = wait_slots;
-        Ok(())
-    }
-
-    /// Give back slots a room set aside. The table keeps its capacity, for the next room.
-    fn give_back(&mut self, waits: usize) {
-        self.wait_slots.set_aside = self.wait_slots.set_aside.saturating_sub(waits);
-    }
-
-    /// Place a wait for `deadline_ns` that `waker` wakes, in a free slot when `roomed`: its id, or
-    /// `None`, counted, for a room with no slot free.
-    fn place_wait(&mut self, deadline_ns: u64, waker: &Waker, roomed: bool) -> Option<u64> {
-        if roomed {
-            if self.wait_slots.free() == 0 {
-                self.refused = self.refused.saturating_add(1);
-                return None;
+    /// Give the wait `link` is `waker`: linked after every wait of its deadline or an earlier one
+    /// when it is not yet, or in place of the waker it has when that one would wake another task.
+    ///
+    /// # Safety
+    ///
+    /// `link` is a pinned wait's (`ProgramSleep::poll`), which unlinks itself before it goes.
+    unsafe fn link_wait(&mut self, link: &UnsafeCell<Link>, waker: &Waker) {
+        let entry = link.get();
+        // SAFETY: under the time base's lock, which every reader and writer of a link holds, and
+        // every link of the list stands until it unlinks itself under it.
+        unsafe {
+            if let Some(held) = &mut (*entry).waker {
+                if !held.will_wake(waker) {
+                    held.clone_from(waker);
+                }
+                return;
             }
-            self.wait_slots.take();
-        } else {
-            // Room for this wait beside every free slot, so a wait of a room is still placed with
-            // no allocation however many waits of none came before it.
-            self.waiting.reserve(self.wait_slots.free() + 1);
+            let deadline_ns = (*entry).key;
+            let mut at = &raw mut self.waits;
+            while !(*at).is_null() && (*(**at).get()).key <= deadline_ns {
+                at = &raw mut (*(**at).get()).next;
+            }
+            (*entry).waker = Some(waker.clone());
+            (*entry).next = *at;
+            *at = ptr::from_ref(link);
         }
-        let id = self.next_id();
-        let at = self
-            .waiting
-            .partition_point(|entry| entry.deadline_ns > deadline_ns);
-        self.waiting.insert(
-            at,
-            Sleeper {
-                id,
-                deadline_ns,
-                waker: waker.clone(),
-                roomed,
-            },
-        );
-        Some(id)
-    }
-
-    /// Take the wait `id` names out of its table, if the table still holds it.
-    fn remove_wait(&mut self, id: u64) -> Option<Sleeper> {
-        let at = self.waiting.iter().position(|entry| entry.id == id)?;
-        let sleeper = self.waiting.remove(at);
-        if sleeper.roomed {
-            self.wait_slots.give();
-        }
-        Some(sleeper)
-    }
-
-    /// Take the wait of the earliest deadline out of its table.
-    fn pop_wait(&mut self) -> Option<Sleeper> {
-        let sleeper = self.waiting.pop()?;
-        if sleeper.roomed {
-            self.wait_slots.give();
-        }
-        Some(sleeper)
     }
 
     /// Give the watch `link` is `waker`: linked first in the list when it is not yet, or in place
@@ -465,9 +387,8 @@ impl Sleepers {
     ///
     /// # Safety
     ///
-    /// `link` is a pinned watch's (`TimeBaseWatch::watch`), which unlinks itself
-    /// (`Self::unlink_watch`) before it goes.
-    unsafe fn link_watch(&mut self, link: &UnsafeCell<WatchLink>, waker: Waker) -> Option<Waker> {
+    /// `link` is a pinned watch's (`TimeBaseWatch::watch`), which unlinks itself before it goes.
+    unsafe fn link_watch(&mut self, link: &UnsafeCell<Link>, waker: Waker) -> Option<Waker> {
         // SAFETY: under the time base's lock, which every reader and writer of a link holds.
         let entry = unsafe { &mut *link.get() };
         let replaced = entry.waker.replace(waker);
@@ -478,26 +399,9 @@ impl Sleepers {
         replaced
     }
 
-    /// Unlink the watch `link` is, if it is linked: its waker, to let go of after the lock.
-    fn unlink_watch(&mut self, link: &UnsafeCell<WatchLink>) -> Option<Waker> {
-        let this = ptr::from_ref(link);
-        // SAFETY: under the time base's lock, as above. A watch with a waker is linked, so the
-        // walk reaches it; every link it passes is a watch that stands until it unlinks itself
-        // under this lock, and the watch itself is read only through `link`.
-        unsafe {
-            let waker = (*link.get()).waker.take()?;
-            let mut at = &raw mut self.watches;
-            while *at != this {
-                at = &raw mut (*(**at).get()).next;
-            }
-            *at = (*link.get()).next;
-            Some(waker)
-        }
-    }
-
     /// Keep in `batch` the wakers of the watches the word `word` names has not taken (every watch,
     /// for a word not yet begun, which this begins), which stay linked, and then of the waits whose
-    /// time has come by `now`, earliest first, which leave their table: whether the batch filled
+    /// time has come by `now`, earliest first, which leave their list: whether the batch filled
     /// with some left for another.
     fn take_due(&mut self, now: u64, word: &mut Option<u64>, batch: &mut WakeBatch) -> bool {
         let word = *word.get_or_insert_with(|| {
@@ -506,29 +410,32 @@ impl Sleepers {
         });
         let mut at = self.watches;
         while !at.is_null() {
-            // SAFETY: a link of the list, under the time base's lock (`Self::unlink_watch`).
+            // SAFETY: a link of the list, under the time base's lock (`unlink`).
             let entry = unsafe { &mut *(*at).get() };
-            if entry.woken != word {
+            if entry.key != word {
                 if batch.is_full() {
                     return true;
                 }
-                entry.woken = word;
+                entry.key = word;
                 if let Some(waker) = &entry.waker {
                     batch.push(waker.clone());
                 }
             }
             at = entry.next;
         }
-        while self
-            .waiting
-            .last()
-            .is_some_and(|last| last.deadline_ns <= now)
-        {
-            if batch.is_full() {
-                return true;
-            }
-            if let Some(sleeper) = self.pop_wait() {
-                batch.push(sleeper.waker);
+        // SAFETY: as above; a wait's link is written through its cell alone, beside the deadline
+        // its owner reads.
+        unsafe {
+            while !self.waits.is_null() && (*(*self.waits).get()).key <= now {
+                if batch.is_full() {
+                    return true;
+                }
+                let first = (*self.waits).get();
+                self.waits = (*first).next;
+                (*first).next = ptr::null();
+                if let Some(waker) = (*first).waker.take() {
+                    batch.push(waker);
+                }
             }
         }
         false
@@ -627,7 +534,6 @@ impl TimeBase {
     /// Install `program` under a new lease, for its first hold; the lease. The time base is new or
     /// retired: no hold of it stands, its epoch is even and its mark is zero.
     fn install(&self, program: Program) -> u64 {
-        locked(&self.sleepers).refused = 0;
         // SAFETY: no hold of the time base stands, so no reading reaches `program` (`TimeBase`'s
         // `Sync`), and its slot holds no read: a retirement took the last one.
         unsafe { (*self.program.get()).write(program) };
@@ -676,7 +582,7 @@ impl TimeBase {
         }
     }
 
-    /// Wake every watch, and every wait whose time has come by `now`, which leaves its table, a
+    /// Wake every watch, and every wait whose time has come by `now`, which leaves its list, a
     /// batch at a time, each batch with no lock of the time base held. One body for the word and
     /// the retirement, which wakes at the end of time.
     #[inline(never)]
@@ -697,34 +603,6 @@ impl TimeBase {
         }
     }
 
-    /// Register a wait for `deadline_ns` that `waker` wakes, in a slot a room set aside when
-    /// `roomed`, or give the wait `id` names this waker: the id of the wait, or `None` when the
-    /// rooms have no slot free.
-    fn register(
-        &self,
-        id: Option<u64>,
-        deadline_ns: u64,
-        waker: &Waker,
-        roomed: bool,
-    ) -> Option<u64> {
-        let mut sleepers = locked(&self.sleepers);
-        if let Some(id) = id {
-            if let Some(entry) = sleepers.waiting.iter_mut().find(|entry| entry.id == id) {
-                if !entry.waker.will_wake(waker) {
-                    entry.waker = waker.clone();
-                }
-                return Some(id);
-            }
-        }
-        sleepers.place_wait(deadline_ns, waker, roomed)
-    }
-
-    /// Remove the wait `id` names, if the time base still holds it; its waker goes after the lock.
-    fn deregister(&self, id: u64) {
-        let removed = locked(&self.sleepers).remove_wait(id);
-        drop(removed);
-    }
-
     /// A hold more of the time base, taken from one that stands.
     fn hold_again(&self) {
         self.holders.fetch_add(1, Ordering::Relaxed);
@@ -741,7 +619,7 @@ impl TimeBase {
     }
 
     /// End the lease, at its last hold's drop: the program's read goes, with no lock of the time
-    /// base held while its own drop runs, and every wait still registered is woken to read the time
+    /// base held while its own drop runs, and every wait still linked is woken to read the time
     /// base as past its deadline. No watch is linked: each is a hold, unlinked before it lets go.
     fn retire(&self) {
         // Every reading of the lease was made before the last hold's drop, which this is; one made
@@ -813,66 +691,6 @@ impl TimeBaseHold {
     pub fn advanced(&self) {
         self.base.wake(self.now_ns());
     }
-
-    /// Set aside `waits` slots for waits, for a session that takes no memory once it is open: the
-    /// time base's table grows now, and every wait made from the room returned lies in one of its
-    /// slots, until the room goes and gives them back. The room is a hold of the time base as well.
-    ///
-    /// `RoomRefused::NoMemory`, with nothing set aside, when the heap refuses the growth.
-    pub fn reserve(&self, waits: usize) -> Result<TimeBaseRoom, RoomRefused> {
-        locked(&self.base.sleepers).set_aside(waits)?;
-        Ok(TimeBaseRoom {
-            hold: self.clone(),
-            waits,
-        })
-    }
-
-    /// How many waits the rooms of the time base had no slot for since its program was installed:
-    /// each ended at once.
-    pub fn refused(&self) -> u64 {
-        locked(&self.base.sleepers).refused
-    }
-}
-
-/// Slots a session set aside in a time base when it opened ([`TimeBaseHold::reserve`]), which its
-/// waits lie in, and a hold of the time base. The slots go back when this is dropped; a wait of it
-/// still waiting keeps its slot until it ends.
-pub struct TimeBaseRoom {
-    hold: TimeBaseHold,
-    waits: usize,
-}
-
-impl TimeBaseRoom {
-    /// [`TimeBaseRef::sleep_until`] in a slot of this room: a wait that, when the room has no slot
-    /// free as it is first polled, ends at once and is counted ([`TimeBaseHold::refused`]). The wait
-    /// is a hold of the time base until it is dropped, so it reads the program's time after the
-    /// room went.
-    pub fn sleep_until(&self, deadline_ns: u64) -> ProgramSleep {
-        self.hold.base.hold_again();
-        ProgramSleep {
-            time: TimeBaseRef {
-                base: self.hold.base,
-                lease: self.hold.lease,
-            },
-            deadline_ns,
-            registered: None,
-            roomed: true,
-        }
-    }
-}
-
-impl Drop for TimeBaseRoom {
-    fn drop(&mut self) {
-        locked(&self.hold.base.sleepers).give_back(self.waits);
-    }
-}
-
-impl fmt::Debug for TimeBaseRoom {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TimeBaseRoom")
-            .field("waits", &self.waits)
-            .finish_non_exhaustive()
-    }
 }
 
 /// A watch of a time base: once given a waker ([`Self::watch`]), the time base wakes it at each
@@ -886,7 +704,7 @@ impl fmt::Debug for TimeBaseRoom {
 /// inside a wake of the same time base, on the thread that wakes, returns at once.
 pub struct TimeBaseWatch {
     hold: TimeBaseHold,
-    link: UnsafeCell<WatchLink>,
+    link: UnsafeCell<Link>,
     /// Linked, the watch is read where it lies, so it stays there until it is dropped.
     _pinned: PhantomPinned,
 }
@@ -903,11 +721,7 @@ impl TimeBaseWatch {
     pub fn new(hold: &TimeBaseHold) -> Self {
         Self {
             hold: hold.clone(),
-            link: UnsafeCell::new(WatchLink {
-                waker: None,
-                woken: 0,
-                next: ptr::null(),
-            }),
+            link: Link::new(0),
             _pinned: PhantomPinned,
         }
     }
@@ -928,7 +742,9 @@ impl TimeBaseWatch {
 impl Drop for TimeBaseWatch {
     fn drop(&mut self) {
         let base = self.hold.base;
-        let unlinked = locked(&base.sleepers).unlink_watch(&self.link);
+        // SAFETY: under the time base's lock; a watch with a waker is of its list of watches
+        // (`Sleepers::link_watch`).
+        let unlinked = unsafe { unlink(&raw mut locked(&base.sleepers).watches, &self.link) };
         if let Some(unlinked) = unlinked {
             drop(unlinked);
             base.waking.pass();
@@ -1002,14 +818,15 @@ impl TimeBaseRef {
     }
 
     /// A wait that ends when the program's time reaches `deadline_ns` and the program says so
-    /// ([`TimeBaseHold::advanced`]), or at once when it has already. It takes no slot of a room:
-    /// its table grows when it is full ([`TimeBaseRoom::sleep_until`] is the wait that does not).
+    /// ([`TimeBaseHold::advanced`]), or at once when it has already. It takes no memory of the
+    /// time base: polled, the wait is its own place in the time base's list, so it is awaited
+    /// pinned.
     pub fn sleep_until(&self, deadline_ns: u64) -> ProgramSleep {
         ProgramSleep {
             time: *self,
-            deadline_ns,
-            registered: None,
-            roomed: false,
+            link: Link::new(deadline_ns),
+            linked: false,
+            _pinned: PhantomPinned,
         }
     }
 
@@ -1043,24 +860,39 @@ impl fmt::Debug for TimeBaseRef {
 /// A wait for a time of the program's ([`TimeBaseRef::sleep_until`]).
 pub struct ProgramSleep {
     time: TimeBaseRef,
-    deadline_ns: u64,
-    /// The wait the time base holds for this one, once it has been polled and not ended.
-    registered: Option<u64>,
-    /// Whether it lies in a slot a room set aside ([`TimeBaseRoom::sleep_until`]), and is a hold of
-    /// the time base until it is dropped.
-    roomed: bool,
+    /// The wait's place in the time base's list, and its deadline.
+    link: UnsafeCell<Link>,
+    /// Whether the wait may lie in the list: set as it links itself and cleared as it unlinks
+    /// itself, so a wait that never waited ends with no lock taken. A word that takes it out of the
+    /// list leaves it set.
+    linked: bool,
+    /// Linked, the wait is read where it lies, so it stays there until it is dropped.
+    _pinned: PhantomPinned,
 }
+
+// SAFETY: the link is read and written under the time base's lock alone, but for the deadline,
+// written once as the wait is made; a waker may be woken and let go of from any thread.
+unsafe impl Send for ProgramSleep {}
+// SAFETY: as above; a shared reference reads nothing else of the wait.
+unsafe impl Sync for ProgramSleep {}
 
 impl ProgramSleep {
     /// Whether the time has come.
     fn due(&self) -> bool {
-        self.time.now_ns() >= self.deadline_ns
+        // SAFETY: the deadline is written as the wait is made alone; the time base writes the
+        // link's other fields, through the cell, under its lock.
+        let deadline_ns = unsafe { (*self.link.get()).key };
+        self.time.now_ns() >= deadline_ns
     }
 
-    /// The time base lets go of this wait.
+    /// The time base lets go of this wait; its waker goes after the lock.
     fn forget(&mut self) {
-        if let Some(id) = self.registered.take() {
-            self.time.base.deregister(id);
+        if core::mem::take(&mut self.linked) {
+            // SAFETY: under the time base's lock; a wait with a waker is of its list of waits
+            // (`Sleepers::link_wait`).
+            let unlinked =
+                unsafe { unlink(&raw mut locked(&self.time.base.sleepers).waits, &self.link) };
+            drop(unlinked);
         }
     }
 }
@@ -1069,21 +901,18 @@ impl Future for ProgramSleep {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
+        // SAFETY: nothing is moved out of the wait, which stays where it is until its drop unlinks
+        // it.
+        let this = unsafe { self.get_unchecked_mut() };
         if this.due() {
             this.forget();
             return Poll::Ready(());
         }
-        this.registered =
-            this.time
-                .base
-                .register(this.registered, this.deadline_ns, cx.waker(), this.roomed);
-        // A room with no slot free: the wait ends at once, and the time base counted it.
-        if this.registered.is_none() {
-            return Poll::Ready(());
-        }
+        // SAFETY: the wait is pinned, and its drop unlinks it (`Self::forget`).
+        unsafe { locked(&this.time.base.sleepers).link_wait(&this.link, cx.waker()) };
+        this.linked = true;
         // Read again: a program that moved its time and said so between the first reading and the
-        // registration found no wait to wake, and its time is seen here.
+        // link found no wait to wake, and its time is seen here.
         if this.due() {
             this.forget();
             return Poll::Ready(());
@@ -1095,15 +924,13 @@ impl Future for ProgramSleep {
 impl Drop for ProgramSleep {
     fn drop(&mut self) {
         self.forget();
-        if self.roomed {
-            let_go_of(self.time.base);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::pin::pin;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
     use std::sync::{Arc, Mutex as StdMutex};
@@ -1211,8 +1038,8 @@ mod tests {
         (wakes, waker)
     }
 
-    fn poll(sleep: &mut ProgramSleep, waker: &Waker) -> Poll<()> {
-        Pin::new(sleep).poll(&mut Context::from_waker(waker))
+    fn poll(sleep: Pin<&mut ProgramSleep>, waker: &Waker) -> Poll<()> {
+        sleep.poll(&mut Context::from_waker(waker))
     }
 
     #[test]
@@ -1235,8 +1062,8 @@ mod tests {
     fn a_wait_ends_when_the_programs_time_reaches_it_and_the_program_says_so() {
         let (now, hold) = time_at(0);
         let (wakes, waker) = wakes();
-        let mut sleep = time_of(&hold).sleep_until(1_000);
-        assert!(poll(&mut sleep, &waker).is_pending());
+        let mut sleep = pin!(time_of(&hold).sleep_until(1_000));
+        assert!(poll(sleep.as_mut(), &waker).is_pending());
 
         // Short of the deadline and told: nothing is woken.
         now.store(999, Ordering::SeqCst);
@@ -1250,7 +1077,7 @@ mod tests {
         // Told: the wait is woken once, and ends.
         hold.advanced();
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
-        assert!(poll(&mut sleep, &waker).is_ready());
+        assert!(poll(sleep.as_mut(), &waker).is_ready());
         hold.advanced();
         assert_eq!(
             wakes.0.load(Ordering::SeqCst),
@@ -1264,8 +1091,8 @@ mod tests {
         let (now, hold) = time_at(0);
         let (wakes, waker) = wakes();
         now.store(50, Ordering::SeqCst);
-        let mut sleep = time_of(&hold).sleep_until(50);
-        assert!(poll(&mut sleep, &waker).is_ready());
+        let mut sleep = pin!(time_of(&hold).sleep_until(50));
+        assert!(poll(sleep.as_mut(), &waker).is_ready());
         assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
     }
 
@@ -1273,8 +1100,8 @@ mod tests {
     fn a_dropped_wait_is_not_woken() {
         let (now, hold) = time_at(0);
         let (wakes, waker) = wakes();
-        let mut sleep = time_of(&hold).sleep_until(10);
-        assert!(poll(&mut sleep, &waker).is_pending());
+        let mut sleep = Box::pin(time_of(&hold).sleep_until(10));
+        assert!(poll(sleep.as_mut(), &waker).is_pending());
         drop(sleep);
         now.store(10, Ordering::SeqCst);
         hold.advanced();
@@ -1289,8 +1116,8 @@ mod tests {
         assert_eq!(hold, other);
         let time = time_of(&hold);
         let (wakes, waker) = wakes();
-        let mut sleep = time.sleep_until(1_000);
-        assert!(poll(&mut sleep, &waker).is_pending());
+        let mut sleep = pin!(time.sleep_until(1_000));
+        assert!(poll(sleep.as_mut(), &waker).is_pending());
 
         drop(hold);
         assert_eq!(drops.load(Ordering::SeqCst), 0, "a hold remains");
@@ -1312,7 +1139,7 @@ mod tests {
             1,
             "the wait still held was let go"
         );
-        assert!(poll(&mut sleep, &waker).is_ready());
+        assert!(poll(sleep.as_mut(), &waker).is_ready());
     }
 
     /// A watch of `hold`'s time base that wakes `waker`, in a place of its own.
@@ -1464,102 +1291,116 @@ mod tests {
         }
     }
 
-    /// Once a room is set aside, words take no memory, however many waits they end and watches
-    /// they wake: the waits are taken in place and the wakers woken from a batch on the stack.
-    /// CONTROL: a wait of no room grows its table when it is full. Turned red by a word that
-    /// gathers the wakers it wakes into a new vector, or a wait of a room that grows its table.
+    /// Words take no memory, however many waits they end and watches they wake: the waits are
+    /// taken from their list in place and the wakers woken from a batch on the stack. Turned red by
+    /// a word that gathers the wakers it wakes into a new vector.
     #[test]
-    fn words_take_no_memory_once_a_room_is_set_aside() {
-        const WAITS: usize = 4;
+    fn words_take_no_memory_however_many_they_wake() {
+        const WAITS: u64 = 4;
         let (now, hold) = time_at(0);
-        let room = hold.reserve(WAITS).expect("the heap gives the room");
         let (watched, watcher) = wakes();
         let _watch = watching(&hold, watcher);
         let (_ended, waker) = wakes();
-        let mut sleeps: Vec<ProgramSleep> = (1..=WAITS as u64)
-            .map(|at| room.sleep_until(1_000 * at))
+        let mut sleeps: Vec<Pin<Box<ProgramSleep>>> = (1..=WAITS)
+            .map(|at| Box::pin(time_of(&hold).sleep_until(1_000 * at)))
             .collect();
         // Warm the calls once, so what a first call makes of the thread's own is not counted.
         hold.advanced();
         let before = allocations();
         for round in 1..=100u64 {
             for sleep in &mut sleeps {
-                let _ = poll(sleep, &waker);
+                let _ = poll(sleep.as_mut(), &waker);
             }
             now.store(round * 500, Ordering::SeqCst);
             hold.advanced();
         }
-        assert_eq!(
-            allocations() - before,
-            0,
-            "a word after the room took memory"
-        );
+        assert_eq!(allocations() - before, 0, "a word took memory");
         assert!(
             sleeps
                 .iter_mut()
-                .all(|sleep| poll(sleep, &waker).is_ready()),
-            "every wait of the room ended"
+                .all(|sleep| poll(sleep.as_mut(), &waker).is_ready()),
+            "every wait ended"
         );
         assert_eq!(
             watched.0.load(Ordering::SeqCst),
             101,
             "each word woke the watch"
         );
-        assert_eq!(hold.refused(), 0, "the room had a slot for each");
-
-        // CONTROL: a wait of no room, past the capacity the table has, takes memory.
-        let mut filled: Vec<ProgramSleep> = (0..64)
-            .map(|_| time_of(&hold).sleep_until(u64::MAX))
-            .collect();
-        let before = allocations();
-        for sleep in &mut filled {
-            assert!(poll(sleep, &waker).is_pending());
-        }
-        assert!(
-            allocations() > before,
-            "CONTROL: a wait of no room grows its table"
-        );
     }
 
-    /// A room's waits past its slots are refused and counted, with no memory taken: a refused wait
-    /// ends at once, and a slot given back is taken again. A reservation the heap cannot give sets
-    /// nothing aside. Turned red by a wait of a full room that grows its table, or a refusal left
-    /// uncounted.
+    /// However many sessions wait on one time base, a wait takes no memory of it as it is linked:
+    /// the third and every later wait as the first, where a table of the waits grew as each came
+    /// past its capacity. Turned red by a wait that the time base places in memory of its own.
     #[test]
-    fn a_rooms_wait_past_its_slots_is_refused_and_counted() {
+    fn a_third_sessions_wait_takes_no_memory_of_the_time_base() {
+        const SESSIONS: usize = 64;
         let (now, hold) = time_at(0);
-        assert_eq!(
-            hold.reserve(usize::MAX).err(),
-            Some(RoomRefused::NoMemory),
-            "the heap cannot give a room of every slot"
-        );
-        let room = hold.reserve(1).expect("the heap gives the room");
-        let (_woken, waker) = wakes();
-        let mut waiting = room.sleep_until(1_000);
-        assert!(
-            poll(&mut waiting, &waker).is_pending(),
-            "the room's one wait"
-        );
-
+        let (ended, waker) = wakes();
+        let mut sleeps: Vec<Pin<Box<ProgramSleep>>> = (0..SESSIONS)
+            .map(|_| Box::pin(time_of(&hold).sleep_until(5)))
+            .collect();
         let before = allocations();
-        let mut refused = room.sleep_until(1_000);
-        assert!(
-            poll(&mut refused, &waker).is_ready(),
-            "a wait the room has no slot for ends at once"
+        for sleep in &mut sleeps {
+            assert!(poll(sleep.as_mut(), &waker).is_pending());
+        }
+        assert_eq!(
+            allocations() - before,
+            0,
+            "a wait took memory as it was linked"
         );
-        assert_eq!(allocations() - before, 0, "a refusal took memory");
-        assert_eq!(hold.refused(), 1, "the refusal is counted");
-
-        // The slot given back is taken again.
-        now.store(1_000, Ordering::SeqCst);
+        now.store(5, Ordering::SeqCst);
         hold.advanced();
-        assert!(poll(&mut waiting, &waker).is_ready());
-        let mut next = room.sleep_until(2_000);
-        assert!(
-            poll(&mut next, &waker).is_pending(),
-            "the slot the ended wait gave back"
+        assert_eq!(ended.0.load(Ordering::SeqCst), SESSIONS, "every wait, once");
+    }
+
+    /// A wait polled again with another waker wakes that one when its time comes, once, and not
+    /// the one it had. Turned red by a wait linked again for its second waker, which the word
+    /// would take twice, or one that keeps the first.
+    #[test]
+    fn a_wait_polled_again_wakes_its_last_waker_alone() {
+        let (now, hold) = time_at(0);
+        let (first, first_waker) = wakes();
+        let (second, second_waker) = wakes();
+        let mut sleep = pin!(time_of(&hold).sleep_until(10));
+        assert!(poll(sleep.as_mut(), &first_waker).is_pending());
+        assert!(poll(sleep.as_mut(), &second_waker).is_pending());
+        now.store(10, Ordering::SeqCst);
+        hold.advanced();
+        assert_eq!(first.0.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            second.0.load(Ordering::SeqCst),
+            1,
+            "the word woke the last waker once"
         );
-        assert_eq!(hold.refused(), 1);
+        assert!(poll(sleep.as_mut(), &second_waker).is_ready());
+    }
+
+    /// A wait dropped between others leaves them linked: a word still ends every wait whose time
+    /// has come. Turned red by an unlinking that cuts the list at the wait it takes out.
+    #[test]
+    fn a_dropped_wait_leaves_the_others_waiting() {
+        let (now, hold) = time_at(0);
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let mut sleeps: Vec<(Pin<Box<ProgramSleep>>, Waker)> = (1..=3u64)
+            .map(|name| {
+                let waker = Waker::from(Arc::new(Logs {
+                    name,
+                    log: log.clone(),
+                }));
+                (Box::pin(time_of(&hold).sleep_until(10 * name)), waker)
+            })
+            .collect();
+        for (sleep, waker) in &mut sleeps {
+            assert!(poll(sleep.as_mut(), waker).is_pending());
+        }
+        drop(sleeps.remove(1));
+        now.store(30, Ordering::SeqCst);
+        hold.advanced();
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![1, 3],
+            "every wait that stands, once"
+        );
     }
 
     /// A word ends the waits whose time has come earliest first, and of two with one deadline the
@@ -1569,18 +1410,19 @@ mod tests {
     fn a_word_ends_the_waits_earliest_deadline_first() {
         let (now, hold) = time_at(0);
         let log = Arc::new(StdMutex::new(Vec::new()));
-        let mut sleeps: Vec<(ProgramSleep, Waker)> = [(1, 30), (2, 10), (3, 20), (4, 10), (5, 40)]
-            .into_iter()
-            .map(|(name, deadline)| {
-                let waker = Waker::from(Arc::new(Logs {
-                    name,
-                    log: log.clone(),
-                }));
-                (time_of(&hold).sleep_until(deadline), waker)
-            })
-            .collect();
+        let mut sleeps: Vec<(Pin<Box<ProgramSleep>>, Waker)> =
+            [(1, 30), (2, 10), (3, 20), (4, 10), (5, 40)]
+                .into_iter()
+                .map(|(name, deadline)| {
+                    let waker = Waker::from(Arc::new(Logs {
+                        name,
+                        log: log.clone(),
+                    }));
+                    (Box::pin(time_of(&hold).sleep_until(deadline)), waker)
+                })
+                .collect();
         for (sleep, waker) in &mut sleeps {
-            assert!(poll(sleep, waker).is_pending());
+            assert!(poll(sleep.as_mut(), waker).is_pending());
         }
         now.store(30, Ordering::SeqCst);
         hold.advanced();
@@ -1602,10 +1444,11 @@ mod tests {
             .map(|_| watching(&hold, watcher.clone()))
             .collect();
         let (ended, waker) = wakes();
-        let mut sleeps: Vec<ProgramSleep> =
-            (0..many).map(|_| time_of(&hold).sleep_until(5)).collect();
+        let mut sleeps: Vec<Pin<Box<ProgramSleep>>> = (0..many)
+            .map(|_| Box::pin(time_of(&hold).sleep_until(5)))
+            .collect();
         for sleep in &mut sleeps {
-            assert!(poll(sleep, &waker).is_pending());
+            assert!(poll(sleep.as_mut(), &waker).is_pending());
         }
         now.store(5, Ordering::SeqCst);
         hold.advanced();
@@ -1765,47 +1608,6 @@ mod tests {
             read(base, second),
             100,
             "the next lease read the mark of the one before"
-        );
-    }
-
-    /// A wait of a room is a hold of its time base until it is dropped: it reads the program's time
-    /// after the room and every other hold went, and the program's read goes with it. CONTROL: a
-    /// wait of no room taken the same way reads past every deadline then. Turned red by a wait of a
-    /// room that takes no hold, or one that does not let it go.
-    #[test]
-    fn a_wait_of_a_room_holds_its_time_base_until_it_is_dropped() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let hold = TimeBaseHold::new(Box::new(CountsDrops(drops.clone())));
-        let room = hold.reserve(1).expect("the heap gives the room");
-        let mut roomed = room.sleep_until(1_000);
-        let (_wakes, waker) = wakes();
-        assert!(
-            poll(&mut roomed, &waker).is_pending(),
-            "the wait lies in the room's slot"
-        );
-        let unroomed = time_of(&hold).sleep_until(1_000);
-        drop(room);
-        drop(hold);
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            0,
-            "the wait of the room holds"
-        );
-        assert_eq!(
-            roomed.time.now_ns(),
-            7,
-            "the program's time, its hold standing"
-        );
-        drop(roomed);
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            1,
-            "the wait was the last hold"
-        );
-        assert_eq!(
-            unroomed.time.now_ns(),
-            u64::MAX,
-            "CONTROL: a wait of no room holds nothing"
         );
     }
 
@@ -2017,11 +1819,12 @@ mod tests {
     }
 
     /// A session that reads its clock and closes on one thread while the program drops its own hold
-    /// on another: the session reads under its room, a hold, and lets the room go after its last
-    /// reading, as an engine lets go of the room of its word after every other part of its state,
-    /// so whichever drop is the last, no reading finds the program gone and the program's read goes
-    /// once. Under Miri a reading of the program after it went is an error of its own. Turned red
-    /// by a room that holds no time base, or a session that lets its room go before it reads.
+    /// on another: the session reads under the watch of its word, a hold, and lets the watch go
+    /// after its last reading, as an engine lets go of its word after every other part of its
+    /// state, so whichever drop is the last, no reading finds the program gone and the program's
+    /// read goes once. Under Miri a reading of the program after it went is an error of its own.
+    /// Turned red by a watch that holds no time base, or a session that lets its word go before it
+    /// reads.
     #[cfg(feature = "threads")]
     #[test]
     fn a_session_closing_while_the_program_drops_its_hold_reads_no_program_gone() {
@@ -2032,12 +1835,12 @@ mod tests {
                 now: Arc::new(AtomicU64::new(5)),
                 drops: drops.clone(),
             }));
-            let room = program.reserve(0).expect("the heap gives the room");
-            // SAFETY: the session's thread reads the reference only while its room, a hold, stands.
+            let word = TimeBaseWatch::new(&program);
+            // SAFETY: the session's thread reads the reference only while its word, a hold, stands.
             let clock = unsafe { program.time() };
             let session = std::thread::spawn(move || {
                 let read = clock.now_ns();
-                drop(room);
+                drop(word);
                 read
             });
             drop(program);

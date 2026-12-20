@@ -45,8 +45,8 @@
 (*   The open's watch of the session's wake is replaced before the parts   *)
 (*     go (crates/wz-capi-coop/src/engine/open.rs:304); that order is the  *)
 (*     wake's, not the clock's, and is not modelled.                       *)
-(*   A wait of a room holds the time base as a hold does (time_base.rs:831)*)
-(*     and is not modelled apart.                                          *)
+(*   A wait holds no time base and is not modelled: once the last hold     *)
+(*     goes, it reads the time base as past every deadline.                *)
 (***************************************************************************)
 EXTENDS Naturals
 
