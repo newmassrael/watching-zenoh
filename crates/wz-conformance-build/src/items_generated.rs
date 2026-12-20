@@ -1298,12 +1298,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "first",
     ),
     (
-        "held-payload-pieces",
-        "WZ_POLICY_HELD_PAYLOAD_PIECES",
-        &["whole", "fragments"],
-        "whole",
-    ),
-    (
         "keyexpr-canonical-only",
         "WZ_POLICY_KEYEXPR_CANONICAL_ONLY",
         &["off", "on"],

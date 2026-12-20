@@ -182,7 +182,7 @@ one value (those the zenoh session rules carry), so a fold inside it turns the t
   - `policy.rs::drops`, `::fails_unsent`, `::refuses_unlinked`, `::lost_at`, `::zenoh_name`.
 - `wz-capi-coop/src/arena.rs::keeps_handed` (HeldPublishDrop) and
   `engine/filter_scope.rs::under` (WriteFilterScope).
-- `wz-capi-pico/src/get.rs::lend_parts` (HeldPayloadPieces), and `replay_publisher.rs` (4) and
+- `wz-capi-pico/src/replay_publisher.rs` (4) and
   `replay_subscriber.rs` (2) (ReplayReplyShape, ReplayLiveBeforeAnswer).
 
 Where each value comes from, and what the step did (branch `ib5-1218`):
