@@ -1034,7 +1034,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
                         "other/s",
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                         ),
@@ -2297,7 +2297,7 @@ mod searches {
                             "other/s",
                             WireKey::literal(),
                             None,
-                            wz_capi_port::EntityOrder::subscriber(
+                            wz_capi_port::ListenerAsk::subscriber(
                                 Locality::Any,
                                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                             ),
@@ -2368,7 +2368,7 @@ mod searches {
                                 "other/s",
                                 WireKey::literal(),
                                 None,
-                                wz_capi_port::EntityOrder::subscriber(
+                                wz_capi_port::ListenerAsk::subscriber(
                                     Locality::Any,
                                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                                 ),

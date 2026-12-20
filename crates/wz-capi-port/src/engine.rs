@@ -39,7 +39,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::TokenRef;
-use crate::declare_request::{EntityOrder, FilterOrder};
+use crate::declare_request::{FilterOrder, ListenerAsk, OrderCallback};
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FilterId, FilterPlane, KeyHold, LinksNotHonoured, MatchId,
@@ -260,7 +260,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         keyexpr: &str,
         wire: WireKey,
         retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
+        order: ListenerAsk<OrderCallback<Self::Callbacks>>,
     ) -> Result<Declared<EntityRow>, Refusal>;
 
     // The operations below that state a set of links (policy `entity-link-restriction`) are each
@@ -279,7 +279,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
+        order: ListenerAsk<OrderCallback<Self::Callbacks>>,
     ) -> Result<Declared<EntityRow>, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
@@ -296,7 +296,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         wire: WireKey,
         links: EntityLinks,
         retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
+        order: ListenerAsk<OrderCallback<Self::Callbacks>>,
     ) -> Result<Declared<EntityRow>, Refusal> {
         LinksNotHonoured::unless_unruled(links)?;
         self.declare_entity_on_link_set(keyexpr, wire, links.set(), retraction, order)

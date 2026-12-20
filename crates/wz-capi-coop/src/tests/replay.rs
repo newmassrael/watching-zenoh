@@ -31,7 +31,7 @@ fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -381,7 +381,7 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
             "k/named/a",
             WireKey::aliased_tail(id, "/a".len()),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -1488,7 +1488,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             "demo/stale/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,

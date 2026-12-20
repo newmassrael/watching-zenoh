@@ -45,7 +45,7 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -330,7 +330,7 @@ fn hearing(session: &IpEngine) -> Keys {
             "demo/set/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());

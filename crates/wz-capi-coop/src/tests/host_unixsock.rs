@@ -101,7 +101,7 @@ fn a_unixsock_listener_s_read_waits_past_a_look_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);

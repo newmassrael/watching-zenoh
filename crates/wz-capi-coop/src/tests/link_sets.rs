@@ -72,7 +72,7 @@ fn subscriber_on(
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -996,7 +996,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
                     WireKey::literal(),
                     one_link(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     ),
@@ -1069,7 +1069,7 @@ mod world {
                 WireKey::literal(),
                 links,
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.payload.to_vec());
@@ -1302,7 +1302,7 @@ mod world {
                     "demo/q/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -1374,7 +1374,7 @@ mod world {
                 WireKey::literal(),
                 links,
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.payload.to_vec());
@@ -1487,7 +1487,7 @@ mod world {
                     "demo/g/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -1577,7 +1577,7 @@ fn a_subscriber_that_hears_every_link_is_declared_to_its_set_alone() {
                     WireKey::literal(),
                     links,
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             into.fetch_add(1, Ordering::SeqCst);
@@ -1699,7 +1699,7 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
                 WireKey::literal(),
                 one_link(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(),)
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(),)
             ),
             Err(Refusal::NotHonoured(StatementNotHonoured::Links))
         );
@@ -1708,7 +1708,7 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
             WireKey::literal(),
             LinkRestriction::Any,
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink()),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink()),
         );
         assert!(taken.is_ok(), "no set is never refused: {taken:?}");
         sim.reads_until(&engine, "the router to see the subscriber", || {
@@ -1789,7 +1789,7 @@ fn a_limited_liveliness_token_is_refused_by_name() {
                     WireKey::literal(),
                     one_link(),
                     None,
-                    wz_capi_port::EntityOrder::token()
+                    wz_capi_port::ListenerAsk::token(())
                 )
                 .map(|declared| declared.id),
             Err(Refusal::NotHonoured(StatementNotHonoured::Links))
@@ -1800,7 +1800,7 @@ fn a_limited_liveliness_token_is_refused_by_name() {
                 WireKey::literal(),
                 LinkRestriction::Any,
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id);
         assert!(taken.is_ok(), "no set is never refused: {taken:?}");

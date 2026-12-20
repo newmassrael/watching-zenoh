@@ -34,7 +34,7 @@ fn subscribe(engine: &IpEngine, keyexpr: &str, history: bool) -> (EntityRow, Hea
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(history, sink),
         )
         .expect("the engine has liveliness")
         .id;
@@ -68,7 +68,7 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
                 "demo/alive/a",
                 WireKey::literal(),
                 Some(RetractionKey::literal()),
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -77,7 +77,7 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
                 "demo/alive/b",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -134,7 +134,7 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
                 "demo/alive/x",
                 WireKey::aliased(prefix, Some("/x".to_owned())),
                 Some(RetractionKey::declared(prefix, "/x")),
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -276,7 +276,7 @@ fn the_close_takes_the_sessions_tokens_out_of_its_tables() {
                 "demo/closing/token",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .expect("the engine has liveliness");
         assert_eq!(
@@ -467,7 +467,7 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
                         key,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::token(),
+                        wz_capi_port::ListenerAsk::token(()),
                     )
                     .expect("the engine has liveliness")
                     .id
@@ -529,7 +529,7 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token(),
+                    wz_capi_port::ListenerAsk::token(()),
                 )
                 .expect("the engine has liveliness")
                 .id
@@ -605,7 +605,7 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(true, sink),
+                wz_capi_port::ListenerAsk::liveliness_subscriber(true, sink),
             )
             .expect("the engine has liveliness")
             .id;
@@ -646,7 +646,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
                 "demo/mine",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -727,7 +727,7 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
                     "demo/mine",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token(),
+                    wz_capi_port::ListenerAsk::token(()),
                 )
                 .map(|declared| declared.id)
                 .expect("the engine has liveliness");

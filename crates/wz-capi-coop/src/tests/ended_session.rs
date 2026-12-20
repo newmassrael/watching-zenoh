@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use wz_capi_port::{
-    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionApi, SessionDrive, SubscriberSink,
+    EntityRow, FilterPlane, ListenerAsk, MatchingSink, SessionApi, SessionDrive, SubscriberSink,
     WireKey,
 };
 use wz_session_core::locality::Locality;
@@ -338,7 +338,11 @@ fn a_door_reads_the_start_the_end_and_the_close_in_one_reading() {
 }
 
 /// Declare the entity `order` makes on `key` of `engine`.
-fn declare(engine: &SimEngine, key: &str, order: EntityOrder) -> EntityRow {
+fn declare(
+    engine: &SimEngine,
+    key: &str,
+    order: ListenerAsk<wz_capi_port::OrderCallback>,
+) -> EntityRow {
     engine
         .declare_entity_on_wire(key, WireKey::literal(), None, order)
         .expect("a row is free")
@@ -363,7 +367,7 @@ fn watched() -> (MatchingSink, Weak<()>) {
 /// go of by the undeclaration, and a second undeclaration and the close let go of nothing more.
 fn let_go_of_after_the_end(
     key: &str,
-    order: impl Fn(Dropped) -> EntityOrder,
+    order: impl Fn(Dropped) -> ListenerAsk<wz_capi_port::OrderCallback>,
     rows: impl Fn(&SimEngine) -> usize,
 ) {
     each_seed(|seed| {
@@ -396,7 +400,7 @@ fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
     let_go_of_after_the_end(
         "demo/ended/s",
         |guard| {
-            EntityOrder::subscriber(
+            ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _held = &guard;
@@ -416,7 +420,7 @@ fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
     let_go_of_after_the_end(
         "demo/ended/q",
         |guard| {
-            EntityOrder::queryable(
+            ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -442,7 +446,7 @@ fn a_liveliness_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_o
     let_go_of_after_the_end(
         "demo/ended/l",
         |guard| {
-            EntityOrder::liveliness_subscriber(
+            ListenerAsk::liveliness_subscriber(
                 false,
                 LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
                     let _held = &guard;
@@ -460,7 +464,7 @@ fn a_token_undeclared_after_a_step_ended_the_session_leaves_its_table() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
-        let id = declare(&engine, "demo/ended/t", EntityOrder::token());
+        let id = declare(&engine, "demo/ended/t", ListenerAsk::token(()));
         let tokens =
             |engine: &SimEngine| engine.read_tables(|tables| tables.tokens().iter().count());
         end_by_a_step(&sim, router, &engine);
@@ -669,7 +673,7 @@ fn keeping(
     declare(
         engine,
         key,
-        EntityOrder::queryable(
+        ListenerAsk::queryable(
             Locality::Any,
             false,
             false,

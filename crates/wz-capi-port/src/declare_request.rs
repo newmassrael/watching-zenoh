@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a door states of an entity it declares past its key: the order of an entity whose row
-//! keeps a callback ([`EntityOrder`]), the write filter of a publisher or a querier
+//! What a door states of an entity it declares past its key: the ask of an entity whose row
+//! keeps a callback ([`ListenerAsk`], of the callbacks [`OrderCallback`] names), the write filter of a publisher or a querier
 //! ([`FilterOrder`]), and what a declaration refused answers ([`DeclareRefusal`]). The key step
 //! both are declared with is the session's tables' own
 //! (`wz_session_core::session_tables::own_key`).
@@ -11,13 +11,13 @@ use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::row_callback::EntityCallback;
-use wz_session_core::session_tables::ListenerAsk;
 
 use crate::{EngineCallbacks, FilterPlane, PortCallbacks, Refusal, WireKey};
 
 pub use wz_session_core::session_tables::own_key::{non_wild_prefix, HeldDeclaration, OwnPrefix};
+pub use wz_session_core::session_tables::ListenerAsk;
 
-/// The callbacks an order of an engine's callback set holds, a kind's only where the port states
+/// The callbacks an ask of an engine's callback set holds, a kind's only where the port states
 /// that kind (`queryable`, `liveliness`): elsewhere the kind's type is
 /// [`core::convert::Infallible`], so an order of it cannot be made and every arm that reads it is
 /// left out of the build.
@@ -45,168 +45,19 @@ impl<A: EngineCallbacks> OrderCallbacks for A {
     type Token = core::convert::Infallible;
 }
 
-/// The callback an order hands the entity's row, of the callback set `A`.
-pub type OrderCallback<A> = EntityCallback<
+/// The callback an entity's ask hands its row, of the callback set `A` of the engine the ask is
+/// handed to ([`crate::SessionApi::Callbacks`]): the port's own unless the engine names another.
+///
+/// A kind beside the subscriber is stated only in a build with its capability (`queryable`,
+/// `liveliness`), so an ask no engine of the build serves cannot be made. An engine that keeps a
+/// body per kind matches it whole ([`ListenerAsk::into_callback`]), and refuses a kind it does
+/// not serve, which another crate of the same build may have turned on.
+pub type OrderCallback<A = PortCallbacks> = EntityCallback<
     <A as AbiCallbacks>::Sample,
     <A as OrderCallbacks>::Liveliness,
     <A as OrderCallbacks>::Token,
     <A as OrderCallbacks>::Queryable,
 >;
-
-/// The entity a declaration makes, as the row the engine keeps of it: its kind and the facts only
-/// that kind states (what a door states of the entity past its key),
-/// and its callback, which goes with its row, or with the refusal. The door that declares the
-/// entity knows its kind and makes the order of it (`Self::subscriber` and its kin), so an
-/// engine reads the kind as data ([`Self::ask`]) and moves the order into its row whole
-/// ([`Self::into_ask`]); an engine that keeps a body per kind takes it apart by kind
-/// ([`Self::into_kind`]).
-///
-/// A kind beside the subscriber is made only in a build with its capability (`queryable`,
-/// `liveliness`), so an order no engine of the build serves cannot be made. An engine refuses a
-/// kind it does not serve, which another crate of the same build may have turned on.
-///
-/// Its callbacks are of the callback set `A` of the engine the order is handed to
-/// ([`SessionApi::Callbacks`]): the port's own unless the engine names another.
-pub struct EntityOrder<A: EngineCallbacks = PortCallbacks>(ListenerAsk<OrderCallback<A>>);
-
-impl<A: EngineCallbacks> EntityOrder<A> {
-    /// A subscriber receiving the publications `allowed_origin` admits, handing them to `sink`.
-    pub const fn subscriber(allowed_origin: Locality, sink: A::Sample) -> Self {
-        Self(ListenerAsk::subscriber(allowed_origin, sink))
-    }
-
-    /// A queryable answering the queries `allowed_origin` admits, handing them to `sink`: whether
-    /// its declaration says it answers `complete`ly, and whether it answers for a history cache
-    /// (an advanced publisher's cache, a replay publisher's), which an engine that keeps rows for
-    /// caches (`MAX_HISTORY_QUERYABLES`) counts there and one that keeps none counts as any
-    /// queryable.
-    #[cfg(feature = "queryable")]
-    pub const fn queryable(
-        allowed_origin: Locality,
-        complete: bool,
-        history: bool,
-        sink: A::Queryable,
-    ) -> Self {
-        Self(ListenerAsk::queryable(
-            allowed_origin,
-            complete,
-            history,
-            sink,
-        ))
-    }
-
-    /// The order of a queryable, marked a history cache's; an order of another kind as it was.
-    #[cfg(feature = "queryable")]
-    pub fn history_cache(self) -> Self {
-        Self(self.0.history_cache())
-    }
-
-    /// A liveliness token.
-    #[cfg(feature = "liveliness")]
-    pub const fn token() -> Self {
-        Self(ListenerAsk::token(()))
-    }
-
-    /// A liveliness subscriber handing the tokens' changes to `sink`, the tokens already alive
-    /// first with `history`.
-    #[cfg(feature = "liveliness")]
-    pub const fn liveliness_subscriber(history: bool, sink: A::Liveliness) -> Self {
-        Self(ListenerAsk::liveliness_subscriber(history, sink))
-    }
-
-    /// The order as the row reads it: its kind and its facts.
-    pub const fn ask(&self) -> &ListenerAsk<OrderCallback<A>> {
-        &self.0
-    }
-
-    /// The order as the row keeps it, its callback to be made into the row's.
-    pub fn into_ask(self) -> ListenerAsk<OrderCallback<A>> {
-        self.0
-    }
-
-    /// The order taken apart by its kind, for an engine that keeps a body per kind.
-    pub fn into_kind(self) -> OrderKind<A> {
-        let ask = self.0;
-        let allowed_origin = ask.origin();
-        #[cfg(feature = "queryable")]
-        let complete = ask.complete();
-        #[cfg(any(feature = "queryable", feature = "liveliness"))]
-        let history = ask.history();
-        match ask.into_callback() {
-            EntityCallback::Samples(sink) => OrderKind::Subscriber {
-                allowed_origin,
-                sink,
-            },
-            #[cfg(feature = "queryable")]
-            EntityCallback::Queries(sink) => OrderKind::Queryable {
-                complete,
-                history,
-                allowed_origin,
-                sink,
-            },
-            #[cfg(not(feature = "queryable"))]
-            EntityCallback::Queries(never) => match never {},
-            #[cfg(feature = "liveliness")]
-            EntityCallback::Token(()) => OrderKind::Token,
-            #[cfg(feature = "liveliness")]
-            EntityCallback::Tokens(sink) => OrderKind::LivelinessSubscriber { history, sink },
-            #[cfg(not(feature = "liveliness"))]
-            EntityCallback::Token(never) | EntityCallback::Tokens(never) => match never {},
-        }
-    }
-}
-
-/// An order taken apart by its kind ([`EntityOrder::into_kind`]): each kind with the facts only
-/// it states. A kind beside the subscriber is a variant only in a build with its capability
-/// (`queryable`, `liveliness`). A crate that matches it keeps an arm for the kinds it does not
-/// serve, which another crate of the same build may have turned on.
-#[non_exhaustive]
-pub enum OrderKind<A: EngineCallbacks = PortCallbacks> {
-    /// A subscriber.
-    Subscriber {
-        /// Whose publications it receives.
-        allowed_origin: Locality,
-        /// Its callback, let go of with its row, or with the refusal.
-        sink: A::Sample,
-    },
-    /// A queryable.
-    #[cfg(feature = "queryable")]
-    Queryable {
-        /// Whether its declaration says it answers completely.
-        complete: bool,
-        /// Whether it answers for a history cache ([`EntityOrder::queryable`]).
-        history: bool,
-        /// Whose queries it answers.
-        allowed_origin: Locality,
-        /// Its callback, let go of with its row, or with the refusal.
-        sink: A::Queryable,
-    },
-    /// A liveliness token.
-    #[cfg(feature = "liveliness")]
-    Token,
-    /// A liveliness subscriber.
-    #[cfg(feature = "liveliness")]
-    LivelinessSubscriber {
-        /// Whether the tokens already alive are delivered first.
-        history: bool,
-        /// Its callback, let go of with its row, or with the refusal.
-        sink: A::Liveliness,
-    },
-}
-
-// The witness that a build with neither capability states a subscriber alone: the binding below is
-// irrefutable only while that holds, so such a build that could state another kind fails here.
-#[cfg(not(any(feature = "queryable", feature = "liveliness")))]
-impl<A: EngineCallbacks> EntityOrder<A> {
-    /// The subscriber the order states: whose publications it receives, and its callback.
-    pub fn into_subscriber(self) -> (Locality, A::Sample) {
-        let OrderKind::Subscriber {
-            allowed_origin,
-            sink,
-        } = self.into_kind();
-        (allowed_origin, sink)
-    }
-}
 
 /// Why an entity's declaration on its own key declared nothing, by the step that refused: an ABI
 /// answers a refused declaration of the key at the key's own door, and a refused entity at the
@@ -257,9 +108,10 @@ mod tests {
     fn a_build_without_the_other_kinds_orders_a_subscriber_alone() {
         use core::sync::atomic::{AtomicUsize, Ordering};
         use wz_session_core::locality::Locality;
+        use wz_session_core::row_callback::EntityCallback;
         use wz_session_core::sink::SampleRef;
 
-        use super::EntityOrder;
+        use super::{ListenerAsk, OrderCallback};
         use crate::SubscriberSink;
 
         static DROPPED: AtomicUsize = AtomicUsize::new(0);
@@ -269,9 +121,10 @@ mod tests {
         }
         // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
         let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
-        let order: EntityOrder = EntityOrder::subscriber(Locality::Remote, sink);
-        let (origin, sink) = order.into_subscriber();
-        assert_eq!(origin, Locality::Remote);
+        let order: ListenerAsk<OrderCallback> = ListenerAsk::subscriber(Locality::Remote, sink);
+        assert_eq!(order.origin(), Locality::Remote);
+        // Irrefutable only while the build states no other kind, so one that could fails here.
+        let EntityCallback::Samples(sink) = order.into_callback();
         assert_eq!(
             DROPPED.load(Ordering::SeqCst),
             0,
@@ -288,10 +141,10 @@ mod tests {
     fn an_order_states_its_kind_and_is_taken_apart_by_it() {
         use core::sync::atomic::{AtomicUsize, Ordering};
         use wz_session_core::locality::Locality;
-        use wz_session_core::row_callback::ListenerKind;
+        use wz_session_core::row_callback::{EntityCallback, ListenerKind};
         use wz_session_core::sink::SampleRef;
 
-        use super::{EntityOrder, OrderKind};
+        use super::{ListenerAsk, OrderCallback};
         use crate::SubscriberSink;
 
         static DROPPED: AtomicUsize = AtomicUsize::new(0);
@@ -301,29 +154,24 @@ mod tests {
         }
         // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
         let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
-        let order: EntityOrder = EntityOrder::subscriber(Locality::Remote, sink);
-        assert_eq!(order.ask().kind(), ListenerKind::Samples);
-        match order.into_kind() {
-            OrderKind::Subscriber {
-                allowed_origin,
-                sink,
-            } => {
-                assert_eq!(allowed_origin, Locality::Remote);
-                assert_eq!(
-                    DROPPED.load(Ordering::SeqCst),
-                    0,
-                    "the callback is handed on"
-                );
-                drop(sink);
-            }
-            #[allow(unreachable_patterns)]
-            _ => panic!("a subscriber's order taken apart as another kind"),
-        }
+        let order: ListenerAsk<OrderCallback> = ListenerAsk::subscriber(Locality::Remote, sink);
+        assert_eq!(order.kind(), ListenerKind::Samples);
+        assert_eq!(order.origin(), Locality::Remote);
+        #[allow(irrefutable_let_patterns)]
+        let EntityCallback::Samples(sink) = order.into_callback() else {
+            panic!("a subscriber's order taken apart as another kind");
+        };
+        assert_eq!(
+            DROPPED.load(Ordering::SeqCst),
+            0,
+            "the callback is handed on"
+        );
+        drop(sink);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "and let go of once");
         #[cfg(feature = "liveliness")]
         {
-            let token: EntityOrder = EntityOrder::token();
-            assert!(matches!(token.into_kind(), OrderKind::Token));
+            let token: ListenerAsk<OrderCallback> = ListenerAsk::token(());
+            assert!(matches!(token.into_callback(), EntityCallback::Token(())));
         }
     }
 

@@ -6523,7 +6523,9 @@ type BuiltAsk<Abi> = ListenerAsk<BuiltCallback<Abi>>;
 /// for a kind this build keeps no row of, which another crate of the build turned on in the port,
 /// what it handed let go of here, before the session is taken. Where the port states no kind this
 /// build does not keep, every maker hands the callback on and nothing is refused.
-fn built_ask<Abi: EngineCallbacks>(order: wz_capi_port::EntityOrder<Abi>) -> Option<BuiltAsk<Abi>> {
+fn built_ask<Abi: EngineCallbacks>(
+    order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
+) -> Option<BuiltAsk<Abi>> {
     #[cfg(feature = "liveliness")]
     let (tokens, token) = (|(), sink| Ok(sink), |(), token| Ok(token));
     #[cfg(not(feature = "liveliness"))]
@@ -6533,7 +6535,6 @@ fn built_ask<Abi: EngineCallbacks>(order: wz_capi_port::EntityOrder<Abi>) -> Opt
     #[cfg(not(feature = "queryable"))]
     let queries = |(), sink| Err(((), sink));
     order
-        .into_ask()
         .try_make((), |(), sink| Ok(sink), tokens, token, queries)
         .ok()
 }
@@ -22513,7 +22514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         wire: WireKey,
         retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
+        order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         self.declare_entity_on_links(keyexpr, wire, EntityLinks::ANY, retraction, order)
     }
@@ -22527,7 +22528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
+        order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         let links = wz_capi_port::LinksNotHonoured::carried(links)?;
         self.declare_entity_on_links(keyexpr, wire, links, retraction, order)
@@ -22542,7 +22543,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: WireKey,
         links: EntityLinks,
         retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
+        order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         if links.is_restricted() && self.refuses_links() {
             return Err(Declined::NotHonoured(
@@ -22555,7 +22556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (_, own) => own,
         };
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
-        let mut place = built_ask(order);
+        let mut place = built_ask::<Abi>(order);
         self.declare_row(
             keyexpr,
             KeyStated::Given {
@@ -25332,7 +25333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         wire: WireKey,
         retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
+        order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         Session::declare_entity_on_wire(self, keyexpr, wire, retraction, order)
     }
@@ -25344,7 +25345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
+        order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         Session::declare_entity_on_link_set(self, keyexpr, wire, links, retraction, order)
     }
@@ -25356,7 +25357,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: WireKey,
         links: EntityLinks,
         retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
+        order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         Session::declare_entity_on_links(self, keyexpr, wire, links, retraction, order)
     }

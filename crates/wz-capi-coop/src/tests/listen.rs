@@ -154,7 +154,7 @@ pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -218,7 +218,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -328,7 +328,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -733,7 +733,7 @@ fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
         )
         .expect("the session declares the liveliness subscriber");
     heard
@@ -747,7 +747,7 @@ fn declare_token(session: &IpEngine, keyexpr: &str) {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::token(),
+            wz_capi_port::ListenerAsk::token(()),
         )
         .expect("the session declares the token");
 }
@@ -4068,7 +4068,7 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
                 "**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -4164,7 +4164,7 @@ fn beside_a_keeping_client(
             "demo/held/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -4386,7 +4386,7 @@ fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -5223,7 +5223,7 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind != LivelinessSampleKind::Delete {
@@ -5597,7 +5597,7 @@ fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
                     "demo/cut/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,

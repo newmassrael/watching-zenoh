@@ -1994,7 +1994,7 @@ mod engine_tests {
 
     fn matched_only_where_it_sends(mode: &str) {
         use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
-        use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+        use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::sink::SampleRef;
 
@@ -2009,7 +2009,7 @@ mod engine_tests {
                     WireKey::literal(),
                     LinkRestriction::Any,
                     None,
-                    EntityOrder::subscriber(
+                    ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     ),
@@ -2067,7 +2067,7 @@ mod engine_tests {
             z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
             z_owned_closure_matching_status_t, z_publisher_declare_background_matching_listener,
         };
-        use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+        use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::sink::SampleRef;
 
@@ -2116,7 +2116,7 @@ mod engine_tests {
                         WireKey::literal(),
                         LinkRestriction::Any,
                         None,
-                        EntityOrder::subscriber(
+                        ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                         ),

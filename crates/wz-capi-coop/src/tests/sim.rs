@@ -5995,7 +5995,7 @@ fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) ->
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -7053,7 +7053,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
             "demo/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,

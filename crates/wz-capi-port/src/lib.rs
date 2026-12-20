@@ -120,8 +120,8 @@ pub mod test_groups;
 pub use abi_places::{AbiPlaces, KindRows, Orphan, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareRefusal, EntityOrder, FilterOrder, HeldDeclaration, OrderCallback,
-    OrderCallbacks, OrderKind, OwnPrefix,
+    non_wild_prefix, DeclareRefusal, FilterOrder, HeldDeclaration, ListenerAsk, OrderCallback,
+    OrderCallbacks, OwnPrefix,
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{

@@ -43,7 +43,7 @@ fn hear(engine: &IpEngine, heard: &Heard, name: u8, key: &str) -> EntityRow {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push((
@@ -266,7 +266,7 @@ fn a_subscriber_undeclared_during_a_run_is_called_no_more() {
                 "demo/x",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if into.fetch_add(1, Ordering::SeqCst) + 1 == 4 {
@@ -314,7 +314,7 @@ fn declare_churned(churn: &Arc<Churn>) {
             "demo/b",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     state.calls.fetch_add(1, Ordering::SeqCst);
@@ -408,7 +408,7 @@ fn a_session_closed_hands_no_push_of_a_run() {
                 "demo/x",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if into.fetch_add(1, Ordering::SeqCst) + 1 == 4 {
@@ -448,7 +448,7 @@ fn a_link_that_joins_during_a_run_has_the_next_push_read_whole() {
                 "demo/x",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if into.fetch_add(1, Ordering::SeqCst) + 1 == 4 {
@@ -515,7 +515,7 @@ fn a_run_goes_on_past_the_push_whose_callback_left_its_link_owing() {
                 "demo/x",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
@@ -569,7 +569,7 @@ fn a_let_go_deferred_during_a_run_runs_before_the_next_push() {
                 "demo/x",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let call = {
@@ -624,7 +624,7 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
                 "demo/x",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let head = sample

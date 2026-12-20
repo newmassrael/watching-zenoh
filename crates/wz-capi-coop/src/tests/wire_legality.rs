@@ -104,7 +104,7 @@ fn holding_the_control(listener: HandedSession) -> HandedSession {
             CONTROL_KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -172,7 +172,7 @@ fn liveliness_subscriber(listener: &HandedSession, history: bool) -> wz_capi_por
             ASKED_KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(
+            wz_capi_port::ListenerAsk::liveliness_subscriber(
                 history,
                 LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
             ),

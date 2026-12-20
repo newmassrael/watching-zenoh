@@ -41,7 +41,7 @@ fn subscribe(engine: &EngineHold<SimEngine>, keyexpr: &str) -> Arc<Mutex<Vec<Str
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -217,7 +217,7 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -265,7 +265,7 @@ fn a_namespaced_token_is_announced_under_its_namespace() {
                 "demo/alive/a",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .expect("the engine has liveliness");
         sim.rest(&engine);

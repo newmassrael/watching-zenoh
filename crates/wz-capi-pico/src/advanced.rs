@@ -48,7 +48,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
-use wz_capi_port::{EntityOrder, EntityRow};
+use wz_capi_port::{EntityRow, ListenerAsk};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::miss_listeners::{ListenerName, MissCallFn, MissCallback};
@@ -1328,7 +1328,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         engine: &crate::session::EngineUnder,
         keyexpr: &str,
         role: EntityRole,
-        order: EntityOrder<crate::session::Callbacks>,
+        order: ListenerAsk<wz_capi_port::OrderCallback<crate::session::Callbacks>>,
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
         crate::door::declare_by(
@@ -1339,7 +1339,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             keyexpr,
             self.existing(),
             facts.announced_on_callers(self.keys),
-            crate::session::RowAsk::Listener(&mut Some(order.into_ask())),
+            crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
         )
         .map(|(row, _)| row)

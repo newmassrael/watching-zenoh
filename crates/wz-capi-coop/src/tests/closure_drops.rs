@@ -68,7 +68,7 @@ fn declare(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
         )
         .map(|declared| declared.id)
 }
@@ -331,7 +331,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                     "demo/drop/q",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink,)
+                    wz_capi_port::ListenerAsk::queryable(Locality::Any, false, false, sink,)
                 )
                 .is_ok());
         }
@@ -346,7 +346,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                     "demo/drop/l",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::liveliness_subscriber(false, sink,)
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink,)
                 )
                 .is_ok());
         }
@@ -454,7 +454,7 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::liveliness_subscriber(false, sink(counts)),
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink(counts)),
                 )
                 .map(|declared| declared.id)
         };
@@ -508,7 +508,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -596,7 +596,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                     "demo/drop/owed",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink(me)),
+                    wz_capi_port::ListenerAsk::queryable(Locality::Remote, false, false, sink(me)),
                 )
                 .expect("a row is free")
                 .id
@@ -675,7 +675,7 @@ fn a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_
                     "demo/drop/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::liveliness_subscriber(false, sink(me)),
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink(me)),
                 )
                 .expect("a row is free")
                 .id
@@ -1236,7 +1236,7 @@ mod searches {
                     "demo/inner/a",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::SessionLocal, inner_sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::SessionLocal, inner_sink),
                 )
                 .expect("declared")
                 .id;

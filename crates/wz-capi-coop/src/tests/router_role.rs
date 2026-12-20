@@ -119,7 +119,7 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 origin,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -1850,7 +1850,7 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     origin,
                     false,
                     false,
@@ -2000,7 +2000,7 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -2096,7 +2096,7 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -2332,7 +2332,7 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -2468,7 +2468,7 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -2705,7 +2705,7 @@ mod routed_tokens {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .expect("the session declares the token")
             .id
@@ -2720,7 +2720,7 @@ mod routed_tokens {
                 pattern,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     history,
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         let kind = match sample.kind {
@@ -2892,7 +2892,7 @@ mod routed_entities {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -2954,7 +2954,7 @@ mod routed_entities {
                     "demo/spent/t",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token(),
+                    wz_capi_port::ListenerAsk::token(()),
                 )
                 .map(|declared| declared.id),
                 Err(Refusal::NoEntityId),
@@ -3155,7 +3155,7 @@ mod routed_entities {
                     KEY,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Remote, sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Remote, sink),
                 )
                 .expect("the session declares the subscriber")
                 .id;
@@ -3377,7 +3377,7 @@ mod routed_namespace {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
@@ -3505,7 +3505,7 @@ mod routed_namespace {
                     asked,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -3685,8 +3685,8 @@ mod routed_shared_memory {
         }
 
         /// A subscriber that keeps the payload of each sample it is handed into `into`.
-        fn keeping_samples(into: Kept) -> wz_capi_port::EntityOrder {
-            wz_capi_port::EntityOrder::subscriber(
+        fn keeping_samples(into: Kept) -> wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback> {
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
@@ -3698,8 +3698,8 @@ mod routed_shared_memory {
 
         /// A queryable that keeps the value of each query it is handed into `into`.
         #[cfg(all(feature = "query", feature = "queryable"))]
-        fn keeping_queries(into: Kept) -> wz_capi_port::EntityOrder {
-            wz_capi_port::EntityOrder::queryable(
+        fn keeping_queries(into: Kept) -> wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback> {
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -3841,7 +3841,7 @@ mod routed_shared_memory {
                 KEPT,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -4158,7 +4158,7 @@ mod routed_shared_memory {
                     KEPT,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -4758,7 +4758,7 @@ mod node_shared_key_ids {
                     "lab/rig/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -5667,7 +5667,7 @@ mod spans {
                     ASKED,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,

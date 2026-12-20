@@ -218,7 +218,7 @@ fn holds_and_declarations_past_the_arena_leave_it_as_they_found_it() {
                     &key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
                 )
                 .expect("the room given back takes the subscriber")
                 .id;
@@ -354,7 +354,7 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
                 "demo/handed/**",
                 wire,
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -400,7 +400,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/a",
                 WireKey::aliased_tail(id, "/a".len()),
                 Some(RetractionKey::declared(id, "/a")),
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -409,7 +409,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/b",
                 WireKey::literal(),
                 Some(RetractionKey::declared(id, "/b")),
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -418,7 +418,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/o",
                 WireKey::literal().with_own(KeyexprRef::by_id(id)),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -456,7 +456,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/c",
                 WireKey::aliased_tail(again, "/c".len()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared");
         assert_eq!(
@@ -495,7 +495,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
                 "demo/named/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -546,7 +546,7 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
                 "demo/alive/**",
                 WireKey::aliased_tail(id, "/**".len()),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
                 ),
@@ -610,7 +610,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                     &format!("demo/named{rest}"),
                     WireKey::aliased_tail(id, rest.len()),
                     None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink()),
+                    wz_capi_port::ListenerAsk::queryable(Locality::Any, false, false, sink()),
                 )
                 .map(|declared| declared.id)
         };

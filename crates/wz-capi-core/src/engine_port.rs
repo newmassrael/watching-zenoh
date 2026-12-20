@@ -12,11 +12,12 @@ use wz_capi_port::{
     MatchingSink, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, Refusal, SessionClosed,
     SessionDrive, WireKey,
 };
-use wz_capi_port::{Declared, EntityOrder, EntityRow, OrderKind};
+use wz_capi_port::{Declared, EntityRow, ListenerAsk};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
+use wz_session_core::row_callback::EntityCallback;
 use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::session_zid::SessionZid;
 
@@ -223,7 +224,7 @@ impl wz_capi_port::SessionApi for SharedSession {
         keyexpr: &str,
         wire: WireKey,
         retraction: Option<RetractionKey>,
-        order: EntityOrder,
+        order: ListenerAsk<wz_capi_port::OrderCallback>,
     ) -> Result<Declared<EntityRow>, Refusal> {
         wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
@@ -241,13 +242,15 @@ impl wz_capi_port::SessionApi for SharedSession {
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        order: EntityOrder,
+        order: ListenerAsk<wz_capi_port::OrderCallback>,
     ) -> Result<Declared<EntityRow>, Refusal> {
-        match order.into_kind() {
-            OrderKind::Subscriber {
-                allowed_origin,
-                sink,
-            } => {
+        let allowed_origin = order.origin();
+        #[cfg(feature = "queryable")]
+        let complete = order.complete();
+        #[cfg(feature = "liveliness")]
+        let history = order.history();
+        match order.into_callback() {
+            EntityCallback::Samples(sink) => {
                 #[cfg(feature = "advanced")]
                 let sink = self.router().subscriber_sink(sink);
                 let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
@@ -267,12 +270,7 @@ impl wz_capi_port::SessionApi for SharedSession {
             }
             #[cfg(feature = "queryable")]
             // The runtime keeps no rows for history caches: a cache's queryable is any queryable.
-            OrderKind::Queryable {
-                history: _,
-                complete,
-                allowed_origin,
-                sink,
-            } => self
+            EntityCallback::Queries(sink) => self
                 .declared_on_wire(wire, |wire| {
                     self.declare_port_queryable_on_links(
                         keyexpr.to_owned(),
@@ -289,7 +287,7 @@ impl wz_capi_port::SessionApi for SharedSession {
             // key `retraction` names: so whether it names one is all it needs. No door lends a
             // token's key.
             #[cfg(feature = "liveliness")]
-            OrderKind::Token => self
+            EntityCallback::Token(()) => self
                 .declared_on_wire(wire, |wire| {
                     SharedSession::declare_liveliness_token_on_links(
                         self,
@@ -304,7 +302,7 @@ impl wz_capi_port::SessionApi for SharedSession {
                     id: EntityRow::by_id(id),
                 }),
             #[cfg(feature = "liveliness")]
-            OrderKind::LivelinessSubscriber { history, sink } => {
+            EntityCallback::Tokens(sink) => {
                 // `#[non_exhaustive]`: built from its default and narrowed.
                 let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
                 options.history = history;
@@ -326,7 +324,10 @@ impl wz_capi_port::SessionApi for SharedSession {
             }
             // A kind this build keeps no entry of, which another crate of the build turned on in the
             // port (a router node hosts every kind): what the order handed goes with the refusal.
-            _ => Err(Refusal::NotBuilt),
+            #[cfg(not(feature = "queryable"))]
+            EntityCallback::Queries(_) => Err(Refusal::NotBuilt),
+            #[cfg(not(feature = "liveliness"))]
+            EntityCallback::Token(_) | EntityCallback::Tokens(_) => Err(Refusal::NotBuilt),
         }
     }
 
