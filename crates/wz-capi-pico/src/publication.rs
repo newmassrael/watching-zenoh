@@ -4474,10 +4474,6 @@ mod sessions {
         /// door that hands the engine a write before its refusal is decided, such as a put whose
         /// attachment is stated twice, or by a moved value read twice.
         #[test]
-        #[cfg_attr(
-            miri,
-            ignore = "debt: a key's hold keeps its declaration's count as an integer address (session_tables.rs:1687, 4027) and reads the facts past it (1442); the decl lane restores this test"
-        )]
         fn refused_writes_send_nothing() {
             let world = World::new();
             let seen = Seen::default();
