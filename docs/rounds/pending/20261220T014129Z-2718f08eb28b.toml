@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay Z8c regions' coop gaps: a coop client node kept its ports closed for life, so peers south of a client gateway never connected; coop's router role registered every face without asking the inbound refusal rule; and coop sessions opened no routing spans.
+'''
+changes = '''
+- A client node's ports take south links (hold_ports_while_handshaking holds only a client with no node); hold_in_router asks RouterInbound::refuses_face as tokio does, so a second north-bound remote is refused.
+- routing_spans moves to the router core's root with one signature whatever the features; tokio's session_spans loses its own debug_span lines and calls session_registered.
+- coop gains tracing-spans: a session that is no node installs one span observer per plane (a variant the size of WatchObserver, held by const assert), and dispatch_declare opens demux with the session's zid; the facade's coop side turns it on.
+- Design note coop-regions-gateway-and-spans.md; census, leg and layer rows. It carries the z8 regions fix (item 3140) it was built on.
+'''
+verification = '''
+- Lane: a_put_crosses_two_client_gateways_of_one_router and a_clients_port_is_bound_and_takes_no_connection red on a probe with the old rule ("world never moved"), green after; a_client_node_refuses_a_second_north_bound_remote red without refuses_face, green after; a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat [0,0,0,0] without the observer or demux, [1,1,0,0] after; router-core routing_spans 2 and tokio the_faces_over_one_half_open_its_routing_spans_once green.
+- clippy -D warnings of router-core, capi-coop, session-core and runtime-tokio in their forms; zenoh engine-coop check; static gates rc 0.
+- size-verdict against f02d751022: nostd +208, pdef -48, api -48, ship +80, RAM 0, all of it send_interest from the z8 fix; this branch's own commits add 0 to each image.
+'''
+carry = '''
+- Z8c regions itself is to be measured on main once this lands.
+'''
