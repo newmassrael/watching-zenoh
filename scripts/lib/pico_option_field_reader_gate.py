@@ -106,6 +106,27 @@ Where the struct shown is another than the door's, only the fields the source ho
 alike are read through it: those a `lies_as_*!(door's struct: field, ..)` names, whose
 assertions the compiler runs; a field left out of that list is unread here.
 
+A struct read through a MACRO is read where the macro's transcriber reads the fragment it is
+handed in: an arm whose matcher is fragments alone (`($query:expr, $options:expr)`) gives each a
+position, and a call `state_query!(&mut query, options)` with the struct (or a reference to it) in
+a position reads each field the transcriber reads off that fragment, or off a local bound to it
+(`let options = $options;`), and what each method it calls there reads of the struct.
+
+Three bindings carry the struct as a parameter does: a local a pointer is cast to it in
+(`let options = options.cast::<z_querier_options_t>();`), over the rest of its body; the
+`Some(x)` of a local holding a receiver's `as_ref()` (`let o = unsafe { o.as_ref() }; match o`),
+as of the `as_ref()` itself, an `unsafe` block around it or not; and a name a pattern of an enum's
+variant binds to a field whose type is the struct (`GetFrom::Session { options, .. } => ..`), over
+the arm or the `if let` block. The variant built as a value binds nothing.
+
+A struct read through a HEAD is read where a body that copies its bytes into another struct reads
+that one: a door hands `ext.cast()` to a body that holds a `MaybeUninit::<Head>`, hands the
+parameter and `head.as_mut_ptr()` to one call (the copy), and reads fields off the head or its
+`assume_init()`. Each field the head reads is read of the door's struct when the two, each
+`#[repr(C)]`, lay it alike: the prefix they share by name and by type, in order, which a C layout
+lays at the same offsets. `struct_size` is read where that body hands the parameter to
+`judge_size`.
+
 ## The one writer of a default
 
 A door named `*_options_default` writes its struct's defaults, and a default written by
@@ -500,10 +521,13 @@ def read_in_of(rx):
 def as_ref_names(body, rx):
     """Names `body` binds to the `Some(x)` of `rx.as_ref()`, in a `match` or an `if let`."""
     names = set(re.findall(
-        r"\bmatch\s+" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\{\s*Some\s*\(\s*(\w+)\s*\)", body
+        r"\bmatch\s+(?:unsafe\s*\{\s*)?" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\}?\s*\{\s*Some\s*\(\s*(\w+)\s*\)",
+        body
     ))
     names.update(re.findall(
-        r"\bif\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)", body
+        r"\bif\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*(?:unsafe\s*\{\s*)?" + rx
+        + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)",
+        body
     ))
     return names
 
@@ -790,6 +814,219 @@ def facts_tables(code):
     return out
 
 
+# A macro by example, an enum and a struct of any name, each up to the brace that opens its body.
+MACRO_RE = re.compile(r"\bmacro_rules\s*!\s*(\w+)\s*\{")
+ENUM_RE = re.compile(r"\benum\s+(\w+)\s*(?:<[^{}]*>)?\s*\{")
+BRACKETS = {"(": ")", "[": "]", "{": "}"}
+# A macro invoked by its last path segment, with its arguments in parentheses.
+MACRO_CALL_RE = re.compile(r"(?<![\w$])(?:\w+\s*::\s*)*(\w+)\s*!\s*\(")
+
+
+def struct_fields(body):
+    """`[(field, type text)]` of a struct's body, each field without its outer attributes."""
+    fields = []
+    for piece in split_top(body, angles=True):
+        piece = piece.lstrip()
+        while piece.startswith("#["):
+            piece = piece[balanced(piece, 1, "[", "]"):].lstrip()
+        fm = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(\w+)\s*:\s*(.+)", piece, re.S)
+        if fm:
+            fields.append((fm.group(1), fm.group(2)))
+    return fields
+
+
+def macro_reads(code):
+    """`{macro: [(arity, {position: (fields, methods)})]}`: for each arm of a `macro_rules!` whose
+    matcher is fragments alone, one a position (`$query:expr, $options:expr`), the names its
+    transcriber reads off each fragment, or off a local bound to it (`let options = $options;`),
+    as fields and as methods it calls. An arm with a literal token in its matcher (`@shape`,
+    `ruled`) gives its fragments no position a call's arguments can be matched to, and is left."""
+    out = {}
+    for m in MACRO_RE.finditer(code):
+        inner = code[m.end():balanced(code, m.end() - 1, "{", "}") - 1]
+        i = 0
+        while True:
+            while i < len(inner) and (inner[i].isspace() or inner[i] == ";"):
+                i += 1
+            if i >= len(inner) or inner[i] not in BRACKETS:
+                break
+            matcher_end = balanced(inner, i, inner[i], BRACKETS[inner[i]])
+            matcher = inner[i + 1:matcher_end - 1]
+            arrow = re.match(r"\s*=>\s*", inner[matcher_end:])
+            if not arrow:
+                break
+            k = matcher_end + arrow.end()
+            if k >= len(inner) or inner[k] not in BRACKETS:
+                break
+            end = balanced(inner, k, inner[k], BRACKETS[inner[k]])
+            body = inner[k + 1:end - 1]
+            i = end
+            pieces = [p for p in split_top(matcher, angles=False) if p.strip()]
+            frags = [re.fullmatch(r"\s*\$(\w+)\s*:\s*\w+\s*", p) for p in pieces]
+            if not frags or not all(frags):
+                continue
+            reads = {}
+            for pos, frag in enumerate(frags):
+                var = frag.group(1)
+                names = [r"\$" + var] + [
+                    r"\b" + re.escape(a) + r"\b"
+                    for a in re.findall(r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*\$" + var + r"\s*;", body)
+                ]
+                fields, methods = set(), set()
+                for name in names:
+                    fields.update(re.findall(name + r"\s*\.\s*(\w+)\b(?!\s*\()(?!\s*=[^=])", body))
+                    methods.update(re.findall(name + r"\s*\.\s*(\w+)\s*\(", body))
+                reads[pos] = (fields, methods)
+            out.setdefault(m.group(1), []).append((len(frags), reads))
+    return out
+
+
+def carriers(code, structs):
+    """`{(enum, variant): {field: struct}}`: each field of an enum's variant whose type names an
+    options struct (`GetFrom::Session { options: *mut z_get_options_t, .. }`)."""
+    out = {}
+    for m in ENUM_RE.finditer(code):
+        body = code[m.end():balanced(code, m.end() - 1, "{", "}") - 1]
+        for piece in split_top(body, angles=False):
+            piece = piece.lstrip()
+            while piece.startswith("#["):
+                piece = piece[balanced(piece, 1, "[", "]"):].lstrip()
+            vm = re.match(r"(\w+)\s*\{(.*)\}\s*$", piece, re.S)
+            if not vm:
+                continue
+            for fld, ty in struct_fields(vm.group(2)):
+                named = [ident for ident in re.findall(r"\w+", ty) if ident in structs]
+                if named:
+                    out.setdefault((m.group(1), vm.group(1)), {})[fld] = named[0]
+    return out
+
+
+def arm_scope(body, start, at):
+    """The text a binding made by the pattern from `start` to `at` is in scope over: the block or
+    the expression of a `match` arm (`=> ..`), the block of an `if let` (`= .. {`); None for a
+    pattern that is neither, a value written as a struct literal among them."""
+    arm = re.match(r"\s*(?:if\b[^{}]*?)?=>\s*", body[at:])
+    if arm:
+        k = at + arm.end()
+        if body[k:k + 1] == "{":
+            return body[k + 1:balanced(body, k, "{", "}") - 1]
+        depth = 0
+        j = k
+        while j < len(body):
+            if body[j] in "([{":
+                depth += 1
+            elif body[j] in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif body[j] == "," and depth == 0:
+                break
+            j += 1
+        return body[k:j]
+    led = re.search(r"\bif\s+let\s+(?:\w+\s*::\s*)*$", body[max(0, start - 200):start])
+    eq = re.match(r"\s*=(?![=>])", body[at:])
+    if led and eq:
+        return head_and_block(body, at + eq.end())[1]
+    return None
+
+
+def carried_seeds(body, carried):
+    """`[(name, struct, scope)]`: each name a pattern of a carrying variant binds to its options
+    field, with the text it is in scope over (`GetFrom::Session { options, .. } => { .. }`)."""
+    seeds = []
+    for (enum, variant), fields in carried.items():
+        for pm in re.finditer(r"\b" + re.escape(enum) + r"\s*::\s*" + re.escape(variant) + r"\s*\{", body):
+            end = balanced(body, pm.end() - 1, "{", "}")
+            scope = arm_scope(body, pm.start(), end)
+            if scope is None:
+                continue
+            for piece in split_top(body[pm.end():end - 1], angles=False):
+                bm = re.fullmatch(
+                    r"\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*(?::\s*(?:ref\s+)?(?:mut\s+)?(\w+))?\s*", piece
+                )
+                if bm and bm.group(1) in fields:
+                    seeds.append((bm.group(2) or bm.group(1), fields[bm.group(1)], scope))
+    return seeds
+
+
+# A local the bytes of another pointer are cast to an options struct in: `let o = p.cast::<S>();`.
+CAST_LOCAL_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*(?:unsafe\s*\{\s*)?[\w.\s*()]*?\.\s*cast(?:_mut)?"
+    r"\s*::\s*<\s*(?:\w+\s*::\s*)*(\w+_options_t)\s*>\s*\(\s*\)\s*\}?\s*;"
+)
+
+
+def cast_seeds(body, structs):
+    """`[(name, struct, scope)]`: each local a body casts a pointer to an options struct into,
+    with the rest of the body after it, where it is in scope."""
+    return [
+        (m.group(1), m.group(2), body[m.end():])
+        for m in CAST_LOCAL_RE.finditer(body)
+        if m.group(2) in structs
+    ]
+
+
+def named_struct(code, name):
+    """(fields, whether `#[repr(C)]`) of the struct `name` of `code`, None when there is none."""
+    m = re.search(r"\bstruct\s+" + re.escape(name) + r"\s*\{", code)
+    if not m:
+        return None
+    attrs = re.split(r"[;}]", code[max(0, m.start() - 400):m.start()])[-1]
+    fields = struct_fields(code[m.end():balanced(code, m.end() - 1, "{", "}") - 1])
+    return fields, bool(re.search(r"\brepr\s*\(\s*C\b", attrs))
+
+
+def alike(code, one, other):
+    """The fields `one` and `other`, each `#[repr(C)]`, lay alike: those of the prefix they share
+    by name and by type, in order, which a C layout lays at the same offsets."""
+    a, b = named_struct(code, one), named_struct(code, other)
+    if not a or not b or not a[1] or not b[1]:
+        return set()
+    same = set()
+    for (fa, ta), (fb, tb) in zip(a[0], b[0]):
+        if fa != fb or re.sub(r"\s+", "", ta).rstrip(",") != re.sub(r"\s+", "", tb).rstrip(","):
+            break
+        same.add(fa)
+    return same
+
+
+def head_reads(fns):
+    """`{(fn name, position): [(head, {field}, sized)]}`: for each parameter whose bytes a function
+    copies into a struct it holds (`MaybeUninit::<Head>`, the parameter and `head.as_mut_ptr()`
+    handed to one call), the fields it reads off that head or off its `assume_init()`; and, with no
+    head, whether it hands the parameter to `judge_size`, which reads its size."""
+    out = {}
+    for fname, params, body in fns:
+        held = dict(HELD_RE.findall(body))
+        for pos, pname, _ in positional_params(params):
+            if pname is None:
+                continue
+            sized = bool(re.search(r"\bjudge_size\s*\(\s*" + re.escape(pname) + r"\b", body))
+            if sized:
+                out.setdefault((fname, pos), []).append((None, set(), True))
+            for name, head in held.items():
+                copied = False
+                for m in CALL_RE.finditer(body):
+                    args = split_top(body[m.end():balanced(body, m.end() - 1, "(", ")") - 1], angles=False)
+                    if any(re.fullmatch(r"\s*" + re.escape(pname) + r"\s*", a) for a in args) and any(
+                        re.search(r"\b" + re.escape(name) + r"\s*\.\s*as_mut_ptr\s*\(", a) for a in args
+                    ):
+                        copied = True
+                        break
+                if not copied:
+                    continue
+                names = {name} | set(re.findall(
+                    r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:unsafe\s*\{\s*)?" + re.escape(name)
+                    + r"\s*\.\s*assume_init(?:_ref)?\s*\(\s*\)",
+                    body,
+                ))
+                fields = set()
+                for n in names:
+                    fields.update(re.findall(r"\b" + re.escape(n) + r"\s*\.\s*(\w+)\b(?!\s*\()(?!\s*=[^=])", body))
+                out.setdefault((fname, pos), []).append((head, fields, False))
+    return out
+
+
 def analyse(sources):
     """(structs, functions, unread) over `{path: source text}`.
 
@@ -802,6 +1039,9 @@ def analyse(sources):
     methods, by_trait = parse_methods(code, structs)
     generics = generic_reads(code)
     in_form = form_reads(code, structs, methods)
+    macros = macro_reads(code)
+    carried = carriers(code, structs)
+    heads = head_reads(fns)
 
     def reads_through(struct, prefix, seen):
         """(struct.field, regex) for each field of `struct` reached from a receiver
@@ -865,7 +1105,8 @@ def analyse(sources):
                             found.append((r"\b" + re.escape(name) + r"\b", path_typ))
                             grew = True
                 for m in re.finditer(
-                    r"\bmatch\s+" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\{\s*Some\s*\(\s*(\w+)\s*\)",
+                    r"\bmatch\s+(?:unsafe\s*\{\s*)?" + rx
+                    + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\}?\s*\{\s*Some\s*\(\s*(\w+)\s*\)",
                     body,
                 ):
                     name = m.group(1)
@@ -874,7 +1115,8 @@ def analyse(sources):
                         found.append((r"\b" + re.escape(name) + r"\b", typ))
                         grew = True
                 for m in re.finditer(
-                    r"\bif\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)",
+                    r"\bif\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*(?:unsafe\s*\{\s*)?" + rx
+                    + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)",
                     body,
                 ):
                     name = m.group(1)
@@ -882,6 +1124,20 @@ def analyse(sources):
                         bound.add((name, typ))
                         found.append((r"\b" + re.escape(name) + r"\b", typ))
                         grew = True
+                # A local holding `rx.as_ref()`, and the `Some(x)` of a `match` or an `if let` on it.
+                for local in re.findall(
+                    r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*(?:unsafe\s*\{\s*)?" + rx
+                    + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\}?\s*;",
+                    body,
+                ):
+                    held = re.escape(local)
+                    for name in re.findall(
+                        r"\bmatch\s+" + held + r"\s*\{\s*Some\s*\(\s*(\w+)\s*\)", body
+                    ) + re.findall(r"\bif\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*" + held + r"\b(?!\s*\.)", body):
+                        if (name, typ) not in bound:
+                            bound.add((name, typ))
+                            found.append((r"\b" + re.escape(name) + r"\b", typ))
+                            grew = True
                 for name in sorted(copy_names(body, rx)):
                     if (name, typ) not in bound:
                         bound.add((name, typ))
@@ -893,52 +1149,90 @@ def analyse(sources):
 
     read = set()
     views = set()
+
+    def read_from(body, pname, ident):
+        """What `body` reads of the options struct `ident` that `pname` holds."""
+        for rx, typ in receivers(body, pname, ident):
+            view_rx = (
+                r"\baddr_of(?:_mut)?\s*!\s*\(\s*" + rx + r"\s*\.\s*(\w+)\s*\)"
+                r"\s*\.\s*cast\s*::\s*<\s*(\w+)\s*>"
+            )
+            for m in re.finditer(view_rx, body):
+                if m.group(2) in structs:
+                    views.add((typ, m.group(1), m.group(2)))
+            # A view takes an address and reads nothing; what it reads is the viewing
+            # struct's, joined below.
+            reads_body = re.sub(
+                view_rx,
+                lambda m: " " if m.group(2) in structs else m.group(0),
+                body,
+            )
+            if any(f == "struct_size" for f, _ in structs[typ]) and re.search(
+                read_in_of(rx), body
+            ):
+                read.add(f"{typ}.struct_size")
+            for key, field_rx in reads_through(typ, rx, {typ}):
+                if re.search(field_rx, reads_body):
+                    read.add(key)
+            for path_rx, path_typ in through(typ, rx, {typ}):
+                for method, fields in methods.get(path_typ, {}).items():
+                    if re.search(path_rx + r"\s*\.\s*" + re.escape(method) + r"\s*\(", body):
+                        read.update(f"{path_typ}.{f}" for f in fields)
+            # Handed to a generic function: what that function reads of the value through
+            # the trait methods its bound names, resolved on this struct's impl, and its
+            # struct_size where it hands the value to read_in.
+            for callee in handed_to(body, [rx]):
+                read.update(f"{typ}.{f}" for f in in_form.get(callee, {}).get(typ, ()))
+                if callee not in generics:
+                    continue
+                pairs, sized = generics[callee]
+                if sized and any(f == "struct_size" for f, _ in structs[typ]):
+                    read.add(f"{typ}.struct_size")
+                for trait, method in pairs:
+                    fields = by_trait.get((trait, typ), {}).get(method, ())
+                    read.update(f"{typ}.{f}" for f in fields)
+            # Handed to a macro: what its transcriber reads off the fragment the argument fills, of
+            # the fields and the methods this struct has.
+            fields_of = {f for f, _ in structs[typ]}
+            for m in MACRO_CALL_RE.finditer(body):
+                if m.group(1) not in macros:
+                    continue
+                args = split_top(body[m.end():balanced(body, m.end() - 1, "(", ")") - 1], angles=False)
+                for pos, arg in enumerate(args):
+                    if not re.fullmatch(r"\s*(?:&\s*(?:mut\s+)?)?(?:" + rx + r")\s*", arg):
+                        continue
+                    for arity, reads in macros[m.group(1)]:
+                        if arity != len(args) or pos not in reads:
+                            continue
+                        fields, called = reads[pos]
+                        read.update(f"{typ}.{f}" for f in fields & fields_of)
+                        for method in called:
+                            read.update(f"{typ}.{f}" for f in methods.get(typ, {}).get(method, ()))
+            # Its bytes handed to a body that copies them into a head and reads the head: each field
+            # the head reads that the struct lays alike, and its size where the body judges it.
+            cast_arg = r"\s*(?:" + rx + r")\s*\.\s*cast(?:_mut)?\s*(?:::\s*<[^<>]*>\s*)?\(\s*\)\s*"
+            for m in CALL_RE.finditer(body):
+                args = split_top(body[m.end():balanced(body, m.end() - 1, "(", ")") - 1], angles=False)
+                for pos, arg in enumerate(args):
+                    if not re.fullmatch(cast_arg, arg):
+                        continue
+                    for head, fields, sized in heads.get((m.group(1), pos), []):
+                        if head:
+                            read.update(f"{typ}.{f}" for f in fields & alike(code, typ, head))
+                        if sized and "struct_size" in fields_of:
+                            read.add(f"{typ}.struct_size")
+
     for fname, params, body in fns:
         if fname.endswith("_default"):
             continue
         for pname, ptype in split_params(params):
             for ident in set(re.findall(r"\w+", ptype)):
-                if ident not in structs:
-                    continue
-                for rx, typ in receivers(body, pname, ident):
-                    view_rx = (
-                        r"\baddr_of(?:_mut)?\s*!\s*\(\s*" + rx + r"\s*\.\s*(\w+)\s*\)"
-                        r"\s*\.\s*cast\s*::\s*<\s*(\w+)\s*>"
-                    )
-                    for m in re.finditer(view_rx, body):
-                        if m.group(2) in structs:
-                            views.add((typ, m.group(1), m.group(2)))
-                    # A view takes an address and reads nothing; what it reads is the viewing
-                    # struct's, joined below.
-                    reads_body = re.sub(
-                        view_rx,
-                        lambda m: " " if m.group(2) in structs else m.group(0),
-                        body,
-                    )
-                    if any(f == "struct_size" for f, _ in structs[typ]) and re.search(
-                        read_in_of(rx), body
-                    ):
-                        read.add(f"{typ}.struct_size")
-                    for key, field_rx in reads_through(typ, rx, {typ}):
-                        if re.search(field_rx, reads_body):
-                            read.add(key)
-                    for path_rx, path_typ in through(typ, rx, {typ}):
-                        for method, fields in methods.get(path_typ, {}).items():
-                            if re.search(path_rx + r"\s*\.\s*" + re.escape(method) + r"\s*\(", body):
-                                read.update(f"{path_typ}.{f}" for f in fields)
-                    # Handed to a generic function: what that function reads of the value through
-                    # the trait methods its bound names, resolved on this struct's impl, and its
-                    # struct_size where it hands the value to read_in.
-                    for callee in handed_to(body, [rx]):
-                        read.update(f"{typ}.{f}" for f in in_form.get(callee, {}).get(typ, ()))
-                        if callee not in generics:
-                            continue
-                        pairs, sized = generics[callee]
-                        if sized and any(f == "struct_size" for f, _ in structs[typ]):
-                            read.add(f"{typ}.struct_size")
-                        for trait, method in pairs:
-                            fields = by_trait.get((trait, typ), {}).get(method, ())
-                            read.update(f"{typ}.{f}" for f in fields)
+                if ident in structs:
+                    read_from(body, pname, ident)
+        # A local a pointer is cast into the struct in, and a name a pattern of a variant carrying
+        # the struct binds, read over what each is in scope over.
+        for pname, ident, scope in cast_seeds(body, structs) + carried_seeds(body, carried):
+            read_from(scope, pname, ident)
     # A facts table reads a field where it lies, by its offset: each field a table's initializer
     # names in `field_at!` or `offset_of!` is read. A layout pin's `offset_of!` in a const
     # assertion is no table's, and reads nothing.
@@ -1542,6 +1836,119 @@ def selftest():
     assert found == ["the crate defines `fn write_defaults` 0 time(s), not once"], found
     found, _ = default_doors(parse_functions(strip_code(writer + writer + by_row)))
     assert found == ["the crate defines `fn write_defaults` 2 time(s), not once"], found
+
+    # A macro reads what its transcriber reads off the fragment an argument fills, directly or
+    # through a local bound to it; the same macro handed the struct in another position, or not
+    # handed it, reads nothing. A `match` on the `as_ref()` of an `unsafe` block binds as one
+    # outside it does.
+    macro_shape = """
+        pub struct q_options_t { pub target: i32, pub timeout: i32, pub other: i32 }
+        macro_rules! state_q {
+            ($query:expr, $options:expr) => {{
+                let options = $options;
+                stated($query, options.target, options.timeout)
+            }};
+        }
+        pub unsafe extern "C" fn take_q(o: *const q_options_t) -> i32 {
+            match unsafe { o.as_ref() } { Some(o) => crate::m::state_q!(&mut 0, o), None => 0 }
+        }
+    """
+    _, _, unread = analyse({"m.rs": macro_shape})
+    assert unread == {"q_options_t.other"}, f"a macro reads what it reads off its fragment: {unread}"
+    every_q = {"q_options_t.target", "q_options_t.timeout", "q_options_t.other"}
+    _, _, unread = analyse({"m.rs": macro_shape.replace("state_q!(&mut 0, o)", "state_q!(o, &mut 0)")})
+    assert unread == every_q, f"a fragment the transcriber reads nothing off reads nothing: {unread}"
+    _, _, unread = analyse({"m.rs": macro_shape.replace("state_q!(&mut 0, o)", "state_q!(&mut 0, 1)")})
+    assert unread == every_q, f"a macro not handed the struct reads nothing of it: {unread}"
+
+    # A name a pattern of an enum's variant binds to a field of the struct's type is the struct
+    # over the arm, its `as_ref()` and the methods called on it included; the variant built as a
+    # value reads nothing.
+    carried_shape = """
+        pub struct g_options_t { pub payload: i32, pub timeout: i32, pub left: i32 }
+        impl g_options_t { fn moved(&self) -> i32 { self.payload } }
+        pub(crate) enum From {
+            Session { on: u8, options: *mut g_options_t },
+            Other { on: u8 },
+        }
+        pub(crate) unsafe fn order(from: From) -> i32 {
+            match &from {
+                From::Session { options, .. } => {
+                    if let Some(options) = unsafe { options.as_ref() } {
+                        options.moved() + options.timeout
+                    } else {
+                        0
+                    }
+                }
+                From::Other { on } => 0,
+            }
+        }
+        pub unsafe extern "C" fn get(options: *mut g_options_t) -> i32 {
+            order(From::Session { on: 0, options })
+        }
+    """
+    _, _, unread = analyse({"g.rs": carried_shape})
+    assert unread == {"g_options_t.left"}, f"a variant's binding is the struct over its arm: {unread}"
+    renamed = carried_shape.replace("From::Session { options, .. } => {", "From::Session { options: held, .. } => {")
+    renamed = renamed.replace("unsafe { options.as_ref() }", "unsafe { held.as_ref() }")
+    _, _, unread = analyse({"g.rs": renamed})
+    assert unread == {"g_options_t.left"}, f"a binding renamed in the pattern is the struct too: {unread}"
+    _, _, unread = analyse({"g.rs": carried_shape.replace("options.moved() + options.timeout", "0")})
+    assert unread == {"g_options_t.payload", "g_options_t.timeout", "g_options_t.left"}, (
+        f"a variant built as a value, and an arm that reads nothing, read nothing: {unread}"
+    )
+
+    # A local a pointer is cast into the struct in is the struct, and so is the `Some(x)` of a
+    # local holding its `as_ref()`; a cast to another type is not.
+    cast_shape = """
+        pub struct c_options_t { pub x: i32, pub y: i32 }
+        unsafe fn declare(options: *const c_void) -> i32 {
+            let options = options.cast::<c_options_t>();
+            let options = unsafe { options.as_ref() };
+            match options { Some(options) => options.x, None => 0 }
+        }
+    """
+    _, _, unread = analyse({"c.rs": cast_shape})
+    assert unread == {"c_options_t.y"}, f"a local cast to the struct is the struct: {unread}"
+    _, _, unread = analyse({"c.rs": cast_shape.replace("cast::<c_options_t>", "cast::<u8>")})
+    assert unread == {"c_options_t.x", "c_options_t.y"}, f"a cast to another type is not: {unread}"
+
+    # A door that hands its bytes to a body that copies them into a head it reads has read each
+    # field the head reads that the two, each `#[repr(C)]`, lay alike by name and type in order,
+    # and its size where the body judges it.
+    head_shape = """
+        #[repr(C)]
+        pub struct h_options_t { pub struct_size: usize, pub links: u32, pub rule: u8 }
+        #[repr(C)]
+        pub struct p_options_t { pub struct_size: usize, pub links: u32 }
+        #[repr(C)]
+        struct Head { struct_size: usize, links: u32, rule: u8 }
+        unsafe fn stated(ext: *const u8, own: usize) -> u8 {
+            let code = judge_size(ext, own, 12);
+            let mut head = core::mem::MaybeUninit::<Head>::zeroed();
+            read_judged(ext, head.as_mut_ptr().cast::<u8>(), own, 12);
+            let head = unsafe { head.assume_init() };
+            head.rule + head.links as u8
+        }
+        pub unsafe extern "C" fn h(ext: *const h_options_t) -> u8 { stated(ext.cast(), 16) }
+        pub unsafe extern "C" fn p(ext: *const p_options_t) -> u8 { stated(ext.cast(), 12) }
+    """
+    _, _, unread = analyse({"h.rs": head_shape})
+    assert unread == set(), f"a head read is a read of what the door's struct lays alike: {unread}"
+    _, _, unread = analyse({"h.rs": head_shape.replace("pub links: u32 }", "pub links: u64 }")})
+    assert unread == {"p_options_t.links"}, f"a field of another type lies elsewhere: {unread}"
+    _, _, unread = analyse({"h.rs": head_shape.replace("#[repr(C)]\n        struct Head", "struct Head")})
+    assert unread == {"h_options_t.links", "h_options_t.rule", "p_options_t.links"}, (
+        f"a head of no C layout lays nothing alike: {unread}"
+    )
+    _, _, unread = analyse({"h.rs": head_shape.replace("read_judged(ext, head.as_mut_ptr().cast::<u8>(), own, 12);", "")})
+    assert unread == {"h_options_t.links", "h_options_t.rule", "p_options_t.links"}, (
+        f"a head the bytes are not copied into reads none of them: {unread}"
+    )
+    _, _, unread = analyse({"h.rs": head_shape.replace("judge_size(ext, own, 12)", "judge_size(own, 12)")})
+    assert unread == {"h_options_t.struct_size", "p_options_t.struct_size"}, (
+        f"a size that is not judged is not read: {unread}"
+    )
 
     # The judge, in both directions and on an unlisted field.
     structs, _, unread = analyse({"a.rs": base})

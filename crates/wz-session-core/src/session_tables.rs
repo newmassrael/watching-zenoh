@@ -2145,8 +2145,9 @@ impl FilterFacts {
 /// The words a write filter's row keeps for the ABI that declared its entity, the loan of the
 /// entity's key first and its facts beside it: the address the ABI keeps of the loan reaches the
 /// facts ([`FilterFacts::beside_loan`]), so the ABI keeps one address of the row and no copy of
-/// what the row holds. An engine that keeps its write filters' records apart from these tables
-/// keeps them in a place of their own that does not move while the record stands.
+/// what the row holds. An engine that keeps its write filters' records apart from a table of rows
+/// keeps the same words for each filter's entity, in a place of their own that does not move while
+/// the record stands, and the facts are reached beside its loan the same way.
 #[repr(C)]
 #[derive(Debug)]
 pub struct FilterWords {

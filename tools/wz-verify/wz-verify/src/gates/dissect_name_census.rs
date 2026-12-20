@@ -13,8 +13,9 @@
 //!
 //! The dissect walkers' field names agree with the generated codecs'. Four invariants hold: every
 //! walker name is a codec field or declared protocol or own vocabulary; every codec field is
-//! emitted by a walker or declared as awaiting one; no declared entry is stale; and every
-//! identifier a declaration's reason cites is a live name. A census rather than a golden output: a
+//! emitted by a walker, named by an `ext_name` row (the name the walker gives an extension entry,
+//! which a codec's kept entry takes), or declared as awaiting one; no declared entry is stale;
+//! and every identifier a declaration's reason cites is a live name. A census rather than a golden output: a
 //! new walker does not red it, an accidental rename does, and a gap is carried by name with its
 //! reason.
 //!
@@ -211,28 +212,12 @@ pub const OWN_VOCABULARY: &[(&str, &str)] = &[
         "one Linkstate record. NOT `link_states`, which is the aggregate the group itself is named for; same first-match-by-name shadowing rule as `locator_entry`",
     ),
     (
-        "source_info",
-        "the `(zid, eid, sn)` ext body, walked. The codec models it as `value`; this name says WHICH body it is, since only the carrier and the eid distinguish an origin triple from an opaque blob (R311y890)",
-    ),
-    (
         "responder_id",
         "the `(zid, eid)` ext body on a Response. Held apart from `source_info` because it has no `sn` and a shared walker would read the next extension's header as one",
     ),
     (
         "query_body",
         "the Query VALUE ext body (`encoding || payload`) -- the ext a reader that looks only at the message body never finds",
-    ),
-    (
-        "wire_expr",
-        "the Declare common keyexpr ext body. NOT walked by `walk_wireexpr`: that one length-prefixes its suffix and this body's suffix is the remainder",
-    ),
-    (
-        "eid",
-        "the entity id inside `source_info` / `responder_id`. No generated codec in this tree declares it -- both bodies are hand-encoded",
-    ),
-    (
-        "qos",
-        "the JOIN per-priority next-SN table, walked. Same rule as `linkstate`: the codec models the ext body as `value`, and only the carrier plus the eid says a table of sixteen VLEs is what these bytes hold. The name is `ext_name`'s own row for the eid",
     ),
     (
         "priority_sn",
@@ -339,10 +324,6 @@ pub const OWN_VOCABULARY: &[(&str, &str)] = &[
         "the third outcome of a narrowing, and only `budget` has it: `BudgetType` is a `NonZeroU32`, so a low word of zero collapses the extension to `None` and the query runs with NO reply budget. Not derivable from `undefined_bits` -- a literal `0` on the wire discards nothing and still means it",
     ),
     (
-        "target",
-        "which matching queryables a Request is FOR -- upstream's own name (`zenoh:network/request.rs` `ext_target`), as a label because the wire carries the enum's discriminant and the reader wants the value. Absent rather than guessed for a discriminant upstream rejects",
-    ),
-    (
         "complete",
         "whether a declared queryable can serve the whole query by itself -- upstream's own field name (`QueryableInfoType { complete, distance }`), bit 0 of the z64",
     ),
@@ -379,6 +360,38 @@ pub const AWAITING_WALKER: &[(&str, &str)] = &[
         "msg_put's generated union of its extension chain and the payload layout the shared-memory marker in that chain selects (SCE ADR 0065 section 6 R6); the walker emits the chain as extensions and then the fields of the layout it read",
     ),
     (
+        "expr",
+        "the wire expression extension's embed of its body: the walker walks those bytes in the entry its `ext_name` row names `wire_expr`, and names the body's own fields",
+    ),
+    (
+        "ext_size",
+        "the length a kept entry's body codec reads before the body (a source info, a timestamp, a responder and a wire expression entry); the walker reads the same VLE as the entry's value length, beside the value it bounds",
+    ),
+    (
+        "flags",
+        "the header byte of an entity global id and of a wire expression extension's body, which the walker names `hdr`, as it names the header of every nested record",
+    ),
+    (
+        "info",
+        "the source info extension's embed of its body: the walker walks those bytes in the entry its `ext_name` row names `source_info`",
+    ),
+    (
+        "responder",
+        "a Response's kept responder entry and the responder extension's embed of its body: the walker names that entry by its `ext_name` row, `responder_id`, and walks the body's own fields in it",
+    ),
+    (
+        "scope",
+        "a wire expression extension body's key expression id, which the walker reads as the id of the key expression it walks in that entry",
+    ),
+    (
+        "source",
+        "the source info body's embed of the entity global id it opens with: the walker walks the id's fields in the `source_info` entry itself, as one record",
+    ),
+    (
+        "ts",
+        "the timestamp extension's embed of its body: the walker walks those bytes in the entry its `ext_name` row names `timestamp`",
+    ),
+    (
         "options_h",
         "linkstate's generated union of the H option bit and the two lists of one count it gates (SCE ADR 0065 section 6 R5); the walker surfaces the bit among the options and the links and weights by their own names",
     ),
@@ -391,10 +404,6 @@ pub const REASON_NON_NAMES: &[(&str, &str)] = &[
         "the wz-side VARIABLE the record is built from. The reason names it so a reader can find the producer; the FIELD is `challenge`",
     ),
     (
-        "ext_target",
-        "upstream's own field name, which the `target` row takes its name from. Not adjudicable here: it belongs to a checkout this repository deliberately records no path for, and a gate reading it would SKIP on every clone that has none -- green on an input it never opened",
-    ),
-    (
         "label",
         "a `FieldValue` RENDER KIND. That reason says how the value is SHOWN, not what the field is called",
     ),
@@ -405,10 +414,6 @@ pub const REASON_NON_NAMES: &[(&str, &str)] = &[
     (
         "bits",
         "the render kind for a coded value shown as its number. Cited to say how a value is SHOWN, in the same contrast as `label` and `text`",
-    ),
-    (
-        "walk_wireexpr",
-        "a walker FUNCTION. The reason cites it to say which walker does NOT read this body",
     ),
 ];
 
@@ -695,6 +700,18 @@ fn codec_fields(codecs: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// Whether a codec field has a name on the walkers' side: one a walker emits, the `ext_name` row
+/// an extension entry is named by (which a codec's kept entry takes its name from), or one
+/// declared as awaiting a walker.
+fn named_by_walkers(
+    name: &str,
+    walkers: &BTreeSet<&str>,
+    ext_named: &BTreeSet<&str>,
+    awaiting: &BTreeSet<&str>,
+) -> bool {
+    walkers.contains(name) || ext_named.contains(name) || awaiting.contains(name)
+}
+
 /// The gate.
 pub struct DissectNameCensus;
 
@@ -851,6 +868,16 @@ fn census(cx: &Context, arg: Option<&str>) -> Report {
     let awaiting: BTreeSet<&str> = AWAITING_WALKER.iter().map(|(name, _)| *name).collect();
     let declared: BTreeSet<&str> = protocol.union(&own).copied().collect();
 
+    let ext_rows = match ext_name
+        .stripped(Literals::Keep)
+        .map_err(|e| format!("dissect-name-census: {e}"))
+        .and_then(ext_name_rows_stripped)
+    {
+        Ok(rows) => rows,
+        Err(message) => return refused(message),
+    };
+    let ext_named: BTreeSet<&str> = ext_rows.iter().map(String::as_str).collect();
+
     let mut failures = ext_zbuf_arms_from_the_table(&src);
     for name in declared.intersection(&codec_names) {
         failures.push(format!(
@@ -886,7 +913,7 @@ fn census(cx: &Context, arg: Option<&str>) -> Report {
         ));
     }
     for name in &codec_names {
-        if walkers.contains(name) || awaiting.contains(name) {
+        if named_by_walkers(name, &walkers, &ext_named, &awaiting) {
             continue;
         }
         failures.push(format!(
@@ -911,14 +938,6 @@ fn census(cx: &Context, arg: Option<&str>) -> Report {
         ));
     }
 
-    let ext_rows = match ext_name
-        .stripped(Literals::Keep)
-        .map_err(|e| format!("dissect-name-census: {e}"))
-        .and_then(ext_name_rows_stripped)
-    {
-        Ok(rows) => rows,
-        Err(message) => return refused(message),
-    };
     let mut live: BTreeSet<&str> = walkers.clone();
     live.extend(&codec_names);
     live.extend(&declared);
@@ -1342,6 +1361,23 @@ mod tests {
         );
         let fields: Vec<String> = group_fields(text).into_iter().collect();
         assert_eq!(fields, ["flag", "links", "weights"]);
+    }
+
+    /// A codec's kept extension entry takes the `ext_name` row's name, which the walker gives the
+    /// entry: it is named on the walkers' side. Turned red by `named_by_walkers` reading the
+    /// walkers' and the awaiting names alone.
+    #[test]
+    fn dissect_name_census_takes_an_ext_name_row_as_the_walkers_name() {
+        let walkers: BTreeSet<&str> = ["zid"].into();
+        let ext_named: BTreeSet<&str> = ["attachment"].into();
+        let awaiting: BTreeSet<&str> = ["crc32"].into();
+        for name in ["zid", "attachment", "crc32"] {
+            assert!(
+                named_by_walkers(name, &walkers, &ext_named, &awaiting),
+                "{name}"
+            );
+        }
+        assert!(!named_by_walkers("scope", &walkers, &ext_named, &awaiting));
     }
 
     #[test]
