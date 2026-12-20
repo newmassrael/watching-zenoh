@@ -636,7 +636,7 @@ mod models {
     /// search reaches: the release that finds the note fails, as a lock is never freed or handed
     /// with one in it.
     #[test]
-    #[should_panic(expected = "no note left")]
+    #[should_panic(expected = "a lock with a note left is let go of by")]
     fn a_holder_that_lets_go_past_a_note_is_refused() {
         check(|| {
             let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
