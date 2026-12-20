@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Register the two .data targets of the host image that no replacement names yet, and write the reading they rest on.
+- Read the host shared library's .data class symbol by symbol at 081f9042d0 (docs/size/steps/host-data.md); the pointer tables and the process owners table already belong to replacement RL, so no row repeats them.
+- WSI-1: the Windows port's posted::BUCKETS (posted.rs:147), 2,048 B of static RAM in the ship image; its ultimate form reaches the slot from whatever holds the socket, with no process index.
+- PS-1: the process statics RL-6 does not name (snapshot::PROCESS 88 B, the TLS arena 32 B, the two MADE lists 64 B), after RL.
+- Neither is started: the owner's instruction is structural replacement first; both rows are owner unassigned for the coordinator.
+'''
+changes = '''
+- docs/size/steps/host-data.md: the .data class of the host shared library read by symbol, RL's table items with their bytes, how the upstream pico 1.10.2 does each job, bytes per pointer by image (ELF, PE, 32-bit static), and the lane each file belongs to.
+- deploy/size-steps/register/WSI-1.toml and PS-1.toml: two new rows, cases empty, owner unassigned.
+- deploy/size_register.toml: one document row for the note.
+'''
+verification = '''
+- python3 scripts/lib/size_register_gate.py --check: rc 0.
+- nondefault_legs.py forms --judge --range origin/main..HEAD: rc 0, the change asks for no form (no Rust source).
+- pre-commit hooks: home-path scan, commit format, validate-workspace passed.
+- Documentation and register rows only; no code changed, so no image moves.
+'''
+carry = '''
+- WSI-1 and PS-1 wait for an owner; the coordinator assigns them after the receive and session-open stack replacements land.
+'''
