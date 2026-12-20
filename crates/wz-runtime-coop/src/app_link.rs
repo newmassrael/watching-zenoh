@@ -55,8 +55,8 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
-    OpenProgress, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, LinkHandle, LinkInterest, OpenProgress,
+    StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
@@ -1982,6 +1982,7 @@ mod tests {
     use crate::session_drive::HeldDial;
     use alloc::boxed::Box;
     use alloc::vec::Vec;
+    use wz_session_core::app_link_table::InboundRefusal;
 
     /// The program is handed a locator's own text, written in place, and one longer than the
     /// bound names no link, a refusal no retry changes. The CONTROL is the widest IPv6 dial against
