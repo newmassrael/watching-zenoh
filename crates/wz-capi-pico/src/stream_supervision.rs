@@ -249,7 +249,7 @@ struct Task {
 #[cfg(feature = "multi-thread")]
 fn spawn_task(body: impl FnOnce() + Send + 'static) -> Option<TaskThread> {
     static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-stream");
-    wz_host_sync::spawn_as(&POLLING, body)
+    wz_host_sync::spawn_as(&POLLING, body).ok()
 }
 
 /// Whether the calling thread is the task's own.
