@@ -997,12 +997,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let links = tables.links_of(declared);
         let refused = at_once::tell(self, declared, links, &change, legs);
-        if whole && fails_whole(refused, self.engine.config.whatami) {
-            return true;
-        }
+        let failed = whole && fails_whole(refused, self.engine.config.whatami);
         #[cfg(feature = "group")]
-        self.tell_groups(&change, links, legs);
-        false
+        if !failed {
+            self.tell_groups(&change, links, legs);
+        }
+        failed
     }
 
     // Out of line where groups are told: a key step's rows and the entity's are told by this one
