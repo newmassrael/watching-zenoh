@@ -149,7 +149,7 @@ wz-runtime-core = { path = "../wz-runtime-core", optional = true, default-featur
 # + sync::Mutex aliases) becomes available at `wz::runtime_coop::*`
 # when the consumer opts in. Mutual exclusion with `runtime-tokio`
 # is enforced via a compile_error! gate in `src/lib.rs`.
-wz-runtime-coop = { path = "../wz-runtime-coop", optional = true, default-features = false }
+wz-runtime-coop = { path = "../wz-runtime-coop", optional = true, default-features = false, features = ["keeps-rest"] }
 # R311y28 — wz-runtime-freertos enters the facade as an optional dep,
 # pulled in by the `platform-freertos` feature (the FreeRTOS cooperative
 # single-task profile seams: FreertosClock over xTaskGetTickCount +

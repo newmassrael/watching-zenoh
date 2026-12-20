@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key's form is checked once, where the key is made, and no verdict of it is carried past that.
+'''
+changes = '''
+wz-session-core, wz-capi-pico, wz-capi-coop: the types and arguments that carried a key's verdict are deleted; steps KF-3 to KF-6 are filed. Contains the items of the group and of the get.
+'''
+verification = '''
+The api image shrinks 2224 B on the lane's base. Instructions of an earlier tip of the lane against main 00ab254105, net: get 13678.7 against 13695.6, put 2394.6 against 2395.0. Tests: session-core 332, capi-pico 94, capi-coop 120, all passed; clippy of the crates rc 0.
+'''
+carry = '''
+The test of a read on held input in direct_receive is red on main and is repaired by the lane of the drive.
+'''

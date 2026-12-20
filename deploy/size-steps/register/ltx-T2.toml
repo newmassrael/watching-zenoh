@@ -1,7 +1,8 @@
 title = "a one-batch link's room asked by one body"
 design = "docs/design/link-tx-ring.md"
 section = "6.6"
-status = "not-started"
+status = "withdrawn"
+reason = "Replaced by LNK-1 and LNK-2 (docs/size/steps/links-pico.md): the record that keeps a tail keeps every body that asks about it."
 families = ["links"]
 cases = ["*"]
 # A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
