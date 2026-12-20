@@ -102,7 +102,7 @@ use wz_session_core::handshake_sieve::HandshakeSieve;
 #[cfg(all(feature = "serial", feature = "handshake-sieve"))]
 use wz_session_core::serial_link::FrameThrough;
 use wz_session_core::transport_refusal::LinkOpenError;
-#[cfg(any(test, feature = "close-tells-peers"))]
+#[cfg(feature = "close-tells-peers")]
 use wz_session_core::tx_ring::RING_RECORDS;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
@@ -9990,7 +9990,8 @@ mod tests {
     #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is() {
-        let told = RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
+        let told =
+            wz_session_core::tx_ring::RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
