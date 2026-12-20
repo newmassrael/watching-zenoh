@@ -3572,7 +3572,9 @@ impl FrameLendCounts {
 pub(crate) enum Lend<E> {
     /// Sent as the slot.
     Sent,
-    /// Written in the record its link lent, which the link let go of unwritten.
+    /// Written in the record its link lent, which the link let go of unwritten: a build whose
+    /// lends are its link's ring records alone.
+    #[cfg(wz_ring_place)]
     Dropped,
     /// No slot was lent.
     NoSlot,
