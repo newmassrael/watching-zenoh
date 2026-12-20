@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The verdict tools read a job's log with the flag a newer gh asks for, so the freshness verdict reads the logs it could not.
+'''
+changes = '''
+scripts/lib/commit_verdict.py: gh_fetch passes gh_api_flags(), probed once per process with gh api --allow-escape-sequences --help; four selftests cover both gh versions.
+'''
+verification = '''
+commit_verdict.py --selftest 49/49 passed, --check rc 0, python_floor_lint --check rc 0.
+'''
+carry = '''
+Tooling only; no image changes.
+'''
