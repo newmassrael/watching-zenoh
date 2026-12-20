@@ -2002,10 +2002,7 @@ impl<
             test,
             feature = "std",
             feature = "app-transport",
-            feature = "threads",
-            feature = "multicast-send-hold",
-            feature = "query",
-            feature = "queryable"
+            feature = "multicast-send-hold"
         )
     ))]
     pub(super) fn reply_drops(&self) -> usize {

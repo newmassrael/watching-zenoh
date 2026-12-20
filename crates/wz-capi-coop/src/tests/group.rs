@@ -5331,7 +5331,7 @@ mod cut {
         });
 
         second.full.store(true, Ordering::SeqCst);
-        let before = second.engine.group_reply_drops();
+        let before = second.engine.group_drops();
         let answered = |count: usize| {
             eventually("the refused query's Final to be kept or dropped", || {
                 second
@@ -5345,7 +5345,7 @@ mod cut {
         assert_eq!(ask("demo/group/c"), Ok(1), "one leg: the group");
         answered(1);
         assert_eq!(
-            second.engine.group_reply_drops(),
+            second.engine.group_drops(),
             before,
             "CONTROL: the first refused Final is sent or waits in the group's row"
         );
@@ -5353,7 +5353,7 @@ mod cut {
         // socket refused, a refused Final waits in the row, and one after them finds the row's
         // places taken.
         let mut asked = 1;
-        while second.engine.group_reply_drops() == before && asked < 8 {
+        while second.engine.group_drops() == before && asked < 8 {
             asked += 1;
             assert_eq!(
                 ask(&format!("demo/group/r{asked}")),
@@ -5368,7 +5368,7 @@ mod cut {
             "each one refused"
         );
         assert_eq!(
-            second.engine.group_reply_drops(),
+            second.engine.group_drops(),
             before + 1,
             "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
             second.refused.lock().unwrap().len()
@@ -5429,7 +5429,7 @@ mod cut {
         );
         assert_eq!(
             first.engine.group_congestion_drops(),
-            0,
+            crate::tests::group_stack::counted(0),
             "CONTROL: the put's frame is held, not dropped"
         );
         let marked = row_due();
@@ -5596,7 +5596,7 @@ mod cut {
         );
         assert_eq!(
             first.engine.group_congestion_drops(),
-            0,
+            crate::tests::group_stack::counted(0),
             "a put that waited for the socket is no drop"
         );
         SessionDrive::close(&*first.engine);
@@ -5710,7 +5710,7 @@ mod cut {
         assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
         assert_eq!(
             first.engine.group_congestion_drops(),
-            1,
+            crate::tests::group_stack::counted(1),
             "the chain found no room for a fragment"
         );
 
@@ -5823,7 +5823,7 @@ mod cut {
         );
         assert_eq!(
             first.engine.group_congestion_drops(),
-            0,
+            crate::tests::group_stack::counted(0),
             "a chain that waited for the socket is no drop"
         );
         SessionDrive::close(&*first.engine);

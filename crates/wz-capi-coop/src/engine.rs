@@ -16478,43 +16478,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many messages the session put on its groups were dropped for want of room on the group's
-    /// link. Compiled where its readers are, as [`Self::rooms`] is.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "transport-stats"
-    ))]
-    pub(crate) fn group_congestion_drops(&self) -> usize {
-        self.live().map_or(0, |core| {
-            groups_of(&core.0.faces)
-                .joins()
-                .map(|group| group.congestion_drops())
-                .sum()
-        })
-    }
-
-    /// How many replies the session's groups dropped (`group::GroupFace::reply_drops`). Compiled
-    /// where its readers are, as [`Self::rooms`] is.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads",
-        feature = "multicast-send-hold",
-        feature = "tx-fragment-credit",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn group_reply_drops(&self) -> usize {
-        self.live().map_or(0, |core| {
-            groups_of(&core.0.faces)
-                .joins()
-                .map(|group| group.reply_drops())
-                .sum()
-        })
+    /// link: `None` in a build whose links count none (`transport-stats`). Compiled where its
+    /// readers are, as [`Self::rooms`] is.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn group_congestion_drops(&self) -> Option<usize> {
+        #[cfg(feature = "transport-stats")]
+        {
+            Some(self.live().map_or(0, |core| {
+                groups_of(&core.0.faces)
+                    .joins()
+                    .map(|group| group.congestion_drops())
+                    .sum()
+            }))
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        {
+            None
+        }
     }
 
     /// Each place of the session's face table whose kind is a group's, with the group its place

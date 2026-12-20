@@ -23,11 +23,11 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::group_stack::{member_config, Engine, GROUP};
+use super::group_stack::{counted, member_config, Engine, GROUP};
 use crate::tests::app_links;
 use crate::{CoopConfig, EngineHold};
 
@@ -193,7 +193,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
     );
     assert_eq!(
         member.group_congestion_drops(),
-        0,
+        counted(0),
         "a frame the driver holds is no drop"
     );
 
@@ -201,7 +201,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
         let took = put_with(&member, CongestionControl::Drop);
         assert_eq!(
             member.group_congestion_drops(),
-            dropped,
+            counted(dropped),
             "a droppable put behind the held frame is dropped and counted"
         );
         assert!(took >= DROP_WAIT, "dropped after {took:?}, before its wait");
@@ -224,7 +224,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
     });
     assert_eq!(
         member.group_congestion_drops(),
-        2,
+        counted(2),
         "the held frame leaves as it was sent, not as a drop"
     );
     SessionDrive::close(&*member);
@@ -264,7 +264,7 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
     );
     assert_eq!(
         member.group_congestion_drops(),
-        0,
+        counted(0),
         "a put that waited for the socket is no drop"
     );
     SessionDrive::close(&*member);
@@ -336,7 +336,7 @@ fn replies_on_a_full_socket(holds: bool, member: EngineHold<Engine>, stack: &Fil
             &wz_session_core::metadata::PushMetadata::default(),
         )
         .expect("a push of a short key");
-        OwnedSend::publication(push, true, Priority::DEFAULT)
+        OwnedSend::publication(push, true, wz_session_core::qos::Priority::DEFAULT)
     };
     member.stage_group_replies(1, reply);
     assert_eq!(
@@ -449,7 +449,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     put_with(&member, CongestionControl::Drop);
     assert_eq!(
         member.group_congestion_drops(),
-        0,
+        counted(0),
         "CONTROL: the first frame is held, not dropped"
     );
 
@@ -459,7 +459,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
         took < Duration::from_secs(5),
         "a blocking put waited {took:?}"
     );
-    assert_eq!(member.group_congestion_drops(), 1);
+    assert_eq!(member.group_congestion_drops(), counted(1));
     assert!(!SessionDrive::is_closed(&*member), "the session is open");
     assert_eq!(
         stack.closes.load(Ordering::SeqCst),
