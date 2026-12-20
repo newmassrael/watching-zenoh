@@ -116,13 +116,26 @@ RAM is unchanged. Samples held at once by the default spans, computed from the l
 | 200 | 5 | 5 | | |
 | 400 | 2 | 3 | | |
 
-Fewer than before in these cases:
+Fewer than before in these cases. A publisher's record is 20 bytes of head, 28 of source, 8 of time and then what
+the sample has, in whole granules of 16 bytes. Past 80 bytes it takes a block of 96, a chunk's length, and the
+arena's control and the queues are of the same span, so it holds fewer blocks of 96 than it held chunks:
 
-- A cache whose sample has an encoding id, a schema and an attachment, at 13 to 16 bytes: 16 to 14.
-- A cache whose sample has another node's time id, at 9 to 16 bytes: 16 to 14.
-- A hold-back whose sample has three of the words, or another node's time id, at 12 bytes or fewer: 17 to 15.
-- The largest single sample while every subscriber lives: the cache's 1,396 to about 1,384 bytes, the hold-back's
-  1,484 to about 1,444.
+| what the sample has | its bytes | why past 80 | before | after |
+|---|---:|---|---:|---:|
+| cache: an encoding id, a schema and an attachment, all three | 13 to 16 | three words of 4 | 16 | 14 |
+| cache: a time whose id is not the publisher's | 9 to 16 | the id's 16 bytes | 16 | 14 |
+| hold-back: an encoding id, a schema and an attachment, all three | 9 to 12, the key's too | four words of 4 | 17 | 15 |
+| hold-back: a time whose id is not the sender's | 5 to 12, the key's too | the id's 16 bytes and the key's word | 17 | 15 |
+
+The largest single sample while every subscriber lives is shorter too: the cache's 1,396 to about 1,384 bytes, the
+hold-back's 1,484 to about 1,444.
+
+**A depth given as a count** (`cache.max_samples`) is a ceiling before and after, and what a cache short of bytes
+does is unchanged. The C doors' publisher lets its own oldest samples go until the put's fits, never another
+cache's, and refuses the put only where all of them would not free enough. A cache declared to refuse instead
+(`ZEXT_HISTORY_REFUSE_NEW`) refuses it and lets nothing go. So a depth of 16 in the cases above keeps the newest 14.
+A span a program lends by the bytes it is told (`lent_span_bytes`) counts every field as there, and holds its depth
+in every case.
 
 **Fragmentation.** `a_long_mixed_run...` (`advanced_cache/records/tests.rs`) puts sizes mixed at random through
 two and four caches of one arena, and the arena refuses no more puts than the chunks did on the same bytes. Without
