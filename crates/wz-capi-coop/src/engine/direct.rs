@@ -11628,8 +11628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a look at the life of the group's row `face`, `slot` its read slot, leaves of it under
-    /// the session's lock (`state`): whether the look found the group joined, taken from the
-    /// face's place so no later look reads it again. A life at rest has the dial role's face judged
+    /// the session's lock (`state`). A life at rest has the dial role's face judged
     /// again on what the session still holds (`LinkPlan::rest_dial`), and whether a group is
     /// joined is kept where the session's transport is read with no take of its lock
     /// (`Session::has_transport`).
@@ -11639,13 +11638,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         slot: &RowRead<L, C, Abi>,
         state: &mut EngineState<L, C, Abi>,
-    ) -> bool {
-        let mut up = false;
-        let mut rested = false;
-        if let Some(place) = state.faces.get_mut(face.at()) {
-            up = core::mem::take(&mut place.up.brought_up);
-            rested = place.life.phase() == LinkPhase::Closed;
-        }
+    ) {
+        let rested = state
+            .faces
+            .get(face.at())
+            .is_some_and(|place| place.life.phase() == LinkPhase::Closed);
         if rested {
             state.rest_dial();
         }
@@ -11658,7 +11655,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !slot.rx().group().is_some_and(|pump| pump.holds_session()) {
             self.arm_pump(face, u64::MAX);
         }
-        up
     }
 
     /// What a look at the life of the group's row `face`, `slot` its read slot, tells once the
@@ -12372,7 +12368,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let input = self.look_input(
             face,
             core,
-            #[cfg(any(feature = "listen", wz_place_waits))]
+            #[cfg(any(feature = "listen", feature = "group", wz_place_waits))]
             slot,
             now_us,
             #[cfg(wz_place_waits)]
@@ -12436,6 +12432,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 settled = dials && settled_without_link(&place.life);
             }
         }
+        // A group's place holds no link, and its life is read as a link's is.
+        #[cfg(feature = "group")]
+        if let Some(place) = core.faces.get(face.at()).filter(|_| grouped) {
+            group_up =
+                input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
+            wake_us = place.life.wake_at(now_us);
+        }
         match looked {
             // The life's next look armed at the wake the answer named. A dial the program
             // answers between two steps is asked again by the next step: the life's next
@@ -12458,10 +12461,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Err(SessionEndedBy(refusal)) => {
                 face.words.read.due.life.clear();
                 self.end_with_links();
+                #[cfg(feature = "group")]
+                let refusal = if grouped {
+                    refusal.map(|why| group_refusal(face.at(), why))
+                } else {
+                    refusal
+                };
                 core.engine.ended_by = Some(walk_ended(refusal));
                 (replays, brought_up) = (false, false);
                 ended = true;
             }
+        }
+        #[cfg(feature = "group")]
+        if grouped && !ended {
+            self.group_looked(face, slot, core);
         }
         // The endpoints besides the one the dial role's face settled on are given their faces by
         // the look that found that face up or held, under the hold it has, as zenoh-pico adds
@@ -12476,14 +12489,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A life standing by is not at rest: it dials again once no other face holds its
         // node, which only a look at it reads.
         #[cfg(any(feature = "listen", feature = "group"))]
-        self.direct.set_rests(
-            face,
-            face.words.read.due.life_us() == u64::MAX
+        {
+            let rests = face.words.read.due.life_us() == u64::MAX
                 && records_of(slot).is_none()
                 && slot.rx().chains_due_ms() == u64::MAX
                 && rests
-                && !Self::waits_on_a_place(face),
-        );
+                && !Self::waits_on_a_place(face);
+            // A group's row rests for its life (`PumpRows::any_awake`): it holds no link a wait
+            // names.
+            #[cfg(feature = "group")]
+            let rests = grouped || rests;
+            self.direct.set_rests(face, rests);
+        }
         // What the look hands out once its lock is let go of, read under it: the tokens a lost
         // link left to retract, the gets it ended with a link it lost, and
         // whether the engine's router holds the face's link.
@@ -13881,7 +13898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// open is not over, which is over before any look of a session that dials nothing, and that
     /// of a face given to an endpoint beside it (`Self::seat_besides`), a face attached or taken being
     /// opened or taken where it is placed and a group's life reading its own
-    /// (`DirectFace::next_input`);
+    /// (`Self::group_input`);
     /// else what the link brings (`DirectFace::next_input`); where the face's record holds a link
     /// taken off a port (`Self::accept_links`), or the last look left the placing of the link its
     /// dial made to the face's place (`Self::leave_placing`), that link's placing through the
@@ -13894,10 +13911,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_place_waits)] face: &'p DirectFace<L, C, Abi>,
         #[cfg(not(wz_place_waits))] face: &DirectFace<L, C, Abi>,
         core: &mut EngineState<L, C, Abi>,
-        #[cfg(any(feature = "listen", wz_place_waits))] slot: &mut RowRead<L, C, Abi>,
+        #[cfg(any(feature = "listen", feature = "group", wz_place_waits))] slot: &mut RowRead<
+            L,
+            C,
+            Abi,
+        >,
         now_us: u64,
         #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
     ) -> LinkInput {
+        #[cfg(feature = "group")]
+        if face.words.read.marks.kind() == RowKind::Group {
+            return self.group_input(face, core, slot);
+        }
         // First: a link taken off a port, or one whose placing was left to the place. A tell left
         // for a dial instead finds the record holding no link: the dial is made again below. A
         // link its dial made as it began is the dial's answer first (`LinkInput::DialMade`).
