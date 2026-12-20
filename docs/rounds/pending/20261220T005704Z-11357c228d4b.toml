@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The cooperative engine's platform steps name the tcp link they dial, and the steps read green gate.
+'''
+changes = '''
+platform.yml, the release proof's lane L07 and wz_config.py: the two steps that run a single-threaded C program build with link-tcp, the build reader ends its lines with LF on every host, and the teardown step is no longer soft. Four soft declarations are renewed to 2027-01-10, each saying what was red and what is repaired or not yet.
+'''
+verification = '''
+On Linux the same std form answers -92 without link-tcp and passes its 15 checks with it. Hosted runs 49459499425 and 49922911600 read the teardown green on all three hosts. soft_job_gate.py --check --today 2026-12-23 exits 0 and wz_config.py --selftest passes 1047 of 1047. The Windows half of the line endings is held by a selftest arm, not by a Windows run.
+'''
+carry = '''
+Six ABI tests fail in the release configuration on main; their repairs follow in an item of their own.
+'''
