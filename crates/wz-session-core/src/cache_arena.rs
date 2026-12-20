@@ -18,8 +18,8 @@ pub const ALIGN: usize = 8;
 /// The bytes of a span of `bytes` an arena is laid over: its whole granules, none where they hold
 /// no block beside the arena's control.
 pub const fn table_bytes(bytes: usize) -> usize {
-    let whole = bytes - bytes % GRANULE;
-    if whole < CacheTable::control_bytes(whole) + LEAST_BLOCK {
+    let whole = bytes & !(GRANULE - 1);
+    if whole < CacheTable::control_bytes(whole).saturating_add(LEAST_BLOCK) {
         return 0;
     }
     whole
