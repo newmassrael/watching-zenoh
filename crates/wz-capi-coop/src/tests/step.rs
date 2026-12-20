@@ -520,15 +520,14 @@ fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {
     // A step keeps the entries its wait put for the next.
     let _ = engine.step_reported(0);
     let takes = || engine.takes.core.load(Ordering::SeqCst);
-    let (held, read) = (takes(), engine.clock_reads());
-    // The count of the clock's readings is read under a hold of its own.
-    let counting = takes() - held;
     let held = takes();
+    let _ = engine.faces_up();
+    assert_eq!(takes() - held, 1, "CONTROL: a hold is counted");
+    let (held, read) = (takes(), engine.clock_reads());
     let report = engine.step_reported(0).expect("steps");
     assert_eq!(takes() - held, 0, "the step takes the session");
     assert_eq!(report.faces_up, 1, "CONTROL: the link is up");
     assert!(report.next_due_ms > 0, "CONTROL: nothing is due");
-    assert_eq!(counting, 1, "CONTROL: a hold is counted");
     assert_eq!(engine.clock_reads() - read, 1, "a step that did not wait");
     let read = engine.clock_reads();
     let report = engine.step_reported(1).expect("steps");
