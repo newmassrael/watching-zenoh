@@ -6424,7 +6424,7 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
 /// start asked a second thread. Turned red by a team kept short, or a refusal that leaves the
 /// thread made already stepping the session. Where the faces go to the pool's owners the task is
 /// its seat alone, and the pool's own refusal is the owners' tests' (`owners`).
-#[cfg(all(feature = "read-team", not(wz_owners)))]
+#[cfg(all(feature = "read-team", wz_leaders, not(wz_owners)))]
 #[test]
 fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -6432,7 +6432,12 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     use wz_capi_port::ReadTaskStartRefused;
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let stated = config(&router);
+    let mut policy = crate::engine::resolve_policy(&stated);
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build with a team admits it on");
+    let engine = open_with_under(stated, policy);
     let ended = Arc::new(AtomicBool::new(false));
     let mut asked = 0;
     let refused = engine.start_reader(|body| {

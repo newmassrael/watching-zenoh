@@ -276,7 +276,7 @@ driven-reader = ["threads"]
 # nothing (`ReaderSeat`). The feature puts `on` in the domain of the session's policy of the same
 # name (`wz-session-core`'s `carries-concurrent-reads`), and only a session whose policy is on
 # reads beside another read of the program's or beside the read task; one whose policy is off keeps
-# one reader as above, the read task's threads being one reader. The pico ABI's capability of the
+# one reader as above, the read task's one thread. The pico ABI's capability of the
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
@@ -327,7 +327,8 @@ reassembly-router = ["wz-session-core/carries-reassembly-router"]
 grow-with-peers = ["std", "wz-runtime-coop/growing-chains"]
 # `growing-chains`: `grow-with-peers`, by the name of the chains it grows.
 growing-chains = ["grow-with-peers"]
-# `read-team`: the library's read task is a team of threads (`src/engine.rs`), so the faces of
+# `read-team`: the library's read task is a team of threads (`src/engine.rs`) in a session whose
+# `concurrent-reads` policy is on, one thread in one whose policy is off, so the faces of
 # two peers are stepped, their callbacks run, at once: upstream's receive tasks, one a link, on a
 # runtime of worker threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
 # Where the session takes faces and its stack makes readiness sets, one thread sits in the

@@ -7283,7 +7283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// How many threads the library's read task is made of where its reads lead and follow each other
-/// as a team (`read-team`): upstream's default for the runtime its links' receive tasks run on
+/// as a team (`read-team`, in a session whose `concurrent-reads` policy is on): upstream's default for the runtime its links' receive tasks run on
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), so the callbacks of
 /// two peers run at once as they do there. Where the faces go to the pool's owners (`owners`),
 /// the pool is as wide as upstream's `ZENOH_RUNTIME` variable names that runtime's threads, else
@@ -21849,9 +21849,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is answered (`NoThread`), and the task is left not running, so a later start tries again:
     /// zenoh-pico's start answers its task creation's error the same way, and a panic here would
     /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
-    /// task is [`READ_TEAM`] threads, each made by `spawn`, or, where the stack makes readiness
-    /// sets, its first alone, the faces going to the process's owners (`owners`): a team the
-    /// system gives fewer threads is stopped whole and answered `NoThread` as well. A start from a
+    /// task is [`READ_TEAM`] threads, each made by `spawn`, or its first alone where the session has
+    /// one reader ([`Self::has_one_reader`]) or the stack makes readiness sets, the faces going to
+    /// the process's owners (`owners`): a team the system gives fewer threads is stopped whole and
+    /// answered `NoThread` as well. A start from a
     /// callback the pool's owner runs in a turn of this session is refused as one from the task's
     /// thread is. With `task-deadlines` each thread of the start, a path's task's too, begins by
     /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
@@ -21916,7 +21917,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })?;
         // Where the stack makes readiness sets the faces go to the process's owners as each link
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
-        // (`owners`); elsewhere the rest of a team of reads that lead and follow each other.
+        // (`owners`); elsewhere the rest of a team of reads that lead and follow each other. A
+        // session with one reader has one read thread, as zenoh-pico has one read task a session.
+        #[cfg(feature = "read-team")]
+        let members = if self.has_one_reader() {
+            0
+        } else {
+            READ_TEAM - 1
+        };
         #[cfg(wz_owners)]
         let owning = if self.makes_owner_sets() {
             self.pool().width()
@@ -21924,9 +21932,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             0
         };
         #[cfg(wz_owners)]
-        let members = if owning == 0 { READ_TEAM - 1 } else { 0 };
-        #[cfg(all(feature = "read-team", not(wz_owners)))]
-        let members = READ_TEAM - 1;
+        let members = if owning == 0 { members } else { 0 };
         // Written under the reader's lock, which the stop clears it under: a pass of the seat
         // reads whether the team leads and follows by it (`Session::team_follows`).
         #[cfg(all(

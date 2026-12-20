@@ -280,15 +280,16 @@ fn listening_under(
     stepped_listener(open_with_under(listener_config(tune), policy))
 }
 
-/// [`listening`], under the policies whose reads lead and follow each other where the faces go
-/// to the pool's owners (`owners`): an owner reads a face beside the seat, which a session that
-/// has one reader, its `concurrent-reads` policy off as upstream leaves it, does not admit.
+/// [`listening`], under the policies whose reads lead and follow each other where the build's read
+/// task is a team (`read-team`): neither an owner of a face (`owners`) nor a second thread of the
+/// task reads beside the seat of a session that has one reader, its `concurrent-reads` policy off
+/// as upstream leaves it.
 fn listening_to_own(tune: impl FnOnce(&mut crate::tests::Stated)) -> (Stepped, String) {
-    #[cfg(wz_owners)]
+    #[cfg(all(wz_leaders, feature = "read-team"))]
     {
         listening_under(reading_concurrently(), tune)
     }
-    #[cfg(not(wz_owners))]
+    #[cfg(not(all(wz_leaders, feature = "read-team")))]
     {
         listening(tune)
     }
@@ -3537,6 +3538,31 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
     }
 }
 
+/// With `read-team` the read task is a team only where the session's `concurrent-reads` policy is
+/// on: off, as zenoh-pico runs one read task a session, it is one thread whatever the build
+/// carries, on a stack that makes no readiness set, whose team would lead and follow on the seat.
+/// CONTROL: the same session with the policy on has the team's two. Turned red by a start that
+/// reads the build and not the session's policy (`Session::start_reader`).
+#[cfg(wz_owners)]
+#[test]
+fn the_read_task_is_a_team_only_where_the_session_reads_concurrently() {
+    let threads = |policy| {
+        let engine = open_with_under(listener_config(|_| {}), policy);
+        engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
+        Stepped::new(engine).read_task_threads()
+    };
+    assert_eq!(
+        threads(reading_concurrently()),
+        crate::engine::READ_TEAM,
+        "CONTROL: the policy on makes the team"
+    );
+    assert_eq!(
+        threads(SessionPolicy::defaults()),
+        1,
+        "the policy off leaves one read thread"
+    );
+}
+
 /// With `read-team` the stop of the read task ends every thread of its team at once, however long
 /// the session's waits are bounded: the thread in the seat by the stop's wake, and each thread
 /// that sits after it by the run it reads over. CONTROL: the faces were up and the task running.
@@ -3586,7 +3612,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
     /// How long the second peer's open may take once the callback blocks: its handshake is a few
     /// reads of a loopback link, and the callback blocks until the test lets it go.
     const OPENS: Duration = Duration::from_secs(3);
-    let engine = open_with(
+    let engine = open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -3595,6 +3621,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
                 ..config
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        reading_concurrently(),
     );
     engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
     let endpoint = crate::tests::listened(&engine)
@@ -4664,12 +4691,10 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
 }
 
 /// In the one-lock form `read-team` keeps the read correct and gives no parallel step: the
-/// session's lock is held across each step of a link, so the team's second thread waits for the
-/// reader's seat for the whole run of the first, and two peers' callbacks are handed out one
-/// after the other. Each callback waits a short while for the other's to begin, and both puts
+/// session's lock is held across each step of a link, so the session has one reader and its task
+/// one thread, and two peers' callbacks are handed out one after the other. Each callback waits a short while for the other's to begin, and both puts
 /// arrive. CONTROL: both puts heard. Turned red by a step of the one-lock form on a second thread
-/// beside the first, or by a team whose second thread takes a face from the first and loses its
-/// input.
+/// beside the first.
 #[cfg(all(wz_one_lock, feature = "read-team"))]
 #[test]
 fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
