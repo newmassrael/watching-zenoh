@@ -80,22 +80,23 @@ pub struct PeerInitCaps {
     pub batch_size: u16,
 }
 
+/// The `sn_res` byte an INIT with its S flag clear states: `_Z_DEFAULT_RESOLUTION_SIZE = 2` for
+/// both resolutions.
+const DEFAULT_SN_RES: u8 = 2 | (2 << 2);
+
 /// Decode the raw wire advertisement out of an INIT body — the packed
 /// `sn_res` byte (`(seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)`,
-/// zenoh-pico transport.c:196-197) plus the optional `batch_size`, with
-/// the S-bit-clear defaults applied (`_Z_DEFAULT_RESOLUTION_SIZE = 2`,
+/// zenoh-pico transport.c:196-197) and the `batch_size`, the pair the one
+/// S flag carries, with the S-bit-clear defaults applied (`_Z_DEFAULT_RESOLUTION_SIZE = 2`,
 /// `_Z_DEFAULT_UNICAST_BATCH_SIZE = 65535`). Returns
 /// `(seq_num_res, req_id_res, batch_size)` exactly as the peer put them
 /// on the wire: [`PeerInitCaps::from_init_body`] layers the defensive
 /// 0-normalization on top, and [`init_ack_exceeds_advertisement`]
 /// validates against the unprojected values (a wire 0 must compare as
 /// 0, not as the normalized 65535 ceiling).
-fn decode_wire_caps(sn_res_byte: Option<u8>, batch_size: Option<u16>) -> (u8, u8, u16) {
-    let (seq_num_res, req_id_res) = match sn_res_byte {
-        Some(b) => (b & 0x03, (b >> 2) & 0x03),
-        None => (2, 2),
-    };
-    (seq_num_res, req_id_res, batch_size.unwrap_or(65535))
+fn decode_wire_caps(s: Option<(u8, u16)>) -> (u8, u8, u16) {
+    let (sn_res, batch_size) = s.unwrap_or((DEFAULT_SN_RES, 65535));
+    (sn_res & 0x03, (sn_res >> 2) & 0x03, batch_size)
 }
 
 /// R311kc — initiator-side InitAck params validation predicate, the
@@ -122,10 +123,9 @@ pub fn init_ack_exceeds_advertisement(
     own_req_id_res: u8,
     own_batch_size: u16,
     wider_batch: WiderInitAckBatch,
-    sn_res_byte: Option<u8>,
-    batch_size: Option<u16>,
+    s: Option<(u8, u16)>,
 ) -> bool {
-    let (peer_seq, peer_req, peer_batch) = decode_wire_caps(sn_res_byte, batch_size);
+    let (peer_seq, peer_req, peer_batch) = decode_wire_caps(s);
     let batch_refused = wider_batch == WiderInitAckBatch::Refuse && peer_batch > own_batch_size;
     peer_seq > own_seq_num_res || peer_req > own_req_id_res || batch_refused
 }
@@ -141,13 +141,13 @@ impl PeerInitCaps {
         }
     }
 
-    /// Decode the INIT-body `sn_res` byte + optional `batch_size`
-    /// field per the init_body codec (parent.S=1 carries both,
+    /// Decode the INIT-body pair of the `sn_res` byte and the `batch_size`
+    /// per the init_body codec (parent.S=1 carries both,
     /// parent.S=0 falls back to defaults; the layout is shared by
     /// InitSyn and InitAck). The `sn_res` byte is packed
     /// `(seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)`
     /// per zenoh-pico transport.c:196-197.
-    pub fn from_init_body(sn_res_byte: Option<u8>, batch_size: Option<u16>) -> Self {
+    pub fn from_init_body(s: Option<(u8, u16)>) -> Self {
         // R311kj — ONE wire decoder: the raw triple comes from
         // [`decode_wire_caps`] (S-clear defaults applied), and this
         // constructor layers ONE projection on top: a wire 0
@@ -157,7 +157,7 @@ impl PeerInitCaps {
         // or a non-conforming peer, and "unset" beats a zero TX
         // budget. R311kl — the honoring itself is unconditional (core
         // transport, pico parity); see the module doc.
-        let (seq_num_res, req_id_res, wire_batch) = decode_wire_caps(sn_res_byte, batch_size);
+        let (seq_num_res, req_id_res, wire_batch) = decode_wire_caps(s);
         let batch_size = match wire_batch {
             0 => 65535,
             n => n,
@@ -179,11 +179,10 @@ impl PeerInitCaps {
     /// than negotiating them: a receiver whose own differ ignores the JOIN
     /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.resolution != self.manager.config.resolution {`).
     /// A wire batch size of 0 is normalized as [`Self::from_init_body`] does.
-    pub fn from_join_body(sn_res_byte: Option<u8>, batch_size: Option<u16>) -> Self {
-        Self::from_init_body(
-            sn_res_byte,
-            Some(batch_size.unwrap_or(DEFAULT_MULTICAST_BATCH_SIZE)),
-        )
+    pub fn from_join_body(s: Option<(u8, u16)>) -> Self {
+        Self::from_init_body(Some(
+            s.unwrap_or((DEFAULT_SN_RES, DEFAULT_MULTICAST_BATCH_SIZE)),
+        ))
     }
 
     /// Re-pack the two resolutions into the INIT-body `sn_res` byte.
@@ -220,14 +219,13 @@ mod init_ack_validation_tests {
     #[test]
     fn init_ack_equal_caps_pass() {
         // own seq=1 req=2 batch=1024; peer echoes exactly that.
-        let sn_res = Some(0x09); // seq 1 | (req 2 << 2)
+        let s = Some((0x09, 1024)); // seq 1 | (req 2 << 2)
         assert!(!init_ack_exceeds_advertisement(
             1,
             2,
             1024,
             WiderInitAckBatch::Refuse,
-            sn_res,
-            Some(1024)
+            s
         ));
         // strictly smaller also passes (acceptor capped further down).
         assert!(!init_ack_exceeds_advertisement(
@@ -235,8 +233,7 @@ mod init_ack_validation_tests {
             2,
             1024,
             WiderInitAckBatch::Refuse,
-            Some(0x04),
-            Some(512)
+            Some((0x04, 512))
         ));
     }
 
@@ -250,8 +247,7 @@ mod init_ack_validation_tests {
             2,
             1024,
             WiderInitAckBatch::Refuse,
-            Some(0x0A),
-            Some(1024)
+            Some((0x0A, 1024))
         ));
         // req_id_res enlarged: peer req 3 > own 2.
         assert!(init_ack_exceeds_advertisement(
@@ -259,8 +255,7 @@ mod init_ack_validation_tests {
             2,
             1024,
             WiderInitAckBatch::Refuse,
-            Some(0x0D),
-            Some(1024)
+            Some((0x0D, 1024))
         ));
         // batch_size enlarged: peer 2048 > own 1024.
         assert!(init_ack_exceeds_advertisement(
@@ -268,8 +263,7 @@ mod init_ack_validation_tests {
             2,
             1024,
             WiderInitAckBatch::Refuse,
-            Some(0x09),
-            Some(2048)
+            Some((0x09, 2048))
         ));
     }
 
@@ -284,21 +278,17 @@ mod init_ack_validation_tests {
             2,
             1024,
             adopt,
-            Some(0x09),
-            Some(2048)
+            Some((0x09, 2048))
         ));
         // S-clear: the default 65535 > own 1024, kept.
-        assert!(!init_ack_exceeds_advertisement(
-            2, 2, 1024, adopt, None, None
-        ));
+        assert!(!init_ack_exceeds_advertisement(2, 2, 1024, adopt, None));
         // seq_num_res enlarged: peer seq 2 > own 1, refused under either rule.
         assert!(init_ack_exceeds_advertisement(
             1,
             2,
             1024,
             adopt,
-            Some(0x0A),
-            Some(1024)
+            Some((0x0A, 1024))
         ));
         // req_id_res enlarged: peer req 3 > own 2, refused under either rule.
         assert!(init_ack_exceeds_advertisement(
@@ -306,8 +296,7 @@ mod init_ack_validation_tests {
             2,
             1024,
             adopt,
-            Some(0x0D),
-            Some(1024)
+            Some((0x0D, 1024))
         ));
     }
 
@@ -323,7 +312,6 @@ mod init_ack_validation_tests {
             2,
             65535,
             WiderInitAckBatch::Refuse,
-            None,
             None
         ));
         // own advertised seq_num_res=1: an S-clear reply means the peer
@@ -333,7 +321,6 @@ mod init_ack_validation_tests {
             2,
             65535,
             WiderInitAckBatch::Refuse,
-            None,
             None
         ));
         // own advertised batch 1024: S-clear default 65535 > 1024, reject.
@@ -342,7 +329,6 @@ mod init_ack_validation_tests {
             2,
             1024,
             WiderInitAckBatch::Refuse,
-            None,
             None
         ));
     }
@@ -366,7 +352,7 @@ mod tests {
     #[test]
     fn peer_batch_size_honored_in_every_build() {
         // sn_res 0x09 = seq 1 | (req 2 << 2); peer advertises batch 1024.
-        let caps = PeerInitCaps::from_init_body(Some(0x09), Some(1024));
+        let caps = PeerInitCaps::from_init_body(Some((0x09, 1024)));
         assert_eq!(caps.seq_num_res, 1, "packed sn_res decodes");
         assert_eq!(caps.req_id_res, 2, "packed sn_res decodes");
         assert_eq!(
@@ -380,7 +366,7 @@ mod tests {
     fn wire_zero_batch_size_normalizes_to_ceiling() {
         // R311kj defensive projection survives the R311kl ungate: a
         // non-conforming wire 0 must not become a zero TX budget.
-        let caps = PeerInitCaps::from_init_body(Some(0x09), Some(0));
+        let caps = PeerInitCaps::from_init_body(Some((0x09, 0)));
         assert_eq!(caps.batch_size, 65535, "wire 0 = unset, not a 0 budget");
     }
 
@@ -398,7 +384,7 @@ mod tests {
     #[test]
     fn the_packed_byte_round_trips_every_wire_value() {
         for b in 0u8..=255 {
-            let caps = PeerInitCaps::from_init_body(Some(b), Some(1024));
+            let caps = PeerInitCaps::from_init_body(Some((b, 1024)));
             assert_eq!(
                 caps.sn_res_byte(),
                 b & 0x0F,
@@ -414,7 +400,21 @@ mod tests {
     /// that returned 0 for the absent case would pass every arm up there.
     #[test]
     fn an_absent_byte_repacks_as_the_declared_defaults() {
-        let caps = PeerInitCaps::from_init_body(None, None);
+        let caps = PeerInitCaps::from_init_body(None);
         assert_eq!(caps.sn_res_byte(), 0b1010, "S-clear defaults are (2, 2)");
+    }
+
+    /// A JOIN's clear S flag differs from an Init's in the batch size alone; a
+    /// JOIN that sets it is read as an Init is.
+    #[test]
+    fn an_s_clear_join_states_the_multicast_batch_size() {
+        let caps = PeerInitCaps::from_join_body(None);
+        assert_eq!(caps.sn_res_byte(), 0b1010);
+        assert_eq!(caps.batch_size, DEFAULT_MULTICAST_BATCH_SIZE);
+        let s = Some((0x09, 2048));
+        assert_eq!(
+            PeerInitCaps::from_join_body(s),
+            PeerInitCaps::from_init_body(s)
+        );
     }
 }
