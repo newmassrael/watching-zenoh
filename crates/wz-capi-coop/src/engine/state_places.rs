@@ -396,7 +396,7 @@ impl<T> core::ops::Deref for OwnPlaced<T> {
 #[cfg(wz_on_use)]
 impl<T> Drop for OwnPlaced<T> {
     fn drop(&mut self) {
-        let at = NonNull::from(&**self.value).cast::<u8>();
+        let at = self.value.lies_at().cast::<u8>();
         // SAFETY: the value is dropped once, here, where it lies, and nothing reaches it after
         // (`Placed::share`'s contract); its allocation is the one `OwnPlaced::vacant` took with
         // this layout and `OwnVacant::fill` handed on, given back once, after it.
