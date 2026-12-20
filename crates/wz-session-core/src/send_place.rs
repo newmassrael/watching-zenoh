@@ -4025,10 +4025,16 @@ mod tests {
 
     /// The socket of [`Socket`] reached through a wire whose every send ends in the call that
     /// makes it.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "tx-kept-chain", not(wz_place_keeps))
+    ))]
     struct EndsInCall<'s>(&'s Socket);
 
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "tx-kept-chain", not(wz_place_keeps))
+    ))]
     impl PlaceWire for EndsInCall<'_> {
         const KEEPS_CHAINS: bool = false;
 
