@@ -77,7 +77,7 @@ unsafe fn keep_reply_err(
     src: *const c_void,
     into: crate::bytes::LayIn<'_>,
 ) -> ZResult {
-    match crate::abi::handle_ref::<c_void, crate::get::ReplyMarshal>(src) {
+    match crate::abi::handle_at::<c_void, crate::get::ReplyMarshal>(src) {
         Some(marshal) => crate::get::keep_reply_into(dst, marshal, into),
         None => crate::result::Z_ERR_GENERIC,
     }
