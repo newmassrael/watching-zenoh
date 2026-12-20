@@ -6,9 +6,13 @@ families = ["multicast", "scouting"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "group-session-note-1220"
 # The replacement whole: the bodies named for the group 39,299 B at bc7647560a on c8ba9d124d, 11,271
-# at most after it (the note's section 1). Its G0-* rows fold into this one with its first step.
-# Its own part: what the folded rows' low estimates leave of the entity's gap,
-# docs/size/steps/one-owner.md 5.2 (linked at e05fe3eebb). Its deletes are the holders: every body
-# of theirs goes or becomes the owner's one body, `retract_member` in the declarations' lane.
-estimate = [3432, 4292]
-deletes = ["JoinLife", "GroupStep", "GroupPump", "GroupTxCore::push_riding", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]
+# at most after it (the note's section 1): 28,028 B, the high end. The low end leaves the receive
+# and its record (step 2, 14,000 B) where they are. The open G0-* rows are folded into this one.
+# Its deletes are the holders: every body of theirs goes or becomes the owner's one body,
+# `retract_member` in the declarations' lane; the life's are ONE-group-1's.
+# Not one body yet in the tree: wz-runtime-tokio, wz-session-mcu and wz-session-lwip keep
+# MulticastDispatcher, the walks of multicast_rx.rs and GroupTxCore for their own groups. They
+# leave this engine's images at step 2 and the tree with the step that runs those engines' groups on
+# the link's record, ONE-group-engines.
+estimate = [14000, 28028]
+deletes = ["GroupStep", "GroupPump", "GroupTxCore::push_riding", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]

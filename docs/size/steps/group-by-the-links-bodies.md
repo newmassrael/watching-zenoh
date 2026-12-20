@@ -3,7 +3,7 @@
 Status: design, 2026-12-20, branch `group-session-note-1220`. Kind: **structural replacement
 ONE-group, the design tip**. Cell: the group's session in `pico-api-coop-nostd`. It takes the
 place of the targets and of the step order of `group-one-face.md`, which stays as the record of
-what was read before. The code of the replacement is not written.
+what was read before. Step 1 is written (register row `ONE-group-1`); the steps after it are not.
 
 Every wz byte is a whole symbol of the size verdict's receipt of `bc7647560a` merged with main
 `c8ba9d124d` (api 479,224 B, 9,353 under that main; nostd +0, RAM +0). Every zenoh-pico byte is a whole symbol of the explain
@@ -179,7 +179,7 @@ leaves the old path beside the new one.
 
 | step | what stays | what it deletes, B today |
 |---|---|---|
-| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `group_turn`, `read_group`, `open_group_join`, `settle_groups`' own retry: about 4,900 |
+| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join`: about 4,900. `group_turn` stays until step 2, whose record the link's turn steps |
 | 2. the record | `SessionLinkActions`, `StreamFlow::receive`, `dispatch_unit`, the link's upkeep and close | `StepReads`, `GroupStep`, `step_group`, `group_step`, `GroupPlace`, `GroupPump`, `RowSends`, `GroupTxCore`'s copies, `GroupRow`, `leave_group_rows`, `SessionFsmMulticast`: about 14,000 |
 | 3. the writers | the link's writers of a declaration, an Interest and a reply | `tell_group`, `LendTx`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member`: about 4,200 |
 | 4. the open | `open_links`, `place_link_session` | `join_group`, `GroupRows`, what is left of `settle_groups`: about 3,100 |

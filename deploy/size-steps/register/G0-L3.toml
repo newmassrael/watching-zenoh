@@ -1,11 +1,12 @@
 title = "a member's query replied through the face's sink over the group's send"
 design = "docs/size/steps/group-one-face.md"
 section = "2.9"
-status = "not-started"
+status = "folded"
+into = ["ONE-group"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
+# Folded into ONE-group by the coordinating session's decision of 2026-12-20: its bodies are that
+# replacement's, whose design is docs/size/steps/group-by-the-links-bodies.md.
 owner = "group-join-open-1219"
 # StageReplies and MulticastReplySink about 1,540 B at 7fa31a59d7; MulticastReplySink stays while the
 # MCU images' group uses it.

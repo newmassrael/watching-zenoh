@@ -1,0 +1,13 @@
+title = "a group's joins walked by the link's one life, the second life machine gone"
+design = "docs/size/steps/group-by-the-links-bodies.md"
+section = "4"
+status = "branch"
+branch = "group-life-1220"
+change = "I4f2904889b9bf1afe1ef0914dc4598253c35aaba"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "group-session-note-1220"
+# Step 1 of ONE-group: a join is UnicastLink's dial and its first JOIN leaving its handshake, and
+# Session::look carries its effects out as a link's. Judged with the replacement, at ONE-group.
+estimate = [3000, 4900]
+deletes = ["JoinLife", "Session::group_look", "Session::move_group_life", "Session::open_groups", "Session::first_group_steps", "Groups::judge_group", "Groups::join_group_again"]

@@ -359,7 +359,7 @@ steps = ["codec-rx-C2"]
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
 cases = ["*"]
 owner = "group-one"
-steps = ["G0-lt"]
+steps = ["ONE-group"]
 
 [[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"

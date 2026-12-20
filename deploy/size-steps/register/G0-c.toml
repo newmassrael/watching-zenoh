@@ -6,4 +6,4 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
 estimate = [800, 1100]
-into = ["G0-L"]
+into = ["ONE-group"]
