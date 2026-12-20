@@ -1146,8 +1146,10 @@ impl Look for Found<'_> {
         self.ready = 0;
         for entry in self.on {
             if self.waits.ready(entry.get(), waker) {
-                entry.swap(&self.on[self.ready]);
-                self.ready += 1;
+                if let Some(front) = self.on.get(self.ready) {
+                    entry.swap(front);
+                }
+                self.ready = self.ready.saturating_add(1);
             }
         }
         self.ready == 0
@@ -1195,8 +1197,10 @@ impl LinkWaits for AppWaits {
         let Found { on, mut ready, .. } = found;
         for entry in on {
             if matches!(entry.get().on, WaitOn::Socket(_) | WaitOn::Event(_)) {
-                entry.swap(&on[ready]);
-                ready += 1;
+                if let Some(front) = on.get(ready) {
+                    entry.swap(front);
+                }
+                ready = ready.saturating_add(1);
             }
         }
         ready
@@ -3707,18 +3711,8 @@ mod tests {
     fn a_wait_that_tells_ready_moves_only_the_links_with_input_to_the_front() {
         let (_script, transport) = transport();
         let waits = AppWaits::new(Arc::clone(&transport));
-        let join = |locator| {
-            AppGroupTransport::join(
-                &session(&transport, 64),
-                &waits,
-                locator,
-                GroupBuffer::Unsized,
-            )
-            .expect("joined")
-            .receive
-        };
-        let quiet = join("udp/239.7.7.7:7447#iface=lan7");
-        let fed = join("udp/239.7.7.8:7447#iface=lan7");
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
         let (quiet, fed) = (
             quiet.held.as_ref().unwrap().handle,
             fed.held.as_ref().unwrap().handle,
