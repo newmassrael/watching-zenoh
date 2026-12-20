@@ -207,9 +207,8 @@ fn admit_text(
     Ok(())
 }
 
-/// Write `endpoint`, an admitted text of `role`, as far as the driver's one reading of it reads
-/// (`wz_runtime_coop::locator_text::endpoint_extent`), into the next row of `role` in `rows`: a
-/// text whose form the reading refuses is written whole, for the open to refuse by name.
+/// Write `endpoint`, an admitted text of `role`, into the next row of `role` in `rows` as its row
+/// holds it ([`row_text`]).
 fn write_text(
     rows: &mut EndpointTexts<crate::StatePolicy>,
     role: EndpointRole,
@@ -235,46 +234,94 @@ fn write_text(
 }
 
 /// The text of an endpoint its row holds ([`row_text`]).
-// Held on the one frame that writes the row and dropped there, never in a collection: a boxed
-// variant would take the heap for what that frame holds anyway.
+// Held on the one frame that reads it and dropped there, never in a collection: a boxed variant
+// would take the heap for what that frame holds anyway.
 #[allow(clippy::large_enum_variant)]
-enum RowText<'a> {
+pub enum RowText<'a> {
     /// The endpoint's text as far as its reading reads, or whole.
     Read(&'a str),
-    /// The `dtls/` locator a `tls/` endpoint of the `dtls` transport is kept as, which is no
-    /// slice of the endpoint's text.
-    #[cfg(feature = "link-dtls")]
-    Dtls(wz_session_core::locator_directory::LocatorText),
+    /// A text made of a `tls/` endpoint's, which is no slice of it: its locator without the keys
+    /// its material was read from, or the `dtls/` locator one of the `dtls` transport is kept as.
+    #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+    Made(wz_session_core::locator_directory::LocatorText),
 }
 
 impl RowText<'_> {
     /// The text.
-    fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Read(text) => text,
-            #[cfg(feature = "link-dtls")]
-            Self::Dtls(text) => text.as_str(),
+            #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+            Self::Made(text) => text.as_str(),
         }
     }
 }
 
-/// The text of `endpoint` its row holds: as far as the driver's one reading of it reads
-/// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, and
-/// for a `tls/` endpoint whose transport is `dtls` the `dtls/` locator of its address, the text
-/// the link is kept by and its material found by (`wz_platform::tls_material`). `None` for a
-/// `dtls/` locator past a locator's room, which is past a row's too.
-fn row_text(endpoint: &str) -> Option<RowText<'_>> {
+/// The text of `endpoint` its row holds, what its link is kept by and its material found by with
+/// its row (`wz_platform::tls_material`): as far as the driver's one reading of it reads
+/// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, made
+/// into its row's as [`row_text_of`] says.
+pub fn row_text(endpoint: &str) -> Option<RowText<'_>> {
+    let read = wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint);
+    row_text_of(endpoint, read)
+}
+
+/// [`row_text`] of `endpoint`, of which the reading read `read`: for a `tls/` endpoint the text
+/// without the keys of its material, which the open reads apart from it, and where its transport
+/// is `dtls` the `dtls/` locator of its address; any other `read` as it is. `None` for a text made
+/// past a locator's room, which is past a row's too.
+#[inline]
+pub fn row_text_of<'a>(endpoint: &'a str, read: &'a str) -> Option<RowText<'a>> {
     #[cfg(feature = "link-dtls")]
     if let Some(address) = wz_runtime_coop::locator_text::dtls_address_of_tls(endpoint) {
         use wz_session_core::bounded::push_text;
         let mut kept = wz_session_core::locator_directory::LocatorText::new();
         push_text(&mut kept, "dtls/").ok()?;
         push_text(&mut kept, address).ok()?;
-        return Some(RowText::Dtls(kept));
+        return Some(RowText::Made(kept));
     }
-    Some(RowText::Read(
-        wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint),
-    ))
+    #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+    {
+        let view = wz_session_core::endpoint::read_endpoint(read);
+        if view.scheme == wz_session_core::endpoint::Scheme::Tls && !view.config.is_empty() {
+            return without_material(read, view.config).map(RowText::Made);
+        }
+    }
+    #[cfg(not(feature = "link-dtls"))]
+    let _ = endpoint;
+    Some(RowText::Read(read))
+}
+
+/// `read`, the text of a `tls/` endpoint whose config is `config`, with the pairs of its config
+/// its link reads and none its material is read from: those may name files by paths of any
+/// length, which are no part of where the link goes. A pair the reading would refuse is kept for
+/// it to refuse. `None` for a text past a locator's room.
+#[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+fn without_material(
+    read: &str,
+    config: &str,
+) -> Option<wz_session_core::locator_directory::LocatorText> {
+    use wz_session_core::bounded::push_text;
+    use wz_session_core::locator_grammar::{
+        read_extent, read_link_config, split_byte, PairRule, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
+    };
+
+    let mut kept = wz_session_core::locator_directory::LocatorText::new();
+    push_text(&mut kept, read_extent(read, config, 0)).ok()?;
+    let mut before = "#";
+    for pair in split_byte(config, b';') {
+        let material = read_link_config(
+            pair,
+            TLS_MATERIAL_KEYS.and(TLS_PSK_KEYS),
+            PairRule::OF_THE_BUILD,
+        );
+        if material.left || material.malformed {
+            push_text(&mut kept, before).ok()?;
+            push_text(&mut kept, pair).ok()?;
+            before = ";";
+        }
+    }
+    Some(kept)
 }
 
 /// The open's refusal of the endpoint in row `row` of the list of `role`, for `why`.
@@ -445,11 +492,83 @@ mod tests {
         let endpoints = written(&dial, &listen);
         let rows = admitted(endpoints, (2, 1)).expect("admitted");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "dtls/127.0.0.1:7448");
-        assert_eq!(
-            rows.text(EndpointRole::Dial, 1),
-            wz_runtime_coop::locator_text::endpoint_extent(&stream).unwrap_or(&stream)
-        );
+        assert_eq!(rows.text(EndpointRole::Dial, 1), "tls/127.0.0.1:7447");
         assert_eq!(rows.text(EndpointRole::Listen, 0), "dtls/0.0.0.0:7449");
+    }
+
+    /// A `tls/` endpoint's row holds its locator, its metadata and the keys its link reads, in the
+    /// order written, and none of the keys its material is read from, wherever they stand: a
+    /// material longer than a row is admitted, one whose other keys are is refused, and a form
+    /// the reading refuses is kept to be refused by name. Two endpoints that differ only in their
+    /// material are one text, in the rows of their own. Turned red by a key of the material kept
+    /// (the first text refused as too long), a key of the link left out, or a refused form cut to
+    /// a text that reads.
+    #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+    #[test]
+    fn a_tls_text_is_written_without_the_keys_of_its_material() {
+        use super::{row_text, RowText};
+        use wz_session_core::locator_grammar::{LinkKey, PairRule, UnknownKey};
+
+        // A build that makes no link of an endpoint's own material reads none of its keys, so it
+        // has none to leave out.
+        if !LinkKey::EnableMtls.read_by_the_build() {
+            let text = "tls/10.0.0.1:7447#enable_mtls=1";
+            assert_eq!(
+                row_text(text).as_ref().map(RowText::as_str),
+                wz_runtime_coop::locator_text::endpoint_extent(text)
+            );
+            return;
+        }
+        let path = "d".repeat(MAX_LOCATOR_LEN);
+        let mutual = format!(
+            "tls/10.0.0.1:7447?rel=1#root_ca_certificate_base64={path};enable_mtls=1;\
+             connect_private_key_base64={path};connect_certificate_base64={path}"
+        );
+        let other = format!("tls/10.0.0.1:7447?rel=1#root_ca_certificate_base64={path}e");
+        let dial = [mutual.as_str(), other.as_str()];
+        let rows = admitted(written(&dial, &[other.as_str()]), (2, 1)).expect("admitted");
+        for row in 0..2 {
+            assert_eq!(
+                rows.text(EndpointRole::Dial, row),
+                "tls/10.0.0.1:7447?rel=1"
+            );
+        }
+        assert_eq!(
+            rows.text(EndpointRole::Listen, 0),
+            "tls/10.0.0.1:7447?rel=1"
+        );
+
+        // The keys the link reads stand between those of its material, where the build reads them.
+        #[cfg(feature = "link-settings")]
+        {
+            let between = format!(
+                "tls/10.0.0.1:7447#batch_size=1024;root_ca_certificate_base64={path};\
+                 batching=off;verify_name_on_connect=0"
+            );
+            let dial = [between.as_str()];
+            let rows = admitted(written(&dial, &[]), (1, 0)).expect("admitted");
+            assert_eq!(
+                rows.text(EndpointRole::Dial, 0),
+                "tls/10.0.0.1:7447#batch_size=1024;batching=off"
+            );
+        }
+
+        let long = format!("tls/{}:7447#enable_mtls=1", "h".repeat(MAX_LOCATOR_LEN));
+        assert_eq!(
+            admitted(written(&[long.as_str()], &[]), (1, 0)).err(),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::TextTooLong
+            )))
+        );
+        // Under zenoh's rule a pair with no `=` is a key no link reads, refused as any other.
+        let kept = row_text("tls/10.0.0.1:7447#enable_mtls=1;garbage").expect("a text");
+        assert_eq!(kept.as_str(), "tls/10.0.0.1:7447#garbage");
+        if PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop {
+            assert!(wz_runtime_coop::locator_text::endpoint_extent(kept.as_str()).is_none());
+        }
+        let bare = row_text("tls/10.0.0.1:7447").expect("a text");
+        assert_eq!(bare.as_str(), "tls/10.0.0.1:7447", "CONTROL");
     }
 
     /// The texts to listen on are handed out as the open writes them into their rows: in their
