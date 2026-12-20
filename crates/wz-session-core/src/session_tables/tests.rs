@@ -15105,12 +15105,7 @@ struct Asked<'k> {
 /// A key the caller names by `named`, stating no declaration as the entity's own, its retraction
 /// naming its id alone.
 fn given_stated(named: KeyexprRef) -> own_key::KeyStated {
-    own_key::KeyStated::Given {
-        named,
-        own: KeyexprRef::default(),
-        hands: false,
-        retracts: false,
-    }
+    own_key::KeyStated::on_callers(named, false)
 }
 
 /// A key named by the entity's own declaration up to `cut`, the caller holding `held`, announced
@@ -15120,11 +15115,12 @@ fn own_stated(
     held: Option<own_key::HeldDeclaration>,
     retracts: bool,
 ) -> own_key::KeyStated {
-    own_key::KeyStated::Own {
+    own_key::KeyStated {
         cut,
         held,
         retracts,
         announced: false,
+        gated: true,
     }
 }
 
@@ -15296,32 +15292,32 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
     let cut = |key, cut, held| own_stated(cut, held, false).cut(key, Quota::UNBOUNDED);
     assert_eq!(
         cut("demo/a/**", OwnPrefix::NonWild, None),
-        Ok(Some(OwnCut {
+        Ok(OwnCut {
             prefix: "demo/a",
             named: None,
-        }))
+        })
     );
     assert_eq!(
         cut("demo/a/**", OwnPrefix::NonWild, Some(held(6)))
             .unwrap()
-            .and_then(|cut| cut.named),
+            .named,
         Some(KeyexprRef::by_id(7)),
         "the caller's declaration of exactly the cut names it"
     );
     assert_eq!(
         cut("demo/a/**", OwnPrefix::Whole, Some(held(6))),
-        Ok(Some(OwnCut {
+        Ok(OwnCut {
             prefix: "demo/a/**",
             named: None,
-        })),
+        }),
         "a held declaration of another length is not the cut's"
     );
     assert_eq!(
         cut("**/x", OwnPrefix::NonWild, None),
-        Ok(Some(OwnCut {
+        Ok(OwnCut {
             prefix: "",
             named: Some(KeyexprRef::by_id(0)),
-        })),
+        }),
         "a key that opens wild declares nothing"
     );
     assert_eq!(
@@ -15329,17 +15325,20 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
         Err(RegisterError::KeyexprTooLong)
     );
     assert_eq!(
-        given_stated(KeyexprRef::default()).cut("demo/long", Quota::at_most(4)),
-        Ok(None),
-        "a key the caller named"
+        given_stated(KeyexprRef::by_id(7)).cut("demo/a/**", Quota::UNBOUNDED),
+        Ok(OwnCut {
+            prefix: "",
+            named: Some(KeyexprRef::by_id(0)),
+        }),
+        "a key the caller named declares nothing of its own"
     );
 }
 
 /// A refusal before the key step is read at the step the key step would answer it at: a key the
 /// entity's own declaration names past the session's bound at the key, whatever refused; a kind
 /// the build keeps no row of at the entity; any other at the key where the step would declare
-/// one, and at the entity where the caller declared the key or a declaration names it already,
-/// a key the caller declared not measured. Turned red by a refusal read at the wrong step
+/// one, and at the entity where the caller declared the key or a declaration names it already.
+/// Turned red by a refusal read at the wrong step
 /// (`KeyStated::refused`).
 #[test]
 fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
@@ -15374,16 +15373,15 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
         RefusedAt::Entity(Unnamed::NotBuilt),
         "a kind the build keeps no row of is the entity's"
     );
-    for why in [Unnamed::Closed, Unnamed::NotBuilt] {
+    for (why, stated) in [
+        (Unnamed::Closed, named),
+        (Unnamed::NotBuilt, named),
+        (Unnamed::Closed, given),
+    ] {
         assert_eq!(
-            refused("demo/long", named, Quota::at_most(4), why),
+            refused("demo/long", stated, Quota::at_most(4), why),
             RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
             "the key's refusal first: {why:?}"
-        );
-        assert_eq!(
-            refused("demo/long", given, Quota::at_most(4), why),
-            RefusedAt::Entity(why),
-            "a key the caller declared is not measured: {why:?}"
         );
     }
 }
@@ -15398,7 +15396,7 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
 fn a_key_is_named_by_the_declaration_its_statement_says() {
     use crate::session_tables::own_key::{HeldDeclaration, KeyStated, OwnPrefix};
     let of = |id| KeyexprRef::by_id(id);
-    let held = |announced, prefix_len| KeyStated::Own {
+    let held = |announced, prefix_len| KeyStated {
         cut: OwnPrefix::Whole,
         held: Some(HeldDeclaration {
             declaration: of(3),
@@ -15406,6 +15404,7 @@ fn a_key_is_named_by_the_declaration_its_statement_says() {
         }),
         retracts: false,
         announced,
+        gated: true,
     };
     assert_eq!(given_stated(of(5)).named("demo/a"), of(5), "stated");
     assert_eq!(held(true, 4).named("demo/a"), of(3), "held, a prefix");
@@ -15432,10 +15431,10 @@ fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
     for held in [None, Some(whole)] {
         assert_eq!(
             own_stated(OwnPrefix::Nothing, held, false).cut("demo/a", Quota::UNBOUNDED),
-            Ok(Some(OwnCut {
+            Ok(OwnCut {
                 prefix: "",
                 named: Some(KeyexprRef::by_id(0)),
-            })),
+            }),
             "held {held:?}"
         );
     }
@@ -15856,6 +15855,32 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
     assert_eq!((made.made, made.told), (false, [None, Some(handle)]));
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
+}
+
+/// A closed key set is asked for an entity whose own declaration names its key, and not for one on
+/// a key its caller named, which its caller judged. Turned red by a declaration that asks the gate
+/// whatever its key's statement says (`KeyStated::gated`), or never.
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
+    use crate::key_gate::Refusal;
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    let mut tables = latched_tables();
+    tables.set_key_gate(KeyGate::closed(&crate::key_catalogue::tests::TABLE));
+    let asked = |stated| Asked {
+        key: "a/c",
+        stated,
+        links: None,
+    };
+    let own = asked(own_stated(OwnPrefix::Whole, None, false));
+    assert_eq!(
+        declare_in(&mut tables, own, numbered())
+            .expect_err("outside the set")
+            .at,
+        RefusedAt::Entity(Unnamed::Gate(Refusal::OutsideSet))
+    );
+    let callers = asked(given_stated(KeyexprRef::default()));
+    declare_in(&mut tables, callers, numbered()).expect("a key its caller named");
 }
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
