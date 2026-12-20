@@ -2803,7 +2803,6 @@ mod tests {
             z_session_move,
         };
         use wz_capi_port::KeyHolds;
-        use wz_session_core::session_tables::KeyexprCount;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -2862,7 +2861,7 @@ mod tests {
             assert_eq!(
                 (*lent)._handle,
                 record.row_address(),
-                "slot 2 names the declaration's count, with no mark of a view's"
+                "slot 2 names the declaration's row, with no mark of a view's"
             );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
@@ -2870,7 +2869,7 @@ mod tests {
                 "named on the wire by the declaration the row holds"
             );
 
-            let count = &*(record.row_address() as *const KeyexprCount);
+            let count = record.facts().expect("its row").count();
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);

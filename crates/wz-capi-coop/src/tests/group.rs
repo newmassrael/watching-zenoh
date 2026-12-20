@@ -187,6 +187,47 @@ fn a_close_leaves_no_link_in_the_table_and_its_group_left() {
     assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
 }
 
+/// A member let go of with no close asked leaves its group once: its last holder closes the
+/// session, and the engine's drop after it ends nothing a second time. CONTROL: the group stood
+/// until then. Turned red by a last holder that drops the engine unclosed
+/// (`RetiresFirst::retire_children`), or by a drop that leaves the group again.
+#[test]
+fn a_member_let_go_of_unclosed_leaves_its_group_once() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    assert_eq!(
+        network.leaves.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the group stands while the session is held"
+    );
+    drop(member);
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+    assert!(network.joined.lock().unwrap().is_empty());
+}
+
+/// A close that finds the reader's seat taken leaves the group to that reader; where the reader
+/// stands up with no step of the group made, the group goes once, at the latest with the engine.
+/// The reader's sitting is one turn of the test's own thread. CONTROL: the close left the group.
+/// Turned red by a group let go of twice, or by the engine's drop letting go of the rows before the
+/// group (`Session::let_groups_go`), whose session writes its due in one of them.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_group_its_close_could_not_leave_goes_with_the_engine() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let left_by_the_close = member.sit_as_reader(|| {
+        SessionDrive::close(&*member);
+        network.leaves.load(Ordering::SeqCst)
+    });
+    assert_eq!(
+        left_by_the_close, 0,
+        "CONTROL: the close found the seat taken and left the group to the reader"
+    );
+    drop(member);
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+    assert!(network.joined.lock().unwrap().is_empty());
+}
+
 /// A put longer than the group's batch crosses the group as a chain of fragments, which the other
 /// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
 /// chain is heard. Turned red by a chain the other member drops, or hands out in part.
@@ -226,15 +267,11 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
     SessionDrive::close(&*first);
 }
 
-/// A JOIN asked of the session between two beacons is sent at once, and the cadence goes on from
-/// it: a member whose beacon is due every minute sends its first at the open, none more while
-/// nothing asks, and a second when the session is asked for one. A session that closed asks no
-/// group.
-/// A group whose session ended is joined again at its row's due: once the turn of the group's row
-/// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
-/// every face's (`Session::unlent_due_us`). CONTROL: the end was read, and the group waits to be
-/// joined again. Turned red by a join again whose time lies in the row's life alone, the row due
-/// at no time (`Session::move_group_life` not arming the life's wake).
+/// A lost group the stack does not join again at once is joined again at its row's due: once the
+/// look at the group's life hears the refusal, the row holds the time of the next join, which a
+/// read's wait reads as it reads every face's (`Session::unlent_due_us`). CONTROL: the group waits
+/// to be joined again. Turned red by a join again whose time lies in the row's life alone, the row
+/// due at no time (`Session::look` not arming the life's wake).
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
@@ -245,8 +282,8 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
     let member = open_member(&network, 1, config).expect("the member joins");
     SessionDrive::start_read_task(&*member).expect("the read task starts");
     eventually("the beacon of the open", || network.beacons_of(1) >= 1);
-    network.cut(1);
-    eventually("the lost group's end to be read", || {
+    network.cut_off(1);
+    eventually("the lost group to wait to be joined again", || {
         member
             .group_row_and_rejoin_due_us()
             .is_some_and(|(_, rejoin)| rejoin.is_some())
@@ -262,6 +299,10 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
     SessionDrive::close(&*member);
 }
 
+/// A JOIN asked of the session between two beacons is sent at once, and the cadence goes on from
+/// it: a member whose beacon is due every minute sends its first at the open, none more while
+/// nothing asks, and a second when the session is asked for one. A session that closed asks no
+/// group.
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
     let network = Arc::new(Network::default());
@@ -289,6 +330,51 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
         Err(wz_capi_port::Refusal::Closed),
         "a closed session asks no group, and says why"
     );
+}
+
+/// The open returns once each group it joins has sent its first JOIN, as zenoh-pico's open of a
+/// group writes its JOIN before it returns: a group joined as it is asked, and one the stack
+/// refuses first and joins at the open's next try, have each sent it as the open returns, with no
+/// read of the session after. The CONTROL is a stack that refuses for longer than the open's
+/// retry, which fails the open by the group's row. Turned red by an open that returns with a
+/// group's join still to be tried again (`Groups::groups_open`), or joined with its first JOIN
+/// left to a later read (`Session::group_turn`).
+#[test]
+fn an_open_returns_once_its_groups_first_join_left() {
+    use wz_session_core::link_life::OpenRetry;
+    let config = |retry_ms| {
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        config.persistence.listen = OpenRetry::For { ms: retry_ms };
+        config
+    };
+    for refusals in [0, 1] {
+        let network = Arc::new(Network::default());
+        network.refusals.store(refusals, Ordering::SeqCst);
+        let member = open_member(&network, 1, config(10_000)).expect("the member joins");
+        assert_eq!(network.joins_of(1), 1, "{refusals}: the stack joined once");
+        assert_eq!(
+            network.refusals.load(Ordering::SeqCst),
+            0,
+            "CONTROL: {refusals}: each refusal was met"
+        );
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "{refusals}: the first JOIN left before the open returned"
+        );
+        SessionDrive::close(&*member);
+    }
+    let network = Arc::new(Network::default());
+    network.refusals.store(usize::MAX, Ordering::SeqCst);
+    match open_member(&network, 1, config(150)) {
+        Err(OpenError::Group(why)) => {
+            assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+        }
+        Err(other) => panic!("CONTROL: refused as {other:?}"),
+        Ok(_) => panic!("CONTROL: opened"),
+    }
 }
 
 #[test]
@@ -320,8 +406,8 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
 /// the library drives as in one the program drives: where the open requires it (the default) it
 /// fails the open by its row, and where it does not, beside a group the stack joins, the open goes
 /// on without it. The CONTROL is the other group, joined and beaconed on. Turned red by a refusal
-/// that fails the open whatever the persistence (`Groups::join_groups` not asking
-/// `LinkPlan::goes_on_without`).
+/// that fails the open whatever the persistence (`LinkPlan::rest_unreached` not asked for a
+/// group).
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it() {
@@ -632,7 +718,7 @@ impl AppPort for BatchRefusedAtJoin {
 }
 
 /// A join the heap refuses after the member's stack joined the group and before the group's face
-/// is made refuses the open by the heap and lets the stack's join go: the stack holds no link of
+/// is made refuses the open by the group's row, as the heap's refusal, and lets the stack's join go: the stack holds no link of
 /// the group and was told once to leave it. The CONTROL is the same member's open over the same
 /// network with the heap's room, which joins. Turned red by a refused join that keeps the stack's
 /// link (the group's transport not let go with the refused batch, `GroupRow::place`), and made
@@ -654,7 +740,15 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let links = app_links(SessionTransport::new(transport, &config.limits));
     let refused = Engine::open_stated(links, host::Clock, host::Entropy, config).err();
     let owed = super::redial_heap::refusal_owed();
-    assert_eq!(refused, Some(OpenError::HeapRefused), "refused by the heap");
+    let Some(OpenError::Group(refused)) = refused else {
+        panic!("refused as {refused:?}");
+    };
+    assert_eq!(refused.endpoint, crate::EndpointAt::Group(0), "{refused}");
+    assert_eq!(
+        refused.why,
+        crate::Refusal::Link(wz_session_core::transport_refusal::LinkOpenError::NoMemory),
+        "refused by the heap"
+    );
     assert!(!owed, "the heap refused the join's batch");
     assert_eq!(
         network.joins_of(1),
@@ -831,8 +925,8 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
         "CONTROL: the second's group takes it"
     );
 
-    network.cut(1);
-    network.cut(2);
+    network.cut_off(1);
+    network.cut_off(2);
     eventually("the first's put to answer its lost link", || {
         put(&waiting) == Err(wz_capi_port::FanoutError::LinkLost)
     });
@@ -974,7 +1068,7 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// that place, once for the one group, before it takes the session and sends. Turned red by a
 /// leg that sends on the group with the row's place not held
 /// (`Session::put_on_group_rows`, `Session::put_on_group_rows_held`), or a join whose
-/// send part never reaches the row's place (`Session::open_groups`).
+/// send part never reaches the row's place (`Session::make_groups`).
 #[test]
 fn a_put_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -1869,19 +1963,14 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
-/// (`Session::group_look` taking the place for an end it reads).
+/// (`Session::look` not taking the place of a group's row).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
     let network = Arc::new(Network::default());
     // No beacon falls due while the test runs: the step that finds the link lost waits for
     // nothing before it reads.
-    // A test's group waits past the test to be joined again unless it states its wait: this one
-    // is joined again every 100 ms.
-    let mut config = member_config(1, GROUP).with(|config| CoopConfig {
-        limits: crate::tests::rejoined_after(100),
-        ..config
-    });
+    let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(&network, 1, config).expect("the member joins");
@@ -1889,9 +1978,10 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     eventually("the beacon of the open", || network.beacons_of(1) == 1);
     member
         .holding_the_group_place(|| {
+            let looks = member.takes.group_looks.load(Ordering::Relaxed);
             network.cut(1);
             eventually("the read to wait for the group's place at the end", || {
-                member.takes.group_end_waits.load(Ordering::Relaxed) > 0
+                member.takes.group_looks.load(Ordering::Relaxed) > looks
             });
             assert_eq!(
                 network.joins_of(1),
@@ -2181,7 +2271,7 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
 /// The open builds each group's join in the group's row: once the open returns, before any read
 /// task, the row's read slot holds the group's session, and the first datagram the member sent on
 /// the group is its JOIN. Turned red by an open whose join leaves the row's column empty
-/// (`Session::open_groups` joining apart from `LinkRx::group_column`), or by a frame on the
+/// (`DirectIo::join` joining apart from `LinkRx::group_column`), or by a frame on the
 /// group before the JOIN.
 #[test]
 fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
@@ -2214,10 +2304,10 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
 /// whose kind is a group's, holding no face record, its row of the table of groups found from that
 /// place, its join up once the open's turn joined it, and a put on the group moves no row: the
 /// group is a face row whose kind is its column. CONTROL: the dial role's place holds no group.
-/// Turned red by a join that holds the group apart from the face table (`Groups::join_groups`
+/// Turned red by a join that holds the group apart from the face table (`Session::make_groups`
 /// taking no place of kind `FaceKind::Group`), a group's place that holds a face record (a link
 /// made idle for it), a row placed elsewhere than `group::group_place` names, or an open whose
-/// turn of the group's row does not move the group's life (`Session::group_look`).
+/// turn of the group's row does not move the group's life (`Session::look`).
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
@@ -4306,10 +4396,9 @@ mod alive {
 
     /// A group joined again after its link was lost is asked again for the tokens the session's
     /// liveliness subscriber asks of it, as a new link is asked, by the turn of the group's row
-    /// that steps the join again; the open's join asked once, at the subscriber's declaration, and
-    /// the read that finds the link lost asks nothing. CONTROL: the Interest at the declaration and
-    /// the join again. Turned red by a join again that owes the group no ask (the life's
-    /// `LIVELINESS_ASK_OWED` that `GroupFaces::join_group` seats, false for a join again).
+    /// that steps the join again; the open's join asked once, at the subscriber's declaration.
+    /// CONTROL: the Interest at the declaration and the join again. Turned red by a join again
+    /// that asks the group nothing (`Groups::ask_group` not called by the look that finds it up).
     #[test]
     fn a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens() {
         const KEY: &str = "demo/alive/again/**";
@@ -4336,12 +4425,10 @@ mod alive {
         );
         network.cut(1);
         SessionDrive::read(&*member, false).expect("the session reads");
-        assert_eq!(asked(), 1, "the read that finds the link lost asks nothing");
-        SessionDrive::read(&*member, false).expect("the session reads");
         assert_eq!(
             network.joins_of(1),
             2,
-            "CONTROL: the row's next turn joins again"
+            "CONTROL: the turn that reads the loss joins again"
         );
         // The ask leaves by the turn that steps the join again, or by a step after it that
         // writes what the turn staged.
@@ -4824,7 +4911,7 @@ mod mapped {
     /// that still holds the old join's numbers takes nothing of the new one before its JOIN. Read
     /// off the order the datagrams were sent in once the ask was answered, not off how long it
     /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
-    /// one (`GroupFace::owes_keyexpr_ask`), or one that leaves ahead of the join's first JOIN
+    /// one (`Groups::ask_group` called before the join is up), or one that leaves ahead of the join's first JOIN
     /// (`GroupTxCore::announced`).
     #[test]
     fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
@@ -4909,9 +4996,7 @@ mod mapped {
         let redialling = |member: u8| {
             let mut config: crate::tests::Stated = member_config(member, GROUP);
             config.groups[0].declarations = GroupDeclarations::Mapped;
-            // Long enough that the keys change while the join has ended, well before it is
-            // joined again.
-            config.limits = crate::tests::rejoined_after(1_000);
+            config.limits = crate::tests::rejoined_after(100);
             config
         };
         let network = Arc::new(Network::default());
@@ -4927,8 +5012,8 @@ mod mapped {
             .acquire_keyexpr("demo/mapped/gone")
             .expect("a session with ids left declares a keyexpr");
 
-        network.cut(1);
-        // The members go as the end is read, and the join again is due a redial later.
+        // The stack joins no group until the keys changed.
+        network.cut_off(1);
         eventually("the first's ended join to be read", || {
             first.group_member_zids().is_empty()
         });
@@ -4937,6 +5022,7 @@ mod mapped {
         let new = first
             .acquire_keyexpr("demo/mapped/new")
             .expect("a session with ids left declares a keyexpr");
+        network.cut_off.lock().unwrap().clear();
         eventually("the first to join the group again", || {
             network.joins_of(1) == 2
         });
@@ -7212,9 +7298,9 @@ mod in_place {
     /// A group joined at the open has its session opened by its join and its first JOIN sent by the
     /// open's one turn of the group's row, which looks at the row once before its step and once
     /// after it. CONTROL: the stack was asked to join once. Turned red by a join that leaves its
-    /// session unopened (`Session::open_groups` not calling `open_group_join`), whose first JOIN
-    /// then waits for a read, by a look made again for the opening (`Session::group_look`), or by
-    /// an open that turns a row more than once.
+    /// session unopened (`DirectIo::open_join` not asked by the look that joined), whose first JOIN then
+    /// waits for a read, by a look made again for the opening (`join_answered`), or by an open that
+    /// turns a row more than once.
     #[test]
     fn a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -7243,35 +7329,33 @@ mod in_place {
         SessionDrive::close(&*member);
     }
 
-    /// A member whose group link is lost has its group moved on by the turns of the group's row:
-    /// the turn that steps the lost session reads its end, and the row's next turn joins the group
-    /// again, builds the new join's session in the row and steps it, whose first step sends its
-    /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
-    /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
-    /// pass over the groups after the walk (the life's look out of the row's, `Session::look`):
-    /// the new join's session is then built and stepped a read later, and the second read sends no
-    /// JOIN.
+    /// A member whose group link is lost has its group joined again as a link lost is dialled
+    /// again: the turn of the group's row that steps the lost session reads its end, joins the
+    /// group again, opens the new join's session in the row and steps it, whose first step sends
+    /// its JOIN, all by one read. CONTROL: the stack is asked to join once by the open, and the read
+    /// after finds nothing lost. Turned red by a turn that leaves the join again to a pass over the
+    /// groups after the walk (the life's look out of the row's, `Session::look`), or one that
+    /// does not turn the row again for the join it opened (`Session::group_turn`): the read then
+    /// sends no JOIN.
     #[test]
-    fn a_lost_group_is_joined_again_and_stepped_by_the_next_turn_of_its_row() {
+    fn a_lost_group_is_joined_again_and_stepped_by_the_turn_that_reads_its_end() {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.limits = crate::tests::rejoined_after(1);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
         let member = open_member(&network, 1, config).expect("the member joins");
+        assert_eq!(network.joins_of(1), 1, "CONTROL: joined once by the open");
+        let beacons = network.beacons_of(1);
         network.cut(1);
         SessionDrive::read(&*member, false).expect("the session reads");
-        assert_eq!(
-            network.joins_of(1),
-            1,
-            "CONTROL: the read that finds the link lost reads the end and joins nothing yet"
-        );
-        let beacons = network.beacons_of(1);
-        SessionDrive::read(&*member, false).expect("the session reads");
-        assert_eq!(network.joins_of(1), 2, "the row's next turn joins again");
+        assert_eq!(network.joins_of(1), 2, "the turn joins again");
         assert_eq!(
             network.beacons_of(1) - beacons,
             1,
             "and steps the new join's session, which sends its first JOIN"
         );
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(network.joins_of(1), 2, "CONTROL: nothing is lost after");
         SessionDrive::close(&*member);
     }
 

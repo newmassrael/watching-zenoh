@@ -39,7 +39,7 @@ The bodies that are the three holders' seams, whole (every area): `CoopEngine::r
 | a face's send place, its link driver, its dial | `DirectFace::site` (`FaceSite`), `FaceAt` in the supervisor's `Link::Wire`, `DirectSlot::opened` | L0's column of the same row (the pump's), no protocol fact |
 | an entity (subscriber, queryable, token, liveliness subscriber, write filter, matching listener) | `SessionTables`'s rows (H1 to H5, H9 of `arch-l3-rows.md` gone); the registry around them (`RegistryOf`, `App = SlotObserverOf<CoopSinks, ..>`, H6); the port's declare and undeclare per kind (`wz-capi-port/src/engine.rs` @ `fn declare_subscriber_on_wire(` and six more) | the entity row; one declare and one undeclare in the core |
 | a get | `SessionTables::pending_gets`, `FaceTables::gets` per face (H7's rest), `CoopEngine::get_on_wire` | the get row and its legs |
-| a key | `KeyexprRow` rows, their bytes in the key arena | unchanged: the key arena is the bytes column of the rows that name keys |
+| a key | `KeyDeclarationRow` rows, their bytes in the key arena | unchanged: the key arena is the bytes column of the rows that name keys |
 | the open's plan | `ArenaPlan` and `OpenPlan` (`arena.rs`), `lend_session`, `assemble`, `Registry::init_at` and `lend_rows`, `adding::SpareSets`, `DirectFaces::lent_in`/`made_at` | one const region plan |
 | the session as an ABI sees it | `SessionEngine` (65 methods at this reading; the trait is `SessionApi` since `5589d79313`) and `SessionDrive` (11) implemented by `CoopEngine` (`engine.rs` @ `impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi`) | inherent methods of the core behind the session's one lock |
 
@@ -1025,7 +1025,7 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   whose slot it is (`read`, the read half, and `row_due`, the row's due word), so its methods could
   write the row's words without the row. They are gone: every method that writes the row's words
   takes the row (`DirectFace`), whose fields a holder of the slot reaches as it reaches the slot
-  (`drop_pump`, `drop_link`, `let_go`, `let_go_receive`, `owes_placing`, `clear`, `seat_group`,
+  (`drop_pump`, `drop_link`, `let_go`, `owes_placing`, `clear`, `seat_group`,
   `next_input`, `wait_due`, `group_turn`). The slot's own drop drops the pump alone
   (`drop_receive`): the row, dropped with it, ends what its words held. Next, S1g-4b: the slot's
   columns move into the row's read column type, one per lock (TL4 below), and `DirectSlot` goes.

@@ -45,7 +45,7 @@ one, else the one its key is named by. That is the declaration the row's key is 
 announcement names the key by; it is read, not held, and a slot handle names a declaration only at
 the generation it was taken at, so once the caller's declaration went (or another took its slot)
 the key goes whole: `SessionTables::named` and `retraction_names` look the handle up and read
-`KeyexprRow::told` before they name it.
+`KeyDeclarationRow::told` before they name it.
 
 Deleted: `HeldKeyexprs`; the pair filtering and the second room check of `admit_key`; the
 loop of `number_and_hold`; the second let-go of `undeclare`; `RowGone::keys` becomes

@@ -570,7 +570,7 @@ where
                 // sender whose source no address names (a wildcard bind, a
                 // program's own transport) sent, and that link received it.
                 stats.transport_message_received();
-                if join.zid != params.zid.as_slice() {
+                if zid != params.zid {
                     // R311y227 — the JOIN `ext_qos` (`None` = a non-qos peer), whose
                     // per-priority next-SNs seed each of the peer's conduits. A build
                     // without `transport-qos` reads no offer.
@@ -2604,6 +2604,51 @@ mod batch_walk_tests {
             seen[0].whatami,
             WhatAmI::Router,
             "and the role it announced, which is what a face is classified by",
+        );
+    }
+
+    /// The beacon of a peer that writes its zid `zid` with a zero byte after it, which wz's own
+    /// encoder never does.
+    fn peer_join_padded(zid: [u8; 3]) -> Vec<u8> {
+        const LAST: u8 = 0x99;
+        let stated = [zid[0], zid[1], zid[2], LAST];
+        let mut unit = peer_join(&stated);
+        let at = unit
+            .windows(stated.len())
+            .position(|bytes| bytes == stated)
+            .expect("the beacon states the zid");
+        unit[at + zid.len()] = 0;
+        unit
+    }
+
+    /// A peer that writes its zid with trailing zeros is announced by the zid its row holds, the
+    /// one its departure names. Turned red by an arrival that names the bytes the beacon wrote.
+    #[test]
+    fn an_arrival_names_the_zid_the_members_row_holds() {
+        let mut d = running::<4>();
+        let local = params(&[0x11; 4]);
+        let seen = arrivals_of(&mut d, &local, &peer_join_padded([0x22, 0x23, 0x24]), 1_000);
+        let row = d.peer_index_by_src(PEER).expect("the JOIN was admitted");
+        let held = d.member_zid_at(row).flatten().expect("the row's member");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].zid.as_slice(), held.as_slice());
+        assert_eq!(seen[0].zid.as_slice(), &[0x22, 0x23, 0x24]);
+    }
+
+    /// The node's own zid written with a trailing zero is its own still, and joins nobody. Turned
+    /// red by the beacon's bytes compared with the zid as they are written.
+    #[test]
+    fn the_nodes_own_zid_joins_nobody_however_it_is_written() {
+        let mut d = running::<4>();
+        let local = params(&[0x22, 0x23, 0x24]);
+        let seen = arrivals_of(&mut d, &local, &peer_join_padded([0x22, 0x23, 0x24]), 1_000);
+        assert!(seen.is_empty());
+        assert_eq!(d.active_peers(), 0);
+        let other = params(&[0x22, 0x23]);
+        assert_eq!(
+            arrivals_of(&mut d, &other, &peer_join_padded([0x22, 0x23, 0x24]), 1_000).len(),
+            1,
+            "CONTROL: another node's"
         );
     }
 

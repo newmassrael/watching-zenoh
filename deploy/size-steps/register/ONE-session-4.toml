@@ -1,0 +1,19 @@
+title = "a session's counts read off its limits alone, and the tables its engine's types size laid first"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "one-session-regions-1220"
+change = "I8a90ad76ab1a78c5997044313839413ae78ad1bf"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner-1218"
+# Step 4 of ONE-session. Each region of an arena's plan kept the counts of its tables beside the
+# limits they were worked out from, six times over a preset, and the places of the tables its
+# engine's types size beside the constants that state them. One const fn gives a count, at build
+# time where the limits are the build's and at the open where a session states them, and those
+# tables lie first, so a constant says where each is. Two changes carry it, this one and
+# I19f46b7a40fc88e27508dd0c1c86abe6ad5699e8 before it. Measured at ef28bc42c3 against 0d886102a7,
+# less the move of steps 1 to 3. The release DLL grows: its profile of that day states its limits at
+# run time (`config-limits`), so each reader works the counts out there.
+deletes = ["GetTables", "EntityRows::NONE", "ArenaRegion::tables", "OpenRegion::tables", "ArenaPlan::tables", "SessionRows::kind_rows", "ShapeRegion::runtime_bytes", "OpenFrom::runtime_bytes"]
+measured = ["nostd=-272", "pdef=-1696", "api=-1424", "ship=+508"]
