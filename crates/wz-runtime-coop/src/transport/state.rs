@@ -984,22 +984,13 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
-    /// one: a face that stands, `faces_standing` being how many do as the session counts them
-    /// (its link up and the session over it not seen to end), a port it listens on (a peer's
-    /// unicast transport stands before any peer comes; a port whose open is still under way does
-    /// not listen yet), or a group it joined (a group whose join is still under way is not joined
-    /// yet, `GroupRecord::joined`). A client whose router went away holds none until a dial of it
-    /// succeeds again, nor does one whose router's session ended over a link not yet let go of:
+    /// one: a face that stands, `faces_standing` being how many do as the session counts them (a
+    /// link up and the session over it not seen to end, or a group joined), or a port it listens
+    /// on (a peer's unicast transport stands before any peer comes; a port whose open is still
+    /// under way does not listen yet). A client whose router went away holds none until a dial of
+    /// it succeeds again, nor does one whose router's session ended over a link not yet let go of:
     /// what it sends there reaches no session.
-    pub fn holds_transport<#[cfg(feature = "group")] 'g>(
-        &self,
-        faces_standing: usize,
-        #[cfg(feature = "group")] groups: impl IntoIterator<Item = &'g GroupOf<T>>,
-    ) -> bool {
-        #[cfg(feature = "group")]
-        if groups.into_iter().any(GroupRecord::joined) {
-            return true;
-        }
+    pub fn holds_transport(&self, faces_standing: usize) -> bool {
         faces_standing != 0 || self.links.ports_listening()
     }
 

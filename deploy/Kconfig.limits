@@ -1619,10 +1619,11 @@ config WZ_LIMIT_MULTICAST_REOPEN_INTERVAL_MS
 	range 1 4294967295
 	default 1000
 	help
-	  How long, in milliseconds, a session waits to join a multicast group again
-	  once the group it had joined was lost, and between the tries after, whatever
-	  its reconnect policy, as zenoh-pico reopens a failed multicast transport a
-	  second after a try that failed. Read by the cooperative engine.
+	  How long, in milliseconds, a session waits between its tries to join again a
+	  multicast group it had joined and lost, whatever its reconnect policy: the
+	  first is made at once, and each after a try that failed, as zenoh-pico reopens
+	  a failed multicast transport at once and then a second after each try that
+	  failed. Read by the cooperative engine.
 
 config WZ_LIMIT_PICO_FRAG_MAX_BYTES
 	int "PICO_FRAG_MAX_BYTES"
