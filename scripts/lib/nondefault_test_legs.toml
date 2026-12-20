@@ -2004,7 +2004,7 @@
 # The tables of the session's own declarations in the pico C library's form, where each change is
 # told as it is made (`wz_told_at_once`, `wz_in_place`) and a refusal excludes
 # (`declaration-refusal-excludes`): a declaration and a retraction a link refuses end a peer's
-# link there (`at_once::excluded`), which no other leg of that form reaches.
+# link there (`at_once::tell`), which no other leg of that form reaches.
 "wz-capi-coop:tests::entity_tables:::e0f31c71" = "wz-capi-coop|hook|tests::entity_tables::|"
 "wz-capi-coop:tests::entity_tables:::e0f31c71 -default" = ""
 "wz-capi-coop:tests::entity_tables:::e0f31c71 c-library-form" = ""
