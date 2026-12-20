@@ -6572,10 +6572,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
     /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
-    /// way under it.
+    /// way under it. A session whose sends end in the call that makes them
+    /// (`SessionRuntime::SENDS_END_IN_CALL`) asks as [`RoomAsk::Waits`] whatever is named.
     #[cfg(feature = "alloc")]
     pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
         let before = self.room_ask();
+        if R::SENDS_END_IN_CALL {
+            return before;
+        }
         crate::runtime_cell::FlagCell::store(
             &self.room_spent,
             ask == RoomAsk::Spent,
@@ -6641,6 +6645,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
         #[cfg(feature = "tx-kept-chain")]
         {
+            if R::SENDS_END_IN_CALL {
+                return 0;
+            }
             let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
             crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
             before
@@ -6673,7 +6680,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return false;
             }
             self.tx.conduits.keeps_chain_for(sender)
@@ -6695,7 +6702,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return None;
             }
             self.tx.conduits.kept_chain_sent(sender)
@@ -6719,6 +6726,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wait, and one that cannot ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]) is asked once.
     #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
+        if R::SENDS_END_IN_CALL {
+            return RoomAsk::Waits;
+        }
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
             if R::LINKS_WAIT_FOR_ROOM {
                 RoomAsk::Waits
@@ -11066,14 +11076,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "alloc")]
-        {
-            self.dispatch_asked(stage, &message)
+        if !R::SENDS_END_IN_CALL {
+            return self.dispatch_asked(stage, &message);
         }
-        #[cfg(not(feature = "alloc"))]
-        {
-            let own = stage == DispatchStage::Fresh;
-            self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
-        }
+        let own = stage == DispatchStage::Fresh;
+        self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
     }
 
     /// Every send of a network message at `stage` but a Push's, for the sender that names no way
@@ -11515,7 +11522,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => deadline,
         };
         #[cfg(feature = "tx-kept-chain")]
-        let deadline = deadline.of_sender(self.chain_sender());
+        let deadline = if R::SENDS_END_IN_CALL {
+            deadline
+        } else {
+            deadline.of_sender(self.chain_sender())
+        };
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).

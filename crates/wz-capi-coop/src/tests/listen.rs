@@ -3217,11 +3217,13 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 
 /// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
 /// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
-/// is: heard by no client and its caller told (`FanoutError::HeldConduit`), with its filter's
-/// word not read (`Session::put_prepared` asks for the prepared put first). Where sends end in
-/// their calls the waiting put holds the send lock, and the prepared put is dropped as it finds it
-/// held, before anything kept is read; elsewhere it takes the lock and is dropped behind the
-/// waiters. CONTROL: of the three bare puts before the wait the first plans, the second prepares
+/// is: heard by no client and its caller told (`FanoutError::HeldConduit`). Where sends end in
+/// their calls the waiting put holds the send lock, and the prepared put finds it held with
+/// nothing kept read: it is left to the take every put makes, which reads its filter's word once
+/// before it tries the lock, the order zenoh-pico's put reads its filter and tries its transmit
+/// lock in, and is dropped there. Elsewhere it takes the lock, reads no word
+/// (`Session::put_prepared` asks for the prepared put first) and is dropped behind the waiters.
+/// CONTROL: of the three bare puts before the wait the first plans, the second prepares
 /// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
 /// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
 /// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
@@ -3297,8 +3299,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         }
         assert_eq!(
             prepared() - ready,
-            1,
-            "CONTROL: the third is sent as prepared"
+            2,
+            "CONTROL: each after the first is sent as prepared"
         );
         sim.turns_until("CONTROL: every client to hear the three", || {
             heard_each() == [3; 4]
@@ -3356,8 +3358,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         assert_eq!(heard_each(), [3; 4], "heard by no client");
         assert_eq!(
             ways() - read,
-            fills,
-            "the blocking puts' ways alone: the prepared put's word is not read"
+            fills + usize::from(cfg!(wz_in_place)),
+            "the blocking puts' ways, and the dropped put's where it finds the lock held"
         );
         assert_eq!(
             prepared() - ready,
@@ -3371,7 +3373,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
 /// send-lock form, is written to every face its take reached, each face once and marked as the
 /// send's (`SendingOn`), from the head the plan kept, and every client hears it once: a lane of one
 /// face read off its set once, one of four walked. CONTROL: of the three bare puts before it the
-/// third is sent as prepared, each heard by every client. Turned red by a prepared put's lane that
+/// second and the third are sent as prepared, each heard by every client. Turned red by a prepared put's lane that
 /// stops at a face before the set's last (`Session::write_lane` walking one face), sends a face
 /// twice, or writes a face unmarked or from no head. Run under each seed of `SEEDS`, every session
 /// handed to the world.
@@ -3445,8 +3447,8 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     }
     assert_eq!(
         read(&takes.prepared) - ready,
-        1,
-        "CONTROL: the third is sent as prepared, {faces} faces"
+        2,
+        "CONTROL: each after the first is sent as prepared, {faces} faces"
     );
     sim.turns_until("CONTROL: every client to hear the three", || {
         heard_each() == vec![3; every]

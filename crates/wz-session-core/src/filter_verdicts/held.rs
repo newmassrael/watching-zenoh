@@ -132,9 +132,9 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         }
     }
 
-    /// Keep the put of write filter `filter`'s plan: on `key`, the text of the filter's key in
-    /// the session's key arena, written from `head` and sent from `params`, as the take that found
-    /// the plan standing reached the faces `reached`, which it goes to.
+    /// Keep the bare put of write filter `filter`: on `key`, the text of the filter's key in
+    /// the session's key arena, written from `head` and sent from `params`, to the faces `reached`
+    /// the take that sends it found.
     ///
     /// # Safety
     /// The caller holds the puts' lock, which every other keep and read of these puts is made

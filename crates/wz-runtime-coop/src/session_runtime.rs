@@ -271,6 +271,7 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // the session waits with nothing held, or keeps what it could not send. Where the lock kind
     // says one thread runs one link, nothing runs beside the send, and the link waits in place.
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+    const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 }
 
 /// The sink a cooperative session is never handed as a value ([`SessionRuntime::LinkSink`]): every
@@ -821,6 +822,7 @@ mod cookie_nonce_draw_tests {
         // SAFETY: nothing of this owner is made or reached: its kind is only named.
         unsafe impl crate::sync::ConfinedOwner for OneLink {
             const LINKS_WAIT_FOR_ROOM: bool = true;
+            const SENDS_END_IN_CALL: bool = true;
             type PlaceLock = wz_host_sync::Flag;
             type Holders = crate::sync::HeldByOneTask;
         }
@@ -844,6 +846,17 @@ mod cookie_nonce_draw_tests {
             ],
             [true, true, true, false, false],
             "one link's kind, placed lent and on the heap, waits; an unsaid kind and the shared one do not"
+        );
+        assert_eq!(
+            [
+                <Of<OneLinkKind> as SessionRuntime>::SENDS_END_IN_CALL,
+                <Of<Lent> as SessionRuntime>::SENDS_END_IN_CALL,
+                <Of<OnHeap> as SessionRuntime>::SENDS_END_IN_CALL,
+                <Of<crate::sync::Confined<Unsaid>> as SessionRuntime>::SENDS_END_IN_CALL,
+                <Of<crate::sync::Shared> as SessionRuntime>::SENDS_END_IN_CALL,
+            ],
+            [true, true, true, false, false],
+            "each kind answers whether its sends end in their call as it was told"
         );
     }
 
