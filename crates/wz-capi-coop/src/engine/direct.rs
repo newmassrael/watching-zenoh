@@ -6795,8 +6795,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 #[cfg(feature = "group")]
 // Out of line, for the stack: what is built here lies in this frame alone.
 #[inline(never)]
-fn place_group_link<'p, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi>(
-    face: &'p DirectFace<L, C, Abi>,
+fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi>(
+    face: &DirectFace<L, C, Abi>,
     #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
     state: &mut EngineState<L, C, Abi>,
     sender: GroupOf<L>,
