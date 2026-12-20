@@ -17099,7 +17099,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         debug_assertions,
         wz_place_waits,
-        not(any(feature = "listen", feature = "group", feature = "connectivity"))
+        wz_dial_alone,
+        not(feature = "connectivity")
     ))]
     pub(crate) fn dial_owed(&self) -> Option<usize> {
         self.lock()
