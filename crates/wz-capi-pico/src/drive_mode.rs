@@ -476,11 +476,21 @@ mod world_tests {
         let world = World::new();
         let listening = world.listening();
         let driven = world.driven();
-        let at = driven.place() as usize;
+        /// The session's place, carried whole to the other thread so its pointer keeps where it
+        /// may reach.
+        struct Place(*const z_owned_session_t);
+        // SAFETY: the test's session stands until the other thread is joined.
+        unsafe impl Send for Place {}
+        impl Place {
+            fn session(self) -> *mut z_owned_session_t {
+                self.0.cast_mut()
+            }
+        }
+        let at = Place(driven.place());
         let elsewhere = std::thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    let session = at as *mut z_owned_session_t;
+                    let session = at.session();
                     // SAFETY: the test's session, standing until the thread is joined.
                     unsafe {
                         (
