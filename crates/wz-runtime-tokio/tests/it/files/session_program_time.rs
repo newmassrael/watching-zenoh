@@ -61,6 +61,14 @@ fn program_time() -> (Arc<AtomicU64>, TimeBaseHold) {
     (now, hold)
 }
 
+/// A clock over `hold`'s time base, for a test whose runtime runs every task on the test's thread
+/// (`start_paused` takes the current-thread runtime) and that drops `hold` last, once every copy
+/// of the clock was read.
+fn clock_on(hold: &TimeBaseHold) -> TokioTime {
+    // SAFETY: as above.
+    TokioTime::on_time_base(unsafe { hold.time() })
+}
+
 /// A link that never delivers anything: a peer gone silent, so the loop ends only by its
 /// deadlines.
 struct HangingDriver;
@@ -99,7 +107,7 @@ fn session_on(
 #[tokio::test(start_paused = true)]
 async fn a_clock_on_a_program_time_base_reads_that_time_from_when_it_was_made() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     let wall = TokioTime::new();
     assert_eq!(clock.now_monotonic_ms(), 0);
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -116,7 +124,7 @@ async fn a_clock_on_a_program_time_base_reads_that_time_from_when_it_was_made() 
 #[tokio::test(start_paused = true)]
 async fn a_wait_ends_when_the_programs_time_passes_it_and_the_program_says_so() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     // A task of its own, so that only a wake can poll the wait again.
     let waiting = tokio::spawn(async move { clock.sleep(50).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -135,7 +143,7 @@ async fn a_wait_ends_when_the_programs_time_passes_it_and_the_program_says_so() 
 #[tokio::test(start_paused = true)]
 async fn a_timeout_on_a_program_time_base_runs_on_that_time() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     assert_eq!(
         clock.timeout(10, async { 7 }).await,
         Ok(7),
@@ -161,7 +169,7 @@ async fn a_timeout_on_a_program_time_base_runs_on_that_time() {
 #[tokio::test(start_paused = true)]
 async fn a_bound_for_a_borrowing_future_runs_on_the_programs_time() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     let bounded = tokio::spawn(async move {
         let held = String::from("held across the wait");
         let borrowing = async {
@@ -190,7 +198,7 @@ async fn a_bound_for_a_borrowing_future_runs_on_the_programs_time() {
 #[tokio::test(start_paused = true)]
 async fn an_open_bounded_on_the_programs_time_is_given_up_only_when_that_time_passes() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     let bound = Duration::from_millis(40);
     let open = tokio::spawn(async move {
         open_within_on(
@@ -223,7 +231,7 @@ async fn an_open_bounded_on_the_programs_time_is_given_up_only_when_that_time_pa
 #[tokio::test(start_paused = true)]
 async fn a_retry_on_the_programs_time_waits_for_that_time_between_attempts() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     let attempts = Arc::new(AtomicU64::new(0));
     let counted = attempts.clone();
     let phase = tokio::spawn(async move {
@@ -267,7 +275,7 @@ async fn a_retry_on_the_programs_time_waits_for_that_time_between_attempts() {
 #[tokio::test(start_paused = true)]
 async fn a_phase_budget_on_the_programs_time_ends_only_when_that_time_passes() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     let phase = tokio::spawn(async move {
         drive_phase_on(
             &clock,
@@ -303,7 +311,7 @@ async fn a_phase_budget_on_the_programs_time_ends_only_when_that_time_passes() {
 #[tokio::test(start_paused = true)]
 async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() {
     let (now, hold) = program_time();
-    let clock = TokioTime::on_time_base(hold.time());
+    let clock = clock_on(&hold);
     let (actions, mut engine) = session_on(clock, 20);
     drive_to_established(&mut engine);
     actions

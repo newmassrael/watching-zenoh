@@ -30,7 +30,8 @@ fn measure_the_cost_of_a_reading() {
     const READINGS: u64 = 10_000_000;
     const ROUNDS: usize = 7;
     let hold = TimeBaseHold::new(Box::new(SetTime(Arc::new(AtomicU64::new(7)))));
-    let time = hold.time();
+    // SAFETY: `hold` stands until the end of the test, after every reader thread was joined.
+    let time = unsafe { hold.time() };
     let read = || {
         (0..READINGS).fold(0u64, |sum, _| {
             sum.wrapping_add(core::hint::black_box(time).now_ns())

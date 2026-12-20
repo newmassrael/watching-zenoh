@@ -5500,8 +5500,11 @@ unsafe fn place_session(
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
     // The clock every timer of the session reads: the time base the config names, or the host's.
+    // SAFETY: the clock and its copies go to this session's engine alone, opened with the word of
+    // the same time base (`clock_moves`, below), which keeps the contract (`TimeBaseClock::of`); the
+    // open reads it before that under the config's hold.
     #[cfg(feature = "time-base")]
-    let clock = crate::time_base::session_clock(cfg.time_base.as_ref());
+    let clock = unsafe { crate::time_base::session_clock(cfg.time_base.as_ref()) };
     #[cfg(not(feature = "time-base"))]
     let clock = crate::coop_host::clock();
     // The word that the program's clock moved on, read before the clock is handed to the engine.
