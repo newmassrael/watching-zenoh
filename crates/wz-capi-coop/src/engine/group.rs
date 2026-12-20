@@ -1733,11 +1733,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             },
             ..self.engine.link_params()?
         };
-        let mut transport = halves.transport;
+        let transport = halves.transport;
         let receive = halves.receive;
-        if !transport.open() {
-            return Err(refused(LinkOpenError::Refused));
-        }
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
         let counted_at = transport.source_addr().zip(transport.group_addr());
         #[cfg(any(
