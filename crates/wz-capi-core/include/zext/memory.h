@@ -47,21 +47,17 @@ extern "C" {
  * never lends a slot to another, so each kind holds what was stated for it
  * and no more. zext_object_pool_get_class reports the pools by size class, of
  * ZEXT_OBJECT_POOL_CLASSES classes whose largest slots are 16 bytes, then
- * each twice the one before: the pools whose slots a class holds together,
- * the kinds' and the payload blocks', with the bytes their slots take. A pool
- * of slots larger than the largest class is reported by none.
+ * each twice the one before: the kinds' pools whose slots a class holds
+ * together, with the bytes their slots take. A pool of slots larger than the
+ * largest class is reported by none.
  *
- * THE PAYLOAD BLOCKS. The bytes the owned payloads, strings and slices carry
- * lie beside the pools, in three pools of fixed blocks: small_payload_blocks
- * blocks of PAYLOAD_SMALL_BLOCK_BYTES, medium_payload_blocks blocks of
- * PAYLOAD_MEDIUM_BLOCK_BYTES, and large_payload_blocks blocks that each hold
- * the largest message a session of the build delivers (the larger of
- * PICO_FRAG_MAX_BYTES and the batch sizes), each block's bytes counting a
- * 16-byte head. A payload takes a block of the smallest pool whose blocks
- * hold it and that has one free. One no free block holds is refused, and
- * counted in the class of the smallest pool whose blocks hold it, or of its
- * own bytes when none does. payload_bytes is refused with Z_EINVAL when it is
- * not 0: bytes are no count of blocks of each size.
+ * THE PAYLOAD ARENA. Since revision @abi-revision(payload-arena-bytes): the
+ * bytes the owned payloads, strings and slices carry lie beside the pools, in
+ * one arena of payload_bytes bytes, its allocator's control among them. A
+ * payload takes a block of its own bytes and a 16-byte head, refused only
+ * when no free block holds it; an arena of 0 bytes refuses every one. The
+ * arena is reported by its own kind, ZEXT_OBJECT_POOL_KIND_PAYLOAD, in bytes,
+ * and by no size class.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
  * The entity counts (gets and liveliness_gets) are per session and are
@@ -85,8 +81,8 @@ extern "C" {
  * one of those left 0 takes its limit's bound, a count above the bound is
  * held to it, and a count left 0 whose limit holds no bound is refused. The
  * other counts are as stated, 0 being none, so a program that reserves its
- * own pools states the configs it opens from and the payload blocks its
- * payloads take. A count of an object the build has none of is not read.
+ * own pools states the configs it opens from and the bytes of the payload
+ * arena its payloads take. A count of an object the build has none of is not read.
  *
  * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
  * tokens (z_cancellation_token_new) lie in a pool of their own,
@@ -108,8 +104,8 @@ extern "C" {
  * reserves the build's pools: HELD_SESSIONS sessions, each with the entities
  * its limits admit, HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES and
  * HELD_ENCODINGS of the owned values, HELD_CONFIGS configs, HELD_HELLOS
- * kept hellos, and HELD_SMALL_PAYLOAD_BLOCKS, HELD_MEDIUM_PAYLOAD_BLOCKS and
- * HELD_LARGE_PAYLOAD_BLOCKS payload blocks. A program that states counts of
+ * kept hellos, and an arena of HELD_PAYLOAD_BYTES bytes. A program that
+ * states counts of
  * its own reserves them before its first object instead.
  *
  * GIVING BACK. The build's pools lie in one block of the memory the library
@@ -160,10 +156,10 @@ typedef struct zext_object_pool_counts_t {
   size_t queries;
   size_t bytes; /* accepted, any value, and has no effect: an owned
                  * payload lies in its own value and takes no slot, only
-                 * a payload block for its bytes */
+                 * a block of the payload arena for its bytes */
   size_t configs;
   size_t hellos;
-  size_t payload_bytes; /* 0; any other value is refused with Z_EINVAL */
+  size_t payload_bytes; /* the payload arena's bytes; 0: none */
   size_t queriers; /* as subscribers */
   size_t keyexprs; /* accepted, any value, and has no effect */
   size_t encodings;
@@ -174,12 +170,9 @@ typedef struct zext_object_pool_counts_t {
   size_t decl_watches; /* as subscribers */
   size_t transport_events_listeners; /* as subscribers */
   size_t link_events_listeners; /* as subscribers */
-  size_t small_payload_blocks;
-  size_t medium_payload_blocks;
-  size_t large_payload_blocks;
   size_t writers; /* accepted, any value, and has no effect: a bytes writer
                    * or a serializer lies in its own struct and takes no
-                   * slot, only payload blocks for its bytes */
+                   * slot, only blocks of the payload arena for its bytes */
   size_t cancellation_tokens; /* for all sessions together; 0: none */
 } zext_object_pool_counts_t;
 
@@ -210,8 +203,8 @@ typedef struct zext_object_pool_class_t {
  * argument; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that make no pool (a
  * count left 0 whose limit holds no bound, or no slot at all);
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for more than the address space holds;
- * Z_EINVAL for a struct_size short of the base (THE SIZE) or a payload_bytes
- * not 0. Requires: the object-pool capability. */
+ * Z_EINVAL for a struct_size short of the base (THE SIZE). Requires: the
+ * object-pool capability. */
 #if defined(ZEXT_FEATURE_OBJECT_POOL) && ZEXT_FEATURE_OBJECT_POOL == 1
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_storage_size(
     const zext_object_pool_counts_t *counts, size_t *out);
@@ -220,9 +213,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_storage_size(
  * zext_memory_provide names for them. Z_OK;
  * ZEXT_ERR_NULL for a NULL counts; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that
  * make no pool; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when that has not the
- * memory; Z_EINVAL when pools are reserved already, for a struct_size short
- * of the base (THE SIZE), or for a payload_bytes not 0. A refusal leaves the
- * memory as it was. Requires: the object-pool capability. */
+ * memory; Z_EINVAL when pools are reserved already, or for a struct_size
+ * short of the base (THE SIZE). A refusal leaves the memory as it was.
+ * Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
 
@@ -231,8 +224,8 @@ zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
  * zext_object_pool_release and must not touch meanwhile.
  * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_CONFIG_INVALID_VALUE for
  * counts that make no pool; Z_EINVAL for a base not aligned to 16 bytes,
- * when pools are reserved already, for a struct_size short of the base
- * (THE SIZE) or a payload_bytes not 0; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len
+ * when pools are reserved already, or for a struct_size short of the base
+ * (THE SIZE); ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len
  * under what zext_object_pool_storage_size answers. A refused call writes
  * nothing at base. Requires: the object-pool and object-pool-region
  * capabilities. */
@@ -520,9 +513,8 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 
 /* The numbers zext_object_pool_get_kind reports one pool by: each kind of
  * object the program holds keeps its number in every build (a number between
- * them is a kind whose objects take no slot), and after the kinds come the
- * pools of payload blocks, small, middle and largest, the last three numbers
- * (ZEXT_OBJECT_POOL_KINDS - 3 to ZEXT_OBJECT_POOL_KINDS - 1). Typed as the
+ * them is a kind whose objects take no slot), and after the kinds comes the
+ * payload arena, the last number (ZEXT_OBJECT_POOL_KINDS - 1). Typed as the
  * function's kind parameter, size_t. */
 #define ZEXT_OBJECT_POOL_KIND_SESSION ((size_t)0)
 #define ZEXT_OBJECT_POOL_KIND_SAMPLE ((size_t)6)
@@ -537,13 +529,14 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 #define ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER ((size_t)20)
 #define ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER ((size_t)21)
 #define ZEXT_OBJECT_POOL_KIND_WRITER ((size_t)23)
-#define ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK ((size_t)24)
-#define ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK ((size_t)25)
-#define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK ((size_t)26)
-#define ZEXT_OBJECT_POOL_KINDS ((size_t)27)
+#define ZEXT_OBJECT_POOL_KIND_PAYLOAD ((size_t)24)
+#define ZEXT_OBJECT_POOL_KINDS ((size_t)25)
 
 /* The report of the pool of one kind, written by zext_object_pool_get_kind
- * (below), in the members of a size class's report. */
+ * (below), in the members of a size class's report. The payload arena's is
+ * in bytes: slot_bytes is 1, slots and bytes the bytes reserved for it,
+ * in_use and high_water the bytes its blocks hold now and at most, refused
+ * the payloads it refused. */
 typedef struct zext_object_pool_kind_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t slot_bytes;
@@ -555,6 +548,10 @@ typedef struct zext_object_pool_kind_t {
   /* Written only when struct_size holds it (THE SIZE). Since revision
    * @abi-revision(commit-rows). */
   size_t committed_bytes; /* of bytes, the ones committed */
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(payload-arena-bytes). */
+  size_t largest_free_bytes; /* the payload arena's largest free block; 0
+                              * for every other kind */
 } zext_object_pool_kind_t;
 
 /* The pool of one kind (a ZEXT_OBJECT_POOL_KIND_*) alone, in out: the bytes

@@ -1,11 +1,17 @@
 title = "one limit of payload memory, HELD_PAYLOAD_BYTES, in place of five"
 design = "docs/size/steps/payload-arena.md"
 section = "5.5"
-status = "not-started"
+status = "branch"
+branch = "capi-pico-arena-pa5-1219"
+change = "I8943aa8c3d55d16ccb1fcdba8d6dbd86794d52c8"
 families = ["doors"]
 cases = ["*"]
 owner = "capi-pico-arena-design-1218"
-# Replacement PA, step 5 of 5, where it is judged: the limits, a statement in block counts read as
-# bytes, and the object-pool report given one kind in bytes.
+# Replacement PA, step 5 of 5, where it is judged: the five limits retired and refused by name for
+# one count of bytes, the block counts not read as bytes, and the object-pool report given one kind
+# in bytes with the arena's largest free block. Measured at ad7fc10809 (base f02d751022, which
+# PA-4e's -16, -704, -816, -940 are measured against too, so PA-5's own part is -312, -312, -296,
+# -576), RAM 0 in all four.
 estimate = [-150, 100]
+measured = ["nostd=-328", "pdef=-1016", "api=-1112", "ship=-1516"]
 after = ["PA-4d"]

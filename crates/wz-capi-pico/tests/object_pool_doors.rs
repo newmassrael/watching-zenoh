@@ -41,10 +41,8 @@ use wz_capi_pico::object_pool::{
     zext_object_pool_class_t, zext_object_pool_counts_t, zext_object_pool_get_class,
     zext_object_pool_get_kind, zext_object_pool_kind_t, zext_object_pool_release,
     zext_object_pool_reserve, zext_object_pool_storage_size, ZEXT_OBJECT_POOL_CLASSES,
-    ZEXT_OBJECT_POOL_KINDS, ZEXT_OBJECT_POOL_KIND_KEYEXPR,
-    ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
+    ZEXT_OBJECT_POOL_KINDS, ZEXT_OBJECT_POOL_KIND_KEYEXPR, ZEXT_OBJECT_POOL_KIND_PAYLOAD,
     ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SESSION,
-    ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK,
 };
 use wz_capi_pico::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -57,6 +55,7 @@ use wz_capi_pico::{
     z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_ERR_NULL,
     Z_OK,
 };
+use wz_heap::tlsf::LEAST_BLOCK;
 
 use streams::Streams;
 use world::World;
@@ -83,6 +82,16 @@ fn in_use() -> usize {
 
 fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
+}
+
+/// The payload arena as `zext_object_pool_get_kind` reports it, in bytes.
+fn arena() -> zext_object_pool_kind_t {
+    kind(ZEXT_OBJECT_POOL_KIND_PAYLOAD)
+}
+
+/// The slots of the size classes in use and the bytes the payload arena's blocks hold.
+fn held() -> (usize, usize) {
+    (in_use(), arena().in_use)
 }
 
 /// The bytes a region holds after `pools` bytes of pools: the block of the process's instruments
@@ -135,15 +144,8 @@ unsafe fn config(
     );
     let stated = CString::new(format!(
         "HELD_SAMPLES={},HELD_REPLIES={},HELD_QUERIES={},HELD_ENCODINGS={},HELD_HELLOS={},\
-         HELD_SMALL_PAYLOAD_BLOCKS={},HELD_MEDIUM_PAYLOAD_BLOCKS={},HELD_LARGE_PAYLOAD_BLOCKS={}",
-        held.samples,
-        held.replies,
-        held.queries,
-        held.encodings,
-        held.hellos,
-        held.small_payload_blocks,
-        held.medium_payload_blocks,
-        held.large_payload_blocks
+         HELD_PAYLOAD_BYTES={}",
+        held.samples, held.replies, held.queries, held.encodings, held.hellos, held.payload_bytes
     ))
     .expect("a statement");
     assert_eq!(
@@ -192,9 +194,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
     // SAFETY: every owned value below is made and dropped through the library's own doors, once.
     unsafe {
         // ARM 1: nothing reserved, so the first payload reserves the build's pools and takes a
-        // payload block of them for its bytes, the payload itself lying in its own value; dropped,
-        // it gives the block back once, and a second drop of its moved-from value gives nothing.
-        // Empty, the build's pools are given up.
+        // block of their payload arena for its bytes, the payload itself lying in its own value;
+        // dropped, it gives the block back once, and a second drop of its moved-from value gives
+        // nothing. Empty, the build's pools are given up.
         assert_eq!(
             slots(),
             0,
@@ -206,6 +208,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let sample = kind(ZEXT_OBJECT_POOL_KIND_SAMPLE);
         assert!(sample.slot_bytes > 0);
         assert_eq!((sample.slots, sample.in_use, sample.bytes), (0, 0, 0));
+        // The arena is reported in bytes, of one byte a slot.
+        let unreserved = arena();
+        assert_eq!((unreserved.slot_bytes, unreserved.slots), (1, 0));
         let mut untouched = zext_object_pool_kind_t {
             in_use: 9,
             ..Default::default()
@@ -222,7 +227,16 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let (mut early, code) = payload(c"made before any reservation");
         assert_eq!(code, Z_OK);
         assert!(slots() > 0, "the first object reserved the build's pools");
-        assert_eq!(in_use(), 1, "its payload block lies in them, and no slot");
+        assert_eq!(in_use(), 0, "no slot holds it");
+        let first = arena();
+        assert!(first.slots > 0, "the build's arena is reserved");
+        assert!(first.in_use > 0, "its block lies in the arena");
+        let control = wz_heap::tlsf::Tlsf::<2, 1>::control_bytes(first.slots);
+        assert_eq!(
+            first.largest_free_bytes,
+            first.slots - control - first.in_use,
+            "the arena's area less the block, its control no free byte"
+        );
         let unused = zext_object_pool_counts_t {
             configs: 1,
             ..Default::default()
@@ -233,9 +247,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             "the build's pools are reserved already"
         );
         z_bytes_drop(z_bytes_move(&mut early));
-        assert_eq!(in_use(), 0, "a dropped payload gives its block back");
+        assert_eq!(held(), (0, 0), "a dropped payload gives its block back");
         z_bytes_drop(z_bytes_move(&mut early));
-        assert_eq!(in_use(), 0, "and only once");
+        assert_eq!(held(), (0, 0), "and only once");
         assert_eq!(zext_object_pool_release(), Z_OK);
         assert_eq!(slots(), 0);
 
@@ -264,8 +278,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // ARM 3: one of each entity for one session, a count of two payloads, which no pool reads,
         // as no pool reads those of subscribers, queryables, queriers, liveliness tokens and
         // liveliness subscribers (their handles are their rows) and of declared key expressions
-        // (each is the program's own struct), four small payload blocks, and the config each open
-        // of the arms below is made from, one at a time.
+        // (each is the program's own struct), a payload arena of 256 bytes, and the config each
+        // open of the arms below is made from, one at a time.
         let counts = zext_object_pool_counts_t {
             sessions: 1,
             publishers: 1,
@@ -275,39 +289,25 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             liveliness_subscribers: 1,
             bytes: 2,
             configs: 1,
-            small_payload_blocks: 4,
+            payload_bytes: 256,
             queriers: 1,
             keyexprs: 1,
             ..Default::default()
         };
         let mut bytes = 0usize;
         assert_eq!(zext_object_pool_storage_size(&counts, &mut bytes), Z_OK);
-        // The payload blocks lie beside the kinds' slots, each a whole block of the small pool.
-        let without_blocks = zext_object_pool_counts_t {
-            small_payload_blocks: 0,
+        // The payload arena lies beside the kinds' slots, of the bytes stated, its allocator's
+        // control among them.
+        let without_arena = zext_object_pool_counts_t {
+            payload_bytes: 0,
             ..counts
         };
         let mut slots_only = 0usize;
         assert_eq!(
-            zext_object_pool_storage_size(&without_blocks, &mut slots_only),
+            zext_object_pool_storage_size(&without_arena, &mut slots_only),
             Z_OK
         );
-        let blocks = bytes - slots_only;
-        assert!(
-            blocks >= 4 * 32 && blocks.is_multiple_of(64),
-            "four blocks of at least 32 bytes, each a multiple of 16: {blocks}"
-        );
-        // Bytes of payload are no count of blocks, and are refused rather than read as one.
-        let stating_bytes = zext_object_pool_counts_t {
-            payload_bytes: 128,
-            ..counts
-        };
-        let mut refused_bytes = 7usize;
-        assert_eq!(
-            zext_object_pool_storage_size(&stating_bytes, &mut refused_bytes),
-            Z_EINVAL
-        );
-        assert_eq!(refused_bytes, 0);
+        assert_eq!(bytes - slots_only, counts.payload_bytes);
         // A config's slot is its own size where the build's config is larger than the largest
         // class, and no class reports it then.
         let without_configs = zext_object_pool_counts_t {
@@ -324,14 +324,15 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let configs_reported = usize::from(config_slot <= largest);
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
         assert_eq!(zext_object_pool_reserve(&counts), Z_EINVAL, "reserved once");
-        // The config and the four payload blocks: a session lies in its own arena, and an entity
-        // in its session's, as many as the session's limit admits, so no slot holds a session, a
-        // publisher, a querier, a subscriber, a queryable, a liveliness token, a liveliness
-        // subscriber, a matching listener, a declaration watch or a declared key expression.
-        let reported = configs_reported + 4;
+        // The config alone, and the arena in no class: a session lies in its own arena, and an
+        // entity in its session's, as many as the session's limit admits, so no slot holds a
+        // session, a publisher, a querier, a subscriber, a queryable, a liveliness token, a
+        // liveliness subscriber, a matching listener, a declaration watch or a declared key
+        // expression.
+        let reported = configs_reported;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
-        let pools = laid + (1 - configs_reported) * config_slot;
+        let pools = laid + (1 - configs_reported) * config_slot + counts.payload_bytes;
         // The reservation is the bytes the door answered: the library's context at its head, on a
         // slot's alignment, then the pools and the tail after them.
         let head = bytes
@@ -339,15 +340,27 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             .expect("the door answers the pools' bytes at least");
         assert!(head > 0 && head.is_multiple_of(16), "{head}");
 
-        // ARM 4: the four small blocks are one arena of their bytes, less the control the arena
-        // carves from them (its shape, `Tlsf<2, 1>`, is docs/size/steps/payload-arena.md 5.1):
-        // payloads of a least block each fit until its area is spent, and the next is refused,
-        // counted, and left null.
-        let arena = 4 * kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK).slot_bytes;
-        let fit = (arena - wz_heap::tlsf::Tlsf::<2, 1>::control_bytes(arena))
-            / wz_heap::tlsf::LEAST_BLOCK;
-        assert!(fit > 0, "{arena} bytes hold a least block past the control");
-        let mut held: Vec<z_owned_bytes_t> = (0..fit)
+        // ARM 4: the arena is its bytes, less the control it carves from them (its shape,
+        // `Tlsf<2, 1>`, is docs/size/steps/payload-arena.md 5.1): payloads of a least block each
+        // fit until its area is spent, and the next is refused, counted, and left null.
+        let reserved = arena();
+        assert_eq!(
+            (
+                reserved.slot_bytes,
+                reserved.slots,
+                reserved.bytes,
+                reserved.in_use
+            ),
+            (1, counts.payload_bytes, counts.payload_bytes, 0)
+        );
+        let arena_bytes = counts.payload_bytes;
+        let fit =
+            (arena_bytes - wz_heap::tlsf::Tlsf::<2, 1>::control_bytes(arena_bytes)) / LEAST_BLOCK;
+        assert!(
+            fit > 0,
+            "{arena_bytes} bytes hold a least block past the control"
+        );
+        let mut kept: Vec<z_owned_bytes_t> = (0..fit)
             .map(|at| {
                 let text = CString::new(format!("held {at}")).expect("no nul");
                 let (bytes, code) = payload(&text);
@@ -358,14 +371,17 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let (refused_one, code) = payload(c"one more");
         assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert!(!z_internal_bytes_check(&refused_one));
-        assert_eq!((in_use(), refused()), (fit, 1));
-        // The small blocks' pool alone counts them, and no kind of the same slot size does.
-        let small = kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK);
+        // The arena's kind alone counts them, in bytes, and no size class does.
+        assert_eq!((in_use(), refused()), (0, 0));
+        let full = arena();
         assert_eq!(
-            (small.slots, small.in_use, small.high_water, small.refused),
-            (4, fit, fit, 1)
+            (full.in_use, full.high_water, full.refused),
+            (fit * LEAST_BLOCK, fit * LEAST_BLOCK, 1)
         );
-        assert_eq!(small.bytes, arena);
+        assert!(
+            full.largest_free_bytes < LEAST_BLOCK,
+            "no least block is free"
+        );
 
         // ARM 4b: a payload no free block of the arena holds is refused before it takes a place,
         // the refusal counted, and left null; the program's buffer is its own still.
@@ -376,15 +392,13 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         );
         assert!(!z_internal_bytes_check(&large));
-        assert_eq!((in_use(), refused()), (fit, 2), "no place was taken for it");
-        // Its refusal is counted against the smallest pool whose blocks would hold it, which the
-        // counts state none of, and not against the small blocks'.
-        assert_eq!(kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK).refused, 1);
+        let after_large = arena();
         assert_eq!(
-            kind(ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK).refused
-                + kind(ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK).refused,
-            1
+            (after_large.in_use, after_large.refused),
+            (fit * LEAST_BLOCK, 2),
+            "no place was taken for it"
         );
+        assert_eq!(refused(), 0, "counted in the arena's kind alone");
         assert!(source.iter().all(|&byte| byte == 0x5A));
 
         // ARM 5: the pools are kept while they hold an object.
@@ -392,22 +406,23 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), reported);
 
         // ARM 6: a pooled payload let go makes room for the next.
-        z_bytes_drop(z_bytes_move(&mut held[0]));
-        assert_eq!(in_use(), fit - 1);
+        z_bytes_drop(z_bytes_move(&mut kept[0]));
+        assert_eq!(arena().in_use, (fit - 1) * LEAST_BLOCK);
         let (mut again, code) = payload(c"again");
         assert_eq!(code, Z_OK);
-        assert_eq!(in_use(), fit);
+        assert_eq!(arena().in_use, fit * LEAST_BLOCK);
 
-        // ARM 6b: an open whose config states one more small payload block than the program's
-        // pools hold is refused before it dials, as out of memory, and the refusal is counted in
-        // the class of that pool; it consumes its config and takes nothing. The world and its
-        // streams take no place of the pools.
+        // ARM 6b: an open whose config states one more payload byte than the program's arena
+        // holds is refused before it dials, as out of memory, and the refusal is counted in the
+        // arena's kind; it consumes its config and takes nothing. The world and its streams take
+        // no place of the pools.
         let world = World::new();
         let streams = Streams::new();
-        assert_eq!(in_use(), fit, "CONTROL: the world takes no place");
-        if wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks {
+        let open_in_use = (0, fit * LEAST_BLOCK);
+        assert_eq!(held(), open_in_use, "CONTROL: the world takes no place");
+        if wz_session_core::caps::HELD_PAYLOAD_BYTES > counts.payload_bytes {
             let past = zext_object_pool_counts_t {
-                small_payload_blocks: counts.small_payload_blocks + 1,
+                payload_bytes: counts.payload_bytes + 1,
                 ..counts
             };
             let mut past_cfg = config(&streams, Z_CONFIG_LISTEN_KEY, Streams::LOCATOR, &past);
@@ -415,11 +430,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
                 world.open(&mut past_cfg).err(),
                 Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
             );
-            assert_eq!(
-                (in_use(), refused()),
-                (fit, 3),
-                "counted, and nothing taken"
-            );
+            assert_eq!(held(), open_in_use, "nothing taken");
+            assert_eq!((refused(), arena().refused), (0, 3), "counted");
         }
 
         // ARM 7: the one session the counts state is open; a second open is refused before it
@@ -427,18 +439,17 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // reservation held to one. Each config states the held values the reservation holds, so the
         // second is refused for the session and not for a held value. Open, the pools hold the
         // payloads' blocks: the config's slot went back as the open read it.
-        let open_in_use = fit;
         let mut cfg = config(&streams, Z_CONFIG_LISTEN_KEY, Streams::LOCATOR, &counts);
         let session = world
             .open(&mut cfg)
             .expect("the one session the counts state");
-        assert_eq!(in_use(), open_in_use);
+        assert_eq!(held(), open_in_use);
         let mut refused_cfg = config(&streams, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR, &counts);
         assert_eq!(
             world.open(&mut refused_cfg).err(),
             Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
-        assert_eq!(in_use(), open_in_use);
+        assert_eq!(held(), open_in_use);
 
         // ARM 8: a publisher takes no place of the pools in either engine: its handle is its
         // engine and its write filter, whose row in the session's table keeps the rest of it.
@@ -446,7 +457,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(code, Z_OK);
         assert!(z_internal_publisher_check(&first_publisher));
         let mut declared: Vec<z_owned_publisher_t> = vec![first_publisher];
-        assert_eq!(in_use(), open_in_use, "no slot for a publisher");
+        assert_eq!(held(), open_in_use, "no slot for a publisher");
 
         // ARM 8b: a declared key expression takes no place of the pools either, the count the
         // program stated for them notwithstanding: it is the program's own struct, its text in
@@ -456,7 +467,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(code, Z_OK);
         let (mut second_key, code) = declared_keyexpr(&session, c"wz/pool/key/b");
         assert_eq!(code, Z_OK, "the count of one is of no effect");
-        assert_eq!(in_use(), open_in_use, "no slot for a declared key");
+        assert_eq!(held(), open_in_use, "no slot for a declared key");
         let mut keys = zext_object_pool_kind_t::default();
         assert_eq!(
             zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR, &mut keys),
@@ -472,7 +483,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             );
             assert!(!wz_capi_pico::z_internal_keyexpr_check(key));
         }
-        assert_eq!(in_use(), open_in_use);
+        assert_eq!(held(), open_in_use);
 
         // ARM 9: with every object let go but the session, the pools are kept while it is open: it
         // holds a row of its engine's table and no slot. Everything let go, the pools are given up, and the next
@@ -480,11 +491,11 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         for publisher in &mut declared {
             z_publisher_drop(z_publisher_move(publisher));
         }
-        for bytes in &mut held {
+        for bytes in &mut kept {
             z_bytes_drop(z_bytes_move(bytes));
         }
         z_bytes_drop(z_bytes_move(&mut again));
-        assert_eq!(in_use(), 0, "a session takes no slot");
+        assert_eq!(held(), (0, 0), "a session takes no slot");
         assert_eq!(
             zext_object_pool_release(),
             Z_EINVAL,
@@ -506,7 +517,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             })
             .collect();
         assert!(slots() > 0, "the build's pools are reserved again");
-        assert_eq!(in_use(), 5, "five blocks and no slot");
+        assert_eq!(held(), (0, 5 * LEAST_BLOCK), "five blocks and no slot");
         for bytes in &mut after {
             z_bytes_drop(z_bytes_move(bytes));
         }
@@ -550,7 +561,7 @@ unsafe fn region_arms(head: usize) {
     use wz_capi_pico::object_pool::zext_object_pool_place;
 
     let counts = zext_object_pool_counts_t {
-        small_payload_blocks: 2,
+        payload_bytes: 128,
         ..Default::default()
     };
     let mut needed = 0usize;
@@ -578,11 +589,12 @@ unsafe fn region_arms(head: usize) {
         zext_object_pool_place(base.cast(), needed - 1, &counts),
         Z_ERR_SYSTEM_OUT_OF_MEMORY
     );
-    assert_eq!(slots(), 0);
+    assert_eq!((slots(), arena().slots), (0, 0));
 
     // ARM R2: placed, the payloads' bytes lie in the program's memory, and the third is refused.
     assert_eq!(zext_object_pool_place(base.cast(), needed, &counts), Z_OK);
-    let laid: usize = classes().iter().map(|class| class.bytes).sum();
+    let laid: usize = classes().iter().map(|class| class.bytes).sum::<usize>() + arena().bytes;
+    assert_eq!(arena().bytes, counts.payload_bytes);
     assert_eq!(
         needed,
         head + laid + instruments_after(laid),
@@ -611,5 +623,5 @@ unsafe fn region_arms(head: usize) {
     z_bytes_drop(z_bytes_move(&mut first));
     z_bytes_drop(z_bytes_move(&mut second));
     assert_eq!(zext_object_pool_release(), Z_OK);
-    assert_eq!(slots(), 0);
+    assert_eq!((slots(), arena().slots), (0, 0));
 }
