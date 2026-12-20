@@ -4686,7 +4686,11 @@ mod tests {
         let (_storage, queues) = lent_storage(2, 0, Quota::UNBOUNDED);
         assert!(queues.row(0).is_none(), "no row of no bound");
         let mut table = AppLinkTable::new();
-        let _ = table.lend_rows(queues, || None).expect("a tag");
+        assert_eq!(
+            table.lend_rows(queues, || unreachable!("no row: nothing kept")),
+            None,
+            "no row laid, no lender"
+        );
         assert_eq!(rows(&table), 0);
     }
 
