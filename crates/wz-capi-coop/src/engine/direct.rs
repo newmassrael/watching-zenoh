@@ -8590,7 +8590,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// The clock is read once where the read does not wait, and once more after a wait: `now_us`
     /// is left at the last reading, for what the read's caller counts from it (`Self::report_read`),
-    /// and at 0 where none stands for the read's end. A build no hold of which writes the
+    /// and as it was where the read found the seat taken. A build no hold of which writes the
     /// session's due (`SessionDue`) reads the clock under its holds and leaves `now_us` as it was.
     pub(super) fn read_direct(
         &self,
@@ -10262,6 +10262,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let waited = waits && bound.is_some_and(|us| us > 0);
+        // A wait that ended has the clock read anew, for the pass or for a caller that counts from
+        // the wait's end.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if waited {
+            *now_us = self.due.now_us();
+        }
         // Whether the wait found nothing, with nothing owed and nothing due by its end as it was
         // gathered. What came due since is the next read's, whose wait is then a look; what moved
         // a due meanwhile rang the session's wake, an entry the wait found.
@@ -10272,10 +10278,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // timeout. The read task reads again.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         if idle {
-            // Read anew by a caller that counts from the wait's end.
-            if waited {
-                *now_us = 0;
-            }
             #[cfg(test)]
             if task {
                 self.takes.bound_ends.fetch_add(1, Ordering::Relaxed);
@@ -10287,7 +10289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ends {
                 #[cfg(test)]
                 self.takes.passes_ended.fetch_add(1, Ordering::Release);
-                return ControlFlow::Break(self.read_nothing());
+                return ControlFlow::Break(Ok(()));
             }
         }
         // A wait made on no entry has every face read as ready.
@@ -10306,10 +10308,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = found;
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
         // reads its peers with no look at their leases. A session closed meanwhile turns no row.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        if waited {
-            *now_us = self.due.now_us();
-        }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let pass = match self.pass_reading(every, *now_us) {
             Some(reading) => {
@@ -10388,11 +10386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "threads", feature = "listen", not(feature = "group")))]
         let idle = false;
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let again = run.is_some_and(|run| !self.run_over(Some(run)))
-            && !idle
-            && !looked
-            && read.is_ok()
-            && !self.closed.load(Ordering::Acquire);
+        let again = run.is_some_and(|run| !self.run_over(Some(run))) && !idle && !looked;
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let again = false;
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -10413,7 +10407,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let (read, again) = match read {
             Ok(looked) => (Ok(()), again && !looked),
-            Err(closed) => (Err(closed), again),
+            Err(closed) => (Err(closed), false),
         };
         // The jobs the pass's own entry found due run once the pass is done.
         #[cfg(not(any(feature = "listen", feature = "group")))]

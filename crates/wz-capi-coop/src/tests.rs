@@ -6652,6 +6652,10 @@ fn a_stop_given_up_at_its_deadline_leaves_the_task_to_a_later_stop() {
         Err(ReadTaskStartRefused::Stopping),
         "a start while the stop is left"
     );
+    assert!(
+        SessionDrive::read_task_is_running(&*engine),
+        "the thread the stop left still runs"
+    );
     release.send(()).expect("the callback waits for its word");
     engine
         .set_read_task_timing(ReadTaskTiming {
@@ -6729,6 +6733,10 @@ fn starting_the_read_task_makes_nothing_of_the_heap_of_its_own() {
     assert_eq!(
         allocations, 0,
         "the start boxes nothing and makes no stop word"
+    );
+    assert!(
+        !SessionDrive::read_task_is_running(&*engine),
+        "a start the system gave no thread runs no task"
     );
     SessionDrive::start_read_task(&*engine).expect("a read task once a thread is given");
     SessionDrive::stop_read_task(&*engine).expect("stopped from the test's thread");
