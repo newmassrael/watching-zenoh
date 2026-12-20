@@ -1340,6 +1340,7 @@ mod tests {
     /// is, is read whole in the reader's room and compared from it: equal to the same bytes
     /// in one slice, unequal to bytes that differ in the last of them. Turned red by a room shorter
     /// than `SCHEMA_ROOM`'s bound, or a reader that takes a schema in pieces as none.
+    #[cfg(any(feature = "query", feature = "advanced"))]
     #[test]
     fn the_longest_schema_in_pieces_is_read_whole_in_the_readers_room() {
         let bytes: Vec<u8> = b"abcdefghijklmnopqrstuvwxyz"

@@ -615,6 +615,7 @@ mod puts_beside_a_group {
     #[cfg(feature = "admission-retry")]
     #[test]
     fn a_put_that_states_a_retry_goes_to_the_group_on_its_first_pass_alone() {
+        use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
         use wz_session_core::admission_retry::AdmissionRetry;
         use wz_session_core::policy::PublisherAdmissionRetry;
         use wz_session_core::qos::Priority;
@@ -624,8 +625,11 @@ mod puts_beside_a_group {
             attempts: core::num::NonZeroU32::new(3).unwrap(),
             delay_us: 1_000,
         };
-        /// What each put carries: one Frame of the group's batch, and a fortieth of a link's.
-        static PAYLOAD: [u8; 1_500] = [b'r'; 1_500];
+        /// What each put carries: what one datagram of the group holds beside the Frame's head and
+        /// the key, so the group is sent a put as one Frame, which is what `Bridge` counts, and as
+        /// no chain of fragments.
+        const CARRIED: usize = UDP_GROUP_DATAGRAM as usize - 64;
+        static PAYLOAD: [u8; CARRIED] = [b'r'; CARRIED];
         /// The most puts made before one finds the peer's link full: past the frames its send ring
         /// holds and the two batches of the lane behind it.
         const FILL_AT_MOST: usize = 256;
