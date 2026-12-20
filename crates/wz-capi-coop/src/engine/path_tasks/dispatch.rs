@@ -25,6 +25,10 @@
 //! sample counted (`Session::dispatch_lost_at`), and the path's read never waits for the task.
 
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
+use core::ptr::addr_of_mut;
+
+use wz_heap::Block;
 
 #[cfg(feature = "push")]
 use wz_session_core::delivery_lane::copied::Admission;
@@ -32,7 +36,7 @@ use wz_session_core::delivery_lane::copied::{CopiedLane, LaneBounds, LaneSample}
 use wz_session_core::key_gate::ClassId;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::FaceLink;
-use wz_session_core::link_settings::LinkStatements;
+use wz_session_core::link_settings::LinkPath;
 #[cfg(feature = "push")]
 use wz_session_core::policy::SubscriberOverload;
 use wz_session_core::session_tables::PinnedFanOut;
@@ -41,7 +45,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::super::pinned::Walk;
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{asking, PathTask, PathTasks};
+use super::{PathTask, PathTasks};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -77,44 +81,36 @@ pub(super) struct DispatchHeld {
     live: bool,
 }
 
-/// The lanes of the paths that ask a dispatch task, in the order the statements bundle them:
-/// made by the open, which the heap may refuse, and handed to the session's tasks.
-pub(crate) struct DispatchLanes(Vec<DispatchHeld>);
-
-impl DispatchLanes {
-    /// A lane for each path of `statements` that asks a dispatch task, of the bytes, events and
-    /// callbacks it names and answering a full lane as it states, held to the delivery-lane limits
-    /// of `limits` it leaves unstated: `None` when the heap has no room for one.
-    pub(crate) fn of(statements: &LinkStatements, limits: &SessionLimits) -> Option<Self> {
-        let mut lanes = Vec::new();
-        for path in asking(statements) {
-            let tasks = path.tasks();
-            let Some(bytes) = tasks.dispatch_bytes else {
-                continue;
-            };
-            let bounds = LaneBounds {
-                bytes,
-                events: tasks.dispatch_events,
-                callbacks: tasks.dispatch_callbacks,
-            };
-            lanes.try_reserve(1).ok()?;
-            lanes.push(DispatchHeld {
-                lane: CopiedLane::try_with_bounds(limits, bounds)?,
-                #[cfg(feature = "push")]
-                overload: tasks.dispatch_overload,
-                live: false,
-            });
-        }
-        Some(Self(lanes))
-    }
-
-    /// The lanes, in order, no body taking from any yet.
-    pub(super) fn into_lanes(self) -> impl Iterator<Item = DispatchHeld> {
-        self.0.into_iter()
-    }
-}
-
 impl DispatchHeld {
+    /// The lane of `path`, of the bytes, events and callbacks it names and answering a full lane
+    /// as it states, held to the delivery-lane limits of `limits` it leaves unstated, no body
+    /// taking from it yet: made in a block of its own, where it stays. `None` for a path that asks
+    /// no dispatch task, and, with nothing taken, when the heap has no room for the lane.
+    pub(super) fn of(path: &LinkPath, limits: &SessionLimits) -> Option<Block<Self>> {
+        let tasks = path.tasks();
+        let bounds = LaneBounds {
+            bytes: tasks.dispatch_bytes?,
+            events: tasks.dispatch_events,
+            callbacks: tasks.dispatch_callbacks,
+        };
+        // SAFETY: any bytes are a `MaybeUninit`.
+        let mut place = unsafe { Block::<MaybeUninit<Self>>::try_zeroed() }?;
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` points at storage for one `Self` that holds no value, reached through
+        // nothing else here, and a `MaybeUninit` of a field lies where the field does.
+        let lane =
+            unsafe { &mut *addr_of_mut!((*at).lane).cast::<MaybeUninit<CopiedLane<Came>>>() };
+        CopiedLane::try_bounded_in(lane, limits, bounds)?;
+        // SAFETY: the lane is written above and the other fields here, each once, so the value is
+        // whole in the block, whose place, of the same layout, is handed on once.
+        unsafe {
+            #[cfg(feature = "push")]
+            addr_of_mut!((*at).overload).write(tasks.dispatch_overload);
+            addr_of_mut!((*at).live).write(false);
+            Some(Block::from_raw(Block::into_raw(place).cast::<Self>()))
+        }
+    }
+
     /// The samples the lane lost since the open: refused, taken out for a newer one, or left
     /// waiting when the session ended, whatever their reliability.
     #[cfg(any(feature = "link-facts", all(test, wz_owners)))]
@@ -188,7 +184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let path = self.paths.of_row(at)?;
         let task = self.paths.dispatch_of(path)?;
         let held = lock(&task.held);
-        held.dispatch.as_ref().map(DispatchHeld::lost)
+        held.dispatch.as_ref().map(|lane| lane.lost())
     }
 
     /// The samples the dispatch lanes of every path of the session lost since the open, summed,
@@ -200,7 +196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .get(self.paths.leases_end()..)
             .unwrap_or_default()
             .iter()
-            .filter_map(|task| lock(&task.held).dispatch.as_ref().map(DispatchHeld::lost))
+            .filter_map(|task| lock(&task.held).dispatch.as_ref().map(|lane| lane.lost()))
             .fold(0, u64::saturating_add)
     }
 
