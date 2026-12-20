@@ -179,8 +179,16 @@ impl EncodingState {
     pub(crate) fn schema(&self) -> Option<&ByteBuf> {
         // SAFETY: a non-null start is a lent payload's words, its block word zero (`Self::lent`,
         // `Self::lent_over`, and the held encoding's own room), whose bytes outlive the state.
-        (!self.schema_start.is_null())
-            .then(|| unsafe { ByteBuf::at_words(core::ptr::addr_of!(self.schema_start)) })
+        (!self.schema_start.is_null()).then(|| unsafe { ByteBuf::at_words(self.schema_words()) })
+    }
+
+    /// The words of the payload lent over the schema, from the start on, by a pointer of the whole
+    /// state: the payload read there spans the next two words too, which a pointer of the start's
+    /// field alone may not read.
+    fn schema_words(&self) -> *const *const u8 {
+        core::ptr::from_ref(self)
+            .wrapping_byte_add(core::mem::offset_of!(Self, schema_start))
+            .cast()
     }
 
     /// Whether its schema is lent in pieces, which a reader of one slice copies into its frame
