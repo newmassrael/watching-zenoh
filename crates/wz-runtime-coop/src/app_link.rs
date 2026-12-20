@@ -3812,12 +3812,11 @@ mod tests {
             .received(fed, b"in", Some("udp/198.51.100.20:7447"))
             .unwrap();
         assert!(waits.any_ready(&on), "the last link's input");
-        let began = std::time::Instant::now();
-        waits.wait(&on, 2_000_000);
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(1),
-            "the wait ends at its first look"
-        );
+        let mut look = AnyReady {
+            waits: &waits,
+            on: &on,
+        };
+        assert!(!look.pending(None), "the wait's look ends on it");
     }
 
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
