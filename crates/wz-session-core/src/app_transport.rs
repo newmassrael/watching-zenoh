@@ -5,10 +5,9 @@
 //! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the platform's lock
 //! ([`wz_platform::sync::Lock`]), and the calls the program makes into it.
 //!
-//! The object is the same whichever engine runs the session, so a C ABI makes one, hands its
-//! program a handle to it, and gives it to the engine the build has: the tokio engine's links
-//! (`wz_runtime_tokio::app_link`) and the cooperative engine's (`wz_runtime_coop::app_link`) both
-//! read it here.
+//! A C ABI makes one, hands its program a handle to it, and gives it to the cooperative engine,
+//! whose links (`wz_runtime_coop::app_link`) read it here; the tokio engine carries no program's
+//! transport.
 //!
 //! # Locks and calls
 //!
