@@ -223,8 +223,8 @@ mod listener {
     }
 
     /// A listener whose program puts without pause takes a peer that dials it, sends that peer its
-    /// declarations and the puts, and hears the peer's: the read's take of the link
-    /// (`take_link`), its look at the face and the replay that look carries out each take the
+    /// declarations and the puts, and hears the peer's: the look that places the link the read took
+    /// (`begin_handshake`) and the replay a later look carries out each take the
     /// send lock, beside the program's sends that take it before the session's lock. The CONTROL
     /// is each side hearing the other. Turned red, by name within the stall, by a path that takes
     /// the send lock again on the thread that holds it (`look` keeping it across the replay's turn it carries out),

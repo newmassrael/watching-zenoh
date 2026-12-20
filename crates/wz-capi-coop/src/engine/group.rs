@@ -59,8 +59,6 @@ use wz_session_core::link_life::{OpenRetry, RetryPace};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
-#[cfg(wz_group_senders)]
-use wz_session_core::multicast_peer_lost::MulticastPeerId;
 #[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
 use wz_session_core::multicast_tx::{
@@ -86,6 +84,8 @@ use wz_session_core::reply_stage::ReplyParts;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::session_tables::{Plane, Retracting};
+#[cfg(wz_group_senders)]
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::table_growth::TableGrowth;
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
@@ -948,7 +948,7 @@ pub(super) struct RowCells {
     /// records (`IterationEvent::MulticastSource`): what a get addressed to one node, asked of the
     /// group, takes the replies and the Final of that member alone by ([`GroupNotes::sender`]).
     #[cfg(wz_group_senders)]
-    sender: Cell<Option<MulticastPeerId>>,
+    sender: Cell<Option<SessionZid>>,
     /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
@@ -3062,13 +3062,7 @@ impl<
 
     /// The member that stands at row `row` of the group's member table.
     pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
-        let member = self.table()?.member_at(row)?;
-        let zid = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?;
-        Some(wz_session_core::face_table::PeerFacts {
-            zid,
-            addr: member.locator,
-            whatami: member.whatami,
-        })
+        self.table()?.member_at(row)
     }
 
     /// The group's members that stand, each with its row of the group's member table, in the order
@@ -4353,21 +4347,15 @@ impl<
         };
         match event {
             IterationEvent::MulticastPeerArrived(arrived) => {
-                let Ok(zid) =
-                    wz_session_core::session_zid::SessionZid::new(arrived.peer.as_slice())
-                else {
-                    return;
-                };
-                let facts = wz_session_core::face_table::PeerFacts {
-                    zid,
-                    addr: arrived.locator,
-                    whatami: arrived.whatami,
-                };
                 if let Some((row, changes)) = table
-                    .row_of(arrived.locator)
+                    .row_of(arrived.addr)
                     .and_then(|row| Some((row, table.told_at(row)?)))
                 {
-                    changes.came(facts, reports, super::told::RowAt::Member(at, row).seat());
+                    changes.came(
+                        *arrived,
+                        reports,
+                        super::told::RowAt::Member(at, row).seat(),
+                    );
                 }
             }
             IterationEvent::MulticastPeerLost(lost) => {
@@ -4385,7 +4373,7 @@ impl<
     /// The member the record being handed came from, by the id its JOIN gave, as the read named it
     /// ahead of the record's datagram; `None` before the group's read named one.
     #[cfg(wz_group_senders)]
-    pub(super) fn sender(&self) -> Option<MulticastPeerId> {
+    pub(super) fn sender(&self) -> Option<SessionZid> {
         self.cells().sender.get()
     }
 
@@ -6430,7 +6418,7 @@ mod place_tests {
         );
         arrive(&talking, at_talking, 6_000);
         let left: alloc::vec::Vec<SocketAddr> =
-            table_of(members).members().map(|m| m.locator).collect();
+            table_of(members).members().map(|m| m.addr).collect();
         assert_eq!(
             left,
             [at_talking],

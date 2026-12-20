@@ -726,21 +726,10 @@ impl wz_capi_port::SessionApi for RouterState {
         payload: &[u8],
         write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        // The node's filters hold nothing back and keep no plain way: a bare write goes the
-        // general way by the facts its entity was declared with. A write goes on the key its
+        // The node's filters hold nothing back and keep no plain way. A write goes on the key its
         // filter's record keeps, as it names it; a filter gone has no entity to write for.
-        let kept;
-        let opts = match write {
-            FilteredWrite::Options(opts) => opts,
-            FilteredWrite::Bare(facts) => {
-                kept = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
-                    // SAFETY: the record keeps the schema while the filter stands, which it does
-                    // while its entity writes through it, as this write does.
-                    wz_capi_port::SessionApi::filter_schema(self, filter)
-                        .map(|view| unsafe { view.bytes() })
-                });
-                &kept
-            }
+        let FilteredWrite::Options(opts) = write else {
+            return FilteredPut::NotPlain;
         };
         match self.engine.filter_wire(filter) {
             Some((keyexpr, wire)) => {
