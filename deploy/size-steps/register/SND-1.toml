@@ -2,7 +2,7 @@ title = "a put written as one frame under one lock into the link's record, by on
 design = "docs/size/steps/send-pico.md"
 section = "6"
 status = "not-started"
-families = ["transport", "sessions"]
+families = ["transport", "publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "fold-codec"
 # Estimated: the targets of the design's section 6 against the symbols after LNK-1, which its first
