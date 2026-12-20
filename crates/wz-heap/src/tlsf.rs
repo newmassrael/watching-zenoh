@@ -200,10 +200,9 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     ) -> bool {
         let (mut at, mut any) = (0u32, false);
         while at < self.granules {
-            // SAFETY: as in [`Self::each_block`]; the block after a free one is held and is the
-            // area's, and the one after that its neighbour or the area's end. The free blocks on
-            // both sides are off their lists before the held block is written over the first, and
-            // what is left of both lies after it, its own block from there.
+            // SAFETY: as in [`Self::each_block`]; the block after a free one is held. The free block is
+            // off its list before the held one is written over it, and the granules it had lie after
+            // that one from there: a held block of their own, its head written, which is given back.
             unsafe {
                 let (hole, free) = (self.granules_of(at), self.is_free(at));
                 let from = at + hole;
@@ -214,12 +213,6 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
                 let word = self.size_word(from).load(Ordering::Relaxed);
                 let held = granules_in(word);
                 self.remove(at, hole);
-                let (after, mut rest) = (from + held, hole);
-                if after < self.granules && self.is_free(after) {
-                    let more = self.granules_of(after);
-                    self.remove(after, more);
-                    rest += more;
-                }
                 core::ptr::copy(
                     self.area_at(from),
                     self.area_at(at),
@@ -227,7 +220,9 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
                 );
                 self.size_word(at)
                     .store(word & !PREV_FREE, Ordering::Relaxed);
-                self.lay_free(at + held, rest);
+                self.size_word(at + held)
+                    .store(room_of(hole), Ordering::Relaxed);
+                let _ = self.give(self.place(at + held));
                 moved(self, self.place(from), self.place(at));
                 at += held;
             }
