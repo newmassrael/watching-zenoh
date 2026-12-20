@@ -17245,6 +17245,6 @@ def end_lines_with_lf() -> None:
 if __name__ == "__main__":
     import tool_memory
 
-    end_lines_with_lf()
     tool_memory.hold(__file__)
+    end_lines_with_lf()
     sys.exit(main())
