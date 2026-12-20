@@ -6837,7 +6837,9 @@ mod tests {
             read.iter().all(|&(_, lent)| lent == read[0].1),
             "one marshal lent for the stretch"
         );
-        read.clear();
+        // SAFETY: the vector the sink's context points at, emptied through that pointer: a borrow
+        // of it by name would end the pointer the sink calls with.
+        unsafe { (*context.cast::<Vec<(Vec<u8>, usize)>>()).clear() };
         let mut alone =
             SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
         sink.hand_each(&mut alone, true, |_| false);
