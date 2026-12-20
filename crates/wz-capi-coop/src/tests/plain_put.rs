@@ -1152,6 +1152,53 @@ fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
     });
 }
 
+/// The bare puts of a filter that counts queryables are sent and none is kept: what a kept put
+/// stands on counts none of them (`PlanInputs`). CONTROL: the same puts of a filter that counts
+/// subscribers are kept. Turned red by a decision that plans a put whatever its filter counts
+/// (`Session::decide_put`).
+#[cfg(all(wz_prepared_puts, feature = "query"))]
+#[test]
+fn a_put_through_a_filter_of_queryables_is_never_kept() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let hold = engine
+            .acquire_keyexpr("demo/x")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased_whole(crate::tests::held_mapping(&hold)).at_row(hold.row());
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let queryables = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        for (plane, kept) in [(queryables, 0), (FilterPlane::Subscribers, 2)] {
+            let filter = engine
+                .declare_write_filter(plane, "demo/x", &wire, None, Locality::Remote, None)
+                .expect("a session with ids left declares")
+                .id;
+            engine.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    wire.declared(),
+                )),
+            );
+            assert!(engine.lift_write_filter(filter));
+            let ready = prepared(&engine);
+            for _ in 0..3 {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            }
+            assert_eq!(prepared(&engine) - ready, kept, "{plane:?}");
+            assert_eq!(engine.prepared_stands(filter), kept != 0, "{plane:?}");
+        }
+    });
+}
+
 /// The bare puts of a filter its entity lifted are planned and prepared as an opened filter's are,
 /// with no subscriber declared: zenoh-c's publisher puts so. Turned red by a lifted filter whose
 /// puts no plan stands for.
@@ -1479,8 +1526,8 @@ fn filter_rows(engine: &IpEngine) -> usize {
 /// A put through a publisher's write filter looks the filter's row up once, for its plan, its
 /// filter's answer and the head its plain way wrote, which the leg's send writes it from: a planned
 /// bare put and a put with options once each, and the first bare put with no plan once more, to
-/// plan its way. Where the build keeps the put itself (`HeldPuts`) the bare put after the first is
-/// sent as kept and looks up no row. The put with options is still written from that head where its
+/// plan its way. Where the build keeps the put itself (`HeldPuts`) the first bare put keeps it from
+/// what its decision read, and the one after is sent as kept and looks up no row. The put with options is still written from that head where its
 /// build names the key by the head's declaration. CONTROL: a publish no publisher made has no row
 /// to look up. Turned red by a leg that looks the row up again to find the head, by a first put its
 /// take does not keep, or by a put with options handed no head by its decision.
@@ -1499,8 +1546,8 @@ fn a_put_looks_its_write_filters_row_up_once() {
         );
         assert_eq!(
             filter_rows(&engine) - before,
-            2,
-            "the first bare put looks it up to send, and again to plan its way"
+            1 + usize::from(cfg!(not(wz_prepared_puts))),
+            "the first bare put looks it up to send, and again where its row keeps the plan"
         );
 
         let before = filter_rows(&engine);

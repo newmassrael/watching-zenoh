@@ -24846,8 +24846,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The row of write filter `filter`: `None` for a put no publisher made, or a filter the
     /// tables hold no more. What a put's leg reads its plan, its filter's answer and its plain way
-    /// from (`Self::decide_put`), and what its first plain put with no plan standing plans
-    /// (`Self::keep_plan`): the one place a put looks the row up.
+    /// from (`Self::decide_put`), and, in a build that keeps no put itself, what its first plain put
+    /// with no plan standing plans (`Self::keep_plan`): the one place a put looks the row up.
     #[inline(always)]
     #[cfg(wz_program_writes)]
     fn filter_row(

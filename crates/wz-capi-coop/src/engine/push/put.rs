@@ -2750,7 +2750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group_legs,
         );
         if *plans {
-            self.keep_plan(&core.0, put, leg.named, &reached, deciding);
+            self.keep_plan(&core.0, put, publication, leg.named, &reached, deciding);
         }
         // Whether the put is dropped once its wait for room is spent: a session that drops none for
         // room sends every put as one that may not be dropped.
@@ -2982,7 +2982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Kept where the set names each face it reached; one that reached none is decided again, as
         // a face may come up.
         if *plans && !reached.is_every() && !reached.is_empty() {
-            self.keep_plan(&core.0, put, leg.named, &reached, tx);
+            self.keep_plan(&core.0, put, publication, leg.named, &reached, tx);
         }
         // The groups the put reaches, read under the take.
         #[cfg(feature = "group")]
@@ -4335,26 +4335,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leg named it (`Self::leg_of`), under the take that decided it: kept when that is the
     /// filter's key and every link names it as the session does, by the head's declaration alone
     /// (`WriteFilterRow::keep_plan`), so a plan is never made of a key the put was not sent on.
-    /// What a plan stands on counts the session's own subscribers, the queryables none
-    /// (`PlanInputs`), so a filter that counts queryables plans nothing. `tx` is the deciding
+    /// `tx` is the deciding
     /// take's, which holds no face's place: a link whose place another sender holds is not asked,
     /// nor waited for under the lock, so no plan is kept and the next bare put plans again. Where a
     /// put is sent as a take kept it (`Self::put_prepared`) the plan is that put (`HeldPuts::keep`),
-    /// kept for the faces `reached` this take found, and no row keeps one beside it.
+    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key and its
+    /// head are `record`'s, which the take that decided the put read off the row.
     pub(in crate::engine) fn keep_plan(
         &self,
         core: &EngineState<L, C, Abi>,
         put: &PutOn<'_>,
+        #[cfg(wz_prepared_puts)] record: &Publication<'_>,
         named: NamedKey<'_>,
         #[cfg(wz_prepared_puts)] reached: &DroppedOn,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        let Some(row) = Self::filter_row(core, put.filter()) else {
-            return;
-        };
-        if row.plane() != Plane::Subscribers {
-            return;
-        }
         // Where a link names a key its own way, each link up is asked how it names this one, and
         // the way is planned only when every one names it as the plan does: as the session does,
         // or, for a key the session names whole and the build's key table lists, by its id there,
@@ -4389,20 +4384,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
-        let _ = tx;
+        let _ = (core, tx);
         #[cfg(not(wz_prepared_puts))]
-        row.keep_plan(planned);
+        if let Some(row) = Self::filter_row(core, put.filter()) {
+            row.keep_plan(planned);
+        }
         #[cfg(wz_prepared_puts)]
-        if let (Some((head, params)), Some(filter)) =
-            (row.way_named(planned), put.filter().and_then(row_of))
+        if let (PutBy::Bare(facts), Some(head), Some(filter)) =
+            (put.by, record.body.head, put.filter().and_then(row_of))
         {
+            let Some(params) = facts.levels().plain_params() else {
+                return;
+            };
+            if !head.names(planned.wire()) {
+                return;
+            }
             #[cfg(wz_face_places)]
             let _puts = self.prepared_lock.lock();
             // SAFETY: the puts' lock is held, the send lock where every face shares it, and the
             // session's: this is its take. The text is the row's own, which lies in the session's
             // key arena while the row stands.
             unsafe {
-                self.prepared.keep(filter, row.key(), head, params, reached);
+                self.prepared
+                    .keep(filter, record.keyexpr, head, params, reached);
             }
         }
     }
