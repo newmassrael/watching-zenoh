@@ -2143,6 +2143,10 @@ derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
 window_max     = 1
+# An item is judged alone beside the round (bx RFC 0024, 4.7f): one that fails by itself goes back
+# with its failing units and enters no candidate, where it held back every item of a batch of 15
+# twice on 2026-12-20.
+alone          = true
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
