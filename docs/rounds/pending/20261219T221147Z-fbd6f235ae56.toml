@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay Z8 regions' client-gateway case: a peer that a client gateway holds south read the link's direction off the roles alone and asked no interests, so the gateway's south peers missed declarations upstream delivers.
+'''
+changes = '''
+- LinkEnds places each end of a link by the roles and the bounds both Opens announce; the key-interest gate reads the same placing and its role-only twin is removed.
+- stands_north and stands_south call one rule, places_south, with one test each way; the match of two bounds is folded, which send_interest inlines.
+- The branch merges origin/main; its one conflict was a doc-link line in extbound.rs (2aa6084899), resolved in the merge alone.
+'''
+verification = '''
+- Z8 regions through bx: 126 of 126 passed on 17aff5a7fc; on 5dbb6a33a9 one run read 125 (scenario5 order2 pubsub, 4 against 3), then that test passed 3 of 3 on 5dbb6a33a9 and 3 of 3 on 17aff5a7fc, so it is a pre-existing flake of that scenario, not this change.
+- Lane: session-core a_peers_session_asks_a_clients_link_nothing gained the client-gateway case, red on origin/main, green after; extbound:: 22 passed on the merge fbd6f235ae; coop south_interest and wire_legality 13, declare_on_interest 5; clippy -D warnings; static gates rc 0.
+- size-verdict against 31acbd12b3: nostd +208, pdef -48, api -48, ship +80, RAM 0 (SessionLinkActions::send_interest).
+'''
+carry = '''
+- scenario5 order2 pubsub reads one declaration too many in about one run of seven; a flake of its own to find.
+- coop's regions gaps (a client gateway's south, the demux spans) are on the same lane next.
+'''

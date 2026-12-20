@@ -234,7 +234,7 @@ fn each_order_of<T>(
 /// `"Ignoring interest from non-peer north-bound face (illegal)"`): the client aborts in every
 /// build. So under any values of the listener's policies. Turned red by a session that tells a
 /// filter's Interest to every face it holds (`send_interest` in the engine), the client's among
-/// them, or by `carries_interest` reading no direction (`!stands_north_of(own, peer)`).
+/// them, or by `carries_interest` reading no direction (`!LinkEnds::stands_north`).
 #[test]
 fn a_peers_write_filter_asks_a_client_south_of_it_nothing() {
     for asks in [ZENOHS, PICOS] {
