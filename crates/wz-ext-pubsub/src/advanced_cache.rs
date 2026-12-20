@@ -302,8 +302,8 @@ impl HeapRecord {
         let record = Self(vec![0; bytes.div_ceil(core::mem::size_of::<u64>())].into_boxed_slice());
         // SAFETY: the box is as long as the record, laid on its alignment (asserted below), and this
         // record's alone.
-        unsafe { records::write_body(record.at(), body, &sample) };
-        Some(record)
+        let written = unsafe { records::write_body(record.at(), bytes, body, &sample) };
+        written.then_some(record)
     }
 
     /// Where the record lies.

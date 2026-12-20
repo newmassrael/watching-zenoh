@@ -460,8 +460,9 @@ impl Parts {
 }
 
 /// A record is read back as the sample it was written of, each part alone there or absent, an
-/// empty one told from none, whatever is there beside it. Turned red by a part read from another's
-/// place, a flag shared by two, or an empty attachment read as none.
+/// empty one told from none, whatever is there beside it, in as many bytes as it was counted: in one
+/// fewer it is not written. Turned red by a part read from another's place, a flag shared by two, an
+/// empty attachment read as none, or a count that is not the sum of what is laid.
 #[test]
 fn a_record_is_read_back_as_its_sample() {
     let source = SourceInfo::new(&[1, 2, 3], 7, 42);
@@ -501,7 +502,9 @@ fn a_record_is_read_back_as_its_sample() {
                                     .expect("a vector's buffer");
                                 // SAFETY: the vector is as long as the record and on its alignment.
                                 let read = unsafe {
-                                    Record::write(record, &sample, 0);
+                                    assert!(!Record::write(record, bytes - 1, &sample, 0));
+                                    assert_eq!(shape_at(record.cast()).read(), 0xEEEE_EEEE);
+                                    assert!(Record::write(record, bytes, &sample, 0));
                                     Parts::of(&Record::view(record))
                                 };
                                 assert_eq!(read, Parts::of(&sample));

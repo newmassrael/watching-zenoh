@@ -109,13 +109,16 @@ impl Held {
         order: Order,
         sample: &SampleRef<'_>,
     ) -> bool {
-        let Some((id, _)) = Record::bytes(sample, 0).and_then(|bytes| take(self.table(), bytes))
+        let Some((id, room)) = Record::bytes(sample, 0).and_then(|bytes| take(self.table(), bytes))
         else {
             return false;
         };
-        // SAFETY: the block was taken for this record, as long as it is, and nothing else reaches it
-        // until it is linked.
-        unsafe { Record::write(at(self.area, id), sample, 0) };
+        // SAFETY: the block was taken for this record, and nothing else reaches it until it is
+        // linked.
+        if !unsafe { Record::write(at(self.area, id), room, sample, 0) } {
+            self.let_go(Kept(id));
+            return false;
+        }
         let key = self.key_at(id, order);
         let (mut before, mut next) = (None, chain.first());
         while let Some(held) = next {

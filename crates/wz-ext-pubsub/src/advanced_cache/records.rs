@@ -112,56 +112,64 @@ const OWN_STAMPS: usize = size_of::<SourceInfo>() + size_of::<u64>();
 /// The bytes of a record before its sample's bytes, every field there.
 const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u32>();
 
-/// Hand `each` the fields and the bytes of `sample` a record lays past its source, in order, and
-/// answer the shape they are read by.
-// Out of line: a record is measured and written through this one body.
-#[inline(never)]
-fn lay(sample: &SampleRef<'_>, each: &mut dyn FnMut(&[u8])) -> u32 {
-    let mut shape = match sample.kind {
-        SampleKind::Del => DEL,
-        SampleKind::Put => 0,
-    };
-    if matches!(sample.reliability, Reliability::BestEffort) {
-        shape |= BEST_EFFORT;
-    }
-    if let Some(qos) = sample.qos {
-        shape |= QOS | u32::from(qos.raw) << QOS_AT;
-    }
-    if sample.source_info.is_some() {
-        shape |= SOURCE;
-    }
-    if let Some((time, zid)) = sample.timestamp {
-        shape |= STAMPED;
-        each(&time.to_ne_bytes());
-        if sample.source_info.is_some_and(|by| by.zid_prefix() == zid) {
-            shape |= OWN_STAMP;
-        } else {
-            let zid = zid.get(..ZID_BYTES).unwrap_or(zid);
-            shape |= (zid.len() as u32) << STAMP_LEN_AT;
-            each(zid);
-        }
-    }
-    let schema = sample.encoding.and_then(|(_, schema)| schema);
-    let attachment = sample
+/// The attachment of `sample`, wherever it lies.
+fn attachment_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
+    sample
         .attachment
-        .or_else(|| sample.attachment_shared.map(|bytes| &**bytes));
-    let key = Some(sample.keyexpr.as_bytes()).filter(|key| !key.is_empty());
-    let len = |part: Option<&[u8]>| part.map(|part| part.len() as u32);
-    for (flag, word) in [
-        (ENCODING, sample.encoding.map(|(packed_id, _)| packed_id)),
-        (SCHEMA, len(schema)),
-        (ATTACHMENT, len(attachment)),
-        (KEY, len(key)),
-    ] {
-        if let Some(word) = word {
-            shape |= flag;
-            each(&word.to_ne_bytes());
+        .or_else(|| sample.attachment_shared.map(|bytes| &**bytes))
+}
+
+/// The schema of the encoding of `sample`.
+fn schema_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
+    sample.encoding.and_then(|(_, schema)| schema)
+}
+
+/// The id a record of `sample` keeps beside its time: none where it has no time or the id is its
+/// source's, which lies there already.
+fn stamp_id<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
+    let (_, zid) = sample.timestamp?;
+    if sample.source_info.is_some_and(|by| by.zid_prefix() == zid) {
+        return None;
+    }
+    Some(zid.get(..ZID_BYTES).unwrap_or(zid))
+}
+
+/// The bytes of a record not written yet: where the next field goes, and how many are left.
+struct Room {
+    at: *mut u8,
+    left: usize,
+}
+
+impl Room {
+    /// The place of the next `len` bytes; `None` where fewer are left.
+    fn next(&mut self, len: usize) -> Option<*mut u8> {
+        self.left = self.left.checked_sub(len)?;
+        let here = self.at;
+        // SAFETY: as many bytes were left.
+        self.at = unsafe { here.add(len) };
+        Some(here)
+    }
+
+    /// Lay `value` next.
+    fn lay<T>(&mut self, value: T) -> Option<()> {
+        // SAFETY: a place as long as the value.
+        unsafe {
+            self.next(size_of::<T>())?
+                .cast::<T>()
+                .write_unaligned(value)
+        };
+        Some(())
+    }
+
+    /// Lay the bytes of `part` next.
+    fn lay_bytes(&mut self, part: &[u8]) -> Option<()> {
+        let to = self.next(part.len())?;
+        if !part.is_empty() {
+            // SAFETY: a place as long as the part, in a record no part of its sample lies in.
+            unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), to, part.len()) };
         }
+        Some(())
     }
-    for part in [key, schema, Some(sample.payload), attachment] {
-        each(part.unwrap_or_default());
-    }
-    shape
 }
 
 /// Where the fields of a record of `shape` start.
@@ -174,44 +182,127 @@ const fn tail(shape: u32) -> usize {
 }
 
 impl Record {
-    /// The bytes of the record of `sample`, `shared` its [`SHARED`] flag or none; `None` for a part
-    /// longer than its word counts, or a record past the address space.
+    /// The bytes of the record of `sample`, `shared` its [`SHARED`] flag or none; `None` past what
+    /// a part's word counts.
+    // The sum of what [`Self::write`] lays, which never writes past it: a count in line at the few
+    // callers, where a second walk of the sample would cost a put as much as its write.
+    #[inline]
     pub(crate) fn bytes(sample: &SampleRef<'_>, shared: u32) -> Option<usize> {
-        let mut bytes =
-            Some(tail(shared) + sample.source_info.map_or(0, |_| size_of::<SourceInfo>()));
-        lay(sample, &mut |part| {
-            bytes = u32::try_from(part.len())
-                .ok()
-                .and_then(|_| bytes?.checked_add(part.len()));
-        });
-        bytes
+        let (schema, attachment) = (schema_of(sample), attachment_of(sample));
+        let words = [
+            sample.encoding.is_some(),
+            schema.is_some(),
+            attachment.is_some(),
+            !sample.keyexpr.is_empty(),
+        ];
+        let words: usize = words.into_iter().map(usize::from).sum();
+        let mut bytes = tail(shared) + words * size_of::<u32>();
+        if sample.source_info.is_some() {
+            bytes += size_of::<SourceInfo>();
+        }
+        if sample.timestamp.is_some() {
+            bytes += size_of::<u64>() + stamp_id(sample).map_or(0, <[u8]>::len);
+        }
+        [
+            sample.keyexpr.len(),
+            schema.map_or(0, <[u8]>::len),
+            sample.payload.len(),
+            attachment.map_or(0, <[u8]>::len),
+        ]
+        .into_iter()
+        .try_fold(bytes, usize::checked_add)
+        .filter(|&bytes| u32::try_from(bytes).is_ok())
     }
 
-    /// Write the record of `sample` at `at`, on no chain, `shared` as [`Self::bytes`] was asked.
+    /// Write the record of `sample` at `at`, on no chain, `shared` as [`Self::bytes`] was asked;
+    /// `false`, the record's shape left as it was, where it is longer than `room`.
     ///
     /// # Safety
-    /// `at` is as long as [`Self::bytes`] answers, laid on a record's alignment, and nothing else
-    /// reads or writes it but the arena its own word.
+    /// `at` is `room` bytes, laid on a record's alignment, and nothing else reads or writes them
+    /// but the arena its own word.
+    // Out of line: every holder's record is written through this one body.
     #[inline(never)]
-    pub(crate) unsafe fn write(at: NonNull<Self>, sample: &SampleRef<'_>, shared: u32) {
+    #[must_use = "a record longer than its room is not written"]
+    pub(crate) unsafe fn write(
+        at: NonNull<Self>,
+        room: usize,
+        sample: &SampleRef<'_>,
+        shared: u32,
+    ) -> bool {
         let record = at.as_ptr();
-        // SAFETY: the caller's: the fields lie one after another inside the record, the source at
-        // its alignment (asserted above), and each is written by itself, so the arena's word is
-        // neither read nor written.
+        let Some(left) = room.checked_sub(tail(shared)) else {
+            return false;
+        };
+        let room = Room {
+            // SAFETY: as many bytes are in the record's place.
+            at: unsafe { record.cast::<u8>().add(tail(shared)) },
+            left,
+        };
+        let Some(shape) = Self::lay(room, sample) else {
+            return false;
+        };
+        // SAFETY: the caller's: the head lies in the record's place, and each field of it is
+        // written by itself, so the arena's word is neither read nor written.
         unsafe {
-            let mut to = record.cast::<u8>().add(tail(shared));
-            if let Some(source) = sample.source_info {
-                to.cast::<SourceInfo>().write(source.clone());
-                to = to.add(size_of::<SourceInfo>());
-            }
-            let shape = lay(sample, &mut |part| {
-                core::ptr::copy_nonoverlapping(part.as_ptr(), to, part.len());
-                to = to.add(part.len());
-            });
             addr_of_mut!((*record).next).write(0);
             addr_of_mut!((*record).shape).write(shape | shared | KEPT);
             addr_of_mut!((*record).payload).write(sample.payload.len() as u32);
         }
+        true
+    }
+
+    /// Lay what `sample` has in `room`, in the order [`Self::view`] reads it, and answer the shape
+    /// it is read by; `None` where the room ends first.
+    #[inline(always)]
+    fn lay(mut room: Room, sample: &SampleRef<'_>) -> Option<u32> {
+        let mut shape = match sample.kind {
+            SampleKind::Del => DEL,
+            SampleKind::Put => 0,
+        };
+        if matches!(sample.reliability, Reliability::BestEffort) {
+            shape |= BEST_EFFORT;
+        }
+        if let Some(qos) = sample.qos {
+            shape |= QOS | u32::from(qos.raw) << QOS_AT;
+        }
+        if let Some(source) = sample.source_info {
+            shape |= SOURCE;
+            room.lay(source.clone())?;
+        }
+        if let Some((time, _)) = sample.timestamp {
+            shape |= STAMPED;
+            room.lay(time)?;
+            match stamp_id(sample) {
+                Some(zid) => {
+                    shape |= (zid.len() as u32) << STAMP_LEN_AT;
+                    room.lay_bytes(zid)?;
+                }
+                None => shape |= OWN_STAMP,
+            }
+        }
+        let (schema, attachment) = (schema_of(sample), attachment_of(sample));
+        let key = sample.keyexpr.as_bytes();
+        if let Some((packed_id, _)) = sample.encoding {
+            shape |= ENCODING;
+            room.lay(packed_id)?;
+        }
+        if let Some(schema) = schema {
+            shape |= SCHEMA;
+            room.lay(schema.len() as u32)?;
+        }
+        if let Some(attachment) = attachment {
+            shape |= ATTACHMENT;
+            room.lay(attachment.len() as u32)?;
+        }
+        if !key.is_empty() {
+            shape |= KEY;
+            room.lay(key.len() as u32)?;
+        }
+        room.lay_bytes(key)?;
+        room.lay_bytes(schema.unwrap_or_default())?;
+        room.lay_bytes(sample.payload)?;
+        room.lay_bytes(attachment.unwrap_or_default())?;
+        Some(shape)
     }
 
     /// The sample the record at `at` keeps, read where it lies: of an empty key where it kept none.
@@ -621,23 +712,28 @@ pub(crate) fn shared_in(body: &SampleBody<'_>) -> u32 {
     0
 }
 
-/// Write the record of `sample`, [`sample_of`] `body`, at `at`, with the buffer it holds.
+/// Write the record of `sample`, [`sample_of`] `body`, at `at`, with the buffer it holds; `false`,
+/// holding nothing, where it is longer than `room`.
 ///
 /// # Safety
 /// As [`Record::write`]'s, for [`shared_in`] `body`.
 pub(crate) unsafe fn write_body(
     at: NonNull<Record>,
+    room: usize,
     body: &SampleBody<'_>,
     sample: &SampleRef<'_>,
-) {
+) -> bool {
     // SAFETY: the caller's; the handle is put in the record written for it.
     unsafe {
-        Record::write(at, sample, shared_in(body));
+        if !Record::write(at, room, sample, shared_in(body)) {
+            return false;
+        }
         #[cfg(feature = "transport-shm")]
         if let Some(handle) = &body.shared {
             Record::hold(at, handle.clone());
         }
     }
+    true
 }
 
 impl RecordQueue {
@@ -781,16 +877,16 @@ impl RecordQueue {
         timestamp: &TimestampHint,
     ) {
         let sample = sample_of("", body, source_info, Some(timestamp));
-        if Record::bytes(&sample, shared_in(body)).is_none_or(|bytes| bytes > reserved.bytes) {
+        let area = table.area();
+        // SAFETY: the block taken for this sample, reached by nothing until it is linked.
+        let kept = unsafe { write_body(at(area, reserved.record), reserved.bytes, body, &sample) };
+        if !kept {
             return self.withdraw(table, reserved);
         }
         self.settle(table);
         while self.len(table) >= self.max_samples as usize && self.evict_oldest(table) {}
-        let area = table.area();
-        // SAFETY: the block taken for this sample, as long as its record is; then `Self::at`'s, the
-        // chain writing the samples' links and its own words alone.
+        // SAFETY: `Self::at`'s; the chain writes the samples' links and its own words alone.
         unsafe {
-            write_body(at(area, reserved.record), body, &sample);
             let chain = &mut (*self.at(table)).chain;
             let last = chain.last;
             chain.link_after(area, last, reserved.record);
