@@ -142,24 +142,25 @@ impl<K: SessionWake + 'static> alloc::task::Wake for Counted<K> {
     }
 }
 
-/// The place that holds a value of the layout `a` or of `b`: the longer of the two, at the
-/// stricter alignment.
+/// Whether a place of the layout `place` holds a value of the layout `value`: as long, and
+/// aligned as strictly.
 #[cfg(feature = "app-link")]
-const fn wider(a: core::alloc::Layout, b: core::alloc::Layout) -> core::alloc::Layout {
-    let size = if a.size() > b.size() {
-        a.size()
+const fn holds(place: core::alloc::Layout, value: core::alloc::Layout) -> bool {
+    place.size() >= value.size() && place.align() >= value.align()
+}
+
+/// The place of a stack's wake whose layout is `wake`, of the session's place of the layout
+/// `laid`: that place where it holds the wake, else the heap.
+#[cfg(feature = "app-link")]
+fn place_for(
+    place: crate::session_drive::WakePlace,
+    laid: core::alloc::Layout,
+    wake: core::alloc::Layout,
+) -> crate::session_drive::WakePlace {
+    if holds(laid, wake) {
+        place
     } else {
-        b.size()
-    };
-    let align = if a.align() > b.align() {
-        a.align()
-    } else {
-        b.align()
-    };
-    match core::alloc::Layout::from_size_align(size, align) {
-        Ok(layout) => layout,
-        // Each is a layout, so the longer one padded to the stricter of two powers of two is too.
-        Err(_) => panic!("the wider of two layouts is a layout"),
+        crate::session_drive::WakePlace::Heap
     }
 }
 
@@ -775,27 +776,35 @@ where
         }
     }
 
-    // The place holds the wake of either stack; over both, the stack whose wake is the larger
-    // takes it, and the other one its own of the heap, where it makes one.
+    // The system's wake where its place holds the program's, else the program's: the one wake of
+    // the program's transport in the stacks this engine composes, the system's making none.
     #[cfg(feature = "app-link")]
-    const WAKE_LAYOUT: core::alloc::Layout = wider(A::WAKE_LAYOUT, B::WAKE_LAYOUT);
+    const WAKE_LAYOUT: core::alloc::Layout = if holds(A::WAKE_LAYOUT, B::WAKE_LAYOUT) {
+        A::WAKE_LAYOUT
+    } else {
+        B::WAKE_LAYOUT
+    };
 
+    // The chosen stack's wake in the place where the place holds it, else of the heap; over both,
+    // the stack whose layout the place has takes it, and the other its own of the heap, where it
+    // makes one.
     #[cfg(feature = "app-link")]
     unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
-        // SAFETY: the caller's, for the stack the place goes to.
+        use crate::session_drive::WakePlace;
+        let laid = <Self as SessionLinks<N>>::WAKE_LAYOUT;
+        // SAFETY: the caller's, for the stack the place goes to, whose wake it holds.
         unsafe {
             match self {
-                Self::Left(links) => links.lend_wake(place),
-                Self::Right(links) => links.lend_wake(place),
+                Self::Left(links) => links.lend_wake(place_for(place, laid, A::WAKE_LAYOUT)),
+                Self::Right(links) => links.lend_wake(place_for(place, laid, B::WAKE_LAYOUT)),
                 #[cfg(feature = "link-settings")]
                 Self::Both(both) => {
-                    if A::WAKE_LAYOUT.size() > B::WAKE_LAYOUT.size() {
+                    if holds(A::WAKE_LAYOUT, B::WAKE_LAYOUT) {
                         both.system.lend_wake(place)?;
-                        both.program
-                            .lend_wake(crate::session_drive::WakePlace::Heap)
+                        both.program.lend_wake(WakePlace::Heap)
                     } else {
                         both.program.lend_wake(place)?;
-                        both.system.lend_wake(crate::session_drive::WakePlace::Heap)
+                        both.system.lend_wake(WakePlace::Heap)
                     }
                 }
             }
@@ -1259,20 +1268,56 @@ mod tests {
     /// waits: a socket with the system's, a link of the program's with the program's. Turned red
     /// by joined waits that leave `attach` to the provided form, which registers nothing, or that
     /// route a link to the other stack.
-    /// The place of either stack's wake holds the longer of the two at the stricter alignment,
-    /// whichever stack is named first. Turned red by a place of one stack's layout alone.
+    /// A place holds a wake no longer and no more strictly aligned than its own layout, and a
+    /// stack whose wake the session's place does not hold takes its own of the heap. Turned red by
+    /// a place lent to a wake longer, or more strictly aligned, than the place.
     #[cfg(feature = "app-link")]
     #[test]
-    fn the_wake_of_either_stack_takes_the_wider_place() {
+    fn a_wake_takes_the_place_only_where_the_place_holds_it() {
+        use crate::session_drive::WakePlace;
         use core::alloc::Layout;
-        let wide = wider(Layout::new::<[u8; 24]>(), Layout::new::<u64>());
-        assert_eq!(
-            (wide.size(), wide.align()),
-            (24, core::mem::align_of::<u64>())
+        let place = Layout::new::<[u64; 3]>();
+        assert!(holds(place, Layout::new::<[u8; 24]>()));
+        assert!(holds(place, Layout::new::<()>()));
+        assert!(!holds(place, Layout::new::<[u8; 25]>()), "a longer wake");
+        assert!(
+            !holds(Layout::new::<[u8; 24]>(), Layout::new::<u64>()),
+            "a wake more strictly aligned"
         );
-        assert_eq!(wider(Layout::new::<u64>(), Layout::new::<[u8; 24]>()), wide);
-        assert_eq!(wider(Layout::new::<()>(), Layout::new::<()>()).size(), 0);
+        let heap = |given: WakePlace| matches!(given, WakePlace::Heap);
+        assert!(heap(place_for(
+            WakePlace::Heap,
+            place,
+            Layout::new::<[u8; 25]>()
+        )));
+        let mut room = core::mem::MaybeUninit::<[u64; 3]>::uninit();
+        let at = core::ptr::NonNull::from(&mut room).cast::<u8>();
+        let memory = core::ptr::NonNull::from(alloc::boxed::Box::leak(alloc::boxed::Box::new(
+            crate::kept::Kept::new(no_last),
+        )));
+        // SAFETY: the count of one holder made just above is the test's, handed over once.
+        let hold = unsafe { crate::kept::KeptHold::of(memory) };
+        let given = place_for(
+            WakePlace::At {
+                at,
+                memory: hold.clone(),
+            },
+            place,
+            Layout::new::<u64>(),
+        );
+        assert!(matches!(given, WakePlace::At { at: given_at, .. } if given_at == at));
+        drop(given);
+        let refused = place_for(
+            WakePlace::At { at, memory: hold },
+            place,
+            Layout::new::<[u64; 4]>(),
+        );
+        assert!(heap(refused), "the heap for a wake the place does not hold");
     }
+
+    /// What the test's memory's last count does: nothing, the memory being leaked.
+    #[cfg(feature = "app-link")]
+    unsafe fn no_last(_memory: core::ptr::NonNull<crate::kept::Kept>) {}
 
     #[test]
     fn either_stacks_waits_register_a_link_with_the_chosen_side() {
