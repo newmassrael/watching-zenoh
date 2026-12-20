@@ -8075,6 +8075,51 @@
       "carry_forward_bullets": [
         "Build fix: no lint is allowed away; image bytes not measured, the index is a compare instead of a remainder."
       ]
+    },
+    "Round 6714": {
+      "decision_summary": "The default lock form runs a group's join retry tests again, so the lock-form gate names no gap for group-join-retry.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_test_legs.toml: one leg runs tests::app_listen::under_way::a_group_join_ on the default features with app-transport, group, group-join-retry and listen; the leg that covered it went with JoinLife in 2fdb468dd2."
+      ],
+      "verification_bullets": [
+        "lock_form_gate.py --check rc 0; the leg's tests run 4 passed, two of them compiled only with group-join-retry."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Table row only; no image changes."
+      ]
+    },
+    "Round 6715": {
+      "decision_summary": "Frame writers name the codec's refusal by its path, so no form compiles an import it does not use.",
+      "changes_bullets": [
+        "frame_encode.rs: the cfg block that mirrored the union of the users' cfgs and its import are deleted; the 17 users write sce_forge_runtime::codec::CodecError."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings passes for the wz facade-unicast form that failed (C4b) and for wz-session-core and wz-runtime-coop --all-targets."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Build fix; no image changes expected: a path replaces an import."
+      ]
+    },
+    "Round 6716": {
+      "decision_summary": "zp_send_join asks the groups for a JOIN through the port's trait, so the single-thread package builds where session-groups is off.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session.rs: zp_send_join calls wz_capi_port::SessionApi::send_join_on_groups(engine_ref(handle)) instead of a method the coop Session keeps crate-private."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings passes on linux for the host-peer-all-st pico feature set that failed with E0624 on the Windows package job."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Build fix; no image changes expected: one call path names its trait."
+      ]
     }
   },
   "inventory_entries": {
