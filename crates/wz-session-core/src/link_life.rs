@@ -5402,6 +5402,32 @@ mod tests {
         }
     }
 
+    /// An open waits for a link from its idle state on, through a dial made, its handshake and a
+    /// wait for the next try, and not while the dial is under way, whose answer is another's to
+    /// bring; a link that was up is waited for no more, lost or not, nor is one whose life closed.
+    /// Turned red by a state left out of `UnicastLink::opens`, or one that reads a link lost as
+    /// never up.
+    #[test]
+    fn an_open_waits_for_a_link_never_up_and_not_for_a_dial_under_way() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        assert!(link.opens(), "idle");
+        link.input(LinkInput::Open, 0);
+        assert!(link.opens(), "its dial owed");
+        link.input(LinkInput::DialPending, 0);
+        assert!(!link.opens(), "its dial under way");
+        link.input(LinkInput::DialMade, 0);
+        assert!(link.opens(), "its dial made");
+        link.input(LinkInput::HandshakeBegun, 0);
+        assert!(link.opens(), "its handshake under way");
+        link.input(LinkInput::Established, 0);
+        assert!(!link.opens(), "up");
+        link.input(LinkInput::Ended, 0);
+        assert!(!link.opens(), "lost once up");
+        link.input(LinkInput::Close, 0);
+        assert!(!link.opens(), "closed");
+    }
+
     /// The life says when it is next to be looked at after every input, whether the input raised an
     /// event or not: a dial owed a report, under way, made, a handshake, an established link, a
     /// wait and a closed link. Turned red by a state left out of `UnicastLink::wake_at`, or one
