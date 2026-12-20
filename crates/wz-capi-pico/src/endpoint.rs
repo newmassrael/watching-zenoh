@@ -44,10 +44,19 @@ pub(crate) enum Side {
     /// where the link path answers `_Z_ERR_CONFIG_LOCATOR_INVALID`.
     Peer,
     /// The listen locator, a port of 0 taken where `port_zero` holds, the session's
-    /// `listen-port-zero` on, as zenoh binds a port the system chooses.
+    /// `listen-port-zero` on, as zenoh binds a port the system chooses, and a unicast `udp/`
+    /// one where `udp` holds.
     Listen {
         /// `listen-port-zero`.
         port_zero: bool,
+        /// Whether the open listens on a unicast `udp/` endpoint: one wz's udp listener binds
+        /// (`udp-listen`), or one the program's transport carries as its datagram listener.
+        /// zenoh-pico's listen has no unicast UDP link, so past its reading its last arm answers
+        /// such an endpoint `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`
+        /// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`), and an open
+        /// with neither refuses it so. A build with wz's udp listener listens on every such
+        /// endpoint, and this decides nothing there.
+        udp: bool,
     },
 }
 
@@ -90,6 +99,14 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
             _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
         }
     }
+    // A unicast `udp/` endpoint nothing listens on names no link ([`Side::Listen`]); a group is
+    // no unicast endpoint and is not judged here.
+    if !cfg!(feature = "udp-listen")
+        && matches!(side, Side::Listen { udp: false, .. })
+        && view.scheme == Scheme::Udp
+    {
+        return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+    }
     // The transport a `tls/` link of a pre-shared key runs on names the link the endpoint is
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
@@ -97,10 +114,17 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
         crate::tls_config::LocatorTls::read(endpoint).link_locator()?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
+    let port_zero = matches!(
+        side,
+        Side::Listen {
+            port_zero: true,
+            ..
+        }
+    );
     let named = !(streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp))
         || view
             .host_port()
-            .is_some_and(|(_, port)| port != 0 || side == Side::Listen { port_zero: true });
+            .is_some_and(|(_, port)| port != 0 || port_zero);
     if named && (streams || side != Side::Peer) {
         Ok(())
     } else {
@@ -165,6 +189,16 @@ mod tests {
         PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop
     }
 
+    /// The listen locator's side, a port of 0 taken where `port_zero` holds, of an open that
+    /// listens on no unicast `udp/` endpoint. The tests that read it read `tcp/` locators.
+    #[cfg(feature = "link-tcp")]
+    fn listening(port_zero: bool) -> Side {
+        Side::Listen {
+            port_zero,
+            udp: false,
+        }
+    }
+
     /// The check's answer to an endpoint pico's reading refuses with `code`: that code under
     /// pico's rule, and the endpoint taken under zenoh's, which reads no form into a key.
     fn by_picos_rule(code: ZResult) -> Result<(), ZResult> {
@@ -192,12 +226,12 @@ mod tests {
             "tcp/127.0.0.1: 0",
             "tcp/127.0.0.1:7447 ",
         ] {
-            let door = checked(text, Side::Listen { port_zero: false }).is_ok();
+            let door = checked(text, listening(false)).is_ok();
             let engine = wz_capi_coop::locator_text::parse_listen_locator(text).is_ok();
             assert_eq!(door, engine, "{text:?}");
         }
         assert_eq!(
-            checked("tcp/127.0.0.1: 7447", Side::Listen { port_zero: false }).is_ok(),
+            checked("tcp/127.0.0.1: 7447", listening(false)).is_ok(),
             picos_rule()
         );
     }
@@ -592,15 +626,10 @@ mod tests {
         }
         assert_eq!(checked_endpoint("tcp/h: 9000").is_ok(), picos_rule());
         let any = "tcp/127.0.0.1:0";
-        assert_eq!(checked(any, Side::Listen { port_zero: true }), Ok(()));
+        assert_eq!(checked(any, listening(true)), Ok(()));
         for refused in [(any, false), ("tcp/127.0.0.1: 0", true)] {
             assert_eq!(
-                checked(
-                    refused.0,
-                    Side::Listen {
-                        port_zero: refused.1
-                    }
-                ),
+                checked(refused.0, listening(refused.1)),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
                 "{refused:?}"
             );
@@ -642,6 +671,33 @@ mod tests {
         }
     }
 
+    /// A unicast `udp/` endpoint to listen on names no link where the open has no listener for one,
+    /// as zenoh-pico's listen has none, after the reading, which refuses first; it is taken where
+    /// wz's udp listener or the program's transport listens on it. The CONTROL is the same endpoint
+    /// dialled, which pico's unicast UDP link opens. Turned red by a `udp/` listen handed to links
+    /// that have no listener for it, which answer it as a link they could not open.
+    #[cfg(feature = "link-udp")]
+    #[test]
+    fn a_udp_endpoint_to_listen_on_names_no_link_where_nothing_listens_on_one() {
+        let udp = "udp/127.0.0.1:7447";
+        let listen = |carried| Side::Listen {
+            port_zero: false,
+            udp: carried,
+        };
+        let nothing_listens = if cfg!(feature = "udp-listen") {
+            Ok(())
+        } else {
+            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        };
+        assert_eq!(checked(udp, listen(false)), nothing_listens);
+        assert_eq!(checked(udp, listen(true)), Ok(()));
+        assert_eq!(
+            checked("udp/127.0.0.1:7447?rel#tout=5", listen(false)),
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+        );
+        assert_eq!(checked_endpoint(udp), Ok(()), "CONTROL: a dial");
+    }
+
     /// An address pico's validators refuse names no link, for a dial and for a listener: a port of
     /// 0, none, one past 65535, or an empty host, after the reading, which refuses first. A
     /// listener on a port of 0 written as digits is taken under `listen-port-zero` on. Turned red
@@ -663,15 +719,12 @@ mod tests {
                 "{refused}"
             );
             assert_eq!(
-                checked(refused, Side::Listen { port_zero: false }),
+                checked(refused, listening(false)),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
                 "{refused}"
             );
         }
-        assert_eq!(
-            checked("tcp/127.0.0.1:0", Side::Listen { port_zero: true }),
-            Ok(())
-        );
+        assert_eq!(checked("tcp/127.0.0.1:0", listening(true)), Ok(()));
         assert_eq!(
             checked_endpoint("tcp/127.0.0.1:0"),
             Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
@@ -679,7 +732,7 @@ mod tests {
         );
         for refused in ["tcp/127.0.0.1", "tcp/:7447", "tcp/127.0.0.1:+0"] {
             assert_eq!(
-                checked(refused, Side::Listen { port_zero: true }),
+                checked(refused, listening(true)),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
                 "{refused}"
             );

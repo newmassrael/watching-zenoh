@@ -552,7 +552,7 @@ fn own_endpoints<'a>(
     port_zero: bool,
 ) -> impl Iterator<Item = (TlsRole, usize, LocatorTls<'a>)> + 'a {
     let listen = open.listen;
-    dial_rows(open.connect, listen, port_zero)
+    dial_rows(open.connect, listen, open.listen_side(port_zero))
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
         .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
@@ -563,15 +563,15 @@ fn own_endpoints<'a>(
 
 /// The connect locators of `connect` the open hands its engine, in the rows it writes them in:
 /// on the cooperative engine those pico's open opens a link to, beside the listener `listen` opens
-/// or not, a port of 0 taken under `listen-port-zero` on (`port_zero`), as the open writes them
-/// (`crate::session::dialled_endpoints`).
+/// or not, judged as `side` says (`crate::session::OpenConfig::listen_side`), as the open writes
+/// them (`crate::session::dialled_endpoints`).
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn dial_rows<'a>(
     connect: crate::config::KeyValues<'a>,
     listen: Option<&'a str>,
-    port_zero: bool,
+    side: crate::endpoint::Side,
 ) -> impl Iterator<Item = &'a str> + 'a {
-    let listening = crate::session::listened_endpoint(listen, port_zero).is_some();
+    let listening = crate::session::listened_endpoint(listen, side).is_some();
     crate::session::dialled_endpoints(connect, listening)
 }
 
