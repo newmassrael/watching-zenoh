@@ -74,6 +74,32 @@ pub trait WordCell {
         success: Ordering,
         failure: Ordering,
     ) -> Result<u64, u64>;
+
+    /// Set the bits of `value` and answer the word as it was before. A word with no such
+    /// instruction of its own sets them by `Self::compare_exchange`.
+    #[inline]
+    fn fetch_or(&self, value: u64, order: Ordering) -> u64 {
+        let mut word = self.load(Ordering::Relaxed);
+        loop {
+            match self.compare_exchange(word, word | value, order, Ordering::Relaxed) {
+                Ok(was) => return was,
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// Keep only the bits of `value` and answer the word as it was before, as
+    /// `Self::fetch_or` sets them.
+    #[inline]
+    fn fetch_and(&self, value: u64, order: Ordering) -> u64 {
+        let mut word = self.load(Ordering::Relaxed);
+        loop {
+            match self.compare_exchange(word, word & value, order, Ordering::Relaxed) {
+                Ok(was) => return was,
+                Err(now) => word = now,
+            }
+        }
+    }
 }
 
 /// A `u32` count written through a shared reference: `AtomicU32` or `Cell<u32>`. A count is
@@ -257,6 +283,16 @@ impl WordCell for AtomicU64 {
     ) -> Result<u64, u64> {
         AtomicU64::compare_exchange(self, current, new, success, failure)
     }
+
+    #[inline]
+    fn fetch_or(&self, value: u64, order: Ordering) -> u64 {
+        AtomicU64::fetch_or(self, value, order)
+    }
+
+    #[inline]
+    fn fetch_and(&self, value: u64, order: Ordering) -> u64 {
+        AtomicU64::fetch_and(self, value, order)
+    }
 }
 
 // Where the target has no 64-bit atomic this is the word (`AtomicWord`); a `no_std` build of a
@@ -425,6 +461,20 @@ impl WordCell for Cell<u64> {
     fn fetch_sub(&self, value: u64, _order: Ordering) -> u64 {
         let before = self.get();
         self.set(before.wrapping_sub(value));
+        before
+    }
+
+    #[inline]
+    fn fetch_or(&self, value: u64, _order: Ordering) -> u64 {
+        let before = self.get();
+        self.set(before | value);
+        before
+    }
+
+    #[inline]
+    fn fetch_and(&self, value: u64, _order: Ordering) -> u64 {
+        let before = self.get();
+        self.set(before & value);
         before
     }
 
@@ -609,6 +659,84 @@ mod tests {
     fn the_word_of_a_target_with_no_64_bit_atomic_reads_as_the_cores() {
         word_round::<crate::atomic64::AtomicU64>();
         assert_eq!(core::mem::size_of::<crate::atomic64::AtomicU64>(), 8);
+    }
+
+    fn bits_round<W: WordCell>() {
+        let word = W::new(0b1010);
+        assert_eq!(
+            word.fetch_or(0b0110, Ordering::SeqCst),
+            0b1010,
+            "the word before"
+        );
+        assert_eq!(
+            word.load(Ordering::Relaxed),
+            0b1110,
+            "the bits set, the others kept"
+        );
+        assert_eq!(
+            word.fetch_and(!0b0100, Ordering::SeqCst),
+            0b1110,
+            "the word before"
+        );
+        assert_eq!(
+            word.load(Ordering::Relaxed),
+            0b1010,
+            "the bit cleared, the others kept"
+        );
+        assert_eq!(
+            word.fetch_and(!0b0100, Ordering::SeqCst),
+            0b1010,
+            "a clear bit stays"
+        );
+        assert_eq!(word.load(Ordering::Relaxed), 0b1010);
+    }
+
+    /// A word that has only the required accesses, so the trait's own bit accesses run.
+    struct ByExchange(Cell<u64>);
+
+    impl WordCell for ByExchange {
+        fn new(value: u64) -> Self {
+            Self(Cell::new(value))
+        }
+
+        fn load(&self, order: Ordering) -> u64 {
+            self.0.load(order)
+        }
+
+        fn store(&self, value: u64, order: Ordering) {
+            self.0.store(value, order);
+        }
+
+        fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+            self.0.fetch_add(value, order)
+        }
+
+        fn fetch_sub(&self, value: u64, order: Ordering) -> u64 {
+            self.0.fetch_sub(value, order)
+        }
+
+        fn compare_exchange(
+            &self,
+            current: u64,
+            new: u64,
+            success: Ordering,
+            failure: Ordering,
+        ) -> Result<u64, u64> {
+            self.0.compare_exchange(current, new, success, failure)
+        }
+    }
+
+    /// Every word sets and clears bits as the core's atomic does, the other bits kept and the word
+    /// before answered, the trait's own accesses by exchange too. Turned red by an access that
+    /// answers the word after the write, or one that writes over the other bits (`WordCell::fetch_or`,
+    /// `WordCell::fetch_and`).
+    #[test]
+    fn every_word_sets_and_clears_bits_as_the_atomic_one() {
+        bits_round::<AtomicU64>();
+        bits_round::<Cell<u64>>();
+        bits_round::<ByExchange>();
+        #[cfg(feature = "no_std")]
+        bits_round::<crate::atomic64::AtomicU64>();
     }
 
     fn count_round<N: CountCell>() {

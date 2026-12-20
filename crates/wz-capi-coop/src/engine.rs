@@ -3351,6 +3351,11 @@ pub struct Session<
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
+    /// Where the read's walk of the rows stands in the pass under way, for a read of a `udp/` link
+    /// that sorts another link's input off the socket they share (`direct::Session::walk_reaches`):
+    /// the rows below it passed, `u32::MAX` once the walk is over, 0 from the next wait's start.
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    walk_at: crate::atomic::AtomicU32,
     /// What the session's links, which the ABI did not open with the open, wait for (`held`): the
     /// first run of its read task (`link-activation` `at-first-run`), or the program's start
     /// ([`Self::hold_links_to_start`]). Set by the ABI on an engine it made with its links held
@@ -3792,6 +3797,25 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
+    /// The passes of the read task that ended, their faces turned and the session's own entry
+    /// served (`direct::Session::end_pass`): what a pass counted is read whole once it ended.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    pub(crate) passes_ended: core::sync::atomic::AtomicUsize,
+    /// Sorts of a `udp/` link's input that landed behind a pass's walk while it was under way
+    /// (`direct::Session::tell_sorted_behind`).
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    pub(crate) sorts_behind_walk: core::sync::atomic::AtomicUsize,
+    /// Set by a test so that a pass's walk in the seat holds after its turn of a quiet face until
+    /// cleared (`direct`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+    pub(crate) walk_holds: core::sync::atomic::AtomicBool,
+    /// Whether a walk was held so (`Takes::walk_holds`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+    pub(crate) walk_held: core::sync::atomic::AtomicBool,
+    /// Set by a test so that what a wait finds of the ports is not marked, and no pass asks them
+    /// for it (`direct`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+    pub(crate) ports_kept_out: core::sync::atomic::AtomicBool,
     /// Whether a pass was held so (`Takes::holds_input_passes`).
     #[cfg(all(
         feature = "std",
@@ -16021,6 +16045,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
+            #[cfg(all(feature = "threads", feature = "udp-listen"))]
+            addr_of_mut!((*at).walk_at).write(crate::atomic::AtomicU32::new(0));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(held::NONE));
             #[cfg(feature = "held-close")]
             addr_of_mut!((*at).close_call).write(AtomicBool::new(false));
@@ -16206,6 +16232,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 closed: _,
                 closing: _,
                 dial_opened: _,
+                #[cfg(all(feature = "threads", feature = "udp-listen"))]
+                    walk_at: _,
                 links_held: _,
                 #[cfg(feature = "held-close")]
                     close_call: _,
