@@ -2794,12 +2794,11 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
 
 /// What a read waits for is never past the earliest due of the faces as their rows hold it: each
 /// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
-/// by the holder of the face's slot through the timers' bound, which a read of several faces waits
-/// for in their place, with no row held and none read. The session's link is up, so its pump is
-/// due at its keep-alive, never at no time. Turned red by an arm that writes its entry and lowers
-/// no bound (`Session::arm_pump`), a wait that reads a due other than the bound
-/// (`Session::wait_due`), or a step that leaves its pump's due unwritten
-/// (`Session::walk`).
+/// in its row by the holder of the face's slot, which a read's wait reads off the rows it walks,
+/// with no row held. The session's link is up, so its pump is due at its keep-alive, never at no
+/// time. Turned red by an arm that leaves its entry unwritten (`Session::arm_pump`), a wait that
+/// reads a due other than the rows' (`Session::wait_due`, `Session::unlent_due_us`), or a step
+/// that leaves its pump's due unwritten (`Session::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
     each_seed(|seed| {

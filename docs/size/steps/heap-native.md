@@ -2563,7 +2563,6 @@ planes, each with what a refusal reaches (read at the step's own commits):
 | `RoundRows`, keys | `Table::place_key` | `None`: counted unplaced | yes |
 | the engine's pending legs (`Rows<PendingGet>`) | none: the table is gone (`docs/c-abi-migration/arch-l3-rows.md` H7a), a leg being its entry in its face's table alone | nothing to refuse | yes; the window it left on `OnUse`, a first row asked after the Request went out, went with it |
 | `GetPlane::held` (a `VecDeque`, every policy) | `GetPlane::keep_held`, `push_back` | the infallible push: the allocator's refusal ends the process | **no**: outside this step's tables, an owned reply's path; a debt of its own |
-| `LocalAsking::asked` (`Static`) | `QueryPlane::arrive`, `arrive_own` | no allocator: `arrive` hands a call past the list to the round; `arrive_own` reads the room first under the session's lock | yes |
 | the round's captured calls (`Static`) | `Round::offer_sample_ref` under a capture | no allocator: past the session's subscribers the call is ended uncounted, and a debug build stops | by the table's bound |
 
 One window stays open on a first-use policy: a request whose refusal found no row (`Unnoted`) is

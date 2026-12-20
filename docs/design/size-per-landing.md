@@ -8,7 +8,7 @@ main give its first readings and its time.
 
 Whether a landing is a structural win is read from the four images a landing is judged by: `nostd`
 (`pico-client-coop-nostd`), `pdef` (`pico-default`), `api` (`pico-api-coop-nostd`) and `ship`
-(the release DLL, `host-peer-ext-admin` for x64 Windows), each by its flash and its static RAM
+(the DLL of the pico C ABI, `host-peer-admin` for x64 Windows), each by its flash and its static RAM
 (`scripts/lib/size_verdict.py`, "What is judged"). Today that reading of a landed change is made by
 hand: the coordinator picks a base and a head and runs `scripts/size-verdict.sh --base B --head H`
 as a job of its own. Three things go wrong with it:
@@ -159,10 +159,8 @@ Decided by the coordinator on 2026-12-17:
   records.
 - **D2, `size-verdict.sh` stays**, for the author's reading before landing against the merge base a
   command computes (3.6).
-- **D3, deferred.** A landing that turns a capability of the release profile on: the record gives the
-  whole DLL's move and names the capabilities that changed, which is enough for now; the split into
-  the common capabilities' DLL and the value of the new one (`size_verdict.py`, "A capability turned
-  on") is not made here.
+- **D3, no split.** The DLL is of one profile of zenoh-pico's features. A landing that moves the
+  features it resolves to is recorded with the whole DLL's move and the names that changed.
 
 ## 5. Steps
 
