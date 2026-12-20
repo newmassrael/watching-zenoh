@@ -974,7 +974,7 @@ mod tests {
             compression: false,
         };
         let key = GroupJoin {
-            endpoint: String::from(KEY_GROUP),
+            endpoint: KEY_GROUP,
             profile,
             is_shm: false,
             declarations: GroupDeclarations::Entities,
@@ -996,9 +996,8 @@ mod tests {
             },
         ];
         let joins = crate::session::session_group_joins(
-            alloc::vec![key],
-            rows,
-            true,
+            Some(key),
+            &rows,
             profile,
             GroupDeclarations::Entities,
         )
@@ -1007,7 +1006,7 @@ mod tests {
             .iter()
             .map(|join| {
                 (
-                    join.endpoint.as_str(),
+                    join.endpoint,
                     join.slot,
                     join.loopback,
                     join.profile.max_sessions,

@@ -1,8 +1,7 @@
 title = "the engine's half made through its field's pointer"
 design = "docs/size/steps/open-placement.md"
 section = "5"
-status = "folded"
-into = ["ONE-session"]
+status = "not-started"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"

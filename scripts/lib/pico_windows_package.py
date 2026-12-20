@@ -704,9 +704,10 @@ LAYOUT_ARMS = {
 # one arm its build statement states (`thread_arm_findings`).
 RELEASE_PROFILES = (wz_config.PACKAGE_PICO_PROFILE.stem, "host-peer-ext-admin-st")
 # The single-threaded arm of a profile of the release: the multi-threaded profile it is, with
-# `THREAD_SWITCH` off and what implies it left out, and nothing else (the selftest holds each pair
-# to that difference): the second release library, its like-for-like twin, and the single-threaded
-# arm of the build with every extension on (configs/profiles/host-peer-all.conf).
+# `THREAD_SWITCH` off and what implies it left out, and the doors of `THREAD_ARM_DOORS` with it, and
+# nothing else (the selftest holds each pair to that difference): the second release library, its
+# like-for-like twin, and the single-threaded arm of the build with every extension on
+# (configs/profiles/host-peer-all.conf).
 THREAD_ARMS = {
     "host-peer-ext-admin-st": "host-peer-ext-admin",
     "host-peer-admin-st": "host-peer-admin",
@@ -718,6 +719,10 @@ THREAD_ARMS = {
 # one file name, and a DLL of a Windows target carries no ABI stamp (wz-abi-stamp writes its note on
 # ELF targets alone), so its exports are what its bytes say of its arm.
 THREAD_SWITCH = "multi-thread"
+# The doors that step a session on the program's thread, which either arm carries
+# (deploy/wz-config.toml) and the single-threaded profiles leave out: their program steps every
+# session with zenoh-pico's own calls.
+THREAD_ARM_DOORS = frozenset({"session-step", "config-drive"})
 THREAD_MACRO = "Z_FEATURE_MULTI_THREAD"
 THREAD_EXPORTS = {True: "zp_start_read_task", False: "zp_spin_once"}
 THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
@@ -12171,31 +12176,66 @@ def selftest() -> int:
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
         # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
         # computes from them and no profile states, or takes one of their numbers as its default
-        # (`default_from`), which it follows where no profile states it.
+        # (`default_from`), which it follows where no profile states it, or grows with one of them
+        # (`[limit.grows_with]`), which the two profiles then state apart by exactly the declared
+        # share of that switch's difference and by nothing else.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
                       if "derived" in lim and set(wz_config.derivation_sources(lim)) <= value_ids}
         value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
+        # The file of the session profiles a build declares goes with its numbers: a profile
+        # that opens a session at a bound past the defaults is declared where the bound is.
+        numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
+
+        def unexplained(env: dict[str, str], base_env: dict[str, str]) -> list[str]:
+            """What two environments state apart beyond the numbers of zenoh-pico's value switches
+            and the limits that grow with them by their declared share."""
+            differ = {key for key in set(env) | set(base_env) if env.get(key) != base_env.get(key)}
+            grown = wz_config.grown_apart(twin_decl, env, base_env)
+            followed = {key for key, finding in grown.items() if finding is None}
+            return sorted(differ - numbers - followed - set(grown)) + [
+                finding for finding in grown.values() if finding is not None]
+
         arm_values = {}
+        arm_envs = {}
         for arm, (base_profile, switch) in LAYOUT_ARMS.items():
             arm_plan, base_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, base_profile)
+            arm_envs[arm] = (arm_plan["env"], base_plan["env"])
             added = set(arm_plan["features"]) - set(base_plan["features"])
-            differ = {key for key in set(arm_plan["env"]) | set(base_plan["env"])
-                      if arm_plan["env"].get(key) != base_plan["env"].get(key)}
             arm_values[arm] = wz_config.pico_reference_values(
                 twin_decl, {lid: int(arm_plan["env"][symbols[lid]]) for lid in value_ids
                             if symbols[lid] in arm_plan["env"]})
-            # The file of the session profiles a build declares goes with its numbers: a profile
-            # that opens a session at a bound past the defaults is declared where the bound is.
-            numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
+            left = unexplained(arm_plan["env"], base_plan["env"])
             expect(f"{arm} is {base_profile} and {switch}, and nothing else but the numbers of zenoh-pico's "
-                   f"value switches ({sorted(differ - numbers)} differ otherwise)",
+                   f"value switches ({left} differ otherwise)",
                    switch in added
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
                    and set(base_plan["features"]) <= set(arm_plan["features"])
-                   and differ <= numbers)
+                   and not left)
+        # A limit that grows with a value switch is held to its share: the arm's number changed
+        # alone, the switch changed alone, or the base's number changed alone is a finding, and
+        # the two changed together by the declared share is none.
+        grown = {lim["kconfig"]: (lim["grows_with"]["each"], symbols[lim["grows_with"]["per"]])
+                 for lim in twin_decl["limits"] if "grows_with" in lim}
+        expect("a layout arm's limits grow with a value switch only where the declaration says so",
+               bool(grown) and {per for _, per in grown.values()} <= value_symbols)
+        arm_env, base_env = arm_envs["host-peer-admin"]
+
+        def moved(env: dict[str, str], key: str, by: int) -> dict[str, str]:
+            return {**env, key: str(int(env[key]) + by)}
+
+        for held, (each, per) in grown.items():
+            for word, env, base in (
+                    ("the arm's number", moved(arm_env, held, 16), base_env),
+                    ("the switch", moved(arm_env, per, 1), base_env),
+                    ("the base's number", arm_env, moved(base_env, held, -16))):
+                found = unexplained(env, base)
+                expect(f"{word} moved alone leaves {held} apart by other than its share ({found})",
+                       len(found) == 1 and held.removeprefix("WZ_LIMIT_") in found[0])
+            expect(f"{held} and {per} moved together by the declared share are no finding",
+                   unexplained(moved(moved(arm_env, per, 3), held, 3 * each), base_env) == [])
         # The release may hold more than its twin of a limit a session opens under: what it
         # declares past the number a session opens at is its capacity, and the zenoh-pico each is
         # compared with is built at what their sessions open at.
@@ -12215,9 +12255,11 @@ def selftest() -> int:
         for arm, multi_profile in THREAD_ARMS.items():
             arm_plan, multi_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, multi_profile)
             of_the_arm = {feature for feature in multi_plan["features"] if feature in twin_decl["caps"]
-                          and THREAD_SWITCH in wz_config.closure(twin_decl["caps"], {feature})}
+                          and (feature in THREAD_ARM_DOORS
+                               or THREAD_SWITCH in wz_config.closure(twin_decl["caps"], {feature}))}
             differ = set(arm_plan["features"]) ^ (set(multi_plan["features"]) - of_the_arm)
-            expect(f"{arm} is {multi_profile} without {THREAD_SWITCH} and what implies it, and nothing else "
+            expect(f"{arm} is {multi_profile} without {THREAD_SWITCH}, what implies it and "
+                   f"{sorted(THREAD_ARM_DOORS)}, and nothing else "
                    f"({sorted(differ)} differ, the environment {'the same' if arm_plan['env'] == multi_plan['env'] else 'not'})",
                    THREAD_SWITCH in multi_plan["features"] and THREAD_SWITCH not in arm_plan["features"]
                    and not differ and arm_plan["env"] == multi_plan["env"])
@@ -12226,8 +12268,8 @@ def selftest() -> int:
                "and it leaves out the doors that step a session in place of the read task",
                THREAD_ARMS[RELEASE_PROFILES[1]] == RELEASE_PROFILES[0]
                and THREAD_ARMS.get(f"{LIKE_PROFILE}-st") == LIKE_PROFILE
-               and {"session-step", "config-drive"} <= set(release_mt)
-               and not {"session-step", "config-drive", THREAD_SWITCH} & set(release_st))
+               and THREAD_ARM_DOORS <= set(release_mt)
+               and not (THREAD_ARM_DOORS | {THREAD_SWITCH}) & set(release_st))
         release_plan = resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)
         release_features = library_features(release_plan["features"], twin_table)
         # The config.h each width's package ships is rendered for that width's platform: a switch

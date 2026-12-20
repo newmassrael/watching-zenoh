@@ -8,7 +8,8 @@
     feature = "peer",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 //! The plan of an open (`zext_config_get_plan`), held to the open it plans, through the exported

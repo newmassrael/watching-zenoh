@@ -102,19 +102,20 @@ fn open_member_with(
     policy: SessionPolicy,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> EngineHold<Engine> {
-    let mut config = client_config().with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(member),
-        groups: vec![GroupJoin {
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(member),
+            ..config
+        })
+        .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
-        }],
-        ..config
-    });
+        }]);
     tune(&mut config);
     let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
         .waited_by_owner()
@@ -138,19 +139,20 @@ fn open_member_with(
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
     let open = |profile: GroupProfile, declarations, policy: SessionPolicy| {
-        let config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            groups: vec![GroupJoin {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(1),
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
                 profile,
                 is_shm: false,
                 declarations,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            ..config
-        });
+            }]);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
@@ -1611,24 +1613,26 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         &*pool
     };
     let config = |member: u8| {
-        client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(member),
-            lease_ms: 60_000,
-            groups: endpoints
-                .iter()
-                .enumerate()
-                .map(|(row, endpoint)| GroupJoin {
-                    endpoint: (*endpoint).to_owned(),
-                    profile: profile(),
-                    is_shm: false,
-                    declarations: GroupDeclarations::Entities,
-                    slot: wz_session_core::link_restriction::LinkSlot::group(row),
-                    loopback: None,
-                })
-                .collect(),
-            ..config
-        })
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(member),
+                lease_ms: 60_000,
+                ..config
+            })
+            .joining(
+                endpoints
+                    .iter()
+                    .enumerate()
+                    .map(|(row, endpoint)| GroupJoin {
+                        endpoint: (*endpoint).to_owned(),
+                        profile: profile(),
+                        is_shm: false,
+                        declarations: GroupDeclarations::Entities,
+                        slot: wz_session_core::link_restriction::LinkSlot::group(row),
+                        loopback: None,
+                    }),
+            )
     };
     let links = || {
         host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)

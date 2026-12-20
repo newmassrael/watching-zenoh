@@ -221,19 +221,20 @@ pub(super) fn profile() -> GroupProfile {
 
 /// A peer's config that dials nothing and joins `endpoint`.
 pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(member),
-        groups: vec![GroupJoin {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(member),
+            ..config
+        })
+        .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
-        }],
-        ..config
-    })
+        }])
 }
 
 /// Open a session for `member` over a stack of `network`.

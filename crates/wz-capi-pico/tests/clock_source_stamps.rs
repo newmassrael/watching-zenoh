@@ -32,7 +32,8 @@
     feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 #[path = "support/program_streams.rs"]

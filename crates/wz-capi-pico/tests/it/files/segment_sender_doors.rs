@@ -599,7 +599,8 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 #[cfg(feature = "link-tcp")]
 mod between_sessions {

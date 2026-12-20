@@ -1662,17 +1662,9 @@ pub use wz_session_core::link::{
 /// the one table both engines read a socket's failure through (`wz_link_cause`); for an error that
 /// carries none, the kind `std` names it by where that kind is one of the table's, and otherwise a
 /// failure with no number. Built where its callers are: a TCP link's framed poll and a face pump's
-/// link, and a UDP link's driver and pipeline (a link over the program's transport is a TCP one).
+/// link, and a UDP link's driver and pipeline.
 #[cfg(any(feature = "transport-link-tcp", feature = "transport-link-udp"))]
 pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {
-    // The end of a link over the program's transport, told as the cause its end was decided by.
-    #[cfg(feature = "transport-link-app")]
-    if let Some(end) = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<crate::app_link::LinkEnd>())
-    {
-        return end.0;
-    }
     if let Some(code) = error.raw_os_error() {
         return LostCause::OsError(code);
     }
@@ -1687,14 +1679,9 @@ pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {
 
 #[cfg(all(
     test,
-    any(
-        all(
-            feature = "transport-unicast",
-            feature = "transport-link-tcp",
-            any(unix, windows)
-        ),
-        feature = "transport-link-app"
-    )
+    feature = "transport-unicast",
+    feature = "transport-link-tcp",
+    any(unix, windows)
 ))]
 mod lost_of_io_tests {
     use super::{lost_of_io, LostCause};
@@ -2114,12 +2101,6 @@ pub mod ws_pipeline;
 // scheme reads as unsupported on Windows instead.
 #[cfg(all(feature = "transport-link-unixsock", unix))]
 pub mod unixsock_pipeline;
-
-// Links over a transport the program supplies: the port the session calls, the table behind a
-// lock, and the stream halves the shared stream pipeline frames over. Documented in its own
-// `//!`; see the note at `link_ring_fd`.
-#[cfg(feature = "transport-link-app")]
-pub mod app_link;
 
 // R311xj — AF_VSOCK backend for the vsock link (VM<->host / VM<->VM). The
 // STREAM sibling of `link_pipeline` (TCP) / `unixsock_pipeline`: vsock is a
