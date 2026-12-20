@@ -837,7 +837,7 @@ where
                 match &event {
                     IterationEvent::MulticastPeerArrived(arrived) => say(&format!(
                         "peer arrived {}",
-                        zid_to_zenoh_hex(arrived.peer.as_slice())
+                        zid_to_zenoh_hex(arrived.zid.as_slice())
                     )),
                     IterationEvent::MulticastPeerLost(lost) => say(&format!(
                         "peer lost {} ({:?})",

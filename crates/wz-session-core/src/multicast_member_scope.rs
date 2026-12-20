@@ -486,12 +486,12 @@ mod tests {
     fn one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed() {
         use crate::driver_loop::{
             rejoin_fragment, ChainFace, DriverLoopOutcome, EventSink, IterationEvent,
-            MulticastPeerId,
         };
         use crate::reassembly_dispatch::{Fragment, ReassemblyConfig, ReassemblyDispatcher};
+        use crate::session_zid::SessionZid;
         #[derive(Debug, PartialEq)]
         enum Seen {
-            Source(MulticastPeerId),
+            Source(SessionZid),
             Declare,
             DecodeError,
         }
@@ -499,7 +499,7 @@ mod tests {
             reasm: &mut ReassemblyDispatcher<2, 256>,
             first_sn: u64,
             message: &[u8],
-            source: Option<MulticastPeerId>,
+            source: Option<SessionZid>,
             reports_decode_error: bool,
             sink: &mut dyn EventSink,
         ) {
@@ -544,7 +544,7 @@ mod tests {
         let cut = message
             .get(..message.len() - 1)
             .expect("a message of bytes");
-        let sender = MulticastPeerId::from_wire(&[0x5A; 8]);
+        let sender = SessionZid::from_array([0x5A; 8]);
         let mut reasm: ReassemblyDispatcher<2, 256> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut seen: Vec<Seen> = Vec::new();

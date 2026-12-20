@@ -40,9 +40,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and

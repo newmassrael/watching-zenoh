@@ -10,12 +10,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "router-multicast-faces")]
-use wz_session_core::driver_loop::MulticastPeerId;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::qos::Priority;
 use wz_session_core::region_partition::SouthPartition;
+#[cfg(feature = "router-multicast-faces")]
+use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::wire::{PushOwned, RequestOwned};
 
@@ -130,7 +130,7 @@ impl FaceForwarder for TokioRouter {
         priority: Priority,
         reliable: bool,
         push: &PushOwned,
-        from: Option<&MulticastPeerId>,
+        from: Option<&SessionZid>,
     ) {
         TokioRouter::route_mcast_ingress(self, priority, reliable, push, from);
     }
@@ -140,7 +140,7 @@ impl FaceForwarder for TokioRouter {
         &self,
         reliable: bool,
         request: &RequestOwned,
-        from: Option<&MulticastPeerId>,
+        from: Option<&SessionZid>,
     ) {
         TokioRouter::route_mcast_ingress_request(self, reliable, request, from);
     }

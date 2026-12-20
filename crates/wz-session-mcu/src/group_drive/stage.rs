@@ -1612,13 +1612,12 @@ mod tests {
     #[cfg(feature = "transport-stats")]
     #[test]
     fn a_groups_counts_reach_its_partitions_only_once_a_registry_asks() {
-        use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
-        use wz_session_core::multicast_peer_lost::{
-            MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason,
-        };
+        use wz_session_core::face_table::PeerFacts;
+        use wz_session_core::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
         use wz_session_core::multicast_stats::{
             GroupPartitions, GroupStats, MulticastStatsRecorder,
         };
+        use wz_session_core::session_zid::SessionZid;
         use wz_session_core::stats_registry::MulticastMetrics;
 
         const SOURCE: &str = "udp/192.0.2.1:7447";
@@ -1631,10 +1630,10 @@ mod tests {
         );
         stats.count_into(GroupPartitions::new(SOURCE, GROUP));
         stats.datagram_sent(30, 1);
-        stats.peer_arrived(&MulticastPeerArrived {
-            peer: MulticastPeerId::from_wire(&[0xaa]),
+        stats.peer_arrived(&PeerFacts {
+            zid: SessionZid::from_array([0xaa]),
+            addr: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
             whatami: WhatAmI::Peer,
-            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         });
         let mut expected = MulticastMetrics::new(SOURCE, GROUP);
         expected.sent(30, 1);
@@ -1651,7 +1650,7 @@ mod tests {
         );
 
         stats.peer_lost(&MulticastPeerLost {
-            peer: MulticastPeerId::from_wire(&[0xaa]),
+            peer: SessionZid::from_array([0xaa]),
             reason: MulticastPeerLostReason::Closed,
             sender: 0,
         });

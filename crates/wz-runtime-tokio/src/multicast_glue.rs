@@ -630,14 +630,11 @@ impl MulticastStatsRecorder for MulticastTransportStats {
     }
 
     /// A member that arrived opens its partition, under the role its JOIN stated.
-    fn peer_arrived(
-        &self,
-        arrived: &wz_session_core::multicast_peer_arrived::MulticastPeerArrived,
-    ) {
+    fn peer_arrived(&self, arrived: &wz_session_core::face_table::PeerFacts) {
         self.with(|inner| {
             inner
                 .metrics
-                .peer_joined(arrived.peer.as_slice(), arrived.whatami)
+                .peer_joined(arrived.zid.as_slice(), arrived.whatami)
         });
     }
 
@@ -1393,7 +1390,7 @@ where
     // loop cannot know what the view held before it started, and a dispatcher
     // it inherits may already have members, or may have none where the view
     // still lists some.
-    let mut last_view: Option<Vec<wz_session_core::multicast_dispatch::MulticastMember>> = None;
+    let mut last_view: Option<Vec<PeerFacts>> = None;
 
     let mut iter: usize = 0;
     loop {
@@ -2405,13 +2402,13 @@ pub struct McastGroupMembership {
 /// What a host hears each time a group's members change: the members the live join holds
 /// now, the empty list when the join ends. Called on the thread that runs the group's loop,
 /// with no lock of the membership held, so it may read the membership back.
-pub type McastMembersObserver = std::sync::Arc<dyn Fn(&[MulticastMember]) + Send + Sync>;
+pub type McastMembersObserver = std::sync::Arc<dyn Fn(&[PeerFacts]) + Send + Sync>;
 
 /// One member of a group, as a [`McastGroupMembership`] lists it; re-exported so a host
 /// reads the list without a dependency of its own on the session core.
-pub use wz_session_core::multicast_dispatch::MulticastMember;
-/// The zid a [`MulticastMember`] carries, re-exported for the same reason.
-pub use wz_session_core::multicast_peer_lost::MulticastPeerId;
+pub use wz_session_core::face_table::PeerFacts;
+/// The zid a [`PeerFacts`] carries, re-exported for the same reason.
+pub use wz_session_core::session_zid::SessionZid;
 
 impl std::fmt::Debug for McastGroupMembership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2431,7 +2428,7 @@ struct McastGroupView {
     /// The group's locator (upstream's multicast link `dst`, and the row's
     /// `group`).
     group: String,
-    members: Vec<wz_session_core::multicast_dispatch::MulticastMember>,
+    members: Vec<PeerFacts>,
 }
 
 impl McastGroupMembership {
@@ -2474,10 +2471,7 @@ impl McastGroupMembership {
 
     /// Replace the members of the live join. No-op while none is live. Crate-visible for the
     /// session tests, which stand in for the drive loop that writes it.
-    pub(crate) fn set_members(
-        &self,
-        members: &[wz_session_core::multicast_dispatch::MulticastMember],
-    ) {
+    pub(crate) fn set_members(&self, members: &[PeerFacts]) {
         let live = self.with(|view| match view.as_mut() {
             Some(view) => {
                 view.members.clear();
@@ -2506,7 +2500,7 @@ impl McastGroupMembership {
 
     /// Tell the observer, cloned out of its lock first, so the observer may read this
     /// membership or replace itself.
-    fn announce(&self, members: &[wz_session_core::multicast_dispatch::MulticastMember]) {
+    fn announce(&self, members: &[PeerFacts]) {
         let observer = self
             .observer
             .lock()
@@ -2518,7 +2512,7 @@ impl McastGroupMembership {
     }
 
     /// The members of the live join, in peer-table order.
-    pub fn members(&self) -> Vec<wz_session_core::multicast_dispatch::MulticastMember> {
+    pub fn members(&self) -> Vec<PeerFacts> {
         self.with(|view| view.as_ref().map(|v| v.members.clone()).unwrap_or_default())
     }
 
@@ -2548,12 +2542,12 @@ impl McastGroupMembership {
             view.members
                 .iter()
                 .map(|m| wz_admin::adminspace::AdminMulticastPeer {
-                    peer_zid_hex: wz_session_core::zid_hex::zid_to_zenoh_hex(m.peer.as_slice()),
+                    peer_zid_hex: wz_session_core::zid_hex::zid_to_zenoh_hex(m.zid.as_slice()),
                     whatami: String::from(m.whatami.to_str()),
                     group: Some(view.group.clone()),
                     links: vec![wz_admin::adminspace::AdminLink {
                         src: view.src.clone(),
-                        dst: format!("udp/{}", m.locator),
+                        dst: format!("udp/{}", m.addr),
                     }],
                 })
                 .collect()
@@ -2894,7 +2888,7 @@ pub fn spawn_router_mcast_group(
     let outbound = MulticastTxProducer::new();
     let (ingress_tx, ingress) = tokio::sync::mpsc::unbounded_channel::<McastIngressItem>();
     // Item 751 — see the fold below: the member the next `Poll` is from.
-    let mut source: Option<wz_session_core::driver_loop::MulticastPeerId> = None;
+    let mut source: Option<SessionZid> = None;
     let (members_tx, members) = tokio::sync::mpsc::unbounded_channel::<Vec<Vec<u8>>>();
     let (group_subs_tx, group_subs) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     // The meter of what this group delivers: the face's task feeds it, and the router that holds
@@ -4088,10 +4082,10 @@ mod tests {
         );
 
         // A view with a member in it, then the join ends.
-        membership.set_members(&[wz_session_core::multicast_dispatch::MulticastMember {
-            peer: wz_session_core::multicast_peer_lost::MulticastPeerId::from_wire(&peer),
+        membership.set_members(&[PeerFacts {
+            zid: SessionZid::new(&peer).expect("a zid"),
+            addr: src(2),
             whatami: wz_session_core::WhatAmI::Peer,
-            locator: src(2),
         }]);
         assert_eq!(membership.members().len(), 1);
         assert_eq!(
