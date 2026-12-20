@@ -1940,7 +1940,13 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
         let turns = |engine: &IpEngine| engine.takes.face_turns.load(Ordering::SeqCst);
         let before = turns(&listener);
         let passes = listener.takes.face_passes.load(Ordering::SeqCst);
-        let _ = SessionDrive::read(&*listener, false);
+        // A read that found nothing ends at its wait, so each read here finds input held.
+        let read = || {
+            listener.takes.input_held.store(true, Ordering::SeqCst);
+            let _ = SessionDrive::read(&*listener, false);
+            listener.takes.input_held.store(false, Ordering::SeqCst);
+        };
+        read();
         assert!(
             listener.takes.face_passes.load(Ordering::SeqCst) > passes,
             "CONTROL: the read's walk reached the dial role's row"
@@ -1962,7 +1968,7 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
             turns(engine).saturating_add(engine.takes.quiet_steps.load(Ordering::SeqCst))
         };
         let before = reads(&listener);
-        let _ = SessionDrive::read(&*listener, false);
+        read();
         assert_eq!(
             reads(&listener) - before,
             1,
@@ -5336,7 +5342,7 @@ fn looks_of(session: &IpEngine) -> usize {
 /// found nothing, as zenoh-pico's read returns at its socket's timeout, with no look at the face:
 /// the read task's body reads again. A wait bounded short of that bound, by a due or at nothing,
 /// does not end it. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
-/// pass that goes on past a wait that spent the bound (`Waited::spent` unread by
+/// pass that goes on past a wait that spent the bound (the idle wait unread by
 /// `Session::turn_rows`), whose read never returns on a quiet world, or by one that ends at a
 /// poll, whose wait spends none of the clock. Run under each seed of `SEEDS`.
 #[test]
