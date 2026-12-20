@@ -2760,17 +2760,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if *plans {
             self.keep_plan(&core.0, put, publication, leg.named, &reached, deciding);
         }
-        // Whether the put is dropped once its wait for room is spent: a session that drops none for
-        // room sends every put as one that may not be dropped.
-        let drops = self.drops(
-            publication.body.send.reliable,
-            publication
-                .body
-                .meta
-                .qos
-                .unwrap_or(QosLevel::DEFAULT)
-                .congestion(),
-        );
         drop(core);
         // A put addressed to a list of nodes goes on as any put does, to the faces of those
         // reached; one addressed to a set goes to the face of every node of the set under its
@@ -2778,13 +2767,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "publish-targets", wz_promises))]
         if let PutBy::Options(opts) = put.by {
             if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
-                let pass = self.nodes_on_faces(&leg, &reached, drops);
-                let (answer, sent) = self.nodes_answer(pass, drops, keyexpr);
+                let pass = self.nodes_on_faces(&leg, &reached, droppable);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
                 return (Some(answer), sent);
             }
         }
         // The put's one wait, which the groups beside its faces are told of as its faces are.
-        let wait = SendWait::of(drops);
+        let wait = SendWait::of(droppable);
         // Where groups lie beside the links, each group's row is sent its leg on the row's own
         // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
         // so the put is decided once for faces and groups alike. Where the session's transport is
