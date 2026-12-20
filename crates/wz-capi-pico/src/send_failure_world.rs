@@ -912,6 +912,108 @@ fn under_accept_a_declaration_after_the_link_is_lost_is_kept() {
     );
 }
 
+/// Keeps the length of the key of each query the listening session hears, in the list `context`
+/// names.
+unsafe extern "C" fn hear_query(
+    query: *const crate::query::z_loaned_query_t,
+    context: *mut c_void,
+) {
+    // SAFETY: `context` is the list the test hands the closure, which outlives both sessions, and
+    // `query` is live for this call.
+    let heard = &*context.cast::<std::sync::Mutex<Vec<usize>>>();
+    let key = crate::keyexpr::keyexpr_str(crate::query::z_query_keyexpr(query));
+    heard
+        .lock()
+        .expect("no test holds it and panics")
+        .push(key.map_or(0, str::len));
+}
+
+/// A get on a key longer than a session stores (`MAX_KEYEXPR_BYTES`) answers the code a
+/// declaration on it answers, its closure dropped once in the call and no peer asked: the row that
+/// would judge its replies cannot keep the key, and zenoh-pico refuses a get it cannot hold
+/// pending with that code (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`). The CONTROL is the get on a
+/// key at the bound, which a peer's queryable hears. Turned red by a refusal of the row answered
+/// as a get that reached nobody.
+#[test]
+fn a_get_on_a_key_past_the_bound_is_refused_and_asks_no_peer() {
+    use crate::query::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+        z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+    };
+    let bound = wz_session_core::caps::MAX_KEYEXPR_BYTES;
+    let heard = std::sync::Mutex::new(Vec::<usize>::new());
+    let world = World::new();
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go of before the world ends, and `heard` and each key
+    // outlive both sessions.
+    unsafe {
+        let listening = world.listening();
+        let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&heard).cast_mut().cast();
+        assert_eq!(
+            z_closure_query(&mut closure, Some(hear_query), None, context),
+            Z_OK
+        );
+        let every = z_loaned_keyexpr_t::borrowed("**".as_ptr(), 2);
+        let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_queryable(
+                z_session_loan(listening.place()),
+                &mut queryable,
+                &every,
+                z_closure_query_move(&mut closure),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let client = world.dialling();
+        let zs = z_session_loan(client.place());
+        world.turns_to_rest();
+
+        for (len, answer, asked) in [
+            (bound, Z_OK, &[bound][..]),
+            (bound + 1, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY, &[]),
+        ] {
+            let text = "k".repeat(len);
+            let mut view: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                crate::keyexpr::z_view_keyexpr_from_substr(&mut view, text.as_ptr().cast(), len),
+                Z_OK
+            );
+            let dropped = AtomicUsize::new(0);
+            let mut closure = reply_closure(&dropped);
+            let mut options: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut options);
+            let got = z_get(
+                zs,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                c"".as_ptr(),
+                z_closure_reply_move(&mut closure),
+                &mut options,
+            );
+            let ended_in_the_call = dropped.load(Ordering::SeqCst);
+            world.turns_to_rest();
+            assert_eq!(
+                (got, &heard.lock().expect("no callback panicked")[..]),
+                (answer, asked),
+                "a key of {len} bytes: what the get answers and the keys its peer was asked"
+            );
+            heard.lock().expect("no callback panicked").clear();
+            assert_eq!(dropped.load(Ordering::SeqCst), 1, "a key of {len} bytes");
+            if answer != Z_OK {
+                assert_eq!(
+                    ended_in_the_call, 1,
+                    "a refused get drops its closure in the call"
+                );
+            }
+        }
+
+        z_queryable_drop(z_queryable_move(&mut queryable));
+        world.end([client, listening]);
+    }
+}
+
 /// A querier's get on a session the application drives, made before its link first comes up,
 /// asks nobody: `Z_OK`, its closure dropped once before the call returns, and counted among the
 /// writes not sent, as a session's get is. The CONTROL is the querier's declaration, `Z_OK`.

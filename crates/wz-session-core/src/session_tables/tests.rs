@@ -640,23 +640,22 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
     assert_eq!(token.id, 2, "the refusal spent no id");
 }
 
-/// What an ask carries beside its callback reaches the row's maker with the callback, the ask's
-/// facts as the door made them, and a refusal leaves the ask whole in its place: its facts as they
-/// were and what it carries beside its callback. Turned red by a carry that drops or swaps what
-/// it carries, or loses the facts (`ListenerAsk::carrying`), or by a refusal that leaves the
-/// callback alone or facts the table changed (`SessionTables::declare_listener_on`).
+/// An ask's facts reach the row as the door made them, and a refusal leaves the ask whole in its
+/// place: its facts and its callback as they were. Turned red by a row that loses the facts, or by
+/// a refusal that leaves the callback alone or facts the table changed
+/// (`SessionTables::declare_listener_on`).
 #[test]
-fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
+fn an_asks_facts_reach_the_row_and_come_back_with_a_refusal() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
     });
-    let maker = |(with, callback): (u32, EntityCallback<u16, u16, (), u16>)| match callback {
-        EntityCallback::Samples(part) => Listener::Samples(with + u32::from(part)),
+    let maker = |callback: EntityCallback<u16, u16, (), u16>| match callback {
+        EntityCallback::Samples(part) => Listener::Samples(100 + u32::from(part)),
         _ => unreachable!("only a subscriber is asked"),
     };
-    let mut ask = Some(ListenerAsk::subscriber(Locality::SessionLocal, 7).carrying(100));
+    let mut ask = Some(ListenerAsk::subscriber(Locality::SessionLocal, 7));
     tables
         .declare_listener_on("a", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap();
@@ -665,7 +664,7 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
         reached(&tables, "a", false).is_empty(),
         "the origin as the door made it: the session's own samples alone"
     );
-    let mut ask = Some(ListenerAsk::subscriber(Locality::Remote, 8).carrying(200));
+    let mut ask = Some(ListenerAsk::subscriber(Locality::Remote, 8));
     let refused = tables
         .declare_listener_on("b", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap_err();
@@ -676,10 +675,7 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
         (ListenerKind::Samples, Locality::Remote),
         "the refused ask's facts as they were handed"
     );
-    assert!(matches!(
-        left.into_callback(),
-        (200, EntityCallback::Samples(8))
-    ));
+    assert!(matches!(left.into_callback(), EntityCallback::Samples(8)));
 }
 
 #[test]
@@ -14899,8 +14895,8 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
         "an entity on it is named whole"
     );
 
-    assert_eq!(tables.tell_keyexpr(by_id), Some(declared.handle));
-    assert_eq!(tables.tell_keyexpr(by_id), None, "told once");
+    assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
+    assert_eq!(tables.tell_keyexpr(declared.handle), None, "told once");
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::OnWire);
     assert!(tables.names_on_wire(by_id));
     assert_eq!(
@@ -14914,17 +14910,18 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     // A tell no peer took holds it back again.
     tables.untell_keyexpr(declared.handle);
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
+    assert!(tables.retract_keyexpr(declared.handle).is_none());
     assert_eq!(
-        tables.tell_keyexpr(KeyexprRef::by_id(0)),
+        tables.tell_keyexpr(declared.handle),
         None,
-        "the id 0 names none"
+        "a row that went is told no more"
     );
 
     // CONTROL: upstream's rule tells a declaration as it is made.
     let mut upstream = of_build::<Calls>();
     let told = upstream.declare_keyexpr("demo/k").unwrap();
     assert_eq!(stage_of(&upstream, &told), KeyexprStage::OnWire);
-    assert_eq!(upstream.tell_keyexpr(KeyexprRef::by_id(told.id)), None);
+    assert_eq!(upstream.tell_keyexpr(told.handle), None);
 }
 
 /// A declaration no peer was told goes with its last holder with nothing to retract, by every way
@@ -14954,7 +14951,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     assert!(tables.keyexprs().is_empty());
 
     let told = tables.declare_keyexpr("demo/told").unwrap();
-    assert!(tables.tell_keyexpr(KeyexprRef::by_id(told.id)).is_some());
+    assert!(tables.tell_keyexpr(told.handle).is_some());
     let gone = tables
         .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
         .expect("the last hold");
@@ -15257,10 +15254,9 @@ type OrderOf<F> = EntityCallback<
     <F as RowCallbacks>::Queryable,
 >;
 
-/// A declaration refused: why, the retractions it answers, and the order left in its place.
+/// A declaration refused: why, and the order left in its place.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
-    gone: [Option<KeyexprGone>; 2],
     back: Option<ListenerAsk<OrderOf<F>>>,
 }
 
@@ -15268,7 +15264,6 @@ impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StepRefused")
             .field("at", &self.at)
-            .field("gone", &self.gone)
             .finish_non_exhaustive()
     }
 }
@@ -15301,17 +15296,30 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
-) -> Result<own_key::Made<'k>, StepRefused<F>> {
-    declare_routed(tables, ask, entity, &mut || false)
+) -> Result<own_key::Made, StepRefused<F>> {
+    declare_told(tables, ask, entity).0
 }
 
-/// [`declare_in`], what the declaration reads beside the tables read of `side`.
+/// [`declare_in`], beside it what it wrote of the peers' telling.
+fn declare_told<'k, F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: Asked<'k>,
+    entity: Entity<'k, '_, F>,
+) -> (Result<own_key::Made, StepRefused<F>>, own_key::KeyTold) {
+    let mut told = own_key::KeyTold::default();
+    let made = declare_routed(tables, ask, entity, &mut || false, &mut told);
+    (made, told)
+}
+
+/// [`declare_in`], what the declaration reads beside the tables read of `side` and what it writes
+/// of the peers' telling written to `told`.
 fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
     side: &mut impl own_key::DeclareSide,
-) -> Result<own_key::Made<'k>, StepRefused<F>> {
+    told: &mut own_key::KeyTold,
+) -> Result<own_key::Made, StepRefused<F>> {
     let mut back = None;
     let entity = match entity {
         Entity::Listener(order) => {
@@ -15327,12 +15335,8 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             .expect("a kind the tables keep")
     };
     tables
-        .declare(&ask.ask(), entity, make, |_| true, side)
-        .map_err(|refused| StepRefused {
-            at: refused.at,
-            gone: refused.gone,
-            back,
-        })
+        .declare(&ask.ask(), entity, make, |_| true, side, told)
+        .map_err(|at| StepRefused { at, back })
 }
 
 /// The entity's own key is cut where its declaration ends, named by the caller's declaration
@@ -15632,6 +15636,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
 
     let mut tables = of_build::<Calls>();
     let next = tables.next_entity_id();
+    let mut told = own_key::KeyTold::default();
     let refused = tables
         .declare(
             &Asked {
@@ -15648,11 +15653,12 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             |_| unreachable!("no row is made of no order"),
             |_| true,
             &mut || false,
+            &mut told,
         )
         .map(|_| ())
         .expect_err("a kind with no row");
-    assert_eq!(refused.at, RefusedAt::Entity(Unnamed::NotBuilt));
-    assert!(refused.gone.iter().all(Option::is_none));
+    assert_eq!(refused, RefusedAt::Entity(Unnamed::NotBuilt));
+    assert_eq!(told, own_key::KeyTold::default(), "nothing to tell");
     assert!(tables.keyexprs().is_empty(), "nothing declared");
     assert_eq!(tables.next_entity_id(), next, "no id taken");
 }
@@ -15701,12 +15707,8 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     tables.entity_ids_from(None);
     let refused = declare_in(&mut tables, ask(own, false), numbered());
     assert_eq!(
-        refused.map(|_| ()).map_err(|refused| (
-            refused.at,
-            refused.gone.map(|gone| gone.map(|gone| gone.told))
-        )),
-        Err((RefusedAt::Id, [None, Some(false)])),
-        "its key's declaration answered gone, with nothing to retract"
+        refused.map(|_| ()).map_err(|refused| refused.at),
+        Err(RefusedAt::Id)
     );
     assert!(
         tables.keyexprs().is_empty(),
@@ -15714,18 +15716,19 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     );
 
     tables.entity_ids_from(Some(5));
-    let made = declare_in(&mut tables, ask(own, false), numbered()).expect("CONTROL: an id left");
+    let (made, told) = declare_told(&mut tables, ask(own, false), numbered());
+    let made = made.expect("CONTROL: an id left");
     assert_eq!(made.id, 5);
     assert!(made.made);
-    assert_eq!(made.told.rows[0], made.own.and_then(|own| own.row));
+    assert_eq!(told.rows[0], made.own.and_then(|own| own.row));
 }
 
 /// An entity refused at its id gives back the hold its key step took of a retired declaration it
-/// held again: the declaration is retired once more, still the peers', and the refusal answers
-/// nothing to retract; one the step made now goes untold, answered with nothing to retract.
-/// Turned red by a give-back that discards the revived declaration or answers it to be retracted,
-/// or a refusal that drops what the give-back let go of (`SessionTables::name_key`,
-/// `SessionTables::declare`).
+/// held again: the declaration is retired once more, still the peers'; one the step made now goes
+/// with its row, as no peer was told it; and the retired one a full table evicted for that one is
+/// left to the caller to retract. Turned red by a give-back that discards the revived declaration
+/// or retires the one made now (`SessionTables::give_back`), or a refusal that drops what was
+/// evicted on the way (`SessionTables::declare`).
 #[test]
 fn a_refused_id_retires_a_revived_declaration_again() {
     use crate::link_restriction::RowLinks;
@@ -15759,27 +15762,35 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         restricted: false,
     };
     tables.entity_ids_from(None);
-    let refused = declare_in(&mut tables, ask("demo/r"), numbered())
-        .map(|_| ())
-        .expect_err("no id left");
-    assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 2]));
+    let refused = |tables: &mut SessionTables<Calls, _>, key| {
+        let (made, told) = declare_told(tables, ask(key), numbered());
+        let refused = made.map(|_| ()).expect_err("no id left");
+        assert_eq!(refused.at, RefusedAt::Id);
+        told.evicted.map(|gone| (gone.handle, gone.told))
+    };
+    assert_eq!(refused(&mut tables, "demo/r"), None);
     assert_eq!(
         stage(&tables),
         Some(KeyexprStage::Retired),
         "the revived declaration retired once more"
     );
 
-    let refused = declare_in(&mut tables, ask("demo/s"), numbered())
-        .map(|_| ())
-        .expect_err("no id left");
+    assert_eq!(refused(&mut tables, "demo/s"), None);
+    assert_eq!(tables.keyexprs().len(), 1, "made now, it goes with its row");
+
+    tables.limit_to(&TableRows {
+        keyexprs: 1,
+        ..rows()
+    });
     assert_eq!(
-        refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, Some(false)],
-        "made now, it goes untold"
+        refused(&mut tables, "demo/s"),
+        Some((handle, true)),
+        "the retired row a full table made room of is the caller's to retract"
     );
+    assert!(tables.keyexprs().is_empty());
 }
 
-/// What the key step took is given back with nothing to retract when no peer was told it: a
+/// What the key step took is given back when no peer was told it: a
 /// declaration it made taken back whole and its id given back, as a row refused after its id
 /// does. Rows held `Local` again from a place on keep the ones before it told. Turned red by an
 /// untold declaration answered to be retracted, an id kept, or a told row put back
@@ -15809,11 +15820,6 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         refused.at,
         own_key::RefusedAt::Entity(own_key::Unnamed::Table(RegisterError::TableFull))
     );
-    assert_eq!(
-        refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, Some(false)],
-        "untold: it goes with nothing to retract"
-    );
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
 
@@ -15823,10 +15829,10 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     });
     // Each declaration is taken back whole, its key's declaration held back from `back` on.
     let mut key_told = |key, back: usize| {
-        let made =
-            declare_in(&mut tables, Asked { key, ..ask }, numbered()).expect("a row with room");
-        assert!(made.told.rows[0].is_some(), "made now, told as it is made");
-        match tables.undeclare(made.entity.row, Going::Untold(&made.told.rows[back..])) {
+        let (made, told) = declare_told(&mut tables, Asked { key, ..ask }, numbered());
+        let made = made.expect("a row with room");
+        assert!(told.rows[0].is_some(), "made now, told as it is made");
+        match tables.undeclare(made.entity.row, Going::Untold(&told.rows[back..])) {
             Some(Undone::Gone(gone)) => gone.key.map(|key| key.told),
             _ => panic!("the row goes"),
         }
@@ -15873,11 +15879,6 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     assert_eq!(
         refused.at,
         RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull))
-    );
-    assert_eq!(
-        refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, Some(false)],
-        "its key goes with nothing to retract"
     );
     assert!(
         matches!(
@@ -15962,8 +15963,9 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         subscribers: 1,
         ..rows()
     });
-    let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
-    assert_eq!(made.told.rows, [None, Some(handle), None]);
+    let (made, told) = declare_told(&mut tables, ask, subscriber(6));
+    made.expect("a row with room");
+    assert_eq!(told.rows, [None, Some(handle), None]);
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
 }
 
@@ -16292,18 +16294,16 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 }
 
 /// A write filter whose rule asks while some peer is a router asks the faces its Interest only
-/// where one is, the router read for that rule alone; whatever its rule, each group is asked by
-/// the name the declaration answers, which an entity of another kind is not answered, nor any
-/// filter under `write-filter-scope = off`, and its row keeps that name and the id it spent for
-/// the groups' ask whether the faces are asked or not. Turned red by a filter that asks whatever
-/// its peers are, the router read for a rule that does not ask it, a name answered where none is
-/// asked (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the
-/// faces are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
+/// where one is, the router read for that rule alone; whatever its rule, its row keeps the name
+/// each group is asked by and the id it spent for that ask, whether the faces are asked or not,
+/// and none under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
+/// are, the router read for a rule that does not ask it, a name kept where none is asked
+/// (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the faces
+/// are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
 #[test]
-fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
+fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{Asking, KeyStated};
-    use crate::wire_key::KeyText;
     let mut tables = of_build::<Calls>();
     let given = |key| Asked {
         key,
@@ -16327,34 +16327,25 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 #[cfg(feature = "alloc")]
                 plain: None,
             });
-            let made = declare_routed(tables, given(key), filter, &mut move || {
-                router.expect("the router is read for the rule that asks it alone")
-            })
-            .expect("a filter with room");
-            assert_eq!(
-                made.listener, None,
-                "a write filter keeps no listener's facts"
-            );
+            let mut router =
+                move || router.expect("the router is read for the rule that asks it alone");
+            let mut told = own_key::KeyTold::default();
+            let made = declare_routed(tables, given(key), filter, &mut router, &mut told)
+                .expect("a filter with room");
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
             let row = tables.write_filters().get(handle).unwrap();
             let faces = row.interest().is_some();
-            let groups = made
-                .interest
-                .map(|name| (name.mapping_id, name.suffix.map(KeyText::as_str)));
-            let kept = row.group_ask();
+            let asked = row.group_ask();
+            let groups =
+                asked.map(|ask| (ask.mapping_id, ask.suffix.map(std::string::String::from)));
             assert_eq!(
-                kept.map(|ask| (ask.mapping_id, ask.suffix)),
-                groups,
-                "{key}: the row keeps the name its groups are asked by"
-            );
-            assert_eq!(
-                kept.map(|ask| ask.id),
-                groups.map(|_| made.entity.id),
+                asked.map(|ask| ask.id),
+                groups.as_ref().map(|_| made.entity.id),
                 "{key}: by the id the filter spent"
             );
             (faces, groups)
         };
-    let whole = |key| Some((0, Some(key)));
+    let whole = |key| Some((0, Some(std::string::String::from(key))));
     assert_eq!(
         declared(&mut tables, "demo/r/a", Asking::Always, None),
         (true, whole("demo/r/a"))
@@ -16379,24 +16370,6 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
         (true, whole("demo/r/x")),
         "a router is a peer"
     );
-    let made = declare_in(
-        &mut tables,
-        given("demo/r/s"),
-        Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1)),
-    )
-    .expect("a subscriber with room");
-    assert_eq!(made.interest, None, "a subscriber asks no group");
-    assert_eq!(
-        made.listener
-            .map(|facts| (facts.kind, facts.origin, facts.history)),
-        Some((
-            crate::row_callback::ListenerKind::Samples,
-            Locality::Any,
-            false
-        )),
-        "what its row keeps beside its callback"
-    );
-
     let mut policy = upstream_policy();
     policy
         .select_write_filter_scope(crate::policy::WriteFilterScope::Off)
@@ -16448,7 +16421,14 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     };
     let mut untold = |side: &mut Aggregates, key| {
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Remote, 1));
-        let made = declare_routed(&mut tables, given(key), subscriber, side).expect("room");
+        let made = declare_routed(
+            &mut tables,
+            given(key),
+            subscriber,
+            side,
+            &mut Default::default(),
+        )
+        .expect("room");
         let handle: SubscriberHandle = made.entity.row.handle().unwrap();
         tables.subscriber(handle).unwrap().untold()
     };
@@ -16468,15 +16448,18 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             #[cfg(feature = "alloc")]
             plain: None,
         });
-        let made = declare_routed(&mut tables, given(key), filter, side).expect("room");
-        assert!(made.interest.is_some(), "{key}: its groups are asked");
+        let made = declare_routed(
+            &mut tables,
+            given(key),
+            filter,
+            side,
+            &mut Default::default(),
+        )
+        .expect("room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
-        tables
-            .write_filters()
-            .get(handle)
-            .unwrap()
-            .interest()
-            .is_some()
+        let row = tables.write_filters().get(handle).unwrap();
+        assert!(row.group_ask().is_some(), "{key}: its groups are asked");
+        row.interest().is_some()
     };
     let publishers = Plane::Subscribers;
     let queriers = Plane::Queryables {

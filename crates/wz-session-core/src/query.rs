@@ -7102,6 +7102,7 @@ mod tests {
 
     /// What a queryable of the session is shown of a query, each slot owned.
     #[cfg(all(
+        feature = "carries-local-queryable",
         feature = "storage-profile",
         feature = "query-get",
         feature = "query-source-info",
@@ -7123,6 +7124,7 @@ mod tests {
     }
 
     #[cfg(all(
+        feature = "carries-local-queryable",
         feature = "storage-profile",
         feature = "query-get",
         feature = "query-source-info",

@@ -285,6 +285,8 @@ Each is a row of the size register:
 | row | step | what it is | where |
 |---|---|---|---|
 | `S3-6-1b` | 1b | the lane in the row | sections 7.2 and 8.3, in both forms below |
+| `S3-6-1e` | 1b | one store of prepared puts, and D4's door | sections 8.3 and 8.4 |
+| `S3-6-1f` | 1b | what of the front still stands | section 8.3 |
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
 | `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4, 7.2 and 8.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
@@ -479,7 +481,7 @@ before it built.
 it: the key already named (its declaration's id checked as it is kept), the head, the send's facts
 as the one send reads them (`SendAs` and the QoS of `PushMetadata`), whether it may be dropped,
 and the faces' set. A put reads the slot once, under the lock where every face shares the send lock
-and between the slot's two counts where each face's place is apart, and hands the face's one send
+and under the puts' own lock where each face's place is apart, and hands the face's one send
 the lane by reference with its payload beside it: no `PreparedPut`, no `PutBody` made for a
 put, no copy of the faces' set. The lane is valid while the version it was kept at stands: the
 let-go of a hold that moves what a lane stands on moves the version (`forget_all`), and a put
@@ -495,6 +497,14 @@ the package arm; no RAM grown: the slot keeps what it keeps now, in another orde
 **Lands in two parts**, the send-lock form first (`HeldPuts`, the default arm), then the
 face-places form (`PreparedPuts`), each with its test that a lane kept before a hold that moves
 the version is not sent from.
+
+**What the two parts did** (2026-12-19). The send-lock put decodes its row once. The face-places
+form keeps its puts in the same `HeldPuts`, under a lock of the puts' own held for the copy of one
+slot, so the word slots (`PreparedPuts`), `PutHead::from_words` and `FaceSlots::of_words` are gone
+and one store of prepared puts is left. A put there takes one short lock where it read between two
+counts, so it may wait for another put's copy of a slot; its instructions are not yet counted.
+Still standing: `PreparedPut`, `prepared_body` and `send_prepared`, the copy of the slot among
+them, and `way_of`, which the filters' plain ways read (`S3-6-1f`).
 
 ### 8.4 The send-lock form's put from the door to the Push writer (2026-12-19)
 
@@ -552,7 +562,7 @@ put on.
 | D2 | the face's send is its walk's: `LinkLeg::send_as`, whose one caller in this form is `write_face`'s step once D1 lands, is written there, and the Push's parts are read where `send_put` writes them | the out-of-line `LinkLeg::send_as` and its call, the `PushParts` handed between them | api about -150 B, a put about -20 Ir |
 | D2b | `write_lane` one body out of line, called by `put_on_links` and `put_on_faces` alike: D1 inlined it into both | the copy of the walk in `put_on_faces` (+1,065 B at D2) | api about -1,000 B, a put one call more |
 | D3 | a Push the send lock's holder sends asks at one stage (S3-6-2's plan) | `put_by`'s ask match and `asked_pass` loop for a Push sent under the lock | a put about -100 Ir |
-| D4 | the door hands a bare publisher put to the lane (S3-6-1b) | `SendParts::fold`, `SendParts::of` for a bare put | api about -900 B, a put about -80 Ir |
+| D4 | the door hands a bare publisher put to the lane (S3-6-1e) | `SendParts::fold`; `SendParts::of` still stands | measured: nostd -96 B, pdef -64 B, api -80 B, ship -116 B; `write_family` took 346 B of the 890 B `fold` left in api, `SendParts::options` 497 B; a put's instructions not counted yet |
 
 Each step lands as it is ready, measured in its row (`S3-6-1d`); the whole is judged as section 8
 says.
