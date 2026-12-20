@@ -70,7 +70,7 @@ wz-session-core = { path = "../../crates/wz-session-core", default-features = fa
 # instances the facade pulls, so no second copy of either crate is built.
 wz-session-lwip = { path = "../../crates/wz-session-lwip", optional = true, default-features = false }
 wz-link-lwip = { path = "../../crates/wz-link-lwip", optional = true, default-features = false }
-wz-runtime-coop = { path = "../../crates/wz-runtime-coop", optional = true, default-features = false }
+wz-runtime-coop = { path = "../../crates/wz-runtime-coop", optional = true, default-features = false, features = ["keeps-rest"] }
 # The node's shared mechanism (`slot_admin`, `slot_host`, `run_arena`), named directly by the node over
 # `tcp/` (`fixed-memory-tcp`): the datagram node reaches it through `wz-session-lwip`'s re-exports, and
 # the stream node assembles the same core over lwIP's streams.

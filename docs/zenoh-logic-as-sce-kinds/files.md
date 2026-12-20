@@ -1050,7 +1050,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/static_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/stream_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/stream_link/datagram.rs` | S5 | |
+| `crates/wz-runtime-coop/src/stream_link/in_call.rs` | S5 | |
 | `crates/wz-runtime-coop/src/stream_link/paced.rs` | S5 | |
+| `crates/wz-runtime-coop/src/stream_link/rest.rs` | S5 | |
 | `crates/wz-runtime-coop/src/sync.rs` | S5 | |
 | `crates/wz-runtime-coop/src/table_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/time.rs` | S5 | |
