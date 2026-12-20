@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land step OP-3 of the open stack and heap replacement (register row OP-3): the session's entropy is drawn where it opens, one source each session holds, with the OI-7b chain it rests on.
+'''
+changes = '''
+- The OI-7b chain is taken by cherry-pick with its Change-Ids; its coop conflicts keep what main removed (runtime-plan open, direct_face).
+- coop_host::SessionSource is the one source os, zephyr and lwip links and AppLinks draw from; the lwip link draws, FreertosEntropy holds; a program source shares the draw only where the host's does (an E0308 of the ship build, fixed).
+- heap_refused loses a link-admission cfg OP-1 left dead.
+- The two-thread draw test moves to drawn_beside_host_tests with its system-layer row; design note, register row and pending OP-3.
+'''
+verification = '''
+- Lane: check of capi-coop in four forms, runtime-coop, session-core, runtime-posix, runtime-zephyr, runtime-freertos, capi-pico default and entropy-source, capi-c, zenoh engine-coop, tls-mbedtls; tests coop 5/7/4, runtime-coop 14, pico entropy-source 3 with a_sessions_source_shares_its_draw_where_the_hosts_does, pico world 3, leaders faces 3; clippy -D warnings of each; static gates rc 0.
+- size-verdict against adf3db8159: nostd -64, pdef -80, api -64, ship -296, RAM 0.
+'''
+carry = '''
+- OP-4 (program links' wake) next; OP-8 waits for PA-5's ABI revision.
+'''
