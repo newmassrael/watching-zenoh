@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The landing queue judges each item alone beside the round again, so one that is red by itself is returned and holds no other.
+'''
+changes = '''
+bx.toml [land] alone goes from false to true. bx d9aae5f6, which the integrator runs, makes that judgement's commits with the round's own identity.
+'''
+verification = '''
+On 2026-12-20 gate 0c of the hook was the only refusal in the accounts of the four items returned by that judgement. The next item submitted after this one is read for it.
+'''
+carry = '''
+If an item is returned for the identity of a commit bx made, the setting goes back to false.
+'''
