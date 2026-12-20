@@ -637,7 +637,6 @@ use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
     wz_capi_port::PortReply,
     wz_session_core::query_parts::QueryAsk,
-    wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::EndedGets,
@@ -20440,12 +20439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(ask) {
                     Ok(slot) => slot,
-                    Err(why) => {
-                        return Err(match why {
-                            RegisterError::TableFull => Err(Declined::TableFull),
-                            _ => Ok(0),
-                        });
-                    }
+                    Err(why) => return Err(Err(why.into())),
                 };
                 let begun = slot.begun();
                 let get = begun.handle;

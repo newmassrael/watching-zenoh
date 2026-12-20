@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get that cannot be registered answers why: no refusal is told as a success.
+'''
+changes = '''
+wz-capi-coop: reserve_get hands every refusal on. A key longer than MAX_KEYEXPR_BYTES and a session out of ids now answer -78, where the get answered 0 and asked nobody.
+'''
+verification = '''
+Seen on main at f02d751022 in two feature forms, the package's among them: a key of 256 bytes is asked, one of 257 answered 0 and was asked of nobody. The new test and 51 get tests of the engine pass, and clippy passes in three forms.
+'''
+carry = '''
+A get of such a key answers -78 also where no link stands, where zenoh-pico answers 0. open_source.rs:230 still answers Ok after a debug assertion that an earlier check makes true.
+'''
