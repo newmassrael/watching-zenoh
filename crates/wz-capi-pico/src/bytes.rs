@@ -4992,7 +4992,9 @@ mod slice_from_tests {
         // outlives the call and every value made over it, and each owned value is dropped once.
         unsafe {
             let mut source = *b"abc\0";
-            let at = source.as_ptr();
+            // Every read and the write below go through this one pointer, so the write leaves the
+            // aliases' reads valid.
+            let at = source.as_mut_ptr().cast_const();
             let text = at.cast::<c_char>();
             let mut bytes = z_owned_bytes_t::null_value();
             let mut bytes_str = z_owned_bytes_t::null_value();
@@ -5021,7 +5023,7 @@ mod slice_from_tests {
             );
             assert_eq!(z_view_string_from_str(view_str.as_mut_ptr(), text), Z_OK);
             // Written where a program would write it, through a write the compiler keeps.
-            core::ptr::write_volatile(source.as_mut_ptr(), b'x');
+            core::ptr::write_volatile(at.cast_mut(), b'x');
             assert_eq!(payload_of(&bytes), b"abc", "a copy");
             assert_eq!(payload_of(&bytes_str), b"abc", "a copy");
             assert_eq!(slice_of(&slice), b"abc", "a copy");
