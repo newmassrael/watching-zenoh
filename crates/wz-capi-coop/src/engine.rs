@@ -7053,35 +7053,42 @@ impl Drop for SendTell<'_> {
 /// A debug build's mark of a send lock the calling thread holds, by the lock's address: a take of
 /// it again on that thread would wait for itself for ever, so it fails at once by name instead,
 /// whatever path reached it. The rank's check passes such a take, as the lock's rank is the one
-/// held, and a wait on a face's place under it is the form's order.
+/// held, and a wait on a face's place under it is the form's order. The marks are the thread's own
+/// words, none of them the heap's, whose counts the tests read.
 #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
 struct SendHere(usize);
 
+/// The most sessions' send locks one thread holds at once.
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+const SENDS_HELD: usize = 8;
+
 #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
 std::thread_local! {
-    static SENDS_HERE: core::cell::RefCell<std::vec::Vec<usize>> =
-        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    static SENDS_HERE: core::cell::Cell<[Option<usize>; SENDS_HELD]> =
+        const { core::cell::Cell::new([None; SENDS_HELD]) };
 }
 
 #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
 impl SendHere {
     /// Whether the calling thread holds a session's send lock.
     fn any() -> bool {
-        SENDS_HERE.with(|here| !here.borrow().is_empty())
+        SENDS_HERE.get().iter().any(Option::is_some)
     }
 
     /// The mark of the lock at `lock`, checked before its take waits.
     #[track_caller]
     fn enter<T>(lock: &T) -> Self {
         let at = core::ptr::from_ref(lock) as usize;
-        SENDS_HERE.with(|here| {
-            let mut here = here.borrow_mut();
-            assert!(
-                !here.contains(&at),
-                "the session's send lock is taken again on the thread that holds it"
-            );
-            here.push(at);
-        });
+        let mut here = SENDS_HERE.get();
+        assert!(
+            !here.contains(&Some(at)),
+            "the session's send lock is taken again on the thread that holds it"
+        );
+        *here
+            .iter_mut()
+            .find(|held| held.is_none())
+            .expect("a mark for each send lock the thread holds") = Some(at);
+        SENDS_HERE.set(here);
         Self(at)
     }
 }
@@ -7089,12 +7096,7 @@ impl SendHere {
 #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
 impl Drop for SendHere {
     fn drop(&mut self) {
-        SENDS_HERE.with(|here| {
-            let mut here = here.borrow_mut();
-            if let Some(found) = here.iter().rposition(|&at| at == self.0) {
-                here.remove(found);
-            }
-        });
+        SENDS_HERE.set(SENDS_HERE.get().map(|held| held.filter(|&at| at != self.0)));
     }
 }
 
