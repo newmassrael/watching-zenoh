@@ -12,4 +12,6 @@ owner = "one-owner-1218"
 # program with the package's features .text falls by 1,040 B. The deepest chain left is the
 # engine's turns' and the group's rows'. RAM +0 in all four.
 deletes = ["place_session's close of a refused engine", "PicoSessionHandle::make_in's drive handed back", "the engine's Result chain in place_session"]
-estimate = [-1100, 0]
+# Measured with OP-S1 on one tip, 016709a645 against main d74ccb6889; OP-S1 alone, against an
+# earlier main, was nostd +0, pdef -16, api +32, ship -16.
+measured = ["nostd=+64", "pdef=+16", "api=+224", "ship=+92"]

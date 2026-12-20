@@ -407,6 +407,14 @@ no body twice:
 | the same through the close of a refused session | 21,800 | no such chain |
 | `.text` of the program | | -1,040 |
 
+The four images, OP-S1 and OP-S4 together against main `d74ccb6889` (`bash scripts/size-verdict.sh`):
+nostd +64, pdef +16, api +224, ship +92, RAM +0 in all four. OP-S1 alone was nostd +0, pdef -16,
+api +32, ship -16. What grew is `z_open` (+65 to +72 in each image), which now lets the slot go and
+so carries the drop of the engine's hold, and `place_session` (+8 to +98), which writes the engine
+into the slot and reads it back where it held it in a register. In those images no refusal can
+follow the engine (no table of peers, no closed key set), so the close the step moves was never
+linked into them, and the drop in `z_open` is linked whether or not it can run.
+
 The test `an_open_refused_past_its_engine_dials_nothing_and_sends_nothing` holds what goes out:
 an open refused by the table of peers dials nothing and carries nothing, and the same open with
 a slot the session does not take dials and carries.
