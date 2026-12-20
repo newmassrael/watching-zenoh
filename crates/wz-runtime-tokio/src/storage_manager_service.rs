@@ -1033,15 +1033,15 @@ mod tests {
     /// storage that can never bind — the permanent version of the very
     /// divergence this fix exists to remove.
     ///
-    /// A non-canonical keyexpr is that case: the outbound pico-safety gate
-    /// refuses it at declare time on ANY session, live or dead.
+    /// A text that is no key expression is that case: the declaring door
+    /// refuses it on ANY session, live or dead.
     #[tokio::test]
     async fn a_storage_the_config_itself_forbids_is_still_refused() {
         let session = make_session();
         let mut mgr = RuntimeStorageManager::new();
         mgr.register_volume("mem", Box::new(MemoryVolume));
 
-        // `demo/**/` is non-canonical (trailing slash); the keyexpr gate
+        // `demo/**/` is non-canonical (trailing slash); the door
         // refuses it, and that refusal is not about any transport.
         let err = mgr
             .add_storage(

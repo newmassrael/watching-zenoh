@@ -1466,6 +1466,18 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// Whether this record is a Response whose body is an error, as a node's telling of a query's
+    /// timeout is. False in a build that reads no Response off the wire (`rx-response`).
+    #[cfg(feature = "codec-response")]
+    pub fn tells_error(&self) -> bool {
+        self.response().is_some_and(|response| {
+            matches!(
+                response.body,
+                wz_codecs::response::ResponseViewVariant::CodecZenohErr(_)
+            )
+        })
+    }
+
     /// This record as the Declare it is ([`LentDeclare`]); `None` when it is of another kind.
     #[cfg(feature = "codec-declare")]
     #[inline(always)]

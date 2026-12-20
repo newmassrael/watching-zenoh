@@ -3680,6 +3680,22 @@ abis = ["core", "pico", "c"]
 implies = []
 help = "A group's join the stack has not answered by the open's timeout is given up, and one whose session did not go past its first step by then is stopped (a join again once the group was up by the reconnect attempt's bound, each by the bound the group's endpoint states); a join that came to nothing before any was up is tried again at the pace of the open's listen retry while it lasts (wz-own). Off, a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once, as zenoh-pico's open of a group fails with its transport; a group lost once up is joined again past its reopen wait either way."
 
+# A member's answer the group's socket refused part of, kept in the group's row and gone on with
+# from the refused reply (wz-capi-coop's feature of the same name). Off in a build that names
+# nothing, as in the zenoh-pico preset: zenoh-pico's answer on its multicast transport stops at the
+# send that failed (`vendor/zenoh-pico/src/session/interest.c` @
+# `if (ret == _Z_RES_OK && _Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_SUBSCRIBERS)) {`), with no Final. A
+# behaviour of a group's answers, not a door.
+[[capability]]
+id = "group-answer-resume"
+kconfig = "WZ_CAP_GROUP_ANSWER_RESUME"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept."
+
 # The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
 # wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico
 # preset: no source of zenoh-pico sets IP_MULTICAST_LOOP, so each socket keeps the system's
@@ -4098,25 +4114,6 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not."
-
-[[capability]]
-id = "outbound-key-canon"
-kconfig = "WZ_CAP_OUTBOUND_KEY_CANON"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset (contract switch C32): zenoh-pico
-# sends the text its key holds
-# (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`)
-# and checks canon form only where its view is made
-# (`vendor/zenoh-pico/src/api/api.c` @ `if (_z_keyexpr_is_canon(name, len) != Z_KEYEXPR_CANON_SUCCESS) {`).
-# Wire-visible both ways: off, a key not in canon form reaches the peers, and a canon key a
-# zenoh-pico peer's canonizer aborts on is sent to it. One switch over the session core's per-face
-# gate (its feature of the same name, through wz-capi-coop's) and the doors' up-front refusal,
-# which reads the core's; the tokio engine's runtime keeps the gate whatever is named.
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it."
 
 [[capability]]
 id = "scouting-ext-read-past"
@@ -12210,29 +12207,6 @@ zenoh-c = "read-past"
 zenoh = "read-past"
 
 [[policy]]
-id = "outbound-key-canon"
-kind = "bool"
-kconfig = "WZ_POLICY_OUTBOUND_KEY_CANON"
-default = "off"
-capability = "outbound-key-canon"
-upstream = "zenoh-pico sends the text its key holds (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and checks canon form only where its view of a key is made."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "visible"
-since = 2
-help = '''
-Whether a key a session declares, asks or sends is held to canon form before it
-leaves. Off, as zenoh-pico, every key is declared and sent as the program holds
-it. On, a key not in canon form is refused, as zenoh refuses one where a key is
-made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
-is declared. A build without the outbound-key-canon capability has only off.
-'''
-
-[policy.original_default]
-zenoh-pico = "off"
-
-[[policy]]
 id = "tls-material-at-link"
 kind = "bool"
 kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
@@ -13501,7 +13475,6 @@ link-admission = "off"
 link-takeover = "keep-held"
 handshake-regions = "off"
 ext-body-rules = "off"
-outbound-key-canon = "off"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
@@ -13631,7 +13604,6 @@ link-admission = "on"
 link-takeover = "keep-held"
 handshake-regions = "on"
 ext-body-rules = "on"
-outbound-key-canon = "on"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"

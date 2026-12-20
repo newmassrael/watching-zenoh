@@ -1230,8 +1230,8 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 /// link is stated `declared`, which names the key by the session's declaration, the put is written
 /// from the head and, once planned, from the plan; where it is stated `literal`, the put is written
 /// from its parts, the whole key on that link, and is never planned. The client, which holds no
-/// dictionary, hears every put either way. Turned red by a session with the dictionary that sends
-/// the bare put the general way (`NotPlain`), by a plan never taken over a link that names the
+/// dictionary, hears every put either way. Turned red by a session with the dictionary that answers
+/// the bare put `NotPlain`, by a plan never taken over a link that names the
 /// key by the declaration, or by a head or a plan taken over one that names it whole.
 #[test]
 #[cfg(feature = "push")]

@@ -562,14 +562,10 @@ fn apfull_advanced_subscriber_recovers_history_from_a_real_pico_cache() {
 /// LEG 3 — wz puts the derived `@adv` keyexpr for a `**`-tailed base ON THE WIRE
 /// and a real zenoh-pico peer SURVIVES it.
 ///
-/// This is the claim R311y544's gate narrowing rests on, taken end to end. The
-/// R300 outbound gate refused `demo/example/**/@adv/pub/**` because that shape
-/// was believed to SIGABRT a real zenoh-pico's canonizer (R299 bug #3), and the
-/// belief was never measured against a pico — the R299 fixture says outright
-/// that it cannot be, since an in-process abort would take the test binary with
-/// it. `layer3_keyexpr_canon` now measures the canonizer directly, in a
-/// subprocess. This leg measures the thing that actually matters: a pico process
-/// on the far end of a session over which wz declares that keyexpr.
+/// A chunk of one byte behind a `**` makes a pico application's canonizer abort
+/// (`layer3_keyexpr_canon` measures which keys, in a subprocess), and `@adv` is
+/// four. This leg measures the thing that actually matters: a pico process on the
+/// far end of a session over which wz declares the derived key.
 ///
 /// The discriminator is pico's LIVENESS, and it is checked the only way a
 /// SIGABRT can be caught — by asking the child for an exit status. A crashed
@@ -578,19 +574,6 @@ fn apfull_advanced_subscriber_recovers_history_from_a_real_pico_cache() {
 /// presenting as a missing sample. That helper's corpse arm is calibrated by its
 /// own unit test (`wait_for_capture_alive_reports_a_corpse_instead_of_waiting`),
 /// which is what stops the assertion below from holding vacuously.
-///
-/// ## The corroboration that was in this file all along
-///
-/// The gate only ever covered the DECLARE paths
-/// (`session_actions::prepare_declare_{subscriber,queryable,token}`). The QUERY
-/// emit path (`send_request_query`) has NO pico-safety check, and the advanced
-/// subscriber's startup history GET for a `**`-tailed base is
-/// `demo/example/**/@adv/**` — the same family the gate refused. So leg 2 above
-/// has been sending that keyexpr to a real zenoh-pico for as long as it has
-/// existed, and pico's cache queryable has been ANSWERING it. A pico that
-/// canonizes the string well enough to match a queryable against it is a pico
-/// that does not abort on it. The evidence against the gate's premise was
-/// already green in the same file; nobody connected it.
 ///
 /// The samples are asserted too, and they are not decoration: they are what
 /// proves the session carried real traffic in the window the declare was on the
@@ -685,10 +668,9 @@ fn apfull_double_star_adv_keyexpr_does_not_crash_a_real_pico_peer() {
     assert!(
         !diagnosis.contains("process exited before"),
         "the real zenoh-pico peer DIED while wz's derived \
-         `demo/example/**/@adv/pub/**` was declared. That is the R299 bug #3 \
-         SIGABRT the R300 gate was built to prevent, and R311y544 narrowed the \
-         gate on the measurement that this keyexpr is outside the bug family — \
-         so this is the measurement being wrong, not a flake.\n{diagnosis}\n\
+         `demo/example/**/@adv/pub/**` was declared. `layer3_keyexpr_canon` measures this keyexpr \
+         outside the family pico's canonizer aborts on, so this is that \
+         measurement being wrong, not a flake.\n{diagnosis}\n\
          --- wz subscriber stderr ---\n{exchanged}"
     );
 

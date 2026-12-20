@@ -13,11 +13,11 @@
 //! overflows the declared bounded-codec capacity (`Codec`) — so they
 //! share one error type rather than three identical ones. The DECLARE
 //! family keeps its own richer `crate::send_declare_error::SendDeclareError`
-//! because it additionally pre-checks the outbound mapping table and
-//! keyexpr pico-safety (failure modes these actions do not have).
+//! because it additionally pre-checks the outbound mapping table (a
+//! failure mode these actions do not have).
 //!
 //! Distinct from `SendDeclareError` (ISP): a publish/query/interest
-//! caller never observes `Keyexpr` / `ReservedMappingIdZero` /
+//! caller never observes `ReservedMappingIdZero` /
 //! `UnknownMappingId` / `MissingKeyexpr`, so those variants are not in
 //! scope here.
 

@@ -57,10 +57,8 @@ struct Entry<J, H> {
     period_ms: u64,
     /// When it is next due; [`u64::MAX`] while it runs, so it is never run alongside itself.
     due_ms: u64,
-    /// The job; `None` while it runs, as its runner holds it then.
+    /// The job; `None` while a thread runs it, as its runner holds it then.
     tick: Option<J>,
-    /// Whether a thread runs it now.
-    running: bool,
     /// Stopped while it ran, or ended by its run: its row stands until its runner has let it go.
     stopped: bool,
     /// What the row holds beside the job, let go of with the row.
@@ -145,7 +143,6 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
                 period_ms,
                 due_ms: now_ms.saturating_add(period_ms),
                 tick: Some(tick),
-                running: false,
                 stopped: false,
                 hold,
             })
@@ -170,7 +167,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         else {
             return Stopped::Not;
         };
-        if entry.running {
+        if entry.tick.is_none() {
             entry.stopped = true;
             return Stopped::Running;
         }
@@ -236,21 +233,17 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         (earliest != u64::MAX).then_some(earliest)
     }
 
-    /// The job that has been due the longest at `now_ms`, moved out for its run and its row marked
-    /// as running. One at a time and not all that are due: a job that stops another must find it
-    /// not yet started.
+    /// The job that has been due the longest at `now_ms` ([`Self::next_due_ms`]), moved out of its
+    /// row for its run. One at a time and not all that are due: a job that stops another must find
+    /// it not yet started.
     pub fn take_next_due(&mut self, now_ms: u64) -> Option<(JobId, J)> {
-        if self.is_closed() {
-            return None;
-        }
+        let due_ms = self.next_due_ms().filter(|due_ms| *due_ms <= now_ms)?;
         let entry = self
             .entries
             .iter_mut()
-            .filter(|entry| entry.due_ms <= now_ms && entry.tick.is_some())
-            .min_by_key(|entry| entry.due_ms)?;
+            .find(|entry| entry.due_ms == due_ms)?;
         let tick = entry.tick.take()?;
         entry.due_ms = u64::MAX;
-        entry.running = true;
         let id = entry.id;
         self.moves.moved();
         Some((id, tick))
@@ -271,7 +264,6 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         if goes_on && !entry.stopped && !closed {
             entry.due_ms = now_ms.saturating_add(entry.period_ms);
             entry.tick = Some(tick);
-            entry.running = false;
             return None;
         }
         entry.stopped = true;
@@ -474,6 +466,17 @@ mod tests {
         assert!(tickers.rearm(1, first.1, true, 40).is_none());
         assert_eq!(tickers.next_due_ms(), Some(50), "put back a period on");
         assert!(tickers.rearm(2, second.1, true, 40).is_none());
+    }
+
+    /// Of two jobs due at once the one due the longest is moved out first, wherever its row lies,
+    /// and the other after it. Turned red by a take of the first row due.
+    #[test]
+    fn the_job_due_the_longest_is_moved_out_first() {
+        let mut tickers = Tickers::reserved(2);
+        assert!(tickers.start(1, 30, job(), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 10, job(), unowned(), 0).is_ok());
+        let order = [40, 40, 40].map(|now_ms| tickers.take_next_due(now_ms).map(|(id, _)| id));
+        assert_eq!(order, [Some(2), Some(1), None]);
     }
 
     /// A table of no rows refuses every start.

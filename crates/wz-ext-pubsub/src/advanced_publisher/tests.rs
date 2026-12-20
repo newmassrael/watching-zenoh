@@ -124,16 +124,38 @@ fn the_adv_key_names_the_id_only_for_a_numbered_publisher() {
     );
 }
 
-/// A base whose `@adv` key the declare seam refuses is refused by the plan, before anything is
-/// declared, whatever the publisher declares: the beacon is a push, which no send seam checks.
-/// Turned red by a plan that checks the base alone, which is canonical.
+/// A publisher whose `@adv` key is no key expression is refused by the plan, before anything is
+/// declared, whatever it declares: for a base out of form, one a canonizer would rewrite among
+/// them, and for metadata out of form. A key a zenoh-pico peer's canonizer stops on is a key
+/// expression and is admitted. Turned red by a plan that judges nothing, or the grammar alone.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_base_whose_adv_key_is_refused_is_refused_before_anything_is_declared() {
+    let check = |base: &str, options| {
+        PublisherPlan::check(base, options, SessionZid::from([0x01]), true).map(|_| ())
+    };
+    for base in [
+        "demo//data",
+        "demo/data/",
+        "demo/foo?bar",
+        "demo/$*/data",
+        "demo/**/*",
+    ] {
+        assert!(
+            matches!(
+                check(base, plain()),
+                Err(AdvancedPublisherError::InvalidAdvKeyexpr(_))
+            ),
+            "{base}"
+        );
+    }
+    let mut metadata = plain();
+    metadata.publisher_detection_metadata = Some("bad?chunk".to_owned());
     assert!(matches!(
-        PublisherPlan::check("demo/**/c/*", plain(), SessionZid::from([0x01]), true),
+        check("demo/data", metadata),
         Err(AdvancedPublisherError::InvalidAdvKeyexpr(_))
     ));
+    assert!(check("demo/**/c/*", plain()).is_ok());
 }
 
 /// The plain publisher is declared with the publisher's own wire knobs, so its matching reads the

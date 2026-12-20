@@ -226,12 +226,12 @@ mod tests {
 
     /// A region whose faces' rows keep no link, the dial role's set lying in its peer's row as
     /// an engine's does.
-    type Region = StateRegion<super::super::NoLink, wz_capi_port::PortCallbacks>;
+    type Region = StateRegion<super::super::LinklessParts, wz_capi_port::PortCallbacks>;
 
     /// A zeroed region of callback set `Abi`, its engine's record of a face as `Region`'s, and an
     /// arena of the bytes its application's half's rows take alone; given back when dropped.
     struct RegionOf<Abi: EngineCallbacks> {
-        region: NonNull<StateRegion<super::super::NoLink, Abi>>,
+        region: NonNull<StateRegion<super::super::LinklessParts, Abi>>,
         rows: SessionArena,
     }
 
@@ -240,7 +240,7 @@ mod tests {
 
     impl<Abi: EngineCallbacks> RegionOf<Abi> {
         fn zeroed() -> Self {
-            let layout = std::alloc::Layout::new::<StateRegion<super::super::NoLink, Abi>>();
+            let layout = std::alloc::Layout::new::<StateRegion<super::super::LinklessParts, Abi>>();
             // SAFETY: the layout is of a type of some bytes.
             let block = unsafe { std::alloc::alloc_zeroed(layout) };
             Self {
@@ -276,7 +276,7 @@ mod tests {
                 core::ptr::drop_in_place(self.region.as_ptr());
                 std::alloc::dealloc(
                     self.region.as_ptr().cast::<u8>(),
-                    std::alloc::Layout::new::<StateRegion<super::super::NoLink, Abi>>(),
+                    std::alloc::Layout::new::<StateRegion<super::super::LinklessParts, Abi>>(),
                 );
             }
         }
@@ -453,7 +453,7 @@ mod tests {
     }
 
     impl wz_capi_port::EngineCallbacks for BigCallbacks {
-        type Places = wz_capi_port::NoPlaces;
+        type Places = ();
         type FaceListeners = ();
     }
 
@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn a_head_keeps_no_place_of_a_face() {
         assert_eq!(
-            size_of::<RegistryRegion<super::super::NoLink, wz_capi_port::PortCallbacks>>(),
+            size_of::<RegistryRegion<super::super::LinklessParts, wz_capi_port::PortCallbacks>>(),
             size_of::<RegistryRegion<WideLink, wz_capi_port::PortCallbacks>>(),
             "no record of a face lies in the head"
         );

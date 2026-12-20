@@ -150,7 +150,7 @@ wz-router-core = { path = "../wz-router-core", features = ["interceptor-rules"] 
 # The access-control rules the document compiles to (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The multicast groups an open joins, as every engine reads them (`open-plan`).
-wz-capi-port = { path = "../wz-capi-port", optional = true, default-features = false, features = ["std"] }
+wz-capi-port = { path = "../wz-capi-port", optional = true, default-features = false, features = ["std", "group-dialects"] }
 # The TLS material an open carries (`open-plan`).
 wz-platform = { path = "../wz-platform", optional = true }
 # The certificate files a document names, read as PEM (`open-plan`).

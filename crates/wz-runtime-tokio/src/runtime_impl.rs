@@ -619,7 +619,8 @@ impl Default for TokioTime {
 /// `fut` raced against `ms` milliseconds of `clock`: [`TimeSource::timeout`] for a future that
 /// borrows, which that one cannot take, so a bound a session keeps on its own clock reaches a
 /// wait that is not `'static`. The future is polled first, as tokio's timeout polls it: one that
-/// is ready when the time passes has finished in time.
+/// is ready when the time passes has finished in time, and one that is never idle is ended all the
+/// same.
 ///
 /// A named future ([`TimeoutOn`]) and not an `async fn`: an `async fn` keeps its argument and
 /// the future it moves into its race as two values of its state, so each bound an open passed
@@ -672,7 +673,12 @@ where
         }
         // SAFETY: as above, for `deadline`.
         let deadline = unsafe { std::pin::Pin::new_unchecked(&mut this.deadline) };
-        deadline.poll(cx).map(|()| Err(TimeoutElapsed))
+        // Outside the task's cooperative budget, which a tokio sleep asks for before it reads the
+        // time: a future that spent the whole budget in its every poll would leave the bound
+        // unread for good. Reading it is one step a poll, so it starves nothing.
+        std::pin::pin!(tokio::task::coop::unconstrained(deadline))
+            .poll(cx)
+            .map(|()| Err(TimeoutElapsed))
     }
 }
 
@@ -893,6 +899,23 @@ mod tests {
     use portable_atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::time::{timeout, Duration as TokioDuration};
+
+    /// A bound ends a future that never goes idle and spends its task's whole cooperative budget
+    /// in every poll, as a loop of socket calls that answer at once does. Turned red by a bound
+    /// whose sleep is read within that budget, which is spent each time its turn comes.
+    #[tokio::test(start_paused = true)]
+    async fn a_bound_ends_a_future_that_spends_the_whole_budget_in_every_poll() {
+        let clock = TokioTime::new();
+        let busy = async {
+            for _ in 0..1 << 20 {
+                tokio::task::coop::consume_budget().await;
+            }
+            "the bound never ended the future"
+        };
+        let bounded = timeout_on(&clock, 10, busy);
+        tokio::time::advance(TokioDuration::from_millis(20)).await;
+        assert_eq!(bounded.await, Err(TimeoutElapsed));
+    }
 
     #[tokio::test]
     async fn tokio_runtime_spawn_resolves_to_future_output() {

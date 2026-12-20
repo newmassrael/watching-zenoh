@@ -42,7 +42,7 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
@@ -397,15 +397,6 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         }) else {
             return Z_ENULL;
         };
-        // Reject a non-canonical keyexpr UP FRONT rather than recording a dead
-        // SSOT entry that never matches yet reported success. This is the same
-        // outbound gate wz's own `Session::declare_subscriber` applies per face,
-        // hoisted so the verdict is uniform whether or not a peer is connected
-        // yet — the registry declares best-effort per face, so a per-face reject
-        // would otherwise be swallowed.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
-            return Z_EINVAL;
-        }
 
         // SAFETY: the caller's contract for the options struct.
         let allowed_origin = unsafe { subscriber_allowed_origin(options) };

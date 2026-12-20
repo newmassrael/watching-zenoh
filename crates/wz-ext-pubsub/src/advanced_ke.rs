@@ -70,11 +70,9 @@ pub const KE_EMPTY: &str = "_";
 /// [`subscriber_adv_ke`] has carried since it was written, which is why the
 /// publisher hardcoding `_` was the odd one out rather than the safe one.
 ///
-/// ⚠ THE RESULT IS NO LONGER WELL-FORMED BY CONSTRUCTION once a caller can
-/// contribute a chunk, so the declare path's
-/// `check_outbound_keyexpr_pico_safe` is what stands between this and the wire.
-/// That check already ran on this expression; it now has a subject it did not
-/// have before, and a bad chunk surfaces as `AdvancedPublisherError::InvalidAdvKeyexpr`.
+/// A caller contributes a chunk, so the result is a key expression only where
+/// that chunk and the base are: the publisher's plan judges it as it is made
+/// and refuses it as `AdvancedPublisherError::InvalidAdvKeyexpr`.
 pub fn publisher_adv_ke(
     base: &str,
     zid_hex: &str,
@@ -279,47 +277,19 @@ pub fn publisher_detection_key<'k>(base: &str, key: &'k mut AdvKey) -> Option<&'
     key.finish().ok()
 }
 
-/// `true` when a DERIVED `@adv` keyexpr may go on the wire.
-///
-/// R311y543 added this predicate because a base wz accepts could derive an
-/// `@adv` form wz's own outbound gate refused, and the commonest base in the
-/// world did it: anything ending in `**` derives `<base>/@adv/pub/**`, which the
-/// gate read as the zenoh-pico SIGABRT shape (R299 bug #3 / R300). Upstream's
-/// own `z_advanced_sub.c` defaults to `demo/example/**`, so the whole recovery
-/// plane was off for the default keyexpr.
-///
-/// R311y544 measured the premise and it was FALSE. Only a chunk of length ONE
-/// holds pico's `in_big_wild` window open, and the chunk immediately after the
-/// base is always `@adv` — four bytes. Every derived channel of every base wz
-/// accepts is therefore safe, pinned by
-/// `tests::no_accepted_base_derives_a_refused_adv_channel` on the wz side and
-/// by `layer3_keyexpr_canon::canon_derived_adv_keyexprs_do_not_abort_pico`
-/// against a real `_z_keyexpr_canonize` in a subprocess.
-///
-/// The predicate STAYS, as a guard rather than as a live degradation: it is one
-/// string walk, the failure it protects against is a remote process abort, and a
-/// future change to the derivation could reopen the window without anyone
-/// noticing. What changed is that its false branch is now an alarm — the caller
-/// logs a warning and reports the outcome through
-/// `AdvancedSubscriber::heartbeat_channel_is_live` — instead of a silent
-/// amputation of the recovery plane.
-pub fn adv_ke_is_outbound_safe(ke: &str) -> bool {
-    wz_session_core::keyexpr_canon::is_outbound_pico_safe(ke)
-}
-
 #[cfg(test)]
 mod tests {
     use wz_session_core::text_out::FixedText;
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
-    use super::{
-        adv_ke_is_outbound_safe, history_get_ke, publisher_adv_ke, publisher_detection_ke,
-        recovery_get_ke, subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke,
-        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB,
-    };
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     use super::{entity_adv_ke, KE_ADV_SUB, KE_ADV_UHLC};
+    use super::{
+        history_get_ke, publisher_adv_ke, publisher_detection_ke, recovery_get_ke,
+        subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke, write_publisher_detection_ke,
+        write_recovery_get_ke, KE_ADV_PUB,
+    };
     use crate::advanced_contract::AdvancedContract;
 
     /// An entity's key written from its zid's bytes and its id is the text the hex spellings
@@ -473,38 +443,12 @@ mod tests {
         );
     }
 
-    /// R311y544 — this test used to assert the OPPOSITE, and pinned the
-    /// premise of R311y543's degradation: that the derived heartbeat keyexpr
-    /// for a `**`-tailed base is refused by wz's own outbound gate. The
-    /// refusal was a false positive. A subprocess probe of the real
-    /// `_z_keyexpr_canonize`
-    /// (`layer3_keyexpr_canon::canon_derived_adv_keyexprs_do_not_abort_pico`)
-    /// shows every derived `@adv` form canonizing to itself, and the gate has
-    /// been narrowed to pico's actual bug window. So a `**`-tailed base — which
-    /// is upstream's own `z_advanced_sub.c` default — gets its recovery plane.
+    /// Every channel an advanced subscriber derives of a base in canon form, a `**`-tailed base
+    /// among them, is in canon form too, so it is declared and asked as it is made. Turned red by
+    /// a derivation whose chunk after the base a `**` would absorb.
     #[test]
-    fn a_double_star_base_derives_adv_keyexprs_the_outbound_gate_accepts() {
-        assert!(adv_ke_is_outbound_safe("demo/example/**"));
-        let derived = publisher_detection_ke("demo/example/**");
-        assert_eq!(derived, "demo/example/**/@adv/pub/**");
-        assert!(
-            adv_ke_is_outbound_safe(&derived),
-            "{derived} is safe on a real zenoh-pico; refusing it silently \
-             removed the heartbeat / history / recovery channels"
-        );
-    }
-
-    /// The structural reason the degradation path is now unreachable for any
-    /// base wz itself accepts, stated as a test rather than as a comment: the
-    /// chunk immediately after the base is always `@adv`, four bytes, and only
-    /// a ONE-byte chunk holds pico's `in_big_wild` window open. So no accepted
-    /// base can derive a refused `@adv` channel.
-    ///
-    /// The predicate stays in the code as a guard — it is cheap, and the
-    /// alternative to a wrong answer here is a remote SIGABRT — but this
-    /// pins that it is a guard and not a live degradation.
-    #[test]
-    fn no_accepted_base_derives_a_refused_adv_channel() {
+    fn every_key_derived_of_a_canon_base_is_in_canon_form() {
+        use wz_session_core::keyexpr_canon::validate_keyexpr;
         for base in [
             "demo/example/**",
             "**",
@@ -512,35 +456,21 @@ mod tests {
             "**/a",
             "demo/example/thing",
             "demo/*/thing",
-            "a/b/c",
             "**/a/b",
+            "**/c/*",
         ] {
-            assert!(
-                adv_ke_is_outbound_safe(base),
-                "fixture base `{base}` must itself be accepted"
-            );
-            assert!(
-                adv_ke_is_outbound_safe(&publisher_detection_ke(base)),
-                "heartbeat channel refused for base `{base}`"
-            );
-            assert!(
-                adv_ke_is_outbound_safe(&history_get_ke(base)),
-                "history channel refused for base `{base}`"
-            );
-            assert!(
-                adv_ke_is_outbound_safe(&recovery_get_ke(base, "a0b1c2d3e4f5", 1)),
-                "recovery channel refused for base `{base}`"
-            );
+            assert_eq!(validate_keyexpr(base), Ok(()), "{base}");
+            for derived in [
+                publisher_detection_ke(base),
+                history_get_ke(base),
+                recovery_get_ke(base, "a0b1c2d3e4f5", 1),
+            ] {
+                assert_eq!(validate_keyexpr(&derived), Ok(()), "{derived}");
+            }
         }
-    }
-
-    /// The other half: an EXACT base derives a safe heartbeat keyexpr, so the
-    /// degradation must not fire for it. Without this the fix could be "never
-    /// declare a heartbeat subscriber" and the test above would still pass.
-    #[test]
-    fn an_exact_base_derives_a_heartbeat_ke_the_outbound_gate_accepts() {
-        let derived = publisher_detection_ke("demo/example/thing");
-        assert_eq!(derived, "demo/example/thing/@adv/pub/**");
-        assert!(adv_ke_is_outbound_safe(&derived));
+        assert_eq!(
+            publisher_detection_ke("demo/example/**"),
+            "demo/example/**/@adv/pub/**"
+        );
     }
 }

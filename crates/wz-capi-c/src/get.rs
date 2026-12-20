@@ -1440,9 +1440,6 @@ pub(crate) unsafe fn get_with_selector(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
-            return Z_EINVAL;
-        }
         let opts = with_session_timeout(opts, held.queries_default_timeout_ms());
         let opts = stated.apply(opts);
         // A large value the session copies into its provider, so that a peer that negotiated

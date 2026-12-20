@@ -1420,6 +1420,13 @@ config WZ_CAP_GROUP_JOIN_RETRY
 	  A group's join the stack has not answered by the open's timeout is given up, and one whose session did not go past its first step by then is stopped (a join again once the group was up by the reconnect attempt's bound, each by the bound the group's endpoint states); a join that came to nothing before any was up is tried again at the pace of the open's listen retry while it lasts (wz-own). Off, a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once, as zenoh-pico's open of a group fails with its transport; a group lost once up is joined again past its reopen wait either way.
 	  Exported by: pico, c.
 
+config WZ_CAP_GROUP_ANSWER_RESUME
+	bool "group-answer-resume"
+	default n
+	help
+	  A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept.
+	  Exported by: pico, c.
+
 config WZ_CAP_MULTICAST_LOOPBACK
 	bool "multicast-loopback"
 	default n
@@ -1593,13 +1600,6 @@ config WZ_CAP_EXT_BODY_RULES
 	default n
 	help
 	  The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not.
-	  Exported by: pico.
-
-config WZ_CAP_OUTBOUND_KEY_CANON
-	bool "outbound-key-canon"
-	default n
-	help
-	  The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it.
 	  Exported by: pico.
 
 config WZ_CAP_SCOUTING_EXT_READ_PAST

@@ -469,10 +469,10 @@ mod tests {
             "the region holds every set the plan counts"
         );
         let mut places = std::boxed::Box::new(MaybeUninit::<
-            StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
+            StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
         >::uninit());
         let at = NonNull::from(&mut *places)
-            .cast::<StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>>();
+            .cast::<StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>>();
         let start = at.as_ptr() as usize;
         // SAFETY: the places are this test's box, holding no value and reached by the table alone,
         // which is dropped before the next one is placed and before the box.
@@ -481,7 +481,7 @@ mod tests {
         assert!((start
             ..=start
                 + core::mem::size_of::<
-                    StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
+                    StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
                 >())
             .contains(&(rooms.as_ptr() as usize)));
         drop(rooms);
@@ -534,15 +534,15 @@ mod tests {
     fn the_plain_tables_take_the_plans_rows_in_the_places() {
         let held = crate::arena::held_queries(&SessionLimits::BUILD).expect("the build's own");
         let mut places = std::boxed::Box::new(MaybeUninit::<
-            StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
+            StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
         >::uninit());
         let at = NonNull::from(&mut *places)
-            .cast::<StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>>();
+            .cast::<StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>>();
         let start = at.as_ptr() as usize;
         let within = start
             ..=start
                 + core::mem::size_of::<
-                    StatePlaces<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
+                    StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
                 >();
         // SAFETY: the places are this test's box, holding no value and reached by the tables alone,
         // which are dropped before it.
@@ -623,7 +623,7 @@ mod tests {
         use wz_session_core::key_arena::block_bytes;
         use wz_session_core::row_pool::PeerSlot;
         let crate::image::Taken { state, engine } = crate::image::take::<
-            OwnState<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
+            OwnState<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
             crate::image::NoChildren,
         >(&crate::arena::AllocatorMemory)
         .expect("the test allocator answers");
@@ -663,7 +663,7 @@ mod tests {
                 (start
                     ..start
                         + core::mem::size_of::<
-                            OwnState<crate::engine::NoLink, wz_capi_port::PortCallbacks>,
+                            OwnState<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
                         >())
                     .contains(&places),
                 "the places lie in the state"

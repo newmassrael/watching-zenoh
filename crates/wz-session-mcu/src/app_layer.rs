@@ -596,7 +596,6 @@ mod tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
-            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 

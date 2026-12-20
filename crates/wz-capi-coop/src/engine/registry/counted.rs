@@ -162,12 +162,12 @@ mod tests {
         // SAFETY: the budget outlives the table, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let sets = super::super::Sets::counted(keys, plan.peers(), &limits);
-        let mut table = MaybeUninit::<FaceTable<super::super::NoLink>>::uninit();
+        let mut table = MaybeUninit::<FaceTable<super::super::LinklessParts>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
         let table = unsafe {
             sets.write_face_table(
-                NonNull::from(&mut table).cast::<FaceTable<super::super::NoLink>>(),
+                NonNull::from(&mut table).cast::<FaceTable<super::super::LinklessParts>>(),
                 super::super::test_faces::no_link_rows(plan.peers().sets()),
             );
             table.assume_init()
