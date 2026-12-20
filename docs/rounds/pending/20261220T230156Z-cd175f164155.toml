@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get no longer waits behind a face another send holds, and a UDP port's link read hands a new source to the port without losing its wake.
+'''
+changes = '''
+capi-coop own_after_take blocks only when one held place is left, else retries every LOOK_US; runtime-coop udp_link sets waits_moved when a link's read starts waiting for a buffer; a test holds the link read's new-source step on one port.
+'''
+verification = '''
+forms 30/30 pass; cargo test -p wz-capi-coop --all-features --lib 2229 passed, 15 failed, all 15 known, 0 new; listen_host:: 10 of 10 runs 65 passed 0 failed.
+'''
+carry = '''
+Defect fix judged on correctness; image bytes not measured in this round.
+'''
