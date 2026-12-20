@@ -3973,7 +3973,7 @@ where
 
 /// The fan-out of a query already read into the record each matched queryable is handed
 /// (`query`), which [`fire_query`] projects out of a Query.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[cfg(all(feature = "request-query", feature = "storage-profile"))]
 fn fire_record<L: LocalQueryables, X>(
     queryables: &mut L,
     cx: &mut X,
