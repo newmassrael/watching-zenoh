@@ -18133,30 +18133,6 @@ mod parts_size_tests {
         );
     }
 
-    /// What a group's row's send place holds of the group, in the form kept: a handle on the
-    /// transmit state laid once per group, and the declarations it names keys by. Named beside the
-    /// form not kept, the transmit state and the transport's cell by value, which every row of the
-    /// face table would grow by. Turned red by a send part that holds the transmit state rather
-    /// than a handle on it.
-    #[cfg(feature = "group")]
-    #[test]
-    fn a_group_rows_send_part_is_a_handle_on_its_transmit_state() {
-        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
-        type Clock = wz_runtime_posix::host::Clock;
-        type Sink = super::super::SinkOf<Links>;
-        type Group = super::super::GroupOf<Links>;
-        let handle = core::mem::size_of::<super::super::group::GroupTx<Sink, Clock, Group>>();
-        let by_value = core::mem::size_of::<super::super::group::GroupCore<Sink, Clock, Group>>()
-            + core::mem::size_of::<wz_session_mcu::group_drive::GroupLinkCell<Group>>();
-        std::println!(
-            "a group row's send part, closed host links: {handle} B as a handle, {by_value} B by value"
-        );
-        assert!(
-            handle < by_value,
-            "the handle ({handle} B) is smaller than the state it reaches ({by_value} B)"
-        );
-    }
-
     /// A row's read column holds a link's pump or a group's handles in one place, so every face
     /// row is as large as the larger of them, not their sum. Turned red by a column that holds the
     /// group's handles beside the link's pump (`LinkRx` with a field of each).

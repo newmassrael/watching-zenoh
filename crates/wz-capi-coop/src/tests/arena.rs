@@ -1240,8 +1240,6 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join", 8),
             ("session place", 136),
             ("join row", 1_264),
-            ("transmit state", 1_104),
-            ("link cell", 16),
             ("join facts", 64),
             ("row cells", 80),
             ("member table", 9_600),

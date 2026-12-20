@@ -58,6 +58,7 @@ use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_interest, multicast_tx_publication,
 };
 use wz_session_core::owned_send::with_send;
+#[cfg(feature = "queryable")]
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
@@ -4830,6 +4831,36 @@ mod row_cells_tests {
         );
     }
 
+    /// What a join's sends dropped is counted on each message's priority, the replies apart, and a
+    /// join that begins counts its own from none. Turned red by a drop counted on another priority
+    /// (`RowCells::count_drop`), a reply counted among the messages
+    /// (`RowCells::count_reply_drop`), or a renewal that leaves them (`RowCells::renew`).
+    #[cfg(any(
+        feature = "transport-stats",
+        all(feature = "std", feature = "app-transport")
+    ))]
+    #[test]
+    fn a_groups_drops_are_counted_on_their_priority_and_the_replies_apart() {
+        let mut row = RowCells::new();
+        row.count_drop(Priority::DEFAULT);
+        row.count_drop(Priority::DEFAULT);
+        row.count_reply_drop();
+        let counted = |row: &RowCells| {
+            row.drops
+                .messages
+                .iter()
+                .map(|drops| drops.load(Ordering::Relaxed))
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let mut expected = alloc::vec![0; Priority::NUM];
+        expected[Priority::DEFAULT as usize] = 2;
+        assert_eq!(counted(&row), expected);
+        assert_eq!(row.drops.replies.load(Ordering::Relaxed), 1);
+        row.renew();
+        assert_eq!(counted(&row), [0; Priority::NUM], "a join's own");
+        assert_eq!(row.drops.replies.load(Ordering::Relaxed), 0);
+    }
+
     /// The frame a message left open is owed the session's next step once however many messages
     /// ride it, so the row is armed for the first alone, and a step that reached the stage owes
     /// none. Turned red by an owe that answers fresh twice (`RowCells::owe_drive`), or a reach that
@@ -4845,220 +4876,6 @@ mod row_cells_tests {
         row.drove();
         assert!(!row.owes_drive(), "the step sent it");
         assert!(row.owe_drive(), "the next frame asks again");
-    }
-}
-
-#[cfg(test)]
-mod split_tests {
-    use super::*;
-    use alloc::rc::Rc;
-    use alloc::vec::Vec;
-    use core::cell::RefCell;
-
-    /// The address a member's datagrams come from.
-    fn member() -> SocketAddr {
-        SocketAddr::from(([192, 0, 2, 7], 7447))
-    }
-
-    /// What the half that sends was handed, in order.
-    type Sent = Rc<RefCell<Vec<Vec<u8>>>>;
-
-    /// The half that sends.
-    struct Socket(Sent);
-
-    impl GroupTransport for Socket {
-        fn open(&mut self) -> bool {
-            true
-        }
-
-        fn close(&mut self) {}
-
-        fn service(&self) {}
-
-        fn carrier_up(&self) -> bool {
-            true
-        }
-
-        fn send_to_group(&mut self, datagram: &[u8]) {
-            self.0.borrow_mut().push(datagram.to_vec());
-        }
-
-        fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
-            self.0.borrow_mut().push(datagram.to_vec());
-            GroupSend::Sent
-        }
-
-        // Its receive was taken out.
-        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            false
-        }
-    }
-
-    /// A receive half that lends a member's `b"ask"` at every receive, and says whether it failed.
-    struct Half {
-        failed: bool,
-    }
-
-    impl GroupReceive for Half {
-        fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            f(b"ask", member());
-            true
-        }
-
-        fn failed(&self) -> bool {
-            self.failed
-        }
-
-        fn close(&mut self) {}
-    }
-
-    /// The face's link, opened, in a cell of its own, the session's side of it over a half that
-    /// failed or not, and what the link sent.
-    fn joined(
-        failed: bool,
-    ) -> (
-        Box<FaceLinkCell<Socket>>,
-        FaceLink<Socket>,
-        GroupSide<Socket, Half>,
-        Sent,
-    ) {
-        let sent = Rc::new(RefCell::new(Vec::new()));
-        let cell = Box::new(GroupLinkCell::new(Socket(Rc::clone(&sent))));
-        // SAFETY: the cell is boxed, so it does not move, and the test holds it past every handle.
-        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
-        assert!(link.open());
-        let side = GroupSide::new(link, Half { failed });
-        (cell, link, side, sent)
-    }
-
-    /// The session's side of a group reads on the half split out of its transport, apart from the
-    /// cell the face sends through, in either form: a reply sent through the face's link inside
-    /// the read leaves on the socket, and a receive half that failed ends the link as a lost
-    /// carrier does. Turned red by a side that reads through the face's cell (the send would find
-    /// it held), or a carrier that does not read the half (`GroupSide::carrier_up`).
-    #[test]
-    fn a_reply_sent_inside_the_sessions_read_leaves_on_the_socket() {
-        let (_cell, link, mut side, sent) = joined(false);
-        let mut face = link;
-        let mut answered = None;
-        assert!(side.recv_with(&mut |bytes, from| {
-            assert_eq!((bytes, from), (&b"ask"[..], member()));
-            answered = Some(face.try_send_to_group(b"reply"));
-        }));
-        assert_eq!(answered, Some(GroupSend::Sent));
-        assert_eq!(sent.borrow().as_slice(), [b"reply".to_vec()]);
-        assert!(side.carrier_up());
-        let (_cell, _link, broken, _sent) = joined(true);
-        assert!(!broken.carrier_up(), "a failed receive half ends the link");
-    }
-
-    /// The session's side of a group, closed as its session ends, ends the link the group's
-    /// senders share at once: a send after it carries nothing, though the half that sends is let
-    /// go of only by its holder. The CONTROL is the send before the close, which leaves. Turned
-    /// red by a close that leaves the send half carrying until it is let go of
-    /// (`GroupSide::close`, `GroupLink::end`).
-    #[test]
-    fn a_send_after_the_sessions_side_closed_carries_nothing() {
-        use wz_session_mcu::group_drive::GroupPort;
-
-        let (_cell, link, mut side, sent) = joined(false);
-        assert_eq!(
-            link.sender().send_now(b"before"),
-            Some(GroupSend::Sent),
-            "CONTROL: the open link carries it"
-        );
-        side.close();
-        assert!(!link.is_open(), "the session's end is the link's");
-        assert_eq!(link.sender().send_now(b"after"), None);
-        assert_eq!(sent.borrow().as_slice(), [b"before".to_vec()]);
-    }
-
-    /// A receive half that holds the interface's carrier and counts the passes of its input path.
-    struct Control {
-        carrier: bool,
-        passes: Cell<usize>,
-    }
-
-    impl GroupReceive for Control {
-        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            false
-        }
-
-        fn carrier_up(&self) -> bool {
-            self.carrier
-        }
-
-        fn service(&self) {
-            self.passes.set(self.passes.get() + 1);
-        }
-
-        fn close(&mut self) {}
-    }
-
-    /// The session's side of a group reads its carrier and serves its input off the receive half
-    /// its reader holds, and reaches nothing of the half the group's senders share for either: a
-    /// half whose carrier went ends the link though the send half's is up. The CONTROL is the same
-    /// side over a half whose carrier is up. Turned red by a side that reads either off the send
-    /// half (`GroupSide::carrier_up`, `GroupSide::service`).
-    #[test]
-    fn a_sessions_side_reads_its_carrier_and_input_off_its_receive_half() {
-        let (_cell, link, _side, _sent) = joined(false);
-        let control = |carrier| Control {
-            carrier,
-            passes: Cell::new(0),
-        };
-        let up = GroupSide::new(link, control(true));
-        assert!(up.carrier_up(), "CONTROL: the half's carrier is up");
-        let down = GroupSide::new(link, control(false));
-        assert!(
-            !down.carrier_up(),
-            "the half's carrier went, though the send half's is up"
-        );
-        down.service();
-        assert_eq!(down.rx.passes.get(), 1, "the half served its input");
-    }
-
-    /// A send half that reaches its group at the address it holds, where it holds one.
-    struct Addressed(Option<SocketAddr>);
-
-    impl GroupTransport for Addressed {
-        fn open(&mut self) -> bool {
-            true
-        }
-
-        fn close(&mut self) {}
-
-        fn service(&self) {}
-
-        fn carrier_up(&self) -> bool {
-            true
-        }
-
-        fn send_to_group(&mut self, _datagram: &[u8]) {}
-
-        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            false
-        }
-
-        fn group_addr(&self) -> Option<SocketAddr> {
-            self.0
-        }
-    }
-
-    /// The session's side of a group names the group's address as the half the group's senders
-    /// share names it, through the handle the face shares, and none where that half states none.
-    /// Turned red by a side or a handle that leaves the call to the provided answer (`GroupSide`,
-    /// `GroupLink`).
-    #[test]
-    fn a_sessions_side_names_the_groups_address_as_its_send_half_does() {
-        let at = SocketAddr::from(([224, 0, 0, 1], 40_000));
-        for stated in [Some(at), None] {
-            let cell = Box::new(GroupLinkCell::new(Addressed(stated)));
-            // SAFETY: the cell is boxed, so it does not move, and outlives the handle.
-            let link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
-            let side = GroupSide::new(link, Half { failed: false });
-            assert_eq!(side.group_addr(), stated);
-        }
     }
 }
 
@@ -5379,30 +5196,6 @@ mod place_tests {
         InRow::of(held)
     }
 
-    /// What a group's transmit state counts is in words of the session's lock kind: where threads
-    /// share the session under the face's locks, one thread counts a drop and another reads it with
-    /// no hold of the group's send path. Turned red by counts kept in cells (`GroupTxCounts`),
-    /// which no other thread may read. The one-lock form reads them under the session's lock, as
-    /// one task's cells.
-    #[cfg(all(feature = "std", feature = "threads", not(wz_one_lock)))]
-    #[test]
-    fn a_groups_counts_are_counted_on_one_thread_and_read_on_another() {
-        use wz_session_mcu::group_drive::GroupTxCounts;
-        type Runtime =
-            super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>;
-
-        let counts = GroupTxCounts::<Runtime>::default();
-        counts.count_drop(Priority::DEFAULT);
-        counts.count_drop(Priority::DEFAULT);
-        let read = std::thread::scope(|scope| {
-            scope
-                .spawn(|| (counts.drops(Priority::DEFAULT), counts.drops_total()))
-                .join()
-        });
-        assert_eq!(read.ok(), Some((2, 2)), "the other thread reads both drops");
-        assert!(!counts.announced(), "no JOIN left");
-    }
-
     /// The cells of a join, left to the heap for as long as the tests run, as a session's row
     /// holds them.
     fn join_cells() -> JoinShared {
@@ -5663,55 +5456,6 @@ mod place_tests {
             [at_talking],
             "the silent member's lease passed at 5,001"
         );
-    }
-
-    /// The read slot waits in the receive half of the session its place holds, which goes with the
-    /// session when the place lets it go, so no wait is made in a half the group no longer holds.
-    /// The CONTROL is the place before a build, which holds none. Turned red by a place that hands
-    /// no half, or keeps one its session let go of (`GroupPlace::receive`).
-    #[test]
-    fn a_places_receive_half_is_its_sessions_and_goes_with_it() {
-        struct Waits;
-
-        impl GroupReceive for Waits {
-            fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-                false
-            }
-
-            fn awaits_input(&self) -> bool {
-                true
-            }
-
-            fn close(&mut self) {}
-        }
-
-        let wire = Rc::new(RefCell::new(Wire::default()));
-        let cell = alloc::boxed::Box::new(GroupLinkCell::new(Socket(Rc::clone(&wire))));
-        // SAFETY: the cell is boxed, so it does not move, and it outlives the place, which is
-        // dropped first.
-        let link: FaceLink<Socket> = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
-        let shared = join_cells();
-        let mut place = Placed::<GroupSide<Socket, Waits>>::empty();
-        assert!(place.receive().is_none(), "CONTROL: no session, no half");
-        let plain = seed(&wire, &shared);
-        build(
-            &mut place,
-            Seed {
-                transport: GroupSide::new(link, Waits),
-                params: plain.params,
-                shared: plain.shared,
-                #[cfg(feature = "transport-stats")]
-                stats: plain.stats,
-                due: None,
-                table: plain.table,
-            },
-        );
-        assert!(
-            place.receive().is_some_and(|rx| rx.awaits_input()),
-            "the session's half"
-        );
-        place.leave();
-        assert!(place.receive().is_none(), "the half went with the session");
     }
 
     /// A group's read asks its sink before each datagram, as before each record of one: a sink
@@ -6571,108 +6315,6 @@ mod place_tests {
         );
     }
 
-    /// The stack's waits as the session's pace holds them: each wait for room is counted by the
-    /// handle it names, with the time it asked for, and answered as `room` says.
-    #[derive(Default)]
-    struct Rooms {
-        on_seven: core::sync::atomic::AtomicU32,
-        other: core::sync::atomic::AtomicU32,
-        wait_us: core::sync::atomic::AtomicU64,
-        room: core::sync::atomic::AtomicBool,
-    }
-
-    /// A handle on [`Rooms`] the pace holds, so the test reads what the waits were asked.
-    struct Waits(alloc::sync::Arc<Rooms>);
-
-    impl LinkWaits for Waits {
-        type Wake = wz_runtime_coop::session_drive::StackWake;
-
-        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
-
-        fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-            use core::sync::atomic::Ordering::Relaxed;
-            let count = if on == WaitOn::Socket(7) {
-                &self.0.on_seven
-            } else {
-                &self.0.other
-            };
-            count.fetch_add(1, Relaxed);
-            self.0.wait_us.store(timeout_us, Relaxed);
-            self.0.room.load(Relaxed)
-        }
-    }
-
-    /// What a group's row lets go of, noted in `log` as it goes: a transport, which notes its
-    /// close too, or the pace of a driver, which goes with its driver.
-    struct Noted {
-        log: Rc<RefCell<alloc::vec::Vec<&'static str>>>,
-        gone: &'static str,
-        closed: &'static str,
-    }
-
-    impl Drop for Noted {
-        fn drop(&mut self) {
-            self.log.borrow_mut().push(self.gone);
-        }
-    }
-
-    impl GroupTransport for Noted {
-        fn open(&mut self) -> bool {
-            true
-        }
-
-        fn close(&mut self) {
-            self.log.borrow_mut().push(self.closed);
-        }
-
-        fn service(&self) {}
-
-        fn carrier_up(&self) -> bool {
-            true
-        }
-
-        fn send_to_group(&mut self, _datagram: &[u8]) {}
-
-        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            false
-        }
-    }
-
-    impl Pace for Noted {
-        fn pass(&self) {}
-
-        fn now_us(&self) -> u64 {
-            0
-        }
-
-        fn wait_room(&self, _room: WaitOn, _wait_us: u64) -> bool {
-            true
-        }
-    }
-
-    /// A transmit state of a test's group row.
-    type RowCore = GroupCore<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>;
-
-    /// A row's driver made, the first half of its join (`ReadyDriver::over`).
-    type RowHeld = ReadyDriver<Noted, DriverPace<Noted>>;
-
-    /// The transmit state of a made driver, the second half of its join (`ReadyDriver::placed`).
-    fn made(held: RowHeld) -> RowCore {
-        held.placed(&params(), &SessionLimits::BUILD)
-    }
-
-    /// What makes a transmit state over a row's transport, its driver waiting with `pace` and
-    /// keeping what a full socket refuses where the build keeps it.
-    fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowHeld> {
-        move |link| {
-            ReadyDriver::over(link, &params(), true, move |sender| DriverPace {
-                pace: PlacedRef::of_static(alloc::boxed::Box::leak(alloc::boxed::Box::new(pace))),
-                room: None,
-                link: sender,
-            })
-        }
-    }
-
     /// The session's groups' rows hold a row for each group its config states, made at the open,
     /// holding no join until one is held in it, and the face table's groups' store over them
     /// reaches each row's group part inside its row: a handle on a row reaches the row's member
@@ -6817,6 +6459,7 @@ mod place_tests {
     fn test_facts() -> JoinFacts {
         JoinFacts {
             face: HeldFace::new(FIRST_GROUP_PLACE, 0),
+            params: params(),
             answering: Answering {
                 row: 0,
                 told: GroupDeclarations::Entities,
@@ -6840,240 +6483,60 @@ mod place_tests {
 
     /// A handle on the cells `row` holds, which the test reads across the row's placements as a
     /// join's handles do.
-    fn cells_of<K: ?Sized + DynSink, C: ClockSource, G>(row: &GroupRow<K, C, G>) -> JoinShared {
+    fn cells_of(row: &GroupRow) -> JoinShared {
         // SAFETY: the row lies on the test's frame past the handle, and the handle is the cells'
         // own place, the one a placing renews them through (`InRow::at`).
         unsafe { InRow::at(core::ptr::NonNull::new_unchecked(row.cells.get())) }
     }
 
-    /// A group's row keeps a join in place until another replaces it: a join whose transmit state
-    /// was not made closes its transport and leaves the join before's state and cells, a join
-    /// made replaces the state and renews the cells where they lie, which a handle of the join
-    /// before then reaches, and the row lets its transport go as it goes. The driver holds the
-    /// session's pace by a handle that counts nothing, so its own drop leaves no mark here. Turned
-    /// red by a row that lets the join before go ahead of the transmit state made, renews the cells
-    /// for a refused join, keeps a made join's cells as the join before left them, or leaves a
-    /// refused join's transport open (`GroupRow::begin`).
+    /// A group's row keeps what its join is until another join is held in it: a join that begins
+    /// renews the cells where they lie, which a handle of the join before then reaches; one whose
+    /// link was not placed is over with no end to read, and leaves the facts of the join before;
+    /// one held writes its own. Turned red by a row that renews no cells for a join that begins or
+    /// moves them (`GroupRow::begin`), reads a refused join as one that runs (`GroupRow::refuse`),
+    /// or lets the facts go ahead of a join held (`GroupRow::hold`).
     #[test]
-    fn a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport() {
-        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
-        let noted = |gone, closed| Noted {
-            log: Rc::clone(&log),
-            gone,
-            closed,
+    fn a_groups_row_keeps_its_joins_facts_until_another_join_is_held() {
+        let at = |generation| JoinFacts {
+            face: HeldFace::new(FIRST_GROUP_PLACE, generation),
+            ..test_facts()
         };
-        let row = GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>::vacant();
+        let row = GroupRow::vacant();
         // SAFETY: the row lies on this frame past every handle the test makes of it, and no
-        // reference made through one is live across a placement.
+        // reference made through one is live across a call that writes it.
         unsafe {
-            row.place(
-                noted("first transport", "first closed"),
-                test_facts(),
-                joined_over(noted("first pace", "")),
-                made,
-            )
+            row.begin();
+            row.hold(at(1));
         }
-        .expect("the heap takes the driver");
         let first = cells_of(&row);
         first.stop.set(true);
-        assert!(log.borrow().is_empty(), "CONTROL: nothing went");
+        assert!(row.facts().face == at(1).face, "CONTROL: the join held");
 
         // SAFETY: as above.
-        let refused = unsafe {
-            row.place(
-                noted("second transport", "second closed"),
-                test_facts(),
-                |_link| None,
-                made,
-            )
-        };
-        assert!(refused.is_none());
-        assert_eq!(*log.borrow(), ["first transport", "second closed"]);
+        let begun = unsafe { row.begin() };
         assert!(
-            first.stop.get(),
-            "the join before's cells stay as it left them"
-        );
-
-        // SAFETY: as above.
-        unsafe {
-            row.place(
-                noted("third transport", ""),
-                test_facts(),
-                joined_over(noted("third pace", "")),
-                made,
-            )
-        }
-        .expect("the heap takes the driver");
-        let third = cells_of(&row);
-        assert_eq!(
-            *log.borrow(),
-            ["first transport", "second closed", "second transport"]
-        );
-        assert!(
-            core::ptr::eq(&*first, &*third),
+            core::ptr::eq(&*first, begun),
             "a handle of the join before reaches the join that replaced it"
         );
-        assert!(!first.stop.get(), "the join made renewed the cells");
-        log.borrow_mut().clear();
-        drop(row);
-        assert_eq!(*log.borrow(), ["third transport"]);
-    }
-
-    /// A join refused at its driver's hold makes no transmit state and leaves the state and the
-    /// cells of the join before in place, read through that join's handles: the refusal comes
-    /// before anything of the join before is let go of. The CONTROL is the join before's state and
-    /// cells, read before the refusal. Turned red by a row that lets the state go or renews the
-    /// cells ahead of the hold, or makes a state for a join whose hold refused it
-    /// (`GroupRow::begin`).
-    #[test]
-    fn a_refused_join_leaves_the_join_befores_state_in_place() {
-        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
-        let noted = |gone, closed| Noted {
-            log: Rc::clone(&log),
-            gone,
-            closed,
-        };
-        let row = GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>::vacant();
-        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
-        // reference made through one is live across a placement.
-        unsafe {
-            row.place(
-                noted("first transport", ""),
-                test_facts(),
-                joined_over(noted("first pace", "")),
-                made,
-            )
-        }
-        .expect("the heap takes the driver");
-        // SAFETY: the row lies on this frame past the handle, and its state is read through shared
-        // references alone.
-        let state = unsafe { InRow::at(core::ptr::NonNull::from(row.core())) };
-        let cells = cells_of(&row);
-        assert!(!state.announced(), "CONTROL: the state before is read");
-        cells.ask_join();
+        assert!(!first.stop.get(), "the join that began renewed the cells");
+        assert_eq!(begun.finished(), Some(false), "CONTROL: a join under way");
+        row.refuse();
+        assert_eq!(row.cells().finished(), None, "no end to read of it");
         assert!(
-            cells.join_asked.load(core::sync::atomic::Ordering::Relaxed),
-            "CONTROL: the cells before are read"
+            row.facts().face == at(1).face,
+            "the facts of the join before stay"
         );
-        let mut made_any = false;
-        // SAFETY: as above.
-        let refused = unsafe {
-            row.place(
-                noted("second transport", "second closed"),
-                test_facts(),
-                |_link| None,
-                |held: RowHeld| {
-                    made_any = true;
-                    made(held)
-                },
-            )
-        };
-        assert!(refused.is_none(), "the hold refused the join");
-        assert!(!made_any, "a refused join makes no transmit state");
-        assert!(!state.announced(), "the state before is read where it lies");
-        assert!(
-            cells.join_asked.load(core::sync::atomic::Ordering::Relaxed),
-            "the cells before stay"
-        );
-        assert_eq!(
-            *log.borrow(),
-            ["first transport", "second closed"],
-            "only the transport went: the refused join's own closed"
-        );
-    }
 
-    /// A first join refused at its driver's hold, with no join before it, closes its transport and
-    /// lets it go at once, as nothing reaches it, and the row holds no join: nothing to run again
-    /// on, and a join placed after it is the row's first, let go of with the row. Turned red by a
-    /// row that keeps the refused transport with nothing marking it (`GroupRow::place` leaving it
-    /// where no join was held before), which the row's drop then never lets go of, or one that
-    /// reads the refused join as held (`GroupRow::holds`).
-    #[test]
-    fn a_first_join_refused_lets_its_transport_go_and_the_row_holds_nothing() {
-        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
-        let noted = |gone, closed| Noted {
-            log: Rc::clone(&log),
-            gone,
-            closed,
-        };
-        let row = GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>::vacant();
-        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
-        // reference made through one is live across a placement.
-        let refused = unsafe {
-            row.place(
-                noted("first transport", "first closed"),
-                test_facts(),
-                |_link| None,
-                made,
-            )
-        };
-        assert!(refused.is_none(), "the hold refused the join");
-        assert_eq!(
-            *log.borrow(),
-            ["first closed", "first transport"],
-            "closed, then let go of"
-        );
-        assert!(!row.holds(), "the row holds no join");
         // SAFETY: as above.
         unsafe {
-            row.place(
-                noted("second transport", ""),
-                test_facts(),
-                joined_over(noted("second pace", "")),
-                made,
-            )
+            row.begin();
+            row.hold(at(2));
         }
-        .expect("the heap takes the driver");
-        assert!(row.holds(), "CONTROL: the join placed is held");
-        log.borrow_mut().clear();
-        drop(row);
-        assert_eq!(*log.borrow(), ["second transport"]);
-    }
-
-    /// A group's driver waits for its socket's room with the stack's waits, which the session's
-    /// pace holds: the wait is the stack's on the handle the face named, for the time the driver
-    /// asked, answered as the stack answers; a socket that names no room is written with no wait
-    /// asked. Turned red by a pace that waits on another handle, for another time, or answers other
-    /// than its stack (`ClockPace::wait_room`), or a driver that waits past the pace.
-    #[test]
-    fn a_drivers_wait_for_room_is_the_stacks_through_the_sessions_pace() {
-        use core::sync::atomic::Ordering::Relaxed;
-
-        let rooms = alloc::sync::Arc::new(Rooms::default());
-        let cell = alloc::boxed::Box::new(GroupLinkCell::new(Socket(Rc::new(RefCell::new(
-            Wire::default(),
-        )))));
-        // SAFETY: the cell is boxed, so it does not move, and the test holds it past every pace.
-        let link: FaceLink<Socket> = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
-        let pace = |room| DriverPace {
-            pace: PlacedRef::of_static(alloc::boxed::Box::leak(alloc::boxed::Box::new(
-                ClockPace {
-                    clock: Frozen,
-                    waits: Waits(alloc::sync::Arc::clone(&rooms)),
-                },
-            ))),
-            room,
-            link: link.sender(),
-        };
-        let named = pace(Some(WaitOn::Socket(7)));
-        assert!(!named.wait_writable(1_500), "the stack's answer: no room");
-        rooms.room.store(true, Relaxed);
-        assert!(named.wait_writable(2_500));
-        assert_eq!(rooms.on_seven.load(Relaxed), 2);
-        assert_eq!(
-            rooms.wait_us.load(Relaxed),
-            2_500,
-            "for the time the driver asked"
-        );
-
         assert!(
-            pace(None).wait_writable(1_000),
-            "CONTROL: no room named, no wait"
+            row.facts().face == at(2).face,
+            "the join held wrote its own"
         );
-        assert_eq!(
-            (rooms.on_seven.load(Relaxed), rooms.other.load(Relaxed)),
-            (2, 0)
-        );
+        assert_eq!(row.cells().finished(), Some(false), "it runs");
     }
 }
 
