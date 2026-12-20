@@ -22,9 +22,7 @@ read-only, the sources the call names (`--source <name>=<commit>`):
 - `measured` at products/size-src: the tree whose image is built, projected on the paths an image
   is built from (bx docs/rfc/0107, 15), so its key is what those paths hold and not the commit;
 - `toolchain` at products/size-toolchain: the `rust-toolchain.toml` whose compiler builds it. A
-  verdict builds a base with the head's (see "A base built by another compiler");
-- `peer` at products/size-peer, of `size-ship` alone: the tree whose capabilities the DLL is built
-  with as far as it shares them (see "The DLL of the common capabilities").
+  verdict builds a base with the head's (see "A base built by another compiler").
 
 ## The build
 
@@ -48,13 +46,6 @@ compiler warns of code an older one took, and wz denies every warning. A lint le
 code generation. The receipt says so, `FP lints warned`, and stands for a base alone
 (size_verdict.py, "A base a new compiler would refuse"). The file is rewritten after the commit, so
 the tree reads as one with an edit, as a checkout rewritten for the build did.
-
-## The DLL of the common capabilities
-
-A `size-ship` call whose `peer` is another tree builds the DLL with the capabilities of its profile
-the peer's profile has too, each tree's resolved by its own packager (`ship_image.py
-capabilities`); with the same tree, or with a peer that has every one of them, the DLL is the whole
-profile's.
 
 ## The C compiler
 
@@ -91,7 +82,7 @@ import pinned_cc  # noqa: E402  -- the C compiler a measured build is made with
 
 #: Each image of the verdict that is a case of capability_cost_gate.py, by the verdict's name of it.
 IMAGES = {"nostd": "pico-client-coop-nostd", "pdef": "pico-default", "api": "pico-api-coop-nostd"}
-#: The release's DLL, and the row of the images' forms (deploy/image_forms.toml, which
+#: The DLL of the pico C ABI, and the row of the images' forms (deploy/image_forms.toml, which
 #: `wz_config.py --write` derives) that names the registered profile it is linked of (`ship_profile`).
 SHIP, SHIP_FORM = "ship", "pico-ship-dll"
 #: The images' forms, from a driver's root.
@@ -99,7 +90,7 @@ IMAGE_FORMS = Path("deploy/image_forms.toml")
 #: One `key = "value"` line of a row of the images' forms, the value as the generator quotes it.
 _FORM_TEXT = re.compile(r'^(\w+) = ("(?:[^"\\]|\\.)*")$')
 #: Where bx lays the sources (bx.toml [actions.size-*]) and where the build runs, from the copy's root.
-SOURCE, TOOLCHAIN_SOURCE, PEER = Path("products/size-src"), Path("products/size-toolchain"), Path("products/size-peer")
+SOURCE, TOOLCHAIN_SOURCE = Path("products/size-src"), Path("products/size-toolchain")
 WORK = Path("products/size-work")
 #: The commit time of the copy's one commit (1980-01-01, the earliest an archive's file can say).
 EPOCH = "315532800"
@@ -199,13 +190,6 @@ def workspace_manifest(tree: Path) -> Path:
     return root if root.is_file() else tree / "crates" / "Cargo.toml"
 
 
-def common_capabilities(own: list[str], peer: list[str]) -> list[str] | None:
-    """The capabilities of `own` the peer has too, in `own`'s order; None when that is all of
-    them, so the DLL is the whole profile's."""
-    shared = [c for c in own if c in set(peer)]
-    return None if shared == own else shared
-
-
 def receipt_lines(output: str) -> list[str]:
     """The lines of a build's output that are its receipt."""
     return [line for line in output.splitlines() if KEPT.match(line)]
@@ -278,18 +262,13 @@ def run_in(tree: Path, argv: list[str]) -> str:
     return got.stdout
 
 
-def ship_argv(driver: Path, *words: str) -> list[str]:
-    """The command that runs this driver's ship_image.py with `words` in the tree it is started in."""
-    return ["python3", "-c", SHIP_RUNNER, (driver / "scripts/lib/ship_image.py").read_text(encoding="utf-8"), *words]
-
-
-def image_argv(image: str, driver: Path, *ship_words: str) -> list[str]:
+def image_argv(image: str, driver: Path) -> list[str]:
     """The command that builds `image` in the tree it is started in and prints its receipt's lines:
-    the cost gate's case by `IMAGE_PROGRAM`, or the release DLL by `driver`'s ship_image.py with
-    `ship_words` after its profile. The one place each image's build is named, for this action and
-    for the lane that reads the images at a landing (scripts/lib/landing_size.py)."""
+    the cost gate's case by `IMAGE_PROGRAM`, or the DLL by `driver`'s ship_image.py. The one place
+    each image's build is named, for this action and for the lane that reads the images at a landing (scripts/lib/landing_size.py)."""
     if image == SHIP:
-        return ship_argv(driver, "build", "--profile", ship_profile(driver), *ship_words)
+        return ["python3", "-c", SHIP_RUNNER, (driver / "scripts/lib/ship_image.py").read_text(encoding="utf-8"),
+                "build", "--profile", ship_profile(driver)]
     if image in IMAGES:
         return ["python3", "-c", IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES[image]))]
     raise Unbuilt(f"no image {image!r}: name {', '.join([*IMAGES, SHIP])}")
@@ -315,21 +294,6 @@ def ship_profile(driver: Path) -> str:
     return form_text((driver / IMAGE_FORMS).read_text(encoding="utf-8"), SHIP_FORM, "profile")
 
 
-def capabilities_of(driver: Path, tree: Path) -> list[str]:
-    """The capabilities `tree`'s packager resolves the release's profile to."""
-    out = run_in(tree, ship_argv(driver, "capabilities", "--profile", ship_profile(driver)))
-    return [line[4:].strip() for line in out.splitlines() if line.startswith("CAP ")]
-
-
-def same_source(a: str, b: str) -> bool:
-    """Whether bx laid the sources `a` and `b` from one projection, or one commit."""
-    for kind in ("TREE", "COMMIT"):
-        x, y = (os.environ.get(f"BX_SOURCE_{n.upper()}_{kind}") for n in (a, b))
-        if x and y:
-            return x == y
-    return False
-
-
 def give_cc(image: str, use: Callable[[], object] = pinned_cc.use) -> bool:
     """Give the build of `image` the C compiler this driver pins, first on PATH of every program it
     starts (see "The C compiler"); whether it was given. Refused by name where the machine has none."""
@@ -350,16 +314,7 @@ def build(image: str, out: Path, root: Path) -> list[str]:
     lay(root / SOURCE, tree)
     commit_tree(tree)
     extra = take_toolchain(tree, root / TOOLCHAIN_SOURCE)
-    words: list[str] = []
-    if image == SHIP and (root / PEER).is_dir() and not same_source("measured", "peer"):
-        peer = work / "peer"
-        lay(root / PEER, peer)
-        only = common_capabilities(capabilities_of(root, tree), capabilities_of(root, peer))
-        if only is not None:
-            if not only:
-                raise Unbuilt("the measured tree and the peer share no capability")
-            words += ["--only", ",".join(only)]
-    output = run_in(tree, image_argv(image, root, *words))
+    output = run_in(tree, image_argv(image, root))
     lines = receipt_lines(output) + extra
     if not any(line.startswith("FP ") for line in lines) or not any(line.startswith("SYM ") for line in lines):
         raise Unbuilt(f"the build of {image} printed no symbol or no fingerprint")
@@ -402,10 +357,6 @@ def selftest() -> int:
            == '[package]\nname = "deny"\n')
     expect("the channel is read, and a file that names none has none",
            channel('[toolchain]\nchannel = "1.100.0"\n') == "1.100.0" and channel("[toolchain]\n") is None)
-    expect("the DLL of a peer that has every capability is the whole profile's",
-           common_capabilities(["a", "b"], ["b", "a", "c"]) is None)
-    expect("... and of one that lacks some, the shared ones in the profile's order",
-           common_capabilities(["c", "a", "b"], ["b", "c"]) == ["c", "b"])
     expect("only what a build prints as its receipt is kept",
            receipt_lines("noise\nRSEC  [ 1] .text\nSYM 4 T f\nSYM x\nPSEC .text 1 2\nCAP a\nFP rustc 1\nFPX\n")
            == ["RSEC  [ 1] .text", "SYM 4 T f", "PSEC .text 1 2", "CAP a", "FP rustc 1"])
@@ -427,12 +378,12 @@ def selftest() -> int:
     # Red if an image's build is named anywhere but image_argv, or names another case or profile.
     driver = Path(__file__).resolve().parents[2]
     api = image_argv("api", driver)
-    ship = image_argv(SHIP, driver, "--only", "a,b")
+    ship = image_argv(SHIP, driver)
     expect("an image of the cost gate is built by its own case's program",
            api[:2] == ["python3", "-c"] and "'pico-api-coop-nostd'" in api[2] and "__CASE__" not in api[2], api[:2])
-    expect("... and the DLL by the driver's ship_image.py, of the release's profile, with the words given",
+    expect("... and the DLL by the driver's ship_image.py, of the profile its form names",
            ship[:2] == ["python3", "-c"] and ship[2] == SHIP_RUNNER
-           and ship[4:] == ["build", "--profile", ship_profile(driver), "--only", "a,b"], ship[4:])
+           and ship[4:] == ["build", "--profile", ship_profile(driver)], ship[4:])
     # Red if the DLL's profile is read of another row or key, or a row without it is read as one.
     forms = ('# a comment\n\n[[form]]\nname = "other"\nprofile = "x"\n\n'
              f'[[form]]\nname = "{SHIP_FORM}"\nabout = "a \\"quoted\\" one"\nprofile = "p-q"\n')
@@ -442,7 +393,7 @@ def selftest() -> int:
             form_text(forms, name, key)
         except Unbuilt as err:
             refused.append(str(err))
-    expect("the release's profile is read of its own row of the images' forms, and a row or key "
+    expect("the DLL's profile is read of its own row of the images' forms, and a row or key "
            "that is not there is refused",
            form_text(forms, SHIP_FORM, "profile") == "p-q" and form_text(forms, SHIP_FORM, "about")
            == 'a "quoted" one' and len(refused) == 2 and ship_profile(driver) != "", refused)
@@ -499,23 +450,6 @@ def selftest() -> int:
             failures.append("a directory that holds no tree is laid")
         except Unbuilt:
             pass
-
-    saved = {k: os.environ.get(k) for k in ("BX_SOURCE_MEASURED_TREE", "BX_SOURCE_PEER_TREE",
-                                            "BX_SOURCE_MEASURED_COMMIT", "BX_SOURCE_PEER_COMMIT")}
-    try:
-        for k in saved:
-            os.environ.pop(k, None)
-        expect("sources bx says nothing of are not the same", not same_source("measured", "peer"))
-        os.environ.update(BX_SOURCE_MEASURED_TREE="d1", BX_SOURCE_PEER_TREE="d1")
-        expect("one projection is the same source", same_source("measured", "peer"))
-        os.environ["BX_SOURCE_PEER_TREE"] = "d2"
-        expect("two projections are not", not same_source("measured", "peer"))
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
     for failure in failures:
         print(f"size_image selftest: FAIL {failure}")

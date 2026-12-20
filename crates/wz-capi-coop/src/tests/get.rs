@@ -2228,6 +2228,35 @@ fn a_get_past_its_table_is_refused_and_sends_nothing() {
     });
 }
 
+/// A get on a key longer than the session stores (`MAX_KEYEXPR_BYTES`) is refused by that key, its
+/// callback dropped in the call and no query sent: the row that would judge its replies cannot keep
+/// the key. The CONTROL is the get on a key one byte shorter, held and sent. Turned red by an issue
+/// that answers the row's refusal as a get that reached nobody.
+#[test]
+fn a_get_on_a_key_past_the_sessions_bound_is_refused_and_sends_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_keyexpr_bytes(Quota::at_most(8)));
+        let (router, engine) = opened(
+            &sim,
+            sim.config().with(|config| CoopConfig { limits, ..config }),
+            Command::Silence,
+        );
+        let (issued, _held) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: a key at the bound");
+        sim.reads_until(&engine, "the first query to reach the router", || {
+            router.seen(|s| s.queries) == 1
+        });
+
+        let (refused, leg) = ask(&engine, "demo/g/ab", &remote_get(), None);
+        assert_eq!(refused, Err(Refusal::KeyTooLong));
+        assert!(ended(&leg), "its callback was dropped in the call");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.queries), 1, "nothing was sent");
+    });
+}
+
 /// A get asked of a closed session is refused as closed, its callback dropped in the call: it is
 /// not answered as a get that reached nobody. The CONTROL is the same get asked while the session is open.
 #[test]

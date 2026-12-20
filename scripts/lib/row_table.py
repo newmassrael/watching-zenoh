@@ -72,7 +72,7 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
 
 ## Interface
 
-    TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES, SHIP_VALUES
+    TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES
                                          the row tables of this tree, from the root
     Malformed                            a ValueError: a text that is no row table, or a table
                                          whose rows mean nothing to their reader
@@ -151,9 +151,7 @@ LANE_FORMS = "scripts/lib/lane_forms.toml"
 #: (`--check`): read beside LANE_FORMS, each set held by one of the two.
 LANE_FORMS_DERIVED = "scripts/lib/lane_forms_derived.toml"
 FORMS_TABLES = (LANE_FORMS, LANE_FORMS_DERIVED)
-#: What each capability the release DLL gained cost, whose values `size_verdict.py value` reads.
-SHIP_VALUES = "deploy/ship_capabilities.toml"
-TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, SHIP_VALUES)
+TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED)
 #: The header line of a table no person writes: a row of it is set right where it is derived from.
 GENERATED_MARK = "GENERATED"
 # A feature of the package, or of a dependency through it (`<dependency>/<feature>`).

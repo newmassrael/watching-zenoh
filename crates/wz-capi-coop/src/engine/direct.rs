@@ -15356,11 +15356,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`PumpRows::walked_at`), each face's link whose session is established now. A group's row
     /// is the groups' step's (`Self::on_group_rows`). Where `owes` is asked, the same hold has
     /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
-    /// whether a stack failed that write and whether a link still owes once its hold told it.
+    /// whether a stack failed that write and which link, the first, still owes once its hold told it.
+    /// With no step no window is touched, and the holds write the links' debts alone.
     #[cfg(any(wz_face_places, wz_send_lock))]
     pub(super) fn step_face_windows(
         &self,
-        step: BatchStep,
+        step: Option<BatchStep>,
         steps: &BatchSteps,
         #[cfg(wz_blocking_waits)] mut owes: Option<&mut WindowOwes>,
     ) {
@@ -15378,7 +15379,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .wire()
                     .filter(|wire| wire.actions.is_established())
                     .map(|wire| {
-                        batch_link(&wire.actions, step, steps);
+                        if let Some(step) = step {
+                            batch_link(&wire.actions, step, steps);
+                        }
                     });
                 #[cfg(wz_blocking_waits)]
                 if let (Some(()), Some(owes)) = (stepped, owes.as_deref_mut()) {
@@ -15394,7 +15397,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             #[cfg(wz_blocking_waits)]
             if let (Some(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
-                owes.owing |= site.facts().owes_write();
+                let facts = site.facts();
+                if !owes.owing && facts.owes_write() {
+                    owes.owing = true;
+                    owes.on = facts.wait();
+                }
             }
             #[cfg(not(wz_blocking_waits))]
             let _ = stepped;
