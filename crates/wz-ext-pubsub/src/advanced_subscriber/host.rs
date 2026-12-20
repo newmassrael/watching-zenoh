@@ -259,8 +259,35 @@ enum HoldOwner {
     Memory(CacheMemoryAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
-    Heap { _span: Box<PendingSpan> },
+    Heap { _span: HeapSpan },
 }
+
+/// A span of the heap a part keeps, freed as it drops. Kept by a pointer, not a `Box`: a box
+/// moved into the part would claim the span as its alone, ending the share's pointer into it.
+#[cfg(any(test, feature = "cache-heap"))]
+struct HeapSpan(NonNull<PendingSpan>);
+
+#[cfg(any(test, feature = "cache-heap"))]
+impl HeapSpan {
+    fn new() -> Self {
+        Self(NonNull::from(Box::leak(Box::new(PendingSpan::empty()))))
+    }
+}
+
+#[cfg(any(test, feature = "cache-heap"))]
+impl Drop for HeapSpan {
+    fn drop(&mut self) {
+        // SAFETY: the span `Self::new` leaked, given back once, here.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+// SAFETY: the span is the part's alone, reached through its share as the part is.
+#[cfg(any(test, feature = "cache-heap"))]
+unsafe impl Send for HeapSpan {}
+// SAFETY: as for `Send`; the span holds no state of its own beside the share's bytes.
+#[cfg(any(test, feature = "cache-heap"))]
+unsafe impl Sync for HeapSpan {}
 
 /// The hold-back a subscriber's machine holds samples back in, read by its walks with the state
 /// let go of.
@@ -362,9 +389,8 @@ impl<E: SubscriberHost> Shared<E> {
                 ),
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
-                    let mut span = Box::new(PendingSpan::empty());
-                    // The box's bytes stay where they are as the box moves into the part.
-                    let share = span_table(PendingSpan::at(NonNull::from(&mut *span)));
+                    let span = HeapSpan::new();
+                    let share = span_table(PendingSpan::at(span.0));
                     (share, HoldOwner::Heap { _span: span })
                 }
             };
