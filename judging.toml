@@ -1,0 +1,7 @@
+value = "081f9042d096d51d1241e3af6951d61d034963a4"
+at = 1797803321
+
+[[prefixes]]
+items = [3275]
+verdict = "fail"
+said = "form:wz-capi-coop.375b7980, form:wz-capi-pico.8a037c55: first error: error: any number modulo 1 will be 0 --> crates/wz-runtime-coop/src/stream_link/paced.rs:130:18"
