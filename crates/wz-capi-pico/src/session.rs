@@ -399,8 +399,9 @@ fn pico_group(
 /// `keyed`, the group the keys name if any, with `rows` after it, each a join of the session's
 /// `profile` and `declarations` with what its row states over them: the member cap, the batch
 /// its Join advertises and its sockets' loopback, in the slot of its place among the session's
-/// groups (`crate::session_groups::slot_of`). `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
-/// room for the list.
+/// groups (`crate::session_groups::slot_of`). No list, and nothing of the heap, where the config
+/// names no row: the open then reads `keyed` where it lies. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the
+/// heap has no room for the list.
 #[cfg(feature = "session-groups")]
 pub(crate) fn session_group_joins<'a>(
     keyed: Option<wz_capi_port::group::GroupJoin<&'a str>>,
@@ -409,8 +410,11 @@ pub(crate) fn session_group_joins<'a>(
     declarations: wz_capi_port::group::GroupDeclarations,
 ) -> Result<Vec<wz_capi_port::group::GroupJoin<&'a str>>, ZResult> {
     let mut joins = Vec::new();
+    if rows.is_empty() {
+        return Ok(joins);
+    }
     joins
-        .try_reserve(rows.len().saturating_add(1))
+        .try_reserve_exact(rows.len().saturating_add(1))
         .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     joins.extend(keyed);
     for (at, row) in rows.iter().enumerate() {
@@ -5552,7 +5556,7 @@ unsafe fn place_session(
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
     #[cfg(feature = "multicast-transport")]
-    let groups = group.map(|endpoint| wz_capi_port::group::GroupJoin {
+    let keyed = group.map(|endpoint| wz_capi_port::group::GroupJoin {
         endpoint,
         profile: pico_group(sn_resolution, limits),
         is_shm: false,
@@ -5564,14 +5568,22 @@ unsafe fn place_session(
     // The groups the config's rows join, after the key's, each in the slot its place names and
     // with what its row states over the session's.
     #[cfg(feature = "session-groups")]
-    let groups = session_group_joins(
-        groups,
+    let listed = session_group_joins(
+        keyed,
         &session_groups,
         pico_group(sn_resolution, limits),
         group_declarations(&policy),
     )?;
     #[cfg(not(feature = "multicast-transport"))]
-    let groups = None;
+    let keyed = None;
+    #[cfg(feature = "session-groups")]
+    let groups = if listed.is_empty() {
+        keyed.as_slice()
+    } else {
+        listed.as_slice()
+    };
+    #[cfg(not(feature = "session-groups"))]
+    let groups = keyed.as_slice();
     // The unicast endpoints: none beside a group, and otherwise those the reading left to dial,
     // which a lookup's walk writes in their place where it states none, and the one it states to
     // listen on.
@@ -5789,7 +5801,7 @@ unsafe fn place_session(
                 accept_pending,
                 max_faces,
                 // The group the listen endpoint names, when it names one.
-                groups: groups.as_slice().len(),
+                groups: groups.len(),
                 // A session on a time base waits for the program's word that its time moved on
                 // as well as for its links.
                 clock_moves,
@@ -5863,7 +5875,7 @@ unsafe fn place_session(
                 // zenoh-pico keeps no transport counters.
                 stats: None,
             },
-            endpoints: unicast_endpoints(&dial_views, &listen_text, groups.as_slice()),
+            endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
