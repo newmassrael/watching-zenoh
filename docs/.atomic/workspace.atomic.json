@@ -7860,6 +7860,24 @@
       "carry_forward_bullets": [
         "If an item is returned for the identity of a commit bx made, the setting goes back to false."
       ]
+    },
+    "Round 6700": {
+      "decision_summary": "Structural replacement of the row layer's step, step 4: whether the program is inside one of its own calls is one atomic mark of the transport, read without the table's lock, so a call outside the program takes the lock only to ask whether it is bound. A look over several links answers every entry under one hold of the table instead of one hold per entry.",
+      "changes_bullets": [
+        "Deleted: AppLinkTable::calling, enter_call, leave_call and in_call, and the per-entry transport.with inside AppWaits::ready.",
+        "CallMark is an AtomicUsize of AppTransport; AppWaits::ready takes the table; Found, AnyReady and any_ready answer a whole look in one hold."
+      ],
+      "verification_bullets": [
+        "runtime-coop app-link,listen app_link 47 and session-core app_transport and accept 69 pass, one new test; four mutants red.",
+        "clippy rc 0 in four forms; static gates and wz-verify four rc 0; forms --judge rc 0.",
+        "size-verdict against 3d45ccc887: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The ready word's level-triggered meaning (the drive lane's step) stacks on this branch."
+      ]
     }
   },
   "inventory_entries": {
