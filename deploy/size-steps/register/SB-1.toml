@@ -1,0 +1,11 @@
+title = "the judged read on the cursor it is lent; a group member and the first interface each in one body"
+design = "docs/size/steps/small-shared-bodies.md"
+section = "3"
+status = "branch"
+branch = "inline-bodies-2-1220"
+change = "If246727ced288877b01461a46b7005a898a27403"
+families = ["inbound", "multicast", "interfaces"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "inline-bodies-1220"
+# Deletes no body: the copies the three bodies left at their callers.
+estimate = [900, 1312]

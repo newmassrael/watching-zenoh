@@ -232,7 +232,11 @@ pub(super) fn open_member_under(
 }
 
 /// The links of `member`'s session over a stack of `network`, held to `config`'s limits.
-fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppLinks {
+fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+    network: &Arc<Network>,
+    member: u8,
+    config: &CoopConfig,
+) -> AppLinks<E> {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
         AppLinkTable::new(),
@@ -257,7 +261,7 @@ fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppL
     feature = "listen",
     all(feature = "query", feature = "queryable", feature = "threads")
 ))]
-pub(super) type WorldMember = Session<AppLinks, super::sim::SetClock>;
+pub(super) type WorldMember = Session<AppLinks<super::sim::SeededEntropy>, super::sim::SetClock>;
 
 /// Open a session for `member` over a stack of `network` on a simulated world's `clock` and
 /// `entropy`, stepped by the test alone: what a test opens a member with where [`Turns`] cannot
@@ -327,7 +331,7 @@ impl Turns {
     #[cfg(any(feature = "interceptors", feature = "multicast-beside-unicast"))]
     pub(super) fn open_links(
         &self,
-        links: AppLinks,
+        links: AppLinks<super::sim::SeededEntropy>,
         config: crate::tests::Stated,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let engine = WorldMember::open_stated(links, self.sim.clock(), self.sim.entropy(), config)?;
@@ -356,7 +360,7 @@ impl Turns {
     ))]
     pub(super) fn open_links_begun(
         &self,
-        links: AppLinks,
+        links: AppLinks<super::sim::SeededEntropy>,
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,

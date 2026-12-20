@@ -4,8 +4,8 @@
 //! What a test opens a session from: a config and the texts of the endpoints it dials and listens
 //! on, handed to the open as views, as an ABI hands the texts it keeps.
 
+use wz_runtime_coop::session_runtime::LinksEntropy;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::entropy::EntropySource;
 
 use crate::{CoopConfig, EngineHold, Session};
 
@@ -165,7 +165,7 @@ impl<
     pub(crate) fn open_stated(
         links: L,
         clock: C,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: <L as LinksEntropy>::Source,
         config: Stated,
     ) -> Result<EngineHold<Self>, crate::OpenError> {
         let policy = crate::engine::resolve_policy(&config);
@@ -176,7 +176,7 @@ impl<
     pub(crate) fn open_stated_under(
         links: L,
         clock: C,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: <L as LinksEntropy>::Source,
         config: Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Result<EngineHold<Self>, crate::OpenError> {

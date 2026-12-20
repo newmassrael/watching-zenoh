@@ -486,6 +486,13 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
 - **Observation**: `EVENT_RING_SLOTS`, `EVENT_RECORD_ARGS`, `SNAPSHOT_HISTOGRAM_BUCKETS`,
   `CLOCK_SOURCES`; the rings and records of `wz-node-time` (17 site lines, outside the counted
   scope of section 1) are read by this unit; the doors' copies go to the caller's buffer.
+- **The registry of the session's links** (`transport-stats` with `admin-space`): open. A session
+  that keeps no registry makes no partition of one for a link, so its redial takes no memory; the
+  pico C ABI never keeps one. A session that keeps one (`SessionStats::registry`) still takes memory
+  after the open: each link dialled again makes a partition, and the registry
+  (`FaceStats` in `crates/wz-capi-coop/src/engine/face_stats.rs` over `StatsRegistry`) holds each
+  lost link's until a read past the collection delay retires it, so what it holds grows with the
+  redials between two reads. No family of `deploy/no_heap_ratchet.json` measures it.
 
 ### 4.16 Text of errors and diagnostics
 

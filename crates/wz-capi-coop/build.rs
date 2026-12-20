@@ -47,7 +47,7 @@
 //! meanwhile (the link's close, or its parts let go of), which it then makes as it lets go, as the
 //! cfg `wz_place_carries` reads it: one thread over a transport of the program's, whose calls a
 //! send makes. Elsewhere every change finds the flag free and the place keeps none.
-//! A bare put whose plan stands is sent from what the take that found it standing prepared, with
+//! A bare put is sent as the last take that sent one of its filter kept it, with
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
 //! reads it: where each face's place is apart, and in the send-lock form. A
 //! bare put a take sent to every group of a session
@@ -401,7 +401,7 @@ fn main() {
     if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) && walk_repeats {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
-    // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
+    // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread
     // holds beside the session's lock as zenoh-pico's transmit lock.
     if pushes && (face_places || send_lock) {

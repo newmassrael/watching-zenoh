@@ -99,8 +99,10 @@ use crate::session_drive::{
     Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
     LOOK_US,
 };
+use crate::session_runtime::{LinksEntropy, NoEntropy};
 use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
+use wz_session_core::entropy::EntropyHolding;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
@@ -1601,7 +1603,7 @@ pub struct AppMaking {
 /// `P` is the place every link holds its socket in ([`crate::erased_socket`]): the links' own two
 /// sockets' ([`AppSockets`]) until the composer of these links and a host's beside them, whose
 /// drivers share one body, states one place for all ([`AppLinks::placed_in`]).
-pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
+pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     transport: SessionTransport,
     /// The waits of the transport, made with the links: every link they open shares its wake.
     waits: AppWaits,
@@ -1621,8 +1623,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// the program tells no datagram's destination. A place for each group a session joins at
     /// most: one task cell each (`caps::MAX_TASKS`).
     joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
-    /// The place the links hold their sockets in.
-    sockets: PhantomData<fn() -> P>,
+    /// The place the links hold their sockets in, and the entropy source the sessions over them
+    /// draw from ([`LinksEntropy`]).
+    sockets: PhantomData<fn() -> (P, E)>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
     /// given back as the links are dropped, and a count of the memory the rows lie in after them.
     rows: Option<RowsLease<KeptHold>>,
@@ -1650,10 +1653,10 @@ impl AppLinks {
     }
 }
 
-impl<N: CountKind, P> AppLinks<N, P> {
+impl<N: CountKind, P, E> AppLinks<N, P, E> {
     /// The same links, for sessions that count the handles on a link as `M` does: asked before a
     /// session is opened over them, which is when it lends them its cells.
-    pub fn counted_by<M: CountKind>(self) -> AppLinks<M, P> {
+    pub fn counted_by<M: CountKind>(self) -> AppLinks<M, P, E> {
         debug_assert!(
             self.place.cells.table().is_none()
                 && self.lent.tables().is_none()
@@ -1677,13 +1680,31 @@ impl<N: CountKind, P> AppLinks<N, P> {
     /// others beside them, so the drivers of all are one body
     /// ([`IpLinks::placed_in`](crate::ip_stack::IpLinks::placed_in) states the same of a host's).
     /// A place that does not hold both sockets of these links is refused at compile time.
-    pub fn placed_in<Q>(self) -> AppLinks<N, Q> {
+    pub fn placed_in<Q>(self) -> AppLinks<N, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<AppSockets>(),
                 "the place holds both sockets of the program's links"
             );
         }
+        AppLinks {
+            transport: self.transport,
+            waits: self.waits,
+            datagram_rx: self.datagram_rx,
+            lent: self.lent,
+            place: self.place,
+            group_rx: self.group_rx,
+            joined: self.joined,
+            sockets: PhantomData,
+            rows: self.rows,
+        }
+    }
+
+    /// The same links, whose sessions draw from a source of `F` ([`LinksEntropy`]): the source
+    /// of the platform the program runs on, which the engine over them sizes the source's place
+    /// by and is handed a value of when it opens a session.
+    #[must_use]
+    pub fn drawing<F: EntropyHolding + Send + 'static>(self) -> AppLinks<N, P, F> {
         AppLinks {
             transport: self.transport,
             waits: self.waits,
@@ -1802,7 +1823,12 @@ impl<N: CountKind, P> AppLinks<N, P> {
     }
 }
 
-impl<N: CountKind, P: PlacedSockets> SessionLinks<N> for AppLinks<N, P>
+/// The source the sessions over these links draw from, the one [`AppLinks::drawing`] named.
+impl<N: CountKind, P, E: EntropyHolding + Send + 'static> LinksEntropy for AppLinks<N, P, E> {
+    type Source = E;
+}
+
+impl<N: CountKind, P: PlacedSockets, E> SessionLinks<N> for AppLinks<N, P, E>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {

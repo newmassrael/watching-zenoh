@@ -79,10 +79,11 @@ use host_locks as locks;
 use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
-/// from the test's own thread, or from the threads of a model checker's run.
-struct PlainRuntime;
+/// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
+/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`.
+struct PlainRuntime<const ENDS_IN_CALL: bool = false>;
 
-impl Runtime for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
     where
@@ -190,14 +191,16 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl ShareValues for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> ShareValues for PlainRuntime<ENDS_IN_CALL> {
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
         Ok(Arc::new(value))
     }
 }
 
-impl SessionRuntime for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
+    const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
+
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
@@ -271,7 +274,7 @@ impl SessionRuntime for PlainRuntime {
     }
 }
 
-impl WrapsActions for PlainRuntime {
+impl<const ENDS_IN_CALL: bool> WrapsActions for PlainRuntime<ENDS_IN_CALL> {
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -1329,7 +1332,7 @@ fn a_places_facts_are_its_links_and_none_once_retired() {
     use crate::link_facts::PlacedFacts;
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
         Arc::new(BoundLink::new(512, ("here", "there"), LinkKind::Tcp));
-    let place = PlainRuntime::place_link(sink);
+    let place = <PlainRuntime>::place_link(sink);
     let placed = PlacedFacts::<PlainRuntime>::placed_in(&place);
     assert_eq!(placed.words().rx_capacity(), 512, "the link's bound");
     assert_eq!(
@@ -1622,6 +1625,48 @@ fn a_link_that_names_its_ends_opens_a_stats_slot() {
     assert!(
         unnamed.link.tx.stats_slot().is_none(),
         "no slot for a link that names no ends"
+    );
+}
+
+/// A session made for a host that keeps no registry makes no partition of one, under a filter list
+/// too, and its link no slot. The CONTROL is the same link in a session made with nothing said,
+/// which has both. Turned red by `LinkSeed::open` opening the link whatever `MadeIn` says.
+#[cfg(all(feature = "transport-stats", not(feature = "session-slot")))]
+#[test]
+fn a_session_no_registry_reads_makes_no_partition_for_its_link() {
+    let filters = || {
+        crate::stats_registry::StatsKeyFilters::new(vec![alloc::string::String::from("demo/**")])
+            .expect("one filter")
+    };
+    let made = |made_in| {
+        let named: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+            512,
+            ("stats-local", "stats-peer"),
+            crate::link::LinkKind::Tcp,
+        ));
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+            named,
+            params(),
+            StillClock,
+            made_in,
+        )
+        .expect("the heap has room");
+        assert_eq!(actions.set_stats_key_filters(filters()), Ok(()));
+        (
+            actions.tx.metrics(|_| ()).is_some(),
+            actions.link.tx.stats_slot().is_some(),
+            actions.stats_metrics() == crate::stats_registry::TransportMetrics::default(),
+        )
+    };
+    assert_eq!(
+        made(super::MadeIn::default()),
+        (true, true, false),
+        "CONTROL: a partition, and the link's slot in it"
+    );
+    assert_eq!(
+        made(super::MadeIn::default().unregistered()),
+        (false, false, true),
+        "neither, read as an empty partition"
     );
 }
 
@@ -1942,15 +1987,28 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
 #[test]
 fn a_probe_reads_the_lane_the_established_queue_took() {
     let (actions, _link) = bundle();
-    let priority = crate::qos::Priority::DEFAULT;
-    assert_eq!(
-        actions.tx.lane_bytes(priority),
-        usize::MAX,
-        "no lane is bounded before the transport is established"
-    );
+    let priorities = || (0..crate::qos::Priority::NUM as u8).map(crate::qos::Priority::from_wire);
+    for priority in priorities() {
+        assert_eq!(
+            actions.tx.lane_bytes(priority),
+            usize::MAX,
+            "no lane is bounded before the transport is established"
+        );
+    }
     actions.enter_established();
     let shape = actions.tx_queue_shape();
-    assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+    for priority in priorities() {
+        assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+    }
+    // Every priority keeps its own lane where the sizes differ.
+    let mut sized = crate::link::TxQueueShape { qos: true, ..shape };
+    for (size, n) in sized.sizes.iter_mut().zip(1..) {
+        *size = n;
+    }
+    actions.tx.shape_lanes(sized);
+    for priority in priorities() {
+        assert_eq!(actions.tx.lane_bytes(priority), sized.lane_bytes(priority));
+    }
 }
 
 /// The close of an established link waits for its stack as long as the session's keep-alive
@@ -2243,7 +2301,7 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
     all(feature = "codec-response", not(feature = "tx-lend-only")),
     all(
         feature = "transport-stats",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "storage-profile",
         not(feature = "tx-lend-only")
     )
@@ -2265,7 +2323,7 @@ fn established_bundle() -> (
     not(feature = "tx-lend-only"),
     any(
         all(feature = "codec-push", feature = "transport-tx-lend"),
-        all(feature = "codec-request", feature = "storage-profile"),
+        all(feature = "request-query", feature = "storage-profile"),
         feature = "codec-response"
     )
 ))]
@@ -3957,11 +4015,13 @@ mod handshake_records {
         );
         actions.admit_init(&frame.control_facts());
         let routed = actions.fact_remote_peer_zid(|slot| *slot);
-        let bound = actions.fact_inbound_peer_zid(|slot| *slot);
         let caps = actions.fact_inbound_peer_init_caps(|slot| slot.is_some());
         let expected = ACCEPTS.then_some(&ZID[..]);
-        assert_eq!(routed.as_deref(), expected, "the zid the routing reads");
-        assert_eq!(bound.as_deref(), expected, "the zid the cookie binds");
+        assert_eq!(
+            routed.as_deref(),
+            expected,
+            "the zid the routing reads and the cookie binds"
+        );
         assert_eq!(
             actions.peer_whatami_wire(),
             ACCEPTS.then_some(1),
@@ -7246,7 +7306,7 @@ mod counted_publications {
 /// send resolves it through (`SessionLinkActions::with_outbound_mapping`).
 #[cfg(all(
     feature = "transport-stats",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     not(feature = "tx-lend-only")
 ))]
@@ -7418,11 +7478,15 @@ mod facts_lock {
     /// under zenoh's values of its two policies, a write filter's Interest and an end to no peer
     /// beside it, though a get still: read off its own role, the one the handshake told of the
     /// link's peer, the session's policies and what each asks (`InterestAsk::sent`). CONTROL: a
-    /// link whose peer's role has not arrived carries each. Turned red by `carries_interest`
-    /// reading the session's own role as the peer's, no role as a client's or the build's
-    /// policies for the session's, or by `InterestAsk::sent` reading no kind or no end.
+    /// link whose peer's role has not arrived carries each. A client gateway that told the peer
+    /// it holds it south is asked each, and a peer this one holds south by its own partition none,
+    /// the role, both bounds and the policies read in one hold. Turned red by `carries_interest`
+    /// reading the session's own role as the peer's, no role as a client's, the roles without the
+    /// bounds the handshake told or the build's policies for the session's, or by
+    /// `InterestAsk::sent` reading no kind or no end.
     #[test]
     fn a_peers_session_asks_a_clients_link_nothing() {
+        use crate::extbound::Bound;
         use crate::interest_build::{InterestAsk, InterestKinds};
         use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
         use crate::WhatAmI;
@@ -7473,17 +7537,40 @@ mod facts_lock {
                 "a peer meeting a peer under zenoh's values, {ask:?}"
             );
         }
+        actions.fact_peer_whatami(|slot| *slot = Some(WhatAmI::Client.to_wire()));
+        actions.fact_peer_remote_bound(|slot| *slot = Some(Bound::South));
+        for ask in [subscriber, get, filter, InterestAsk::FINAL] {
+            let mut carried = false;
+            assert_eq!(
+                holds_in(|| carried = actions.carries_interest(ask.sent())),
+                1,
+                "one hold, {ask:?}"
+            );
+            assert!(
+                carried,
+                "a client gateway that holds the peer south, {ask:?}"
+            );
+        }
+        actions.fact_peer_remote_bound(|slot| *slot = None);
+        actions.fact_peer_whatami(|slot| *slot = Some(WhatAmI::Peer.to_wire()));
+        actions.fact_local_remote_bound(|slot| *slot = Some(Bound::South));
+        for ask in [subscriber, get, filter, InterestAsk::FINAL] {
+            assert!(
+                !actions.carries_interest(ask.sent()),
+                "a peer this one holds south, {ask:?}"
+            );
+        }
     }
 
     #[cfg(feature = "session-reconnect")]
     #[test]
     fn a_reopen_empties_the_handshake_row_and_keeps_the_cookie_nonce() {
         let (actions, _link) = bundle();
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         actions.fact_cookie_nonce(|slot| *slot = Some(7));
         actions.reset_for_reopen(actions.kernel_peer());
         let (zid, nonce) =
-            actions.with_facts(|facts| (facts.handshake.inbound_peer_zid, facts.cookie_nonce));
+            actions.with_facts(|facts| (facts.handshake.remote_peer_zid, facts.cookie_nonce));
         assert_eq!(zid, None, "a handshake fact is the transport's, and goes");
         assert_eq!(
             nonce,
@@ -11388,7 +11475,7 @@ mod unicast_transport {
         use super::holds_in;
         use crate::driver_loop::EventSink;
 
-        /// A host whose link keeps its datagram and that takes one message a lend.
+        /// A host that takes one message a lend.
         #[derive(Default)]
         struct OneALend {
             events: usize,
@@ -11401,10 +11488,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 false
-            }
-
-            fn holds_datagram(&self) -> bool {
-                true
             }
 
             // A test hand: each unit is a take of its own.
@@ -11429,7 +11512,7 @@ mod unicast_transport {
 
         let mut first = transport.input_at(0);
         first.datagram(
-            &datagram,
+            crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
             &mut engine,
             &*actions,
             actions.kernel_peer(),
@@ -11443,7 +11526,7 @@ mod unicast_transport {
 
         let mut second = transport.input_at(0);
         second.datagram(
-            &datagram,
+            crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
             &mut engine,
             &*actions,
             actions.kernel_peer(),
@@ -11458,7 +11541,7 @@ mod unicast_transport {
         let mut third = transport.input_at(0);
         let holds = holds_in(|| {
             third.datagram(
-                &[],
+                crate::drive::LentDatagram::bytes(&[]).kept_by_link(true),
                 &mut engine,
                 &*actions,
                 actions.kernel_peer(),
@@ -11479,9 +11562,8 @@ mod unicast_transport {
     /// The read of a datagram asks the session's sink alone whether it takes another record, and
     /// the receive alone whether the datagram stays where it lies: a session closed by the first of
     /// two KeepAlives in a datagram its link keeps takes that one and notes where it stopped. Turned
-    /// red by a `ReadSink::takes_another` that answers anything but the session's sink (both read),
-    /// or a `ReadSink::holds_datagram` that answers the sink's and not the receive's (the datagram
-    /// the receive does not keep stopped part-way).
+    /// red by a dispatch that asks its sink nothing (both read), or one that stops in a datagram its
+    /// receive does not keep (`LentDatagram::kept`).
     #[cfg(all(
         feature = "rx-in-place",
         feature = "alloc",
@@ -11489,9 +11571,9 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_read_stops_where_the_sessions_sink_takes_no_further_record() {
-        use crate::driver_loop::{EventSink, ReadSink};
+        use crate::driver_loop::EventSink;
 
-        /// A session that closes on the first event when `closes`, and would keep any datagram.
+        /// A session that closes on the first event when `closes`.
         struct Closing {
             closes: bool,
             closed: bool,
@@ -11508,10 +11590,6 @@ mod unicast_transport {
                 !self.closed
             }
 
-            fn holds_datagram(&self) -> bool {
-                true
-            }
-
             // A test hand: each unit is a take of its own.
             fn runs_on(&mut self) -> bool {
                 false
@@ -11521,7 +11599,7 @@ mod unicast_transport {
         }
 
         // Each read over a transport of its own: where a read stopped is the transport's.
-        let read = |holds: bool, closes: bool| -> (usize, bool) {
+        let read = |kept: bool, closes: bool| -> (usize, bool) {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -11538,11 +11616,11 @@ mod unicast_transport {
             };
             let mut turn = transport.input_at(0);
             turn.datagram(
-                &[keep_alive, keep_alive],
+                crate::drive::LentDatagram::bytes(&[keep_alive, keep_alive]).kept_by_link(kept),
                 &mut engine,
                 &*actions,
                 actions.kernel_peer(),
-                &mut ReadSink::new(holds, &mut session),
+                &mut session,
             );
             (session.events, turn.resumes_datagram())
         };
@@ -11581,7 +11659,7 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_request_its_sink_leaves_is_read_again_from_its_datagram() {
-        use crate::driver_loop::{EventSink, InPlaceRecord, ReadSink, RecordKind};
+        use crate::driver_loop::{EventSink, InPlaceRecord, RecordKind};
         use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
 
         /// A host that leaves Requests unread while `leaves`, and notes what it was handed.
@@ -11628,7 +11706,7 @@ mod unicast_transport {
         let datagram = [&head[..], &push, &request].concat();
         // What each lend of the datagram over one transport hands a host that leaves Requests as
         // `leaves` says, whether the link is to keep it, and the empty frames told.
-        let lends = |holds: bool, leaves: &[bool]| {
+        let lends = |kept: bool, leaves: &[bool]| {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -11646,11 +11724,11 @@ mod unicast_transport {
                     };
                     let mut turn = transport.input_at(0);
                     turn.datagram(
-                        &datagram,
+                        crate::drive::LentDatagram::bytes(&datagram).kept_by_link(kept),
                         &mut engine,
                         &*actions,
                         actions.kernel_peer(),
-                        &mut ReadSink::new(holds, &mut host),
+                        &mut host,
                     );
                     (host.handed, turn.resumes_datagram(), host.empty_frames)
                 })
@@ -11688,9 +11766,9 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped() {
-        use crate::driver_loop::{EventSink, ReadSink};
+        use crate::driver_loop::EventSink;
 
-        /// A session that closes on its first event while `closes`, and keeps any datagram.
+        /// A session that closes on its first event while `closes`.
         struct Closing {
             closes: bool,
             closed: bool,
@@ -11705,10 +11783,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 !self.closed
-            }
-
-            fn holds_datagram(&self) -> bool {
-                true
             }
 
             // A test hand: each unit is a take of its own.
@@ -11748,11 +11822,11 @@ mod unicast_transport {
                     };
                     let mut turn = transport.input_at(0);
                     turn.datagram(
-                        &datagram,
+                        crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
                         &mut engine,
                         &*actions,
                         actions.kernel_peer(),
-                        &mut ReadSink::new(true, &mut session),
+                        &mut session,
                     );
                     (session.events, turn.resumes_datagram())
                 })
@@ -12359,7 +12433,7 @@ mod group_tx_tests {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
         let group =
-            GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits(), waits());
+            GroupTx::<PlainRuntime>::placed(<PlainRuntime>::place_link(sink), 7, limits(), waits());
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
@@ -13018,6 +13092,42 @@ mod room_ask {
         assert_eq!(actions.set_room_ask(RoomAsk::Tries), RoomAsk::Waits);
         assert_eq!(actions.set_room_ask(RoomAsk::Spent), RoomAsk::Tries);
         assert_eq!(actions.room_ask(), RoomAsk::Spent);
+    }
+
+    /// A session whose sends end in their call asks as one that waits, whatever way its owner
+    /// names: a put its link has no room for waits its whole wait there and is answered as that
+    /// wait's drop, and none is handed back to a sender that never comes back. Turned red by
+    /// `room_ask` or `set_room_ask` reading the way named past
+    /// `SessionRuntime::SENDS_END_IN_CALL`.
+    #[test]
+    fn a_session_whose_sends_end_in_their_call_waits_whatever_way_is_named() {
+        for named in [RoomAsk::Tries, RoomAsk::Spent] {
+            let link = RoomLink::new(false);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+                sink,
+                params(),
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            assert_eq!(actions.set_room_ask(named), RoomAsk::Waits);
+            assert_eq!(
+                actions.room_ask(),
+                RoomAsk::Waits,
+                "{named:?} names nothing"
+            );
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND),
+                Some(Ok(())),
+                "the put is a drop past its wait ({named:?})"
+            );
+            assert_eq!(link.asked(), [drop_wait_us()], "its whole wait ({named:?})");
+            assert!(
+                !actions.take_room_refused(),
+                "nothing is handed back ({named:?})"
+            );
+        }
     }
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one

@@ -41,7 +41,14 @@
       "allowed_consecutive_red": 1,
       "declared": "2026-11-21",
       "expires": "2026-12-21",
-      "note": "the job concluded success on every main run read on 2026-11-21 because its failing steps are soft too; the steps below carry the red"
+      "note": "the job concluded success on every main run read on 2026-11-21 because its failing steps are soft too; the steps below carry the red",
+      "renewals": [
+        {
+          "on": "2026-12-20",
+          "until": "2027-01-10",
+          "why": "its steps stood red: the two single-threaded C programs on every host that runs them, the host's unit tests on the macOS row, and the release build's tests. The change that renews this names the tcp/ link in the two programs' feature lists, ends the build reader's lines with LF, whose CR the release build's values carried on Windows, and makes the teardown over tcp a gate; the job is one once every step of it has read green on two consecutive main runs"
+        }
+      ]
     },
     {
       "workflow": ".github/workflows/platform.yml",
@@ -54,7 +61,14 @@
       "allowed_consecutive_red": 1,
       "declared": "2026-11-21",
       "expires": "2026-12-21",
-      "note": "red on the Windows row on every main run read on 2026-11-21 (six of six, 44785492714 to 44869972603) behind a job that concluded success: the MSVC link of wz-runtime-posix tests and of the wz-capi-pico cdylib leaves the critical-section acquire and release symbols of wz-runtime-coop and wz-session-mcu unresolved (LNK2019); the Linux row is green"
+      "note": "red on the Windows row on every main run read on 2026-11-21 (six of six, 44785492714 to 44869972603) behind a job that concluded success: the MSVC link of wz-runtime-posix tests and of the wz-capi-pico cdylib leaves the critical-section acquire and release symbols of wz-runtime-coop and wz-session-mcu unresolved (LNK2019); the Linux row is green",
+      "renewals": [
+        {
+          "on": "2026-12-20",
+          "until": "2027-01-10",
+          "why": "the Linux and the Windows row read green on runs 49459499425, 49922911600 and 50305293653; the macOS row reads red for two unit tests of wz-runtime-posix (the largest datagram refused with EMSGSIZE, and a kqueue still readable after its input was read), which the change that renews this does not repair; it becomes a gate after two consecutive green main runs on the three rows"
+        }
+      ]
     },
     {
       "workflow": ".github/workflows/platform.yml",
@@ -67,20 +81,14 @@
       "allowed_consecutive_red": 1,
       "declared": "2026-11-21",
       "expires": "2026-12-21",
-      "note": "red on the Windows row on every main run read on 2026-11-21 (six of six): the library did not build, for the link failure noted on the step before it"
-    },
-    {
-      "workflow": ".github/workflows/platform.yml",
-      "job": "capi-coop",
-      "step": "the cooperative engine's teardown over tcp (observed)",
-      "kind": "continue-on-error",
-      "why_soft": "two cooperative-engine peers over tcp on the loopback exchange round trips, then each teardown call of the dialling one must return in time with its peer open and with its peer gone; a new program on both hosts, observed as each new program of this job starts",
-      "gate_when": "two consecutive green main runs on the Linux and the Windows row, each with its verdict line reading 2 passed",
-      "promote_after_green": 2,
-      "allowed_consecutive_red": 1,
-      "declared": "2026-11-22",
-      "expires": "2026-12-22",
-      "note": "added on 2026-11-22 with no main run read yet"
+      "note": "red on the Windows row on every main run read on 2026-11-21 (six of six): the library did not build, for the link failure noted on the step before it",
+      "renewals": [
+        {
+          "on": "2026-12-20",
+          "until": "2027-01-10",
+          "why": "red since the tcp/ link became a capability (link-tcp): the step's feature list named no link, so the library opened none (rc -92 from z_open). The change that renews this names link-tcp, and on Linux the same form reads red without it and passes with it; the Windows row, where the program did not compile, has not been read with it. It becomes a gate after two consecutive green main runs"
+        }
+      ]
     },
     {
       "workflow": ".github/workflows/platform.yml",
@@ -93,7 +101,14 @@
       "allowed_consecutive_red": 1,
       "declared": "2026-11-22",
       "expires": "2026-12-22",
-      "note": "added on 2026-11-22 with no main run read yet"
+      "note": "added on 2026-11-22 with no main run read yet",
+      "renewals": [
+        {
+          "on": "2026-12-20",
+          "until": "2027-01-10",
+          "why": "red since the tcp/ link became a capability (link-tcp): the step's feature list named no link. The change that renews this names link-tcp, with which the program passes on Linux against the library without std; the Windows row, where the program did not compile, has not been read with it. It becomes a gate after two consecutive green main runs"
+        }
+      ]
     },
     {
       "workflow": ".github/workflows/platform.yml",

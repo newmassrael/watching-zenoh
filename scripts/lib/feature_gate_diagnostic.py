@@ -715,9 +715,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # of the crate calls it, so no public item carries the feature.
             "tracing-instrument",
             # `tracing-spans` opens the spans of upstream's routing (`demux`, `register_subscriber`,
-            # `register_queryable`) inside the router forwarder's own functions; the module that
-            # holds them (`router_forward::routing_spans`) is private and its functions are
-            # `pub(super)`, so no public item carries the feature.
+            # `register_queryable`) inside the router core's functions
+            # (`wz_router_core::routing_spans`), each of one signature with the feature or without
+            # it, and a session's sinks installed by crate-private functions, so no public item
+            # carries the feature.
             "tracing-spans",
             "transport-compression",
             "transport-link-tls-keylog",

@@ -402,9 +402,11 @@ const CELLS: &[(&str, &str, &[Cell])] = &[
             Cell::new("session_table", "a row's first_seen_ts_ns and last_seen_ts_ns", "the `first_seen_ts_ns` and `last_seen_ts_ns` of a `session_table` row", "`first_seen_ts_ns` and `last_seen_ts_ns` are nanoseconds since 1970"),
         ],
     ),
+    // One writer of a place, which the fields document's `begun` takes too (fields 103 states its
+    // `time_ns` under the rule): one call, so one cell, named by the document it came from.
     (
-        "crates/wz-capture/src/transfers_json.rs",
-        "at",
+        "crates/wz-capture/src/fields_json.rs",
+        "push_at",
         &[
             Cell::new("transfers", "a place's time_ns", TRANSFERS_HEADER, "`time_ns`"),
         ],

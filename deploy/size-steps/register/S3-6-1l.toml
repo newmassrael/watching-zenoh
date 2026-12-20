@@ -1,0 +1,15 @@
+title = "a publisher's write made its options in one place"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-one-decide-1220"
+change = "Id91a3aa295f4e0393a9f53129fca3106bb08d627"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# No body of a name of its own goes: the second laying of the publisher's facts was inlined in
+# write_family and in the advanced publisher's send.
+deletes = []
+after = ["S3-6-1k"]
+# api alone was read at this step. nostd came out 272 B smaller by this step and S3-6-1k together.
+measured = ["api=-240"]

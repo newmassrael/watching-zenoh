@@ -1010,6 +1010,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
         if not own_problems and pol.get("kind") in POLICY_KINDS:
             out += note_original_value_problems(pid, pol)
         out += brought_by_problems(pid, pol, data)
+        out += held_on_by_problems(pid, pol, data)
     carrying = {pol.get("id") for pol in data.get("policy", []) if "capability" in pol}
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
@@ -3417,7 +3418,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", PACKAGE_ITEM_KEY}
+               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3525,6 +3526,38 @@ def original_policy_default(pol: dict, original: str) -> str:
     """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
     policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
+
+
+def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
+    """What keeps a policy's `held_on_by` from naming the capabilities whose behaviour, in a session
+    that runs it, holds the policy on whatever is selected (the open's rule, as the cooperative
+    engine's `gossip_admits`): it is a list, of a carried bool, and each capability it names is
+    declared and implies the policy's own capability, so a build that runs the behaviour carries the
+    code the policy turns on."""
+    if "held_on_by" not in pol:
+        return []
+    held = pol["held_on_by"]
+    if not isinstance(held, list) or not held:
+        return [f"policy `{pid}`: `held_on_by` is a non-empty array of capabilities"]
+    cid = pol.get("capability")
+    if cid is None or pol.get("kind") != "bool":
+        return [f"policy `{pid}`: only a bool policy that turns on a capability's code is held on by another"]
+    implies = {c.get("id"): c.get("implies", []) for c in data.get("capability", [])}
+    out: list[str] = []
+    for by in held:
+        if by not in implies:
+            out.append(f"policy `{pid}`: `held_on_by` names {by!r}, which is no declared capability")
+            continue
+        reach, todo = set(), [by]
+        while todo:
+            here = todo.pop()
+            if here not in reach:
+                reach.add(here)
+                todo += implies.get(here, [])
+        if cid not in reach:
+            out.append(f"policy `{pid}`: {by!r} does not imply {cid!r}, so a session that runs it may "
+                       "lack the code the policy turns on")
+    return out
 
 
 def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
@@ -5653,17 +5686,25 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
     )
 
 
-def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict]) -> tuple[str, ...] | None:
+def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict], *,
+                        interpreter: bool | None = None,
+                        required: bool | None = None) -> tuple[str, ...] | None:
     """The features `form` is built with, None for its package's default. A profile's are resolved
     by the pinned Kconfig interpreter; where none is provisioned and no job requires one
     (`KCONFIG_REQUIRED`), they are the ones `standing`, the rows of `IMAGE_FORMS` as it stands,
     gives the form under the same profile, so the rest of the file is still derived and held.
+    `interpreter` and `required` stand for whether this machine has the interpreter and whether
+    the job requires it, read from the machine and the environment when None.
     Raises `PresetError` when neither is there or the profile does not resolve."""
     if form.profile is None:
         return form.features
-    if kconfiglib_module() is None:
+    if interpreter is None:
+        interpreter = kconfiglib_module() is not None
+    if required is None:
+        required = KCONFIG_REQUIRED
+    if not interpreter:
         row = standing.get(form.name, {})
-        if KCONFIG_REQUIRED or row.get("profile") != form.profile or "features" not in row:
+        if required or row.get("profile") != form.profile or "features" not in row:
             raise PresetError(f"image form {form.name}: kconfiglib is absent, so profile {form.profile} "
                               "cannot be resolved (scripts/provision-kconfiglib.sh)")
         return tuple(row["features"])
@@ -11137,8 +11178,12 @@ def cmd_check() -> int:
         print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
         return 1
     if kconfiglib_module() is None:
-        print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
-              "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
+        if KCONFIG_REQUIRED:
+            findings.append(f"kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
+                            f"so the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} cannot be resolved")
+        else:
+            print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
+                  "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
         if not path.is_file():
@@ -11617,10 +11662,11 @@ def cmd_selftest() -> int:
                '{"dictionary": [], "links": []}',
                '[]')))
     # The capability graph and its derivations.
-    expect("the peer role stands without scouting, as zenoh-pico's two switches do",
+    expect("the peer role stands without scouting, as zenoh-pico's two switches do, and the gossip "
+           "carries the admission of the links its dials make",
            closure(caps, {"peer"}) == {"peer"}
            and closure(caps, {"scout"}) == {"scout", "link-udp"}
-           and closure(caps, {"gossip"}) == {"gossip", "peer"})
+           and closure(caps, {"gossip"}) == {"gossip", "peer", "link-admission"})
     expect("a peer found by scouting is the role and the scout, which zenoh-pico's is not",
            closure(caps, {"peer-scouting"}) == {"peer-scouting", "peer", "scout", "link-udp"}
            and original_values(decl, "zenoh-c")["peer-scouting"] is True
@@ -13418,7 +13464,7 @@ Close early.
     expect("a limit's `pico` has its bound and a reason, and cites the line where it is zenoh-pico's",
            limit_pico_problems("L", {"pico": none_said}) == []
            and limit_pico_problems("L", {}) == []
-           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/a.h` @ `#define A 1`"}}) == []
+           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `ztu->_common._transmitted = false;`"}}) == []
            and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
                "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
                {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
@@ -13577,6 +13623,16 @@ Close early.
            and len(brought_by_problems("k", {**brought, "brought_by": ["none"]}, brought_data)) == 1
            and len(brought_by_problems("k", {**brought, "brought_by": []}, brought_data)) == 1
            and len(brought_by_problems("k", {**brought, "capability": None}, brought_data)) == 1)
+    held = {**kbool, "held_on_by": ["l"]}
+    expect("a carried bool is held on by a declared capability that implies its own, and by nothing else",
+           held_on_by_problems("k", held, brought_data) == []
+           and held_on_by_problems("k", {**kbool}, brought_data) == []
+           and held_on_by_problems("k", {**held, "held_on_by": ["m"]}, brought_data) == []
+           and len(held_on_by_problems("k", {**held, "held_on_by": ["x"]}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "held_on_by": ["none"]}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "held_on_by": []}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "capability": None}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "kind": "choice"}, brought_data)) == 1)
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
            validate_decl(read_decl_toml(carried_text)) == []
@@ -16854,6 +16910,16 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a mode prints what its function gives",
            mode("--build-cargo-args", "coop", "app-transport")
            == (0, build_cargo_args("coop", ["app-transport"], pico_table) + "\n"))
+    # Red if a run ends its lines as the host's python does: the run is given a stdout that writes
+    # CRLF, as a Windows one does, before this file is its program.
+    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
+                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--build-cargo-args", "coop", "app-transport"],
+                          capture_output=True, check=False)
+    expect("a mode ends its lines with LF where the host's python writes CRLF",
+           (done.returncode, done.stdout)
+           == (0, (build_cargo_args("coop", ["app-transport"], pico_table) + "\n").encode("utf-8")))
     try:
         coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
                                              dict(os.environ)))
@@ -16892,26 +16958,18 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            and written[like.name]["default_features"] is False and bool(written[like.name]["features"]))
     # The arm without the interpreter is read under both requirements, whatever the run's own
     # WZ_KCONFIG_REQUIRE says: a job that provisions the interpreter arms the requirement.
-    held_interpreter, held_required = globals()["kconfiglib_module"], globals()["KCONFIG_REQUIRED"]
-    globals()["kconfiglib_module"] = lambda: None
-    try:
-        globals()["KCONFIG_REQUIRED"] = False
-        taken = image_form_features(decl, like, image_form_rows(standing))
-        refused = []
-        for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
-            try:
-                image_form_features(decl, like, rows)
-            except PresetError:
-                refused.append(rows)
-        globals()["KCONFIG_REQUIRED"] = True
+    taken = image_form_features(decl, like, image_form_rows(standing), interpreter=False, required=False)
+    refused = []
+    for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
         try:
-            image_form_features(decl, like, image_form_rows(standing))
-            required_refused = False
+            image_form_features(decl, like, rows, interpreter=False, required=False)
         except PresetError:
-            required_refused = True
-    finally:
-        globals()["kconfiglib_module"] = held_interpreter
-        globals()["KCONFIG_REQUIRED"] = held_required
+            refused.append(rows)
+    try:
+        image_form_features(decl, like, image_form_rows(standing), interpreter=False, required=True)
+        required_refused = False
+    except PresetError:
+        required_refused = True
     expect("without the interpreter a profile's form keeps the features the file stands with under "
            "the same profile, and is refused with no row or a row of another profile",
            taken == ("os-host",) and len(refused) == 2)
@@ -17387,8 +17445,15 @@ def main() -> int:
         return 0
 
 
+def end_lines_with_lf() -> None:
+    """Print LF line ends on every host. A shell reads a mode's answer by lines, and python ends them
+    with CRLF on Windows, where the CR stays on the value the reader takes."""
+    sys.stdout.reconfigure(newline="\n")
+
+
 if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
+    end_lines_with_lf()
     sys.exit(main())

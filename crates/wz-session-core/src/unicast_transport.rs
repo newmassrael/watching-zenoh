@@ -144,7 +144,8 @@ impl<Router: RxReassembly> UnicastTransport<Router> {
         on_event: &mut F,
     ) -> DatagramPath {
         let mut turn = self.begin_input(actions, now_ms, &mut *on_event);
-        let path = turn.datagram(unit, engine, actions, peer, &mut *on_event);
+        let datagram = crate::drive::LentDatagram::bytes(unit);
+        let path = turn.datagram(datagram, engine, actions, peer, &mut *on_event);
         turn.end(engine, actions, on_event);
         path
     }
@@ -195,30 +196,11 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
     }
 
     /// One datagram the link lends, dispatched where it lies ([`UnicastRx::dispatch_datagram`]):
-    /// the path it took, which the receive counted. `on_event` runs inside the link's lend.
+    /// the path it took, which the receive counted. `on_event` runs inside the link's lend. One
+    /// lent in a frame has its records carry the frame, so a value or an attachment is handed on as
+    /// a range of it.
     #[cfg(feature = "rx-in-place")]
     pub fn datagram<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
-        &mut self,
-        unit: &[u8],
-        engine: &mut SessionEngine<R, T>,
-        actions: &SessionLinkActions<R, T>,
-        peer: &crate::peer_row::PeerCommon<R::Word>,
-        on_event: &mut F,
-    ) -> DatagramPath {
-        self.datagram_in(
-            crate::drive::LentDatagram::bytes(unit),
-            engine,
-            actions,
-            peer,
-            on_event,
-        )
-    }
-
-    /// [`Self::datagram`] of a datagram whose records carry the frame it lies in
-    /// (`crate::drive::LentDatagram::frame`), so a value or an attachment is handed on as a
-    /// range of it.
-    #[cfg(feature = "rx-in-place")]
-    pub fn datagram_in<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
         datagram: crate::drive::LentDatagram<'_>,
         engine: &mut SessionEngine<R, T>,

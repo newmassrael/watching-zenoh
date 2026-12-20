@@ -5385,7 +5385,7 @@ mod rx_sn_gate_tests {
             }
             read += 1;
             let (actions, _driver) = crate::test_fixtures::recording_actions_with_params(params);
-            actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+            actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
             let mut engine = super::new_session_engine(&actions);
             engine.initialize().unwrap_or_else(|never| match never {});
             wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5441,7 +5441,7 @@ mod rx_sn_gate_tests {
 
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5494,7 +5494,7 @@ mod rx_sn_gate_tests {
 
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5598,7 +5598,7 @@ mod rx_sn_gate_tests {
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
         let zid = [0x0A; 4];
-        actions.fact_inbound_peer_zid(|slot| *slot = Some(zid.into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some(zid.into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5655,6 +5655,66 @@ mod rx_sn_gate_tests {
         );
     }
 
+    /// A link this node dialled keys its chains in a Router several peers' links share by its
+    /// peer's zid, the one the InitAck carried, as a link it accepted does: the handshake runs
+    /// whole, so the key is what the admission recorded and not a slot the test wrote. Turned red
+    /// by an admission that records an InitAck's zid where the chains do not read it
+    /// (`SessionLinkActions::record_init`, `drive::chain_peer`), which leaves them the empty key.
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "session-unicast-open",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_dialled_links_chain_in_a_shared_router_is_keyed_by_its_peer() {
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        use wz_session_core::chain_staging::HeapStaging;
+        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::reassembly_dispatch::{
+            ManyPeers, ReassemblyConfig, ReassemblyDispatcher,
+        };
+        use wz_session_wire_fixtures::{craft_initack_wire, FIXTURE_LISTENER_ZID};
+
+        let (actions, _driver) =
+            crate::test_fixtures::handshaking_actions_with_params(fixture_session_init_params());
+        let mut engine = super::new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+        let mut shared: ReassemblyDispatcher<4, 4096, HeapStaging<4, 4096>, ManyPeers> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut reader = DatagramReader::new();
+        // The InitAck and the OpenAck of the peer, then a reliable Fragment with more to come
+        // (`0x06 | R | M`) at the SN the OpenAck announced.
+        for wire in [
+            craft_initack_wire(&[0x11; 8]),
+            craft_openack_wire(5),
+            vec![0x66, 5, 0xAB],
+        ] {
+            dispatch_datagram_reassembling(
+                &wire,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                &mut shared,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+        }
+        assert_eq!(shared.active_chains(), 1, "CONTROL: the chain was staged");
+        assert_eq!(
+            shared.abort_peer(&[]),
+            0,
+            "the empty key names no chain of a dialled link"
+        );
+        assert_eq!(
+            shared.abort_peer(&FIXTURE_LISTENER_ZID),
+            1,
+            "the zid the InitAck carried names it"
+        );
+    }
+
     /// A Fragment the reassembling receive in place stages is told to its sink once, through the
     /// sink's fragment door and not as an event: a sink that answers the door itself is handed no
     /// `InPlaceFragment` event, and a sink that keeps the door's default is handed exactly one.
@@ -5693,7 +5753,7 @@ mod rx_sn_gate_tests {
 
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -9060,7 +9120,7 @@ mod reconnect_tx_tests {
         actions.enter_established();
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([9; 4].into()));
         #[cfg(feature = "transport-keepalive")]
         actions.link.set_keepalive_armed(true);
         actions
@@ -9094,7 +9154,7 @@ mod reconnect_tx_tests {
         );
         assert!(actions.link.fact_last_inbound_at(|slot| slot.is_none()));
         assert!(actions.fact_inbound_cookie(|slot| slot.is_none()));
-        assert!(actions.fact_inbound_peer_zid(|slot| slot.is_none()));
+        assert!(actions.fact_remote_peer_zid(|slot| slot.is_none()));
         // Session-scoped survivors.
         assert_eq!(
             actions.resolve_outbound_mapping(7).as_deref(),

@@ -350,6 +350,10 @@ impl LinkWaits for KeptWaits {
     }
 }
 
+impl crate::LinksEntropy for Refusals {
+    type Source = <HostLinks as crate::LinksEntropy>::Source;
+}
+
 impl SessionLinks<LinkCount> for Refusals {
     type Body = <HostLinks as SessionLinks<LinkCount>>::Body;
 

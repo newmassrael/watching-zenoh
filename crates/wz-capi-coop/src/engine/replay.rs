@@ -1658,14 +1658,14 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
-/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`
-/// is sent as a message of an operation's own is, waiting for its link's room, and one whose wait
-/// was spent before the operation's take asks as such a send (`RoomAsk::Spent`).
+/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`,
+/// and every one where each send ends in its call, is sent as a message of an operation's own is,
+/// waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
     /// The interest id the envelope of a declaration carries (`Replay::push_id`).
     push_id: PushId,
-    #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
+    #[cfg(not(any(wz_plans, wz_told_at_once)))]
     ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
@@ -1673,13 +1673,15 @@ struct OwedSend<'d, 't> {
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
+        #[cfg(not(any(wz_plans, wz_told_at_once)))]
         let ask = self.ask;
         // A change sent as it is made where the reader waits for no room asks once and waits for
         // it itself (`at_once::send`).
-        #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
+        #[cfg(all(any(wz_plans, wz_told_at_once), not(wz_in_place)))]
         let ask = Some(wz_session_core::session_actions::RoomAsk::Tries);
+        #[cfg(not(wz_in_place))]
         let before = actions.room_ask();
+        #[cfg(not(wz_in_place))]
         if let Some(ask) = ask {
             actions.set_room_ask(ask);
         }
@@ -1690,6 +1692,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         // link for it, by that end's order.
         let no_room = actions.take_room_refused()
             || (cfg!(wz_in_place) && actions.congestion_close_ordered());
+        #[cfg(not(wz_in_place))]
         actions.set_room_ask(before);
         self.no_room.set(no_room);
         self.ended.set(!took && !no_room && ended_stream(actions));

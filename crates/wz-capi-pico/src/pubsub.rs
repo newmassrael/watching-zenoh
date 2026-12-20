@@ -67,11 +67,6 @@ use crate::result::{
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
-// The cooperative engine is its own type, so the operations it does not name itself are the
-// trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
-// read by the unstable API.
-#[cfg(any(feature = "advanced", feature = "unstable-api"))]
-use wz_capi_port::SessionApi as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
@@ -2518,7 +2513,7 @@ impl PlainPublisher {
         match session_stamp(
             crate::session::EngineHold::as_ref(engine),
             value.time(),
-            engine.zid(),
+            wz_capi_port::SessionApi::zid(&**engine),
             &mut ts,
         ) {
             // SAFETY: a live local.
@@ -2566,7 +2561,7 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
         payload: &[u8],
-        mut opts: Option<&mut PublishOptions<'a>>,
+        opts: Option<&mut PublishOptions<'a>>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // A put or a delete on a publisher whose session was closed, or whose close has begun,
@@ -2578,45 +2573,36 @@ impl PlainPublisher {
         if refused != Z_OK {
             return refused;
         }
+        // A bare write is the row's facts, which the engine reads how it rides by before it takes
+        // anything, and sends the general way by where it is not plain on the node. One whose
+        // publisher carries more than those facts (its record, the session's time) is sent with
+        // all of it, over what every put starts from.
+        let mut bare;
         // Held until the write is sent.
-        let _lending = match opts.as_deref_mut() {
-            Some(opts) => {
-                let lending = match self.apply(engine, opts) {
+        let _lending;
+        let write = match (opts, self.facts(engine)) {
+            (None, Some(facts))
+                if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() =>
+            {
+                FilteredWrite::Bare(facts)
+            }
+            (opts, _) => {
+                let opts = match opts {
+                    Some(opts) => opts,
+                    None => {
+                        bare = put_options();
+                        &mut bare
+                    }
+                };
+                _lending = match self.apply(engine, opts) {
                     Ok(lending) => lending,
                     Err(code) => return code,
                 };
                 if let Some(stated) = stated {
                     stated.apply(opts);
                 }
-                Some(lending)
+                FilteredWrite::Options(opts)
             }
-            None => None,
-        };
-        // A bare write is the row's facts, which the engine reads how it rides by before it takes
-        // anything, and sends the general way by where it is not plain on the node. One whose
-        // publisher carries more than those facts (its record, the session's time) is sent with
-        // all of it.
-        let none;
-        let general;
-        let _general_lending;
-        let write = match opts.as_deref() {
-            Some(opts) => FilteredWrite::Options(opts),
-            None => match self.facts(engine) {
-                Some(facts) if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() => {
-                    FilteredWrite::Bare(facts)
-                }
-                _ => {
-                    // SAFETY: null options, which hold nothing.
-                    none = unsafe { SendParts::of(core::ptr::null(), &PUBLISHER_PUT_SEND) };
-                    let mut bare = none.options(SampleKind::Put);
-                    _general_lending = match self.apply(engine, &mut bare) {
-                        Ok(lending) => lending,
-                        Err(code) => return code,
-                    };
-                    general = bare;
-                    FilteredWrite::Options(&general)
-                }
-            },
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -3170,10 +3156,16 @@ impl PublisherOn<'_> {
         self.publisher.change_metadata(&self.engine, change)
     }
 
-    /// The `eid` half of the global id `z_publisher_id` reports, with the session's id.
+    /// What `z_publisher_id` reports: the `eid`, with the engine whose session's zid it is said of.
     #[cfg(feature = "unstable-api")]
-    pub(crate) fn global_id(&self) -> ([u8; 16], wz_session_core::wire_id::EntityId) {
-        (self.engine.zid(), self.publisher.entity_id(&self.engine))
+    pub(crate) fn global_id(
+        self,
+    ) -> (
+        crate::session::EngineHold,
+        wz_session_core::wire_id::EntityId,
+    ) {
+        let eid = self.publisher.entity_id(&self.engine);
+        (self.engine, eid)
     }
 
     /// The loan `z_publisher_keyexpr` hands back ([`PlainPublisher::lend`]).

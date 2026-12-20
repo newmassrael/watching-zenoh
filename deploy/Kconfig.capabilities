@@ -298,8 +298,9 @@ config WZ_CAP_GOSSIP
 	bool "gossip"
 	default n
 	select WZ_CAP_PEER
+	select WZ_CAP_LINK_ADMISSION
 	help
-	  A session told of a node by one it holds a link to dials it.
+	  A session told of a node by one it holds a link to dials it, its links admitted as link-admission says, so two nodes told of each other at once keep one link between them.
 	  Exported by: pico, c.
 
 config WZ_CAP_ROUTER_NODE

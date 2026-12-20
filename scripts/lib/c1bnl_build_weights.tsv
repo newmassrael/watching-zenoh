@@ -775,6 +775,8 @@ wz-link-lwip:577108e0 2
 wz-link-lwip:7b96a3e0 2
 wz-link-lwip:7faccb4e 2
 wz-link-lwip:9ec5e62e 2
+wz-link-lwip:stream:::42a50629 16 wz-session-lwip:433011dd
+wz-link-lwip:stream:::44a009a4 2 wz-session-lwip:70a0343c
 wz-link-lwip:tcp:::0d3a9126 10 wz-link-lwip:577108e0
 wz-link-lwip:tcp:::48b42565 10 wz-link-lwip:9ec5e62e
 wz-mcu-multicast-e2e:*:0022f6e7 20 wz-mcu-multicast-e2e:3fb1e3fb
@@ -1103,8 +1105,6 @@ wz-session-lwip:ae70b418 10
 wz-session-lwip:d4e066bc 9
 wz-session-lwip:dbebe758 8
 wz-session-lwip:f3ce0319 9
-wz-session-lwip:stream:::7c44ebf4 2 wz-session-lwip:70a0343c
-wz-session-lwip:stream:::e8fcf5ca 16 wz-session-lwip:433011dd
 wz-session-mcu:*:45f6a7c7 25 wz-session-mcu:99937c0c
 wz-session-mcu:*:4bd92058 23 wz-session-mcu:a146ec73
 wz-session-mcu:*:5e6a1d26 24 wz-session-mcu:2f4c37b8

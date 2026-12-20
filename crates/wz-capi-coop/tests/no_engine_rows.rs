@@ -34,7 +34,7 @@ const NOTHING_ANSWERS: &str = "tcp/127.0.0.1:9";
 
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
-type HostLinks = <host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
+type HostLinks = <<host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed as wz_capi_coop::ComposedLinks>::Drawing<host::Entropy>;
 type Engine = Session<HostLinks, host::Clock>;
 
 /// The arenas the allocator gave and was not given back.
@@ -118,7 +118,8 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
         host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .waited_by_owner()
-            .closed(),
+            .closed()
+            .drawing(),
         host::Clock,
         host::Entropy,
         OpenInput::of(config(), &[NOTHING_ANSWERS], &[]),

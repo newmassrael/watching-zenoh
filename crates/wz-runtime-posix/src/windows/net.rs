@@ -34,15 +34,14 @@ use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 use crate::group::Arrival;
 
 use super::{
-    close_as, in6_addr, in_addr, last_error, name_of, open_socket, poll_readable, set_flag,
-    set_option, RawAddr, WindowsNetError,
+    bound_at, close_as, in6_addr, in_addr, last_error, name_of, open_socket, poll_readable,
+    set_flag, set_option, RawAddr, WindowsNetError,
 };
 
 /// One UDP socket on the host, of the family of the address it is bound to, whose bounded read
 /// waits as long as its link armed it to ([`SERVICE_WAIT_MS`] until it says otherwise).
 pub struct WindowsUdpSocket {
     socket: ws::SOCKET,
-    local: SocketAddr,
     wait_ms: AtomicI32,
     /// Whether every call of the socket returns at once (`make_nonblocking`): set before the
     /// socket is handed to another thread.
@@ -96,9 +95,8 @@ impl WindowsUdpSocket {
     fn open(at: SocketAddr, shared: bool) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP)?;
         // Owned from here, so an early return closes it.
-        let mut this = Self {
+        let this = Self {
             socket,
-            local: at,
             wait_ms: AtomicI32::new(SERVICE_WAIT_MS),
             nonblocking: AtomicBool::new(false),
             posted: super::Standing::datagram(socket),
@@ -114,12 +112,6 @@ impl WindowsUdpSocket {
         // SAFETY: `local` is a live socket address of the length passed.
         if unsafe { ws::bind(socket, local.as_ptr(), local.size()) } != 0 {
             return Err(WindowsNetError::Bind(last_error()));
-        }
-        if at.port() == 0 {
-            // The locators the link reports and the source every reply comes from name this
-            // port; keeping the 0 that was asked for would render `udp/<ip>:0` for a link that
-            // has a real one.
-            this.local.set_port(this.chosen_port()?);
         }
         Ok(this)
     }
@@ -194,7 +186,7 @@ impl WindowsUdpSocket {
         &self,
         interface: GroupInterface,
     ) -> Result<(), WindowsNetError> {
-        match (self.local, interface) {
+        match (bound_at(self.socket), interface) {
             (SocketAddr::V4(_), GroupInterface::Routing | GroupInterface::V4(_)) => {
                 let address = match interface {
                     GroupInterface::V4(address) => address,
@@ -221,7 +213,7 @@ impl WindowsUdpSocket {
     /// `IP_MULTICAST_TTL` or `IPV6_MULTICAST_HOPS`, each a `DWORD` on Windows (the system's
     /// default is 1: one subnet).
     pub fn set_multicast_hops(&self, hops: u8) -> Result<(), WindowsNetError> {
-        let (level, name) = match self.local {
+        let (level, name) = match bound_at(self.socket) {
             SocketAddr::V4(_) => (ws::IPPROTO_IP, ws::IP_MULTICAST_TTL),
             SocketAddr::V6(_) => (ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_HOPS),
         };
@@ -243,7 +235,7 @@ impl WindowsUdpSocket {
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, each a `DWORD` on Windows.
     #[cfg(feature = "host-multicast")]
     pub(crate) fn set_multicast_loopback(&self, on: bool) -> Result<(), WindowsNetError> {
-        let (level, name) = match self.local {
+        let (level, name) = match bound_at(self.socket) {
             SocketAddr::V4(_) => (ws::IPPROTO_IP, ws::IP_MULTICAST_LOOP),
             SocketAddr::V6(_) => (ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_LOOP),
         };
@@ -256,7 +248,7 @@ impl WindowsUdpSocket {
     /// `Ok(false)`, and nothing is set.
     #[cfg(feature = "host-multicast")]
     pub(crate) fn set_traffic_class(&self, class: u32) -> Result<bool, WindowsNetError> {
-        match self.local {
+        match bound_at(self.socket) {
             SocketAddr::V4(_) => set_option(self.socket, ws::IPPROTO_IP, ws::IP_TOS, &class)
                 .map(|()| true)
                 .map_err(WindowsNetError::MulticastOption),
@@ -309,17 +301,6 @@ impl WindowsUdpSocket {
         entry.fd = ws::INVALID_SOCKET;
     }
 
-    /// The port the system bound this socket to.
-    fn chosen_port(&self) -> Result<u16, WindowsNetError> {
-        match name_of(self.socket, ws::getsockname)
-            .map_err(WindowsNetError::SockName)?
-            .port()
-        {
-            0 => Err(WindowsNetError::NoPortChosen),
-            port => Ok(port),
-        }
-    }
-
     /// One `recvfrom` into `buf`, made once the socket has reported input or on a socket that
     /// does not block: what it took, `Ok(None)` when the read answered "nothing yet", any other
     /// failure as an error. A datagram longer than `buf` fills the buffer and the read says
@@ -364,7 +345,7 @@ impl WindowsUdpSocket {
     /// Ask Winsock for each datagram's destination and arrival interface, and keep the function
     /// that reads them (`wz_dgram_dest::ask_destination`). Asked before the socket joins any group.
     pub(crate) fn receive_destination(&self) -> Result<(), WindowsNetError> {
-        let receiver = wz_dgram_dest::ask_destination(self.socket, self.local.is_ipv6())
+        let receiver = wz_dgram_dest::ask_destination(self.socket, bound_at(self.socket).is_ipv6())
             .map_err(WindowsNetError::MulticastOption)?;
         self.recv_msg.store(receiver.word(), Ordering::Release);
         Ok(())
@@ -439,7 +420,7 @@ impl DatagramSocket for WindowsUdpSocket {
     }
 
     fn local(&self) -> SocketAddr {
-        self.local
+        bound_at(self.socket)
     }
 
     // As the stream's (`WindowsTcpSocket`): the adapter table is `host-multicast`'s.

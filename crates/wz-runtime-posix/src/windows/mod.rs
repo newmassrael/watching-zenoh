@@ -44,7 +44,7 @@
 //! join names the unspecified one.
 
 use core::mem::size_of;
-use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as winsock;
@@ -114,6 +114,20 @@ impl wz_session_core::entropy::EntropySource for WindowsEntropy {
         &mut self,
         buf: &mut [u8],
     ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+        self.fill(buf)
+    }
+}
+
+/// The process's generator keeps no state of the caller's and is drawn by threads at once: a
+/// session's handles hold it with no lock and, of no bytes, in no cell.
+impl wz_session_core::entropy::EntropyHolding for WindowsEntropy {
+    const SHARED: Option<wz_session_core::entropy::SharedDraw<Self>> =
+        Some(wz_session_core::entropy::SharedDraw::new(Self::fill));
+}
+
+impl WindowsEntropy {
+    /// Fill `buf` whole from the process's generator, through a shared reference.
+    fn fill(&self, buf: &mut [u8]) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
         // SAFETY: `buf` is live and writable for the length passed, which is its own.
         let filled = unsafe {
             windows_sys::Win32::Security::Cryptography::ProcessPrng(buf.as_mut_ptr(), buf.len())
@@ -178,11 +192,9 @@ pub enum WindowsNetError {
     MulticastOption(i32),
     /// `listen` failed with this code.
     Listen(i32),
-    /// `getsockname` failed with this code reading back the port a bind on port 0 was given.
+    /// `getsockname` failed with this code reading the address a connection, or a datagram to a
+    /// group, leaves from.
     SockName(i32),
-    /// A bind on port 0 succeeded and the system reported port 0 all the same, so there is no
-    /// port for the link's locator to name.
-    NoPortChosen,
     /// `sendto` took this many bytes (`SOCKET_ERROR`: refused, with the code in the second
     /// field) of a datagram.
     Send(i32, i32),
@@ -225,7 +237,7 @@ impl WindowsNetError {
             | Self::Write(code)
             | Self::Buffer(code)
             | Self::KeepAlive(code) => Some(code),
-            Self::InterfaceFamily | Self::NoPortChosen => None,
+            Self::InterfaceFamily => None,
         }
     }
 }
@@ -244,7 +256,6 @@ impl crate::group::CallFailure for WindowsNetError {
             Self::MulticastOption(_) => "MulticastOption",
             Self::Listen(_) => "Listen",
             Self::SockName(_) => "SockName",
-            Self::NoPortChosen => "NoPortChosen",
             Self::Send(..) => "Send",
             Self::Recv(_) => "Recv",
             Self::Connect(_) => "Connect",
@@ -670,6 +681,14 @@ pub(crate) fn name_of(
         return Err(last_error());
     }
     name.to_socket_addr().ok_or(winsock::WSAEAFNOSUPPORT)
+}
+
+/// The address `socket`, bound already and connected to no stream, is bound to, as the system keeps
+/// it: `net::bound_at` of the POSIX half, asked where that is.
+#[inline(never)]
+pub(crate) fn bound_at(socket: winsock::SOCKET) -> SocketAddr {
+    name_of(socket, winsock::getsockname)
+        .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
 }
 
 /// The addresses Winsock's resolver (`getaddrinfo`, of `ws2_32`, whose sockets the process already
@@ -1143,7 +1162,6 @@ mod tests {
             WindowsNetError::MulticastOption(1),
             WindowsNetError::Listen(1),
             WindowsNetError::SockName(1),
-            WindowsNetError::NoPortChosen,
             WindowsNetError::Send(-1, 2),
             WindowsNetError::Recv(1),
             WindowsNetError::Connect(1),
@@ -1177,8 +1195,8 @@ mod tests {
             "Send(7)"
         );
         assert_eq!(
-            std::format!("{}", CallText(WindowsNetError::NoPortChosen)),
-            "NoPortChosen"
+            std::format!("{}", CallText(WindowsNetError::InterfaceFamily)),
+            "InterfaceFamily"
         );
     }
 

@@ -512,9 +512,9 @@ mod prepared {
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
 
-    /// A plain put of a write filter's way as the take that found its plan standing prepared it
-    /// ([`HeldPuts::read`](super::HeldPuts::read)): its key named by the head's declaration alone, as the plan
-    /// names it, the head, the facts it is sent from, and the faces that take reached, which the
+    /// A plain put of a write filter's way as the take that sent it kept it
+    /// ([`HeldPuts::read`](super::HeldPuts::read)): its key named by the head's declaration alone,
+    /// the head, the facts it is sent from, and the faces that take reached, which the
     /// put goes to.
     #[derive(Clone, Copy)]
     pub struct PreparedPut<'k, const WORDS: usize> {

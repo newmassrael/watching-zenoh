@@ -349,7 +349,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Dial the node `zid` at the first of `locators` the session begins a dial to, unless a face
     /// holds it or a dial of the session's gossip is under way to it, under the session's lock
-    /// `core`.
+    /// `core`. A locator one of the session's own endpoints names is left to the session's dial of
+    /// it, which may not have reached the node yet, as upstream's gossip connects to none of the
+    /// locators its configuration's endpoints name (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `.filter(|l| !configured_locators.contains(l))`): dialled again, the node would be held by
+    /// two faces, and every message between the two nodes carried twice.
     fn dial_gossip_node<'l>(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -372,6 +376,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Dialled for the node, as upstream's gossip connects through `connect_peer`.
         let node = wz_session_core::credential_identity::zid_from_wire(zid);
         let begun = locators.into_iter().find_map(|locator| {
+            if core.engine.transport.endpoints.dials_locator(locator) {
+                return None;
+            }
             let named = LocatorText::try_from(locator).ok()?;
             self.dial_face(
                 core,

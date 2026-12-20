@@ -3331,6 +3331,13 @@
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 router" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 transport-shm" = ""
 
+# The spans of upstream's routing a session that is no node opens round what its link declares
+# (`tracing-spans`, which brings `router`), its queryable's among them (`queryable`), read by the
+# test's own subscriber in a child process (`tests::router_role::spans::`).
+"wz-capi-coop:tests::router_role::spans:::2e70d597" = "wz-capi-coop|hook|tests::router_role::spans::|"
+"wz-capi-coop:tests::router_role::spans:::2e70d597 queryable" = ""
+"wz-capi-coop:tests::router_role::spans:::2e70d597 tracing-spans" = ""
+
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-pubkey" = ""
@@ -3500,6 +3507,16 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+
+# The registry's links, in the build of `tests::host_group::counted_when_lost`'s leg: one kept, lost
+# and retired, and one that joins a face.
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5" = "wz-capi-coop|hook|tests::stats_registry::|"
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 admin-space" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 group-host" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 listen" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 query" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 queryable" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 transport-stats" = ""
 
 # A peer that never ends its initial declarations under each value of `declaration-sync-timeout`
 # (`declaration-sync-lose-link`), over a link accepted and one dialled. NOT YET MEASURED.
@@ -6530,14 +6547,6 @@
 "wz-router-core:*:e2156b51 gossip" = ""
 "wz-router-core:*:e2156b51 routing-peer" = ""
 "wz-router-core:*:e2156b51 std" = ""
-
-# The router's routing events (`router_forward::routing_spans`, the router core's `router` with
-# `tracing-spans`) and the span a spawned task runs in (`runtime_pool::span_tests`, whose
-# claim is the `tracing-instrument` arm). The wide legs name neither tracing feature, so the
-# census named one test of each unclaimed. Each filter is its module path.
-"wz-router-core:router_forward::routing_spans:::c5eaab5b" = "wz-router-core|hook|router_forward::routing_spans::|"
-"wz-router-core:router_forward::routing_spans:::c5eaab5b router" = ""
-"wz-router-core:router_forward::routing_spans:::c5eaab5b tracing-spans" = ""
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a" = "wz-router-core|hook|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other|"
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a router" = ""
 
@@ -6548,6 +6557,14 @@
 "wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c" = "wz-router-core|hook|router_forward::tests::the_nodes_own_session_|"
 "wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c router" = ""
 "wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c routing-namespace" = ""
+
+# The spans of upstream's routing (`routing_spans`): the router's events, under the router core's
+# `router` with `tracing-spans`, and a session's registration, under `tracing-spans`. The wide legs
+# name no tracing feature, so the census named a test of the module unclaimed. The filter is its
+# module path.
+"wz-router-core:routing_spans:::c5eaab5b" = "wz-router-core|hook|routing_spans::|"
+"wz-router-core:routing_spans:::c5eaab5b router" = ""
+"wz-router-core:routing_spans:::c5eaab5b tracing-spans" = ""
 
 # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
 # its own because the selector swaps the task pool, the join handles, the local

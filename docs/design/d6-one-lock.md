@@ -476,8 +476,9 @@ threads form an `OwnerHeld` under the session's lock, whose draws the lockset ch
 place of a `HostMutex` of its own. That holds while one reader steps the faces: the cookie
 nonce's draw in a link's step holds the read slot and the seat, not the session's lock. Where
 reads lead and follow each other (`wz_leaders`, the receive lane's `concurrent-reads`), two
-threads step two faces at once, and the source takes a lock of its own
-(`SessionEntropy::try_locked`, an `in_place::Mutex`); the one-lock form makes every draw, the
+threads step two faces at once, and a source with state of its own takes a lock of its own
+(`SessionEntropy::try_drawn_beside`, an `in_place::Mutex`), while one drawn through a shared
+reference (`EntropyHolding::SHARED`) takes none; the one-lock form makes every draw, the
 link step's among them, under the session's lock, so its source stays the session lock kind's.
 
 #### 4.3.4 D6.5b: the round's deletion and the one-lock form of threads

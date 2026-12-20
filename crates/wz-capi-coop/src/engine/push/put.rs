@@ -253,8 +253,9 @@ impl<'a> PutOn<'a> {
     }
 
     /// The record of this put, which its take decided to send on `key` from `facts`: `head` the
-    /// Put's head its plain way wrote, `planned` the plan it is written from while that stands, and
-    /// `plans` whether it plans its way once sent (`Session::decide_put`).
+    /// Put's head its plain way wrote, `planned` the plan it is written from while that stands,
+    /// where no put is kept (`HeldPuts`), and `plans` whether it plans its way
+    /// (`Session::decide_put`).
     #[inline(always)]
     pub(in crate::engine) fn decided(
         &self,
@@ -314,6 +315,7 @@ impl<'a> PutOn<'a> {
                     reach,
                 },
             },
+            #[cfg(not(wz_prepared_puts))]
             planned,
             plans,
             #[cfg(wz_face_places)]
@@ -430,10 +432,11 @@ pub(in crate::engine) enum PutGoes<'r> {
 pub(in crate::engine) struct Decided<'r> {
     pub(in crate::engine) put: Publication<'r>,
     /// The plan the put is written from while it stands: its key as the plan names it, no link
-    /// asked again, and the head and facts the puts after it are prepared from. `None` for a put
-    /// whose key is named in the session's tables.
+    /// asked again. `None` for a put whose key is named in the session's tables; a build that
+    /// keeps the put itself (`HeldPuts`) reads no plan.
+    #[cfg(not(wz_prepared_puts))]
     pub(in crate::engine) planned: Option<wz_session_core::session_tables::PlannedPut<'r>>,
-    /// Whether a bare put of its filter's way found no plan, and plans the way once it is sent
+    /// Whether a bare put of its filter's way found no plan, and plans the way
     /// (`Session::keep_plan`).
     pub(in crate::engine) plans: bool,
     /// The faces and groups the put goes to, which the take that decides it marks where each
@@ -1321,21 +1324,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
-        // A bare put whose plan a take found standing is sent as that take prepared it, under each
+        // Whether the put is dropped where it would wait: judged once, by how its caller says it
+        // rides, for the kept put and for the take alike, before anything either would wait for is
+        // taken. A session that drops nothing for room sends it as one that may not be dropped
+        // (`Self::drops_for_room`).
+        let droppable = self.drops_put(&put.by);
+        // A bare put a take of its filter's kept is sent as that take sent it, under each
         // face's own place alone or under the send lock every face shares (`Self::put_prepared`),
         // asked for before the put's way: one its filter holds back, or that is not plain, has no
         // prepared put. A plain put is the links' alone: one a subscriber of the session wants is
         // not plain.
         #[cfg(any(wz_face_places, wz_send_lock))]
-        if let Some(sent) = self.put_prepared(put) {
+        if let Some(sent) = self.put_prepared(put, droppable) {
             return FilteredPut::Sent(sent);
         }
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
-        // a holder of the session. A plain put is judged by how its caller says it rides, so a
-        // bare put that may be dropped is dropped as one by options is, before anything it would
-        // wait for is taken. A session that drops nothing for room sends it as one that may not be
-        // dropped (`Self::drops_for_room`).
+        // a holder of the session.
         // The put's way, read once in its filter's word with nothing taken: a put its filter holds
         // back, or a plain put not plain on this session, is answered here, and no take asks
         // again. A row the word names no more is left to the take, which finds it gone.
@@ -1344,7 +1349,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
-        let droppable = self.drops_put(&put.by);
         let remote = match put.by {
             PutBy::Options(opts) => {
                 opts.allowed_destination.allows_remote()
@@ -1355,11 +1359,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Where each face's leg is sent apart, or every face shares the session's send lock, the
         // one take that decides the put answers it and reads the faces and groups it goes to
-        // (`Self::put_on_faces`); a put that take did not decide (no face or group it may reach, or
-        // dropped before it) is answered by a take of its own. A put let through is answered with
-        // the key that take named it on, which the session's own subscribers are handed it on after
-        // the legs, so one put reads its filter's row once.
-        #[cfg(any(wz_face_places, wz_send_lock))]
+        // (`Self::put_on_faces`). Under the send lock that take decides every put of an open
+        // session, one that goes to no peer too; where the legs are sent apart, a put it did not
+        // decide (no face or group it may reach, or dropped before it) is answered by a take of its
+        // own. A put let through is answered with the key its take named it on, which the session's
+        // own subscribers are handed it on after the legs, so one put reads its filter's row once.
+        #[cfg(wz_send_lock)]
+        let (answer, sent) = {
+            let (decided, sent) = self.put_on_faces(put, droppable, remote);
+            (decided.unwrap_or_else(|| self.closed_answer(put)), sent)
+        };
+        #[cfg(wz_face_places)]
         let (answer, sent) = {
             let (decided, sent) = if remote {
                 self.put_on_faces(put, droppable)
@@ -1577,7 +1587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// thread sends on the dial role's one face, the put's one leg decides every put
     /// (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
-    #[cfg(not(wz_one_link))]
+    #[cfg(not(any(wz_one_link, wz_send_lock)))]
     #[inline(never)]
     pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>, remote: bool) -> Answer<'p> {
         let to_links = remote && self.own_links_carry();
@@ -1796,7 +1806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // A bare put that found no plan plans its way.
             if *plans {
-                Self::keep_plan(&core.0, put, leg.named, tx);
+                self.keep_plan(&core.0, put, leg.named, tx);
             }
             // The link is sent the put while the session's record of it is up, as every form sends
             // only the faces that are.
@@ -2149,7 +2159,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => Err(FanoutError::ExceedsCapacity),
             };
             if let (Some(filtered), Some(leg)) = (plan, &leg) {
-                Self::keep_plan(&core.0, filtered, leg.named, tx);
+                self.keep_plan(&core.0, filtered, leg.named, tx);
             }
             drop(publishing);
             drop(core);
@@ -2157,11 +2167,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The put `put`'s plan prepared (`HeldPuts`), `None` where none stands: for a put by
+    /// The put a take of `put`'s filter kept (`HeldPuts`), `None` where none stands: for a put by
     /// options, one that brings its facts, one of a session that joins a group, whose bare puts no
-    /// plan writes (`Self::put_prepared_group` sends those that go to its groups alone), and one
-    /// whose plan no take found standing since the last hold that moved what it stands on. What a
-    /// plan stands on, a row's way and node and the verdicts move only under the session's lock,
+    /// take keeps here (`Self::put_prepared_group` sends those that go to its groups alone), and one
+    /// no take kept since the last hold that moved what it stands on (`Self::keep_plan`). What it
+    /// stands on, a row's way and node and the verdicts move only under the session's lock,
     /// whose hold forgets every prepared put before it lets go
     /// (`Declarations::publish_verdicts`), so a put that reads one is sent as a take begun then
     /// would have sent it.
@@ -2214,9 +2224,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`), with nothing of the
-    /// session taken but the place each leg is sent under: its key, head and facts what the take
-    /// that found the plan standing wrote, its faces those it reached, sent as a take's legs are
+    /// `put`'s legs sent as a take kept them (`Self::prepared_of`), with nothing of the
+    /// session taken but the place each leg is sent under: its key, head and facts what that take
+    /// wrote, its faces those it reached, sent as a take's legs are
     /// (`Self::send_prepared`), as zenoh-pico's put takes no lock but its transmit lock. A put of
     /// a session that sends it to its groups alone is sent them so (`Self::put_prepared_group`),
     /// its one kept put read once whichever of the two it is. `None` where none stands; a take
@@ -2226,13 +2236,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared(
         &self,
         put: &PutOn<'_>,
+        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(feature = "group")]
         if self.joins_groups {
             if !self.puts_to_groups_alone() {
                 return None;
             }
-            let droppable = self.drops_put(&put.by);
             return self
                 .put_prepared_group(put, droppable)
                 .map(|(_, sent)| sent);
@@ -2246,7 +2256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             report: None,
         };
-        let sent = self.send_prepared(&leg, prepared.reached());
+        let sent = self.send_prepared(&leg, prepared.reached(), droppable);
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -2265,27 +2275,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
+        droppable: bool,
     ) -> Result<usize, FanoutError> {
-        let drops = self.drops(
-            leg.put.send.reliable,
-            leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-        );
-        let wait = SendWait::of(drops);
+        let wait = SendWait::of(droppable);
         wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
     /// `put`'s legs sent as its plan prepared them (`HeldPuts::read`) where every face shares
-    /// the session's send lock: that lock taken as a take's put takes it (`Self::send_to_publish`)
+    /// the session's send lock: that lock waited for, or tried once by a put that may be dropped,
     /// and nothing of the session beside it, the faces the take that kept the put reached sent it
     /// under the lock, as zenoh-pico's put takes its transmit lock alone, by the walk a take's put
     /// is sent by (`Self::put_by_passes`). A put of a row no plan stands for takes no lock here
-    /// (`HeldPuts::marked`). `None` where none stands, on a closed
-    /// session and for a session that joins a group; a take sends it (`Self::put_on_faces`).
+    /// (`HeldPuts::marked`). `None` where none stands, where that try finds the lock held, on a
+    /// closed session and for a session that joins a group; a take sends it, or drops it where the
+    /// faces have no room (`Self::put_on_faces`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
     pub(in crate::engine) fn put_prepared(
         &self,
         put: &PutOn<'_>,
+        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         let PutBy::Bare(_) = put.by else {
             return None;
@@ -2298,31 +2307,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.prepared.marked(filter) {
             return None;
         }
-        let droppable = self.drops_put(&put.by);
         let wait = SendWait::of(droppable);
-        // The lock taken here as `Self::send_to_publish` takes it, which is asked only for what
-        // follows a droppable put's failed try of it.
-        let send = match if droppable {
-            self.try_send_held()
+        let send = if droppable {
+            self.try_send_held()?
         } else {
-            Some(self.send_held())
-        } {
-            Some(_) if self.closed.load(Ordering::Acquire) => return None,
-            Some(send) => send,
-            None => match self.send_to_publish(droppable) {
-                ToPublish::Live(send) => send,
-                ToPublish::Closed => return None,
-                // Dropped before anything of the put was read, as a take's put is dropped.
-                ToPublish::DroppedOn { told, .. } => {
-                    self.count_unsent_drop();
-                    return Some(if told {
-                        Err(FanoutError::HeldConduit)
-                    } else {
-                        Ok(0)
-                    });
-                }
-            },
+            self.send_held()
         };
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         // A put on a thread that held the session would read one kept before a write of that same
         // hold standing; the lock is not reentrant and no callback runs under it, so none does.
         debug_assert_ne!(
@@ -2645,9 +2638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
         #[cfg(all(test, feature = "std"))]
-        if decided.planned.is_some() {
-            self.takes.plans.fetch_add(1, Ordering::Relaxed);
-        } else if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_)) && faces_awake {
+        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_)) && faces_awake {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
         // The put's reach is kept beside its record, not in it: the take that decides the put reads
@@ -2656,7 +2647,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read where the decision wrote it: the record is a put's largest value.
         let Decided {
             put: publication,
-            planned,
             plans,
             reach,
         } = decided;
@@ -2665,14 +2655,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
-        // and a put by options is refused here. A planned put is named by its plan, and is no
-        // group's.
+        // and a put by options is refused here.
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
         // A put limited to a set is sent the groups whose slots it names alone, as `groups_to`
         // says.
         #[cfg(feature = "group")]
-        let group_put = planned.is_none().then(|| GroupPut {
+        let group_put = GroupPut {
             keyexpr,
             wire: publication.wire.get(),
             payload: publication.body.payload,
@@ -2683,7 +2672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             shm: publication.body.shm,
             #[cfg(wz_write_reports)]
             report: reported.as_ref(),
-        });
+        };
         #[cfg(feature = "group")]
         if !faces_awake {
             if keyexpr.is_empty() {
@@ -2696,9 +2685,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     )
                 };
             }
-            let Some(group_put) = group_put else {
-                return (Some(Answer::Through(keyexpr)), Ok(0));
-            };
             #[cfg(feature = "transport-shm")]
             self.plan_shm_uses(
                 &core.0,
@@ -2724,25 +2710,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .answer(),
             );
         }
-        // A planned put is sent on its plan's key; any other is named in the session's tables, and
-        // an empty key names nothing a link carries.
-        let leg = match planned {
-            Some(planned) => LinkLeg {
-                put: &publication.body,
-                named: planned.key(),
-                planned: true,
-                #[cfg(wz_write_reports)]
-                report: None,
-            },
-            None => {
-                let Some(leg) = Self::leg_of(&core.0, publication) else {
-                    return (
-                        Some(Answer::Through(keyexpr)),
-                        Err(FanoutError::ExceedsCapacity),
-                    );
-                };
-                leg
-            }
+        // An empty key names nothing a link carries.
+        let Some(leg) = Self::leg_of(&core.0, publication) else {
+            return (
+                Some(Answer::Through(keyexpr)),
+                Err(FanoutError::ExceedsCapacity),
+            );
         };
         let reached = self.faces_reached(&core.0, reach);
         #[cfg(wz_write_reports)]
@@ -2750,7 +2723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.0.note_reached(report, &reached);
             // The groups' members after the faces, where the groups are sent the put below.
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-            if group_put.is_some() && self.joins_groups {
+            if self.joins_groups {
                 core.0.note_group_members(report, groups_to);
             }
         }
@@ -2759,17 +2732,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             report: reported.as_ref(),
             ..leg
         };
-        // The groups' rows are sent a leg here only where groups lie beside the links, and then
-        // only a put named on its key (`group_put`, below).
+        // The groups' rows are sent a leg here only where groups lie beside the links.
         #[cfg(all(feature = "transport-shm", feature = "group"))]
-        let group_legs = if cfg!(feature = "multicast-beside-unicast")
-            && self.joins_groups
-            && group_put.is_some()
-        {
-            Some(groups_to)
-        } else {
-            None
-        };
+        let group_legs =
+            (cfg!(feature = "multicast-beside-unicast") && self.joins_groups).then_some(groups_to);
         #[cfg(feature = "transport-shm")]
         self.plan_shm_uses(
             &core.0,
@@ -2780,19 +2746,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             group_legs,
         );
-        // A put its plan wrote is prepared for the puts after it, which read it with nothing taken
-        // and go to the faces this take reached (`Self::prepared_of`): a plan stands only where
-        // every face was told the declaration it names (`Self::keep_plan`, `Self::leg_of`).
-        if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
-            let _puts = self.prepared_lock.lock();
-            // SAFETY: the puts' lock is held, and the session's: this is its take.
-            unsafe {
-                self.prepared
-                    .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
-            }
-        }
         if *plans {
-            Self::keep_plan(&core.0, put, leg.named, deciding);
+            self.keep_plan(&core.0, put, leg.named, &reached, deciding);
         }
         // Whether the put is dropped once its wait for room is spent: a session that drops none for
         // room sends every put as one that may not be dropped.
@@ -2821,15 +2776,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(drops);
         // Where groups lie beside the links, each group's row is sent its leg on the row's own
         // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
-        // so the put is decided once for faces and groups alike. A planned put's plan stands at an
-        // epoch no group was joined at, so a planned put is no group's. Where the session's
-        // transport is its links or its group, a put that reached the faces is no group's.
+        // so the put is decided once for faces and groups alike. Where the session's transport is
+        // its links or its group, a put that reached the faces is no group's.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let groups = match group_put {
-            Some(group_put) if self.joins_groups => {
-                wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
-            }
-            _ => Ok(0),
+        let groups = if self.joins_groups {
+            wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
+        } else {
+            Ok(0)
         };
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
@@ -2886,8 +2839,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::send_by_passes`), as zenoh-pico writes its transport once its session's lock is let
     /// go of (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_session_mutex_unlock(zn);`, before
     /// `_z_send_n_msg`). A put that states the all-or-none form or an admission retry is sent by
-    /// passes of its own (`Self::atomic_on_links`, `Self::retry_on_links`). The take's answer to
-    /// the put, `None` for a put no take decided (a closed session), with what the put came to.
+    /// passes of its own (`Self::atomic_on_links`, `Self::retry_on_links`). A put that is not
+    /// `remote`, which no peer is sent, is decided by the same take and takes no send lock. The
+    /// take's answer to the put, `None` on a closed session, with what the put came to.
     // Out of line: a put is sent through this one body, whatever door it came by.
     #[cfg(wz_send_lock)]
     #[inline(never)]
@@ -2895,34 +2849,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: &PutOn<'p>,
         droppable: bool,
+        remote: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The put's one wait, which every pass of its legs spends.
         let wait = &SendWait::of(droppable);
-        let send = match self.send_to_publish(droppable) {
-            ToPublish::Live(send) => send,
-            ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told, .. } => {
-                self.count_unsent_drop();
-                let answer = Some(Self::dropped_answer(put));
-                return if told {
-                    (answer, Err(FanoutError::HeldConduit))
-                } else {
-                    (answer, Ok(0))
-                };
+        // A put that goes to no peer is decided by the take alone.
+        let send = if remote {
+            match self.send_to_publish(droppable) {
+                ToPublish::Live(send) => Some(send),
+                ToPublish::Closed => return (None, Ok(0)),
+                ToPublish::DroppedOn { told, .. } => {
+                    self.count_unsent_drop();
+                    let answer = Some(Self::dropped_answer(put));
+                    return if told {
+                        (answer, Err(FanoutError::HeldConduit))
+                    } else {
+                        (answer, Ok(0))
+                    };
+                }
             }
+        } else {
+            None
         };
         // A session whose put goes to its groups alone sends a bare put its take kept for them as
         // that take sent it.
         #[cfg(wz_prepared_group_puts)]
-        if self.puts_to_groups_alone() {
-            if let Some(sent) = self.put_prepared_group(put, &send) {
+        if let Some(send) = send.as_ref().filter(|_| self.puts_to_groups_alone()) {
+            if let Some(sent) = self.put_prepared_group(put, send) {
                 return sent;
             }
         }
-        // The caller's report of the put's sends, which the take notes each face it reaches in and
-        // each leg settles, a group's leg noting its group.
-        #[cfg(wz_write_reports)]
-        let reported = put.reported();
         // The session's lock after the send lock, waited for: a holder of it sends nothing with it
         // held but under the send lock, and lets it go once its step is done.
         let Some(fresh) = Fresh::live(self) else {
@@ -2932,7 +2888,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
-                self.own_links_carry(),
+                remote && self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2944,9 +2900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
         #[cfg(all(test, feature = "std"))]
-        if decided.planned.is_some() {
-            self.takes.plans.fetch_add(1, Ordering::Relaxed);
-        } else if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_))
+        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_))
             && core.0.up_wires_at().next().is_some()
         {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
@@ -2954,10 +2908,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read where the decision wrote it: the record is a put's largest value.
         let Decided {
             put: publication,
-            planned,
             plans,
         } = decided;
         let keyexpr = publication.keyexpr;
+        let Some(send) = send else {
+            return (Some(Answer::Through(keyexpr)), Ok(0));
+        };
+        // The caller's report of the put's sends, which the take notes each face it reaches in and
+        // each leg settles, a group's leg noting its group.
+        #[cfg(wz_write_reports)]
+        let reported = put.reported();
         // A put addressed to a list of nodes goes on as any put does, to the faces of those
         // reached; one addressed to a set goes to the face of every node of the set under its
         // promise of room, or to none (`Self::nodes_on_links`).
@@ -2997,40 +2957,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // The faces the put reaches that are up, read under the take: the set every pass of its
-        // legs walks, and the one a planned put's plan is prepared for.
+        // legs walks, and the one a bare put is kept for.
         let reach = publication.body.reach;
         let reached = self.faces_reached(&core.0, reach);
-        // A put its plan wrote is prepared for the puts after it, which go to the faces this take
-        // reached (`Self::prepared_of`), where the set names each of them; one that reached none is
-        // decided again, as a face may come up.
-        if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
-            if !reached.is_every() && !reached.is_empty() {
-                // SAFETY: the send lock is held, and the session's.
-                unsafe {
-                    self.prepared
-                        .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
-                }
-            }
-        }
-        // A planned put is sent on its plan's key; any other is named in the session's tables, and
-        // an empty key names nothing a link carries.
-        let leg = match planned {
-            Some(planned) => LinkLeg {
-                put: &publication.body,
-                named: planned.key(),
-                planned: true,
-                #[cfg(wz_write_reports)]
-                report: None,
-            },
-            None => {
-                let Some(leg) = Self::leg_of(&core.0, publication) else {
-                    return (
-                        Some(Answer::Through(keyexpr)),
-                        Err(FanoutError::ExceedsCapacity),
-                    );
-                };
-                leg
-            }
+        // An empty key names nothing a link carries.
+        let Some(leg) = Self::leg_of(&core.0, publication) else {
+            return (
+                Some(Answer::Through(keyexpr)),
+                Err(FanoutError::ExceedsCapacity),
+            );
         };
         #[cfg(wz_write_reports)]
         if let Some(report) = &reported {
@@ -3041,8 +2976,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             report: reported.as_ref(),
             ..leg
         };
-        if *plans {
-            Self::keep_plan(&core.0, put, leg.named, tx);
+        // Kept where the set names each face it reached; one that reached none is decided again, as
+        // a face may come up.
+        if *plans && !reached.is_every() && !reached.is_empty() {
+            self.keep_plan(&core.0, put, leg.named, &reached, tx);
         }
         // The groups the put reaches, read under the take.
         #[cfg(feature = "group")]
@@ -3072,10 +3009,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.0.note_group_members(report, groups);
             }
         }
-        // One it sends to its groups alone and to every one, its key not a plan's, is kept for the
+        // One it sends to its groups alone and to every one is kept for the
         // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
         #[cfg(wz_prepared_group_puts)]
-        if groups.is_none() && planned.is_none() && self.puts_to_groups_alone() {
+        if groups.is_none() && self.puts_to_groups_alone() {
             self.keep_group_put(put, publication);
         }
         drop(core);
@@ -4398,11 +4335,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What a plan stands on counts the session's own subscribers, the queryables none
     /// (`PlanInputs`), so a filter that counts queryables plans nothing. `tx` is the deciding
     /// take's, which holds no face's place: a link whose place another sender holds is not asked,
-    /// nor waited for under the lock, so no plan is kept and the next bare put plans again.
+    /// nor waited for under the lock, so no plan is kept and the next bare put plans again. Where a
+    /// put is sent as a take kept it (`Self::put_prepared`) the plan is that put (`HeldPuts::keep`),
+    /// kept for the faces `reached` this take found, and no row keeps one beside it.
     pub(in crate::engine) fn keep_plan(
+        &self,
         core: &EngineState<L, C, Abi>,
         put: &PutOn<'_>,
         named: NamedKey<'_>,
+        #[cfg(wz_prepared_puts)] reached: &DroppedOn,
         tx: LinkTxOf<'_, C, L>,
     ) {
         let Some(row) = Self::filter_row(core, put.filter()) else {
@@ -4446,7 +4387,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
         let _ = tx;
+        #[cfg(not(wz_prepared_puts))]
         row.keep_plan(planned);
+        #[cfg(wz_prepared_puts)]
+        if let (Some((head, params)), Some(filter)) =
+            (row.way_named(planned), put.filter().and_then(row_of))
+        {
+            #[cfg(wz_face_places)]
+            let _puts = self.prepared_lock.lock();
+            // SAFETY: the puts' lock is held, the send lock where every face shares it, and the
+            // session's: this is its take. The text is the row's own, which lies in the session's
+            // key arena while the row stands.
+            unsafe {
+                self.prepared.keep(filter, row.key(), head, params, reached);
+            }
+        }
     }
 
     /// A put where every face is sent under the session's lock, the faces sharing it as their one
@@ -4509,7 +4464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let sent = match &leg {
                     Some(leg) => {
                         if let Some(filtered) = plan.filter(|_| again.is_none()) {
-                            Self::keep_plan(&core.0, filtered, leg.named, tx);
+                            self.keep_plan(&core.0, filtered, leg.named, tx);
                         }
                         let fan = Fan {
                             how: if spent {
@@ -4568,7 +4523,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(FanoutError::ExceedsCapacity);
         };
         if let Some(filtered) = plan {
-            Self::keep_plan(&core.0, filtered, leg.named, tx);
+            self.keep_plan(&core.0, filtered, leg.named, tx);
         }
         let fan = Fan {
             how: FaceSend::Send,
@@ -4774,7 +4729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(FanoutError::ExceedsCapacity);
         };
         if let Some(filtered) = plan {
-            Self::keep_plan(&core.0, filtered, leg.named, tx);
+            self.keep_plan(&core.0, filtered, leg.named, tx);
         }
         let up = Self::up_alone(&core.0, leg.put.reach);
         // Each group is sent the put where the put's reach takes it (`Reach::groups`), where groups
@@ -5730,6 +5685,7 @@ mod put_record_tests {
         );
         assert_eq!(decided.put.keyexpr, "a/b");
         assert!(body.head.is_none());
+        #[cfg(not(wz_prepared_puts))]
         assert!(decided.planned.is_none());
         assert!(!decided.plans);
     }

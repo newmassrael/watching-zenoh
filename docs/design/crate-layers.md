@@ -88,7 +88,7 @@ with the item that repays them. A row whose finding is gone fails as STALE, so t
 | D2 | UPWARD, RUNTIME | 4 | `wz-shm-host` stands on `zenoh-shm` and `zenoh-core`, which link tokio through `zenoh-runtime`; with shared memory on, `wz-runtime-coop` links tokio | a segment layer below the engines that names no runtime |
 | T | EXCLUSIVE | 3 | `runtime-tokio` against the MCU platforms of `wz` | the tokio exit (its lane owns `wz-runtime-tokio`, `wz-capi-core` and `engine-tokio`) |
 | D3 | EXCLUSIVE | 2 | `wz-capi-c`'s `os-host` refuses `transport_serial` and `transport_unixpipe` | the cooperative engine carrying the two links |
-| D4 | EXCLUSIVE | 11 | `wz-capi-pico` carries its program's selections (host or Zephyr, the threads arm of its header, the TLS backend) and what Zephyr cannot carry as refusals | the platform a port the artifact fills; a capability a platform lacks refused by the build key at the artifact |
+| D4 | EXCLUSIVE | 13 | `wz-capi-pico` carries its program's selections (host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) and what a platform cannot carry as refusals | the platform a port the artifact fills; a capability a platform lacks refused by the build key at the artifact |
 | D5 | EXCLUSIVE | 1 | `wz-tls-mbedtls`'s heap and session-slot forms | the slot form a type its caller chooses |
 | D6 | EXCLUSIVE | 3 | the facade `wz` selects the platform and the C ABI preset | the facade only re-exporting; the artifact names the platform and the preset |
 

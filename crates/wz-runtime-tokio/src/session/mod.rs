@@ -3482,7 +3482,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// settles with both peers' zids known
     /// (`SessionInitParams.zid` is the local zid passed into
     /// outbound `InitSyn`; the peer's zid lands in
-    /// [`crate::session_glue::SessionLinkActions`]'s `inbound_peer_zid`
+    /// [`crate::session_glue::SessionLinkActions`]'s `remote_peer_zid`
     /// field).
     //
     // Round 2017 — the field is NAMED and not linked. `SessionLinkActions` is
