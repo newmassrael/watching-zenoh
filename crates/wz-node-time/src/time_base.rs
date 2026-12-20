@@ -1677,7 +1677,7 @@ mod tests {
     mod interleavings {
         use super::*;
         use wz_host_sync::atomic::AtomicBool;
-        use wz_host_sync::model::check;
+        use wz_host_sync::model::{check_with, Search};
         use wz_host_sync::spawn_fn;
 
         /// Whether the first program went: a modelled atomic, so the reading that loads it is a
@@ -1740,7 +1740,7 @@ mod tests {
         /// checks the epoch and counts itself in by two steps, which a retirement comes between.
         #[test]
         fn a_retirement_lets_the_program_go_only_after_the_readings_in_progress_left() {
-            check(|| {
+            let runs = check_with(Search::default(), || {
                 let (base, lease) = first_installed();
                 let readers = [reader(&base, lease), reader(&base, lease)];
                 base.retire();
@@ -1750,6 +1750,7 @@ mod tests {
                 );
                 readers.into_iter().for_each(wz_host_sync::Thread::join);
             });
+            assert!(runs > 1, "the search reached one schedule only");
         }
 
         /// A reading of the first lease that a retirement catches in progress raises no mark of the
@@ -1759,7 +1760,7 @@ mod tests {
         /// parity.
         #[test]
         fn a_reading_caught_by_a_retirement_raises_no_mark_of_the_next_lease() {
-            check(|| {
+            let runs = check_with(Search::default(), || {
                 let (base, first) = first_installed();
                 let reading = reader(&base, first);
                 base.retire();
@@ -1773,6 +1774,7 @@ mod tests {
                 assert_eq!(base.now_ns(first), u64::MAX);
                 base.retire();
             });
+            assert!(runs > 1, "the search reached one schedule only");
         }
     }
 
