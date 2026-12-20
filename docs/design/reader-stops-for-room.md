@@ -434,10 +434,7 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
    Request, no record of what a peer was told, no retraction.
 2. The wait has a bound: `wait_before_close`, never past the lease (`blocking_wait_us`), the bound a
-   put has in every build. Where the session may hold more links than one, their sends and
-   KeepAlives wait behind it, so it also ends two keep-alive intervals before the lease, the longest
-   a link that spoke just after a tick is silent: 3.3 s under the defaults. A keep-alive of two or
-   fewer in a lease leaves no wait, and a link with no room is written to once and ended. A spent wait is an expiry, which the session's policy settles
+   put has in every build. A spent wait is an expiry, which the session's policy settles
    (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted. A
    link so closed drains as every closed link does, within its keep-alive interval
    (`docs/upstream-parity.md`, the row on a link's close).

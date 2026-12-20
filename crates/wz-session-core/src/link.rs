@@ -3125,13 +3125,6 @@ pub trait SessionRuntime: Runtime + Sized {
     /// which it names by `RoomAsk::Spent`.
     const LINKS_WAIT_FOR_ROOM: bool = true;
 
-    /// Whether the sends of a session's other links wait behind one that waits for its link's room
-    /// ([`Self::LINKS_WAIT_FOR_ROOM`]): one hold taken by every send, over more links than one. The
-    /// wait then leaves the other links' peers within their lease
-    /// ([`crate::session_init_params::blocking_wait_us`]). Not by default, as of a profile whose
-    /// links each wait apart.
-    const LINKS_SHARE_A_SEND: bool = false;
-
     /// Whether every send of this profile ends in the call that makes it, its wait for room made
     /// there by its link: no sender asks for room once and comes back, so a session names no way
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and

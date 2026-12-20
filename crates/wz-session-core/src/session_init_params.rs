@@ -578,36 +578,6 @@ pub const WAIT_BEFORE_DROP_US: u64 = 1_000;
 /// (`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`).
 pub const WAIT_BEFORE_CLOSE_US: u64 = 5_000_000;
 
-/// The longest a message that may not be dropped waits for a link's room, in microseconds: its
-/// `wait_before_close_us`, and never past the link's lease of `lease_ms`, by the end of which a link
-/// whose peer reads nothing is ended anyway.
-///
-/// Where the sends of the session's other links wait behind this one (`behind`, how those links keep
-/// themselves alive; `None` where the wait holds nothing they need), it ends two of their keep-alive
-/// intervals before the lease: a link that spoke just after a tick of its keep-alive is silent for up
-/// to two of them (`crate::drive`'s `tick` pace), and its KeepAlive waits behind this send. A
-/// keep-alive of two or fewer in a lease leaves nothing past those two, and the wait is none: the
-/// link is asked once, and one that has no room then has spent its wait.
-pub const fn blocking_wait_us(
-    wait_before_close_us: u64,
-    lease_ms: u64,
-    behind: Option<KeepAliveConf>,
-) -> u64 {
-    let most_ms = match behind {
-        None => lease_ms,
-        Some(keep_alive) => {
-            let interval_ms = keep_alive.interval_ms(lease_ms, lease_ms);
-            lease_ms.saturating_sub(interval_ms.saturating_mul(2))
-        }
-    };
-    let most_us = most_ms.saturating_mul(1_000);
-    if wait_before_close_us < most_us {
-        wait_before_close_us
-    } else {
-        most_us
-    }
-}
-
 /// R2924 — a session's outbound queue configuration: upstream's
 /// `transport/link/tx/queue` section as far as a session acts on it — the
 /// per-priority queue sizes its links' writer queues take at Established
@@ -1441,9 +1411,7 @@ mod rx_pool_tests {
 
 #[cfg(test)]
 mod no_progress_tests {
-    use super::{
-        blocking_wait_us, KeepAliveConf, TxQueueConf, TxQueueConfError, WAIT_BEFORE_CLOSE_US,
-    };
+    use super::{TxQueueConf, TxQueueConfError, WAIT_BEFORE_CLOSE_US};
     use crate::limits::SessionLimits;
     use crate::policy::SessionPolicy;
 
@@ -1749,44 +1717,6 @@ mod no_progress_tests {
             TxQueueConf::of_snapshot(&on, &crate::limits::SessionLimits::BUILD).sizes,
             TxQueueConf::of_snapshot(&off, &crate::limits::SessionLimits::BUILD).sizes
         );
-    }
-
-    /// A blocking message waits its `wait_before_close`, and never past the link's lease. Turned red
-    /// by a wait read off one of the two alone, or a lease read as microseconds.
-    #[test]
-    fn a_blocking_wait_ends_at_its_wait_or_the_lease_whichever_is_first() {
-        assert_eq!(blocking_wait_us(5_000_000, 10_000, None), 5_000_000);
-        assert_eq!(blocking_wait_us(5_000_000, 2_000, None), 2_000_000);
-        assert_eq!(blocking_wait_us(0, 2_000, None), 0);
-        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX, None), u64::MAX);
-    }
-
-    /// A wait the session's other links wait behind ends two of their keep-alive intervals before
-    /// the lease, whatever the two are, and one shorter than that is kept as stated; where two
-    /// intervals are the whole lease or more it is none. Turned red by one interval left, or by a
-    /// subtraction that wraps.
-    #[test]
-    fn a_blocking_wait_other_links_wait_behind_leaves_them_two_intervals_of_the_lease() {
-        let defaults = blocking_wait_us(WAIT_BEFORE_CLOSE_US, 10_000, Some(KeepAliveConf::PICO));
-        assert_eq!(defaults, 3_334_000, "a lease of 10 s in three");
-        assert_eq!(
-            blocking_wait_us(50_000, 10_000, Some(KeepAliveConf::PICO)),
-            50_000
-        );
-        for lease_ms in [1, 2, 3, 500, 2_000, 10_000, 60_000] {
-            for per_lease in 1..=8 {
-                let keep_alive = KeepAliveConf::pico(per_lease);
-                let wait_us = blocking_wait_us(u64::MAX, lease_ms, Some(keep_alive));
-                let spoken_by = 2 * keep_alive.interval_ms(lease_ms, lease_ms) * 1_000 + wait_us;
-                assert!(
-                    wait_us == 0 || spoken_by <= lease_ms * 1_000,
-                    "{per_lease} in {lease_ms} ms: {wait_us} us"
-                );
-                if per_lease <= 2 && lease_ms % 2 == 0 {
-                    assert_eq!(wait_us, 0, "{per_lease} in {lease_ms} ms leave no wait");
-                }
-            }
-        }
     }
 
     /// A build that states no `TX_NO_PROGRESS_WINDOW_US` gives the window the whole wait a

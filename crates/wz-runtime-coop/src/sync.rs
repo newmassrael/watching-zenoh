@@ -122,10 +122,6 @@ pub trait LockKind: 'static {
     /// says nothing of its engine's threads.
     const LINKS_WAIT_FOR_ROOM: bool = false;
 
-    /// Whether the sends of a session's other links wait behind one that waits so
-    /// (`SessionRuntime::LINKS_SHARE_A_SEND`).
-    const LINKS_SHARE_A_SEND: bool = false;
-
     /// Whether every send of a session of this kind ends in the call that makes it
     /// (`SessionRuntime::SENDS_END_IN_CALL`).
     const SENDS_END_IN_CALL: bool = false;
@@ -823,10 +819,6 @@ pub unsafe trait ConfinedOwner: 'static {
     /// ([`LockKind::LINKS_WAIT_FOR_ROOM`]): an owner whose one thread runs one link says so.
     const LINKS_WAIT_FOR_ROOM: bool = false;
 
-    /// Whether the sends of a session's other links wait behind one that waits so
-    /// ([`LockKind::LINKS_SHARE_A_SEND`]).
-    const LINKS_SHARE_A_SEND: bool = false;
-
     /// Whether every send of the owner's sessions ends in the call that makes it
     /// ([`LockKind::SENDS_END_IN_CALL`]).
     const SENDS_END_IN_CALL: bool = false;
@@ -857,7 +849,6 @@ pub struct Confined<O: ConfinedOwner>(PhantomData<fn() -> O>);
 #[cfg(feature = "runtime")]
 impl<O: ConfinedOwner> LockKind for Confined<O> {
     const LINKS_WAIT_FOR_ROOM: bool = O::LINKS_WAIT_FOR_ROOM;
-    const LINKS_SHARE_A_SEND: bool = O::LINKS_SHARE_A_SEND;
     const SENDS_END_IN_CALL: bool = O::SENDS_END_IN_CALL;
 
     type Mutex<T>
@@ -967,7 +958,6 @@ pub struct LinksOnHeap<K: LockKind>(PhantomData<fn() -> K>);
 ))]
 impl<K: LockKind> LockKind for LinksOnHeap<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
-    const LINKS_SHARE_A_SEND: bool = K::LINKS_SHARE_A_SEND;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 
     type Mutex<T>
@@ -1082,7 +1072,6 @@ pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
 ))]
 impl<K: LockKind> LockKind for LinksLent<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
-    const LINKS_SHARE_A_SEND: bool = K::LINKS_SHARE_A_SEND;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 
     type Mutex<T>
@@ -1197,7 +1186,6 @@ pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
 ))]
 impl<K: LockKind> LockKind for LinksPiped<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
-    const LINKS_SHARE_A_SEND: bool = K::LINKS_SHARE_A_SEND;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 
     type Mutex<T>

@@ -1214,10 +1214,7 @@ impl<T: TransportFaces> TransportState<T> {
             ..timeouts
         };
         #[cfg(feature = "link-times")]
-        let send_wait_us = stated.send_wait_us(
-            stated.lease(params.lease_ms),
-            T::Lock::LINKS_SHARE_A_SEND.then_some((params.lease_ms, params.keep_alive)),
-        );
+        let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
         #[cfg(feature = "link-times")]
         let no_progress_us = stated.no_progress_us();
         #[cfg(feature = "link-settings")]
