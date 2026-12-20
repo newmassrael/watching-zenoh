@@ -7938,6 +7938,36 @@
       "carry_forward_bullets": [
         "None. Each input of the due was read for the same gap, and gossip was the only one."
       ]
+    },
+    "Round 6705": {
+      "decision_summary": "A session with no threads reads the same due word as one with threads, so a pass of either asks once when it next has work.",
+      "changes_bullets": [
+        "In the form without threads the hold and the clock read of walk_rows, the second body of end_pass, the second bodies of report_read and due_us_unheld, QuietPass::lent and Waited::run are deleted. A test of the zenoh crate lends a reply's schema as the run of a reply, so the crate's tests compile again."
+      ],
+      "verification_bullets": [
+        "Against main before step 2: nostd -272, pdef -32, api -64 and ship -100 bytes, RAM unchanged, the same as step 2b-1, as none of the four images has this form. 82 tests pass without threads and 69 with. The forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of a put and a receive in the single thread form are measured once this is in the queue."
+      ]
+    },
+    "Round 6706": {
+      "decision_summary": "A test that reads a refused matching listener reads the refusal and the callback where the declaration leaves them now.",
+      "changes_bullets": [
+        "The arm of the test for a build without key-matching-listener reads RegisterError::TableFull and the callback in its place, as the arm with the feature does. The type lost its fields in 68756cdd94."
+      ],
+      "verification_bullets": [
+        "clippy of wz-session-core over all targets passes in the default set and the full set, each without key-matching-listener, where both failed before. 277 session_tables tests pass in the default set without it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
