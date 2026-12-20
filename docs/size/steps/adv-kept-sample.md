@@ -1,7 +1,7 @@
 # The advanced plane keeps a sample in one form, as zenoh-pico does
 
-Status: design, 2026-12-20, lane `one-owner`. No code of it is on a branch that lands. The two probe
-commits `1de1184b76` and `1a24b08bab` (branch `probe-adv-record-1220`) measured it and are not to land.
+Status: built, 2026-12-20, lane `one-owner`, on the branch `adv-kept-sample-1220`: `ADV-K1` to `ADV-K3` of
+the register. Two probe commits, `1de1184b76` and `1a24b08bab`, measured the design first and are not to land.
 
 Sources. "Today" is the api image (`pico-api-coop-nostd`) of main `1974c3d434`, from its size receipt.
 zenoh-pico is `6a881c21dad1`, read line by line; its bytes are the `189f264aa9` explain report's. A cell
@@ -15,10 +15,9 @@ All three landed, and none of the names `adv-doors.md` section 4.3 and 4.4 lists
 `KEPT_VIEW_BYTES`, `ask_kept`, `out_ask`, `keep_key`, `keyexpr_in`. `walk_machine` (2,282) is left as the
 match over the entries alone; its re-entered half is gone.
 
-`WalkedSample::copy_whole` stayed by that note's own statement, as the one reader of a sample that lies in
-pieces. `ADV-B` (not started) was to delete it with `WalkedSample::flat` and `get::read_part`. `read_part` is
-gone already. This design deletes the other two, because no sample lies in pieces after it, so it takes
-`ADV-B`'s place.
+`ADV-B` landed after them (`65a2814bf5`): a held sample lent its parts where its chunks lay, through
+`WalkedSample`. That was the last consumer of a sample in pieces. No sample lies in pieces after this design, so
+it deletes `WalkedSample` whole, and the runs `ADV-B` lent.
 
 ## 2. One job, zenoh-pico's bodies and wz's
 
@@ -53,10 +52,17 @@ that all four share. Reasons 2 and 3 stay as they are here.
 
 **A kept sample is one block of the arena, read as a plain `SampleRef`.**
 
-- `Record`, `#[repr(C)]`, 88 bytes: the next record, flags, QoS, time and time id, source, the four part
-  lengths. The key, the schema, the payload and the attachment follow it, one after the other.
+- `Record`, `#[repr(C)]`, a head of 20 bytes: the next record, a word of flags with the QoS, the arena's own word
+  and the payload's length. Past it lies only what the sample has, in one order: the handle of a buffer of shared
+  memory, the source, the time, the time's id (not where it is the source's own), one word each for the encoding's
+  id and the lengths of the schema, the attachment and the key, and then the bytes of the key, schema, payload and
+  attachment. A field the sample lacks takes no byte.
 - The allocator is `wz_heap::tlsf::Tlsf<2, 1>`, the one the image links already for payloads. `CacheTable`
-  becomes it. `ChunkPool` is no longer a store of samples.
+  becomes it. A chunk pool held nothing else in a chain or as a share, so its chains, its shares and `ChunkSpan` go.
+- Samples of several caches lie between each other, so the bytes a cache may free can be enough and in no one
+  block. Where a put would be refused for that alone, the kept samples are moved together first (`gather`): a
+  queue's block and a record's shape word say what may move, and the ids that name a moved record are its queue's
+  and its neighbour's, both in the arena.
 - The cache's queue and the hold-back's lists name a record by its granule, as they name a chunk now.
 - A reader gets the parts as slices. Nothing is joined, so nothing copies to read.
 - The same spans are used, taken when the session opens: the cache's 1,712 bytes and the hold-back's share. A put
@@ -68,81 +74,80 @@ No existing body could have been kept instead. zenoh-pico's form in wz is `KeptS
 
 ## 4. What goes, measured
 
-`size-verdict.sh` of the second probe against `1974c3d434`:
+`size-verdict.sh`, each pair built by one set of tools, over `e5f68c8d78`, the declaration lane's tip this branch
+is on:
 
-| image | flash | RAM |
-|---|---:|---:|
-| api | 459,804 to 452,524, **-7,280** | 0 |
-| nostd | 190,881 to 190,945, +64 | 0 |
-| pdef | 377,489 to 377,537, +48 | 0 |
+| step | nostd | pdef | api | RAM |
+|---|---:|---:|---:|---:|
+| `ADV-K1` and `ADV-K2` (`4bb475517a`) | -584 | -912 | -4,192 | 0 |
+| `ADV-K3` (`2e4f634287`) over them | 0 | -16 | -2,192 | 0 |
+| the three | -584 | -928 | **-6,384** | 0 |
 
-**The form alone** (first probe, api only): -5,344. 27 bodies gone, 5,278 bytes:
-`Held::place` 690, `read_record` 497, `RecordRuns::sample` 472, `read_head` 431, `write_head` 412,
-`WalkedSample::view_over` 345, `::of_reply` 285, `::of` 235, `::timestamp_hint` 117, `Stream::put` 270,
-`ChainRun::of` 241, `take_chain` 218, `write_record` 183 and its closure 80, `Run::copy_into` 141 and its closure
-169, `HeldReply::keep`'s closure 180, `key_in` 79, `give_chain` 56, `ChunkSpan::after` 51, `Chain::next` 48,
-`ChunkSpan::bytes` 34, `ChunkPool::bytes` 25, `Run::len` 19. Shrunk: `hand_adv_sample` -851, `marshal_reply` -453,
-`write_layout` -278, `for_each_held` -186, `Rest::each` -172, `hand_drain` -149, `walk_reply` -146.
-New: `Record::write` 562, `::view` 339, `::laid` 193.
+**The form.** Gone from api, as symbols: `ChunkQueue::admit` 708, `Held::place` 690, `read_record` 497,
+`RecordRuns::sample` 472, `read_head` 431, `write_head` 412, `WalkedSample::view_over` 345, `::of_reply` 285,
+`::of` 235, `::timestamp_hint` 117, `Stream::put` 270, `ChainRun::of` 241, `take_chain` 218, the chain's
+`link_after` and `unlink` 212 each, `write_record` 183, `Rest::each` 183, `Run::copy_into` 141,
+`read_encoding` 127, `encoding_over` 95, `key_in` 79, `attachment_over` 68, `give_chain` 56,
+`ChunkSpan::after` 51, `Chain::next` 48, `write_cell_over` 46. Shrunk: `hand_adv_sample` -851,
+`marshal_reply` -645, `write_layout` -278, `ChainWriter::append` -190, `for_each_held` -155, `walk_reply` -146,
+`ByteBuf::read` -141, `hand_drain` -133.
+New: `RecordQueue::admit` 992, `records::lay` 661, `records::gather` 646, `Record::view` 476,
+`Record::write` 116, `Chain::unlink` 78, `Chain::link_after` 63. Grown: `send_on_advanced` +277.
 
-**The arena's bodies once** (second probe): a further -1,936. With two holders the compiler inlined the arena's
-take and give into each. Marked out of line, `Block::with_room`, `process_pool::give_back` and `let_go_part` call
-them. nostd and pdef have one holder, so there it costs the +64 and +48. `Tlsf::new` was marked too; it is the
-likely part of that cost to leave unmarked, and that is not measured.
+**The arena's bodies once.** With two holders the compiler inlined the arena's take and give into each. Out of
+line, `Block::with_room` -665, `records::take` -665, `let_go_part` -634, `give_back` -455, and one
+`take_holding` of 707. An image with one holder pays nothing for it. `Tlsf::new` is left as it was.
 
-By job after it: put and keep 5,475, the answer 2,927, a sample in 7,185, a reply in 397. The put does not
-shrink: its rest is `send_on_advanced` and `stamp_and_send` (3,176), the row and the send, which are not this
-design's.
-
-**Stop line.** Net -4,000 in api, half at -2,000 after step 1. The probe is past it, but it is a probe: it has no
-shared-memory handle, the heap store still writes the old stream, and it carries no tests (section 7).
+**Over the probes.** The second probe was -7,280 over `1974c3d434`. It had no shared-memory handle, gathered
+nothing and left the head at 88 bytes.
 
 ## 5. RAM and what the same bytes hold
 
-RAM is unchanged. Capacity is not. Samples held at once by the default spans, computed from the layouts and not
-run, assuming no fragmentation; the cache keeps no key, the hold-back's column counts key and sample together:
+RAM is unchanged. Samples held at once by the default spans, computed from the layouts, eight subscribers live
+(the cache keeps no key, the hold-back's column counts key and sample together):
 
-| bytes | cache today | cache after | hold-back today | hold-back after |
+| bytes | cache before | cache after | hold-back before | hold-back after |
 |---:|---:|---:|---:|---:|
-| 8 | 16 | 15 | 17 | 15 |
-| 15 | 16 | 13 | 8 | 13 |
-| 24 | 8 | 13 | 8 | 13 |
-| 64 | 8 | 9 | 8 | 9 |
-| 100 | 8 | 7 | 8 | 7 |
-| 400 | 2 | 2 | 2 | 3 |
+| 8 | 16 | 22 | 17 | 18 |
+| 15 | 16 | 17 | 8 | 18 |
+| 24 | 8 | 17 | | |
+| 64 | 8 | 11 | | |
+| 100 | 8 | 8 | 8 | 9 |
+| 200 | 5 | 5 | | |
+| 400 | 2 | 3 | | |
 
-The stated need of `ADVANCED_CACHE_BYTES` is ten samples of 15 bytes: 13 hold. Samples of at most 16 bytes,
-and around 100, hold fewer than today.
+Fewer than before in these cases:
+
+- A cache whose sample has an encoding id, a schema and an attachment, at 13 to 16 bytes: 16 to 14.
+- A cache whose sample has another node's time id, at 9 to 16 bytes: 16 to 14.
+- A hold-back whose sample has three of the words, or another node's time id, at 12 bytes or fewer: 17 to 15.
+- The largest single sample while every subscriber lives: the cache's 1,396 to about 1,384 bytes, the hold-back's
+  1,484 to about 1,444.
+
+**Fragmentation.** `a_long_mixed_run...` (`advanced_cache/records/tests.rs`) puts sizes mixed at random through
+two and four caches of one arena, and the arena refuses no more puts than the chunks did on the same bytes. Without
+`gather` it did: two caches of 15, 100 and 400 bytes, 2,378 refusals to 1,406. A hold-back is not gathered; a
+simulation of one, 40,000 steps over one, two and four sources and six mixes of sizes, refuses fewer than chunks in
+each.
 
 ## 6. Speed
 
-A keep is one take and one copy of each part where it was a chunk at a time; a read joins nothing. A take and a
-give of the arena are more instructions than one of a single chunk. **Instruction counts are not measured**; they
-have to be read for a cached put and for a recovered sample before the first step lands, and must not rise.
+A keep is one take and one copy of each part where it was a chunk at a time; a read joins nothing. The arena's
+take and give are more instructions than a chunk's, and a put in a full cache does one of each. `op_probe`'s
+`adv-put` counts that put on both libraries (`scripts/host-bench/op_probe.c`; `PICO_CMP_WZ_TURN_ON=advanced`
+builds the wz arm with the publisher). **Not measured yet**: it must not exceed main's.
 
 ## 7. Steps, tests and risks
 
-1. **K-1.** `Record` in the cache, the hold-back and the heap store; `CacheTable` is `Tlsf`; the arena's take and
-   give out of line. Deletes `sample_head`, `walked`, `Stream`, `RecordRuns`, `write_record`, `read_record`.
-2. **K-2.** `byte_run` loses its chain (`ChainRun`, `Rest`, `REPLY_REST`) and `wz-capi-pico` the path of a sample
-   lent in pieces (`LENDS_PIECES`, `key_in`).
+1. **`ADV-K1`.** `Record` in the cache, the hold-back and the heap store; `CacheTable` is `Tlsf`; `gather`.
+   Deletes `sample_head`, `walked`, `Stream`, `RecordRuns`, `write_record`, `read_record`.
+2. **`ADV-K2`.** `byte_run` loses its chain (`ChainRun`, and a reply's rest) and `wz-capi-pico` the path of a
+   sample lent in pieces (`LENDS_PIECES`, `key_in`, the schema's room). A put's run keeps its walker, which is
+   the put path's. `ReplyRun` is a slice in all but its type.
+3. **`ADV-K3`.** The arena's take and give out of line, and the chunk pool without chains, shares and span.
 
-Each step has its row and its pending file; no old form is left beside the new one after K-1.
-
-Tests to rewrite: the advanced cache's, `held`, `state`, the subscriber host's, `session_places` and the doors'
-`get`, `pubsub` and `bytes`. New: a record round trip with every part absent and present; a full span under
-each overflow rule; a sample larger than the span; a give that joins both neighbours.
-
-Risks:
-
-- **Fragmentation.** Chunks of one size never fragment. With blocks of many sizes, a cache that evicts its oldest
-  may let several go and still find no block. Today's rule is that a put refused lets nothing go; the probe keeps
-  it only by a check of the bytes summed. K-1 has to keep it exactly, or state the change.
-- **Shared memory.** A cached chunk of shared memory keeps its handle; `Record` has to carry it.
-- **Lent storage.** `lent_span_bytes` and `hold_back_bytes` are the sizes a program is told to lend, so they
-  change with the layout.
-- **Shared crate.** `wz-capi-c`, `wz-runtime-tokio` and `wz-zenoh-ext` host the same `wz-ext-pubsub`. The probe did
-  not compile them.
+A put refused lets nothing go, as before: `RecordQueue::admit` asks whether a block would come free before it lets
+the first sample go. The sizes a program is told to lend (`lent_span_bytes`, `hold_back_bytes`) follow the layout.
 
 Not touched: the put's bodies under `send_on_advanced` (put lane), the declarations, the drive, the open and the
 close.

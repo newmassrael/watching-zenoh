@@ -1,0 +1,12 @@
+title = "a kept sample is one block of an arena, read as the sample it is"
+design = "docs/size/steps/adv-kept-sample.md"
+section = "3"
+status = "branch"
+branch = "adv-kept-sample-1220"
+change = "If51ce94b77e8e7be1c9b80a16b51607d924a2565"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner"
+# Measured with ADV-K2 at 4bb475517a over e5f68c8d78: nostd -584, pdef -912, api -4,192. RAM +0.
+deletes = ["sample_head::write_head", "sample_head::read_head", "HeadIn", "chunks::Stream::put", "RecordRuns", "chunks::write_record", "chunks::read_record", "ChunkQueue", "WalkedSample", "Held::place"]
+adds = ["RecordQueue::admit", "records::lay", "records::gather", "Record::view", "Record::write", "records::Chain::unlink", "Record::bytes", "Tlsf::take_holding", "Tlsf::give", "Tlsf::new"]
