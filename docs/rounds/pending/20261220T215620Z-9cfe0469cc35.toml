@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A size product keeps the image it measured beside its receipt, so a verdict can show the machine code of the functions it names.
+'''
+changes = '''
+size_image.py and ship_image.py name the measured file; build() copies it into the product. size-verdict.sh writes, where SIZE_VERDICT_ASM names functions, their objdump of base and head beside the symbol diff.
+'''
+verification = '''
+A size verdict of the SCE pin 0c863ff8cd with SIZE_VERDICT_ASM wrote 6 and 8 functions of nostd for base and head; its sizes match the run before. The selftests of size_image, ship_image and size_verdict pass.
+'''
+carry = '''
+The DLL of ship carries no symbol table, so its asm files may hold few named functions.
+'''
