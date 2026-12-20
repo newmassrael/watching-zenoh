@@ -3398,7 +3398,7 @@ struct OpenSnapshots;
 impl OpenSnapshots {
     /// The snapshots [`resolve_open`] composed, which no config of this build moves off the
     /// build's own: what the open reads is those.
-    fn resolved(_policy: SessionPolicy, _limits: SessionLimits) -> Self {
+    fn resolved(_policy: SessionPolicy, _limits: &SessionLimits) -> Self {
         Self
     }
 
@@ -3417,17 +3417,18 @@ impl OpenSnapshots {
 const OPENING_LIMITS: SessionLimits = opening_limits();
 
 /// See the region build's twin: a build whose config may state a policy or a limit carries what
-/// [`resolve_open`] composed.
+/// [`resolve_open`] composed, its limits borrowed where the reading stated them, so the open's
+/// frame holds them once.
 #[cfg(any(feature = "config-policy", feature = "config-limits"))]
 #[derive(Clone, Copy)]
-struct OpenSnapshots {
+struct OpenSnapshots<'s> {
     policy: SessionPolicy,
-    limits: SessionLimits,
+    limits: &'s SessionLimits,
 }
 
 #[cfg(any(feature = "config-policy", feature = "config-limits"))]
-impl OpenSnapshots {
-    fn resolved(policy: SessionPolicy, limits: SessionLimits) -> Self {
+impl<'s> OpenSnapshots<'s> {
+    fn resolved(policy: SessionPolicy, limits: &'s SessionLimits) -> Self {
         Self { policy, limits }
     }
 
@@ -3435,10 +3436,9 @@ impl OpenSnapshots {
         self.policy
     }
 
-    /// The limits the request holds, borrowed where it holds them: never a copy in the open's
-    /// frame.
-    fn limits(&self) -> &SessionLimits {
-        &self.limits
+    /// The limits the reading stated, where it holds them.
+    fn limits(&self) -> &'s SessionLimits {
+        self.limits
     }
 }
 
@@ -3466,7 +3466,7 @@ mod open_snapshot_tests {
         for cfg in [ConfigState::default(), named] {
             let mut stated = crate::config_limits::Stated::OPENING;
             let policy = super::resolve_open(&cfg, &mut stated).expect("a config of no statement");
-            let snapshots = OpenSnapshots::resolved(policy, stated.limits);
+            let snapshots = OpenSnapshots::resolved(policy, &stated.limits);
             assert_eq!(snapshots.policy(), policy);
             assert!(*snapshots.limits() == stated.limits);
             assert!(*snapshots.limits() == super::opening_limits());
@@ -3474,7 +3474,9 @@ mod open_snapshot_tests {
     }
 
     /// A build whose config may state its snapshots opens under what it was handed, not the
-    /// build's opening values. Turned red by `OpenSnapshots` reading the build's constants there.
+    /// build's opening values, and reads the limits where they were handed, never a copy of them.
+    /// Turned red by `OpenSnapshots` reading the build's constants there, or holding the limits
+    /// by value again.
     #[cfg(any(feature = "config-policy", feature = "config-limits"))]
     #[test]
     fn a_build_that_states_snapshots_opens_under_what_it_stated() {
@@ -3491,11 +3493,11 @@ mod open_snapshot_tests {
             moved && handed != opening,
             "CONTROL: the handed limits are not the opening ones"
         );
-        let snapshots = OpenSnapshots::resolved(SessionPolicy::defaults(), handed);
+        let snapshots = OpenSnapshots::resolved(SessionPolicy::defaults(), &handed);
         assert!(*snapshots.limits() == handed);
         assert!(
-            core::ptr::eq(snapshots.limits(), &snapshots.limits),
-            "the open reads the limits where the snapshots hold them"
+            core::ptr::eq(snapshots.limits(), &handed),
+            "the open reads the limits where the reading stated them"
         );
         assert_eq!(snapshots.policy(), SessionPolicy::defaults());
     }
@@ -5482,7 +5484,7 @@ unsafe fn place_session(
     let dial_whatami = open.dial_whatami;
     // The policies and the limits the session runs under, read where the build or the reading holds
     // them.
-    let snapshots = OpenSnapshots::resolved(policy, stated.limits);
+    let snapshots = OpenSnapshots::resolved(policy, &stated.limits);
     let policy = snapshots.policy();
     // The one the open listens on, as the reading judged it: a unicast locator pico's reading
     // refuses is passed over, as pico's open goes on past a locator it cannot open. A build without
@@ -5617,27 +5619,37 @@ unsafe fn place_session(
     // The session's links come from a stage of their own (`session_links`): the host's sockets',
     // and the stacks the build carries beside them, made once the drive thread is bound and given
     // back before the engine is assembled, so none of the values they are wrapped through lies in
-    // this frame while it is.
-    let links = session_links(LinkSources {
-        limits,
-        #[cfg(any(
-            feature = "tls-mbedtls",
-            feature = "transport-link-tls",
-            feature = "transport-link-quic"
-        ))]
-        tls: &tls,
-        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        clock: &clock,
-        policy: &policy,
-        #[cfg(feature = "transport-link-ws")]
-        accept_pending,
-        #[cfg(feature = "app-transport")]
-        app_transport,
-        #[cfg(all(feature = "app-transport", feature = "time-base"))]
-        time_base: cfg.time_base.as_ref(),
-        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-        both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-    })?;
+    // this frame while it is. The stage writes them here, where the engine is handed them from.
+    let mut made = core::mem::MaybeUninit::<PicoLinks>::uninit();
+    // SAFETY: `made` is a `PicoLinks`'s place, aligned for it, and read only once the stage
+    // answers that it wrote the links there.
+    unsafe {
+        session_links(
+            LinkSources {
+                limits,
+                #[cfg(any(
+                    feature = "tls-mbedtls",
+                    feature = "transport-link-tls",
+                    feature = "transport-link-quic"
+                ))]
+                tls: &tls,
+                #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+                clock: &clock,
+                policy: &policy,
+                #[cfg(feature = "transport-link-ws")]
+                accept_pending,
+                #[cfg(feature = "app-transport")]
+                app_transport,
+                #[cfg(all(feature = "app-transport", feature = "time-base"))]
+                time_base: cfg.time_base.as_ref(),
+                #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+                both_stacks: stacks == crate::link_settings::SessionStacks::Both,
+            },
+            core::ptr::NonNull::from(&mut made).cast(),
+        )?;
+    }
+    // SAFETY: the stage answered that it wrote the links in `made`.
+    let links = unsafe { made.assume_init() };
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -6098,11 +6110,17 @@ struct LinkSources<'a> {
 
 /// The links of [`place_session`]: the host's sockets', over a secure channel and joining groups
 /// where the build does either, and the stacks the build carries beside them (WebSocket, tty,
-/// FIFO and QUIC links, the program's transport). Each step wraps the one before it by value, so
-/// where the build carries a stack the stage is out of line: its values are given back before the
-/// engine is assembled, and never lie in the open's frame beside the session's config while it
-/// is. Where it carries none the stage is a few wraps of the host's links, made in its one
-/// caller. A refusal is the code the open answers.
+/// FIFO and QUIC links, the program's transport), written at `at`. Each step wraps the one before
+/// it by value, so where the build carries a stack the stage is out of line: its values are given
+/// back before the engine is assembled, and never lie in the open's frame beside the session's
+/// config while it is. The links are written where the open holds them and not answered in a
+/// `Result`, whose value the open would move out again: its frame holds them once. Where the
+/// build carries no stack the stage is a few wraps of the host's links, made in its one caller. A
+/// refusal is the code the open answers, and writes nothing.
+///
+/// # Safety
+/// `at` is valid for writes of a [`PicoLinks`] and aligned for it; it holds the links once this
+/// answers `Ok`, and nothing it must drop otherwise.
 #[cfg_attr(
     any(
         feature = "transport-link-ws",
@@ -6125,7 +6143,10 @@ struct LinkSources<'a> {
     )),
     inline(always)
 )]
-fn session_links(stage: LinkSources<'_>) -> Result<PicoLinks, ZResult> {
+unsafe fn session_links(
+    stage: LinkSources<'_>,
+    at: core::ptr::NonNull<PicoLinks>,
+) -> Result<(), ZResult> {
     let LinkSources {
         limits,
         #[cfg(any(
@@ -6220,7 +6241,9 @@ fn session_links(stage: LinkSources<'_>) -> Result<PicoLinks, ZResult> {
     #[cfg(feature = "app-transport")]
     let Some(transport) = app_transport
     else {
-        return Ok(PicoLinks::Left(links));
+        // SAFETY: `at` is a `PicoLinks`'s place, as the caller states.
+        unsafe { at.write(PicoLinks::Left(links)) };
+        return Ok(());
     };
     // The program's links are made where they lie, set as the builders would set them, and moved
     // once into the links the open answers: no chain of their values lies in this frame.
@@ -6246,16 +6269,15 @@ fn session_links(stage: LinkSources<'_>) -> Result<PicoLinks, ZResult> {
     // each link opened over the one its endpoint states.
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     if both_stacks {
-        return Ok(PicoLinks::both(links, app_links));
+        // SAFETY: as above.
+        unsafe { at.write(PicoLinks::both(links, app_links)) };
+        return Ok(());
     }
     #[cfg(feature = "app-transport")]
-    {
-        Ok(PicoLinks::Right(app_links))
-    }
-    #[cfg(not(feature = "app-transport"))]
-    {
-        Ok(links)
-    }
+    let links = PicoLinks::Right(app_links);
+    // SAFETY: as above.
+    unsafe { at.write(links) };
+    Ok(())
 }
 
 /// Undo what `before` declared into a session the open is about to drop.
