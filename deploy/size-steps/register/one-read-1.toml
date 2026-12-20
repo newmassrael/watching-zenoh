@@ -1,0 +1,17 @@
+title = "one read, step 1: a read whose wait found nothing ends at its wait"
+design = "docs/design/one-read.md"
+section = "3.5"
+status = "branch"
+branch = "one-read-idle2"
+change = "I3ffa5ef6614f6beec1ef14fe40663b70469064d0"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# An intermediate step that grows. Read at 1dc2de6cf2 over e90b1f0f46 (main, the transport lane's
+# ready wait and the group's step 1, none of this lane's), so with step 3 in it: nostd -48, pdef
+# +800, api +752, ship +680; RAM +0. Of the api's, step 3 is 300 (Session::look +510, let_go_links
+# -210) and this step 446 (seat_wait +304, Session::pump +121, row_turn +19). Steps 2 and 5 of
+# one-read pay it back: 2 takes the seat and its claims, 5 the look's finding and the turn's pieces.
+measured = ["pico-api-coop-nostd=+752", "pico-client-coop-nostd=-48"]
+deletes = ["Session::whole_bound_ends", "Waited::spent", "Waited::found_any"]
+after = ["one-read-3"]
