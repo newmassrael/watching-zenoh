@@ -4076,11 +4076,15 @@ impl<R: SessionRuntime> TxConduits<R> {
     // Its readers are the batching paths of a build that sends network messages (the dispatch and
     // `Self::write`, under the one list of message features both read, and the express flush
     // within it), `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
-    // frame under `transport-tx-lend`, and the slot record of a lent batch (`LinkLend`).
+    // frame under `transport-tx-lend`, and the slot record of a lent batch (`LinkLend`), which a
+    // build whose batch is its link's ring record keeps none of (`wz_ring_place`).
     #[cfg(any(
         all(feature = "transport-batching", feature = "transport-qos"),
         all(
-            any(feature = "transport-batching", feature = "transport-tx-lend"),
+            any(
+                feature = "transport-batching",
+                all(feature = "transport-tx-lend", not(wz_ring_place))
+            ),
             wz_data_send
         )
     ))]
