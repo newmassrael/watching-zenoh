@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session names the declaration it writes by its path, with no import under a list of features.
+'''
+changes = '''
+The import of LentDeclaration in session_actions.rs repeated the features of its users and is deleted; each user names the type.
+'''
+verification = '''
+Clippy of wz-session-core is clean in the form with declare-token alone, which was red, and with its default and all features.
+'''
+carry = '''
+None.
+'''
