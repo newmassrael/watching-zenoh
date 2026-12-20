@@ -7252,7 +7252,7 @@ pub(super) unsafe fn inline_face_places<
                 NonNull::new_unchecked(core::ptr::addr_of_mut!((*engine_at).direct))
                     .cast::<DirectRows<L, C, Abi>>(),
             );
-        wz_session_core::peer_row::RowPlaces::over(
+        wz_session_core::peer_row::PeerRow::locked_places(
             rows.cast(),
             core::mem::size_of::<DirectFace<L, C, Abi>>(),
             1,

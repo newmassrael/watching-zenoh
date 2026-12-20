@@ -39,6 +39,8 @@ use core::sync::atomic::Ordering;
 use wz_codecs::whatami::WhatAmI;
 
 #[cfg(feature = "session-unicast")]
+use crate::face_table::Strided;
+#[cfg(feature = "session-unicast")]
 use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
 use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
@@ -523,6 +525,29 @@ impl<K: PeerParts> PeerRow<K> {
         unsafe { UnsafeCell::raw_get(core::ptr::addr_of!((*at).locked)) }.cast()
     }
 
+    /// The places of a range of the table of faces in the rows of that range: each is the locked
+    /// part of its row ([`Self::locked_at`]), so the table's hold of a place is a hold of that part
+    /// and of nothing else of the row.
+    ///
+    /// # Safety
+    /// `first` and each `stride` bytes after it, `rows` times, are places of rows aligned for a
+    /// row, inside one allocation that stays where it is for as long as the store stands, `stride`
+    /// is at least a row's size, and nothing but the store's table reaches a row's locked part.
+    pub const unsafe fn locked_places(
+        first: NonNull<Self>,
+        stride: usize,
+        rows: usize,
+    ) -> Strided<PeerLocked<K>> {
+        let part = core::mem::offset_of!(Self, locked);
+        // SAFETY: the caller's contract: the first row's locked part lies in that row and each
+        // other a stride after it. Named by a wrapping step, as no row need lie at `first` where
+        // `rows` is none.
+        unsafe {
+            let first = NonNull::new_unchecked(first.as_ptr().cast::<u8>().wrapping_add(part));
+            Strided::over(first, stride, rows)
+        }
+    }
+
     /// The engine's words of the row at `at`, named before the row is known to be made; nothing
     /// is read.
     ///
@@ -531,71 +556,6 @@ impl<K: PeerParts> PeerRow<K> {
     pub unsafe fn words_at(at: *mut Self) -> *mut K::Words {
         // SAFETY: the caller's contract; a field's place is taken, not read.
         unsafe { core::ptr::addr_of_mut!((*at).words) }
-    }
-}
-
-/// The places of a range of the table of faces in the rows of that range: each place is the locked
-/// part of its row ([`PeerRow::locked_at`]), the rows `stride` bytes apart from the first, so the
-/// table's hold of a place is a hold of its row's locked part and of nothing else of the row.
-#[cfg(feature = "session-unicast")]
-pub struct RowPlaces<K: PeerParts> {
-    first: NonNull<PeerRow<K>>,
-    stride: usize,
-    rows: usize,
-}
-
-// SAFETY: the store holds no value, only where the rows lie; the table that holds the locked parts
-// is sent and shared with it, under the session's lock.
-#[cfg(feature = "session-unicast")]
-unsafe impl<K: PeerParts> Send for RowPlaces<K> {}
-// SAFETY: as `Send`; a shared store hands out the places' addresses alone.
-#[cfg(feature = "session-unicast")]
-unsafe impl<K: PeerParts> Sync for RowPlaces<K> {}
-
-#[cfg(feature = "session-unicast")]
-impl<K: PeerParts> RowPlaces<K> {
-    /// The places of the `rows` rows that lie from `first`, `stride` bytes apart.
-    ///
-    /// # Safety
-    /// `first` and each `stride` bytes after it, `rows` times, are places of rows aligned for a
-    /// row, inside one allocation that stays where it is for as long as the store stands, `stride`
-    /// is at least a row's size, and nothing but the store's table reaches a row's locked part.
-    pub const unsafe fn over(first: NonNull<PeerRow<K>>, stride: usize, rows: usize) -> Self {
-        Self {
-            first,
-            stride,
-            rows,
-        }
-    }
-
-    /// The row `at`, `None` past the rows; nothing is read.
-    pub fn row(&self, at: usize) -> Option<NonNull<PeerRow<K>>> {
-        if at >= self.rows {
-            return None;
-        }
-        let offset = at.checked_mul(self.stride)?;
-        // SAFETY: `at` is short of the rows, each `stride` bytes after the first inside the one
-        // allocation the store was made over, which is not null.
-        Some(unsafe { NonNull::new_unchecked(self.first.as_ptr().cast::<u8>().add(offset).cast()) })
-    }
-}
-
-// SAFETY: each place is the locked part of its own row, the rows at least a row apart in memory the
-// constructor's caller keeps in place for as long as the store stands, so no two places overlap.
-#[cfg(feature = "session-unicast")]
-unsafe impl<K: PeerParts> crate::face_table::PlaceStore<PeerLocked<K>> for RowPlaces<K> {
-    fn places(&self) -> usize {
-        self.rows
-    }
-
-    fn place(&mut self, at: usize) -> Option<NonNull<PeerLocked<K>>> {
-        self.made(at)
-    }
-
-    fn made(&self, at: usize) -> Option<NonNull<PeerLocked<K>>> {
-        let row = self.row(at)?;
-        // SAFETY: the row lies in the store's allocation (`Self::row`), aligned for a row.
-        Some(unsafe { NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
     }
 }
 
@@ -983,11 +943,11 @@ mod tests {
         use crate::face_table::{FaceKind, FaceTable};
         type Table = FaceTable<
             PeerLocked<Linked>,
-            RowPlaces<Linked>,
+            Strided<PeerLocked<Linked>>,
             4,
             (),
             PeerLocked<Grouped>,
-            RowPlaces<Grouped>,
+            Strided<PeerLocked<Grouped>>,
         >;
         let link_row = |words| PeerRow::<Linked> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
@@ -1022,12 +982,12 @@ mod tests {
         let mut table = unsafe {
             Table::write_ranged_in(
                 NonNull::from(&mut table).cast(),
-                RowPlaces::over(
+                PeerRow::locked_places(
                     NonNull::from(&mut links[0]),
                     core::mem::size_of::<PeerRow<Linked>>(),
                     2,
                 ),
-                RowPlaces::over(
+                PeerRow::locked_places(
                     NonNull::from(&mut groups[0]),
                     core::mem::size_of::<PeerRow<Grouped>>(),
                     1,

@@ -403,7 +403,7 @@ pub(crate) use registry::placed::app_table;
 pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
 // Named only by the tests of a host (`std`), which build a session of no link.
 #[cfg(all(test, feature = "std"))]
-pub(crate) use registry::NoLink;
+pub(crate) use registry::LinklessParts;
 /// The bytes a declaration watcher takes in the application's lists of them.
 #[cfg(all(wz_on_use, feature = "memory-rows"))]
 pub(crate) const fn watcher_row_bytes<Abi: EngineCallbacks>() -> usize {

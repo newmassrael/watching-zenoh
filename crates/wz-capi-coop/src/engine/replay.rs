@@ -90,8 +90,10 @@ use wz_session_core::multicast_tx::DeclarationReply;
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_core::named_key::KeyShape;
 use wz_session_core::named_key::NamedKey;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+use wz_session_core::pubsub::LinkKey;
 #[cfg(feature = "interest-answer")]
-use wz_session_core::pubsub::{LinkInterest, LinkKey, SubscriberPeer};
+use wz_session_core::pubsub::{LinkInterest, SubscriberPeer};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 #[cfg(any(feature = "group", feature = "interest-answer"))]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
@@ -2274,8 +2276,11 @@ pub(super) struct OwedAnswer {
     tokens: bool,
     #[cfg(feature = "interest-answer")]
     aggregate: bool,
-    key: OwedKey,
-    /// The key's text when `key` is [`OwedKey::Key`], empty otherwise: the row's one place for
+    /// The key its Interest restricts it to, a member's `Option` among them, its text in
+    /// `key_text`. A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`) and
+    /// is kept as every key.
+    key: LinkKey<()>,
+    /// The key's text when `key` is [`LinkKey::Key`], empty otherwise: the row's one place for
     /// it, in a buffer of the build's longest key (`MAX_KEYEXPR_BYTES`).
     key_text: KeyexprBuf,
     #[cfg(feature = "interest-answer")]
@@ -2354,19 +2359,6 @@ impl PutOff {
     }
 }
 
-/// The key an owed answer's Interest restricts it to ([`LinkKey`], a member's `Option`); a key
-/// itself is the text the row holds in [`OwedAnswer::key_text`], so no form of it carries a
-/// buffer of its own. A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`)
-/// and is kept as every key.
-#[cfg(any(feature = "interest-answer", feature = "group"))]
-#[derive(Clone, Copy)]
-enum OwedKey {
-    Every,
-    Key,
-    #[cfg(feature = "interest-answer")]
-    PastBound,
-}
-
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 impl OwedAnswer {
     /// Keep `asked`, a group member's Interest whose answer stopped where `progress` says, in
@@ -2387,7 +2379,7 @@ impl OwedAnswer {
             tokens: asked.tokens,
             #[cfg(feature = "interest-answer")]
             aggregate: false,
-            key: OwedKey::Every,
+            key: LinkKey::Every,
             key_text: KeyexprBuf::new(),
             #[cfg(feature = "interest-answer")]
             kept: None,
@@ -2401,7 +2393,7 @@ impl OwedAnswer {
                 *owed = None;
                 return false;
             }
-            kept.key = OwedKey::Key;
+            kept.key = LinkKey::Key(());
         }
         true
     }
@@ -2430,7 +2422,7 @@ impl OwedAnswer {
             queryables: *queryables,
             tokens: *tokens,
             key: match key {
-                OwedKey::Key => Some(key_text.as_str()),
+                LinkKey::Key(()) => Some(key_text.as_str()),
                 _ => None,
             },
         };
@@ -2454,7 +2446,7 @@ impl OwedAnswer {
     #[cfg(feature = "group")]
     pub(super) fn asks_as_member(&self, ask: &MemberAsk<'_>) -> bool {
         let key = match self.key {
-            OwedKey::Key => Some(self.key_text.as_str()),
+            LinkKey::Key(()) => Some(self.key_text.as_str()),
             _ => None,
         };
         self.keyexprs == ask.keyexprs
@@ -2474,7 +2466,7 @@ impl OwedAnswer {
             queryables: self.queryables,
             tokens: self.tokens,
             key: match self.key {
-                OwedKey::Key => Some(self.key_text.as_str()),
+                LinkKey::Key(()) => Some(self.key_text.as_str()),
                 _ => None,
             },
         }
@@ -2504,12 +2496,12 @@ impl OwedAnswer {
     pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
         let mut key_text = KeyexprBuf::new();
         let key = match asked.key {
-            LinkKey::Every => OwedKey::Every,
+            LinkKey::Every => LinkKey::Every,
             LinkKey::Key(key) => {
                 key_text.push_str(key).ok()?;
-                OwedKey::Key
+                LinkKey::Key(())
             }
-            LinkKey::PastBound => OwedKey::PastBound,
+            LinkKey::PastBound => LinkKey::PastBound,
         };
         Some(Self {
             id: asked.id,
@@ -2554,9 +2546,9 @@ impl OwedAnswer {
             tokens: self.tokens,
             aggregate: self.aggregate,
             key: match self.key {
-                OwedKey::Every => LinkKey::Every,
-                OwedKey::Key => LinkKey::Key(self.key_text.as_str()),
-                OwedKey::PastBound => LinkKey::PastBound,
+                LinkKey::Every => LinkKey::Every,
+                LinkKey::Key(()) => LinkKey::Key(self.key_text.as_str()),
+                LinkKey::PastBound => LinkKey::PastBound,
             },
             kept: self.kept,
         }

@@ -43,12 +43,12 @@ pub trait RowBound {
 }
 
 /// The bound of a table of several rows, and the count of the changes of what they hold.
-pub struct HeldRows {
+pub struct SeveralRows {
     held: AtomicUsize,
     moves: AtomicUsize,
 }
 
-impl RowBound for HeldRows {
+impl RowBound for SeveralRows {
     fn first() -> Self {
         Self {
             held: AtomicUsize::new(1),
@@ -158,7 +158,7 @@ impl<R> RowStore for [R; 1] {
 /// The rows lent from the session's arena at the open, each made there.
 impl<R, const N: usize> RowStore for BoundedVec<R, N, Lent> {
     type Row = R;
-    type Bound = HeldRows;
+    type Bound = SeveralRows;
 
     #[inline(always)]
     fn row(&self, at: usize) -> Option<&R> {
@@ -184,7 +184,7 @@ impl<R, const N: usize> RowStore for BoundedVec<R, N, Lent> {
 /// The rows counted at the open, each made at its place's first use.
 impl<R, const N: usize> RowStore for OnceRows<R, N> {
     type Row = R;
-    type Bound = HeldRows;
+    type Bound = SeveralRows;
 
     // Out of line: a row made at its place's first use is read through its bound and its made
     // mark, and every read of a face's row by its place (the supervisor's walks through the
@@ -217,7 +217,7 @@ impl<R: crate::once_rows::MarkedRow, const N: usize> RowStore
     for crate::once_rows::BlockRows<R, N>
 {
     type Row = R;
-    type Bound = HeldRows;
+    type Bound = SeveralRows;
 
     // Out of line: a row made at its place's first use is read through its bound and its made
     // mark, and every read of a face's row by its place (the supervisor's walks through the

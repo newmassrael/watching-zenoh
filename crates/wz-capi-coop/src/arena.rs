@@ -5823,19 +5823,19 @@ mod tests {
     /// by a record laid out for an ABI of no row, or a row stated for the port's set.
     #[test]
     fn an_abi_of_no_places_lays_no_row() {
-        use wz_capi_port::{AbiPlaces, EngineCallbacks, NoPlaces, PortCallbacks};
+        use wz_capi_port::{AbiPlaces, EngineCallbacks, PortCallbacks};
 
         let mut plan = empty_plan();
         for rows in plan.session.entities.kinds.iter_mut() {
             *rows = 3;
         }
         let without = plan.clone();
-        plan.holding_places(NoPlaces::ROWS)
+        plan.holding_places(<() as AbiPlaces>::ROWS)
             .expect("no place to lay out");
         assert_eq!(plan, without);
         assert_eq!(
             <<PortCallbacks as EngineCallbacks>::Places as AbiPlaces>::ROWS,
-            NoPlaces::ROWS
+            <() as AbiPlaces>::ROWS
         );
     }
 
