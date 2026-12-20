@@ -633,7 +633,8 @@ typedef struct zext_path_tasks_t {
  * judges each endpoint's statement, read inside its path's, as it judges one
  * stated alone; it refuses a receive task with ZEXT_ERR_UNSUPPORTED on a
  * host whose threads own no links and with ZEXT_ERR_CONFIG_INVALID_VALUE on
- * a session whose concurrent-reads policy is off, and past 8 paths that ask
+ * a session whose concurrent-reads policy is off or that the application
+ * drives (zext_config_set_drive), and past 8 paths that ask
  * a task with ZEXT_ERR_CONFIG_INVALID_VALUE, as it refuses a dispatch task
  * with its receive task; it refuses with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY a
  * dispatch task whose lane the heap has no room for. Requires: link-settings.

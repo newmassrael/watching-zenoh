@@ -2998,7 +2998,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-settings", "concurrent-reads"]
-help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on."
+help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on and the library drives it."
 
 [[capability]]
 id = "link-dispatch"
@@ -11862,6 +11862,9 @@ task begins its run once a read of the program's under way has returned. On, eac
 read waits for the reader's seat, leads a pass, claims the faces with input and
 reads them while the next read leads, so faces are read in parallel, each by one
 thread at a time. A build without the concurrent-reads capability has only off.
+A session the application drives (zext_config_set_drive) has one reader, the
+program's steps on its drive thread, and no read task: the policy has nothing to
+hear there, and the session opens as one whose policy is off.
 '''
 
 [policy.original_default]
