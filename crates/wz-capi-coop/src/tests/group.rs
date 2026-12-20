@@ -2840,6 +2840,69 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// A member's reply whose schema is past the protocol's `u8` length reaches the get asked of the
+    /// group as the Err in its place, the member's Final after it, so the get ends inside its
+    /// timeout. The CONTROL is the same reply with a schema of that length, which comes whole.
+    /// Turned red by a reply the group's writer refused that is dropped with nothing in its place
+    /// (`GroupPush::reply`).
+    #[test]
+    fn a_members_reply_past_a_fields_bound_reaches_the_get_as_its_err() {
+        use wz_session_core::query_sink::AnswerParts;
+        use wz_session_core::reply_stage::ReplyParts;
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        for (keyexpr, schema) in [("demo/group/fits", 255), ("demo/group/past", 256)] {
+            let schema = "s".repeat(schema);
+            second
+                .declare_entity_on_wire(
+                    keyexpr,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&second, move |query, out| {
+                            out.send(AnswerParts::keyed_encoded_parts(
+                                query.keyexpr,
+                                b"answer",
+                                (5 << 1) | 1,
+                                Some(&schema),
+                            ))
+                            .expect("a reply on the query's own key");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        }
+        until_members_know_each_other(&first, &second);
+        let answer_to = |keyexpr: &str| {
+            let (issued, seen) = ask(&first, keyexpr);
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            eventually("the leg to end", || seen.lock().unwrap().ended);
+            let replies = std::mem::take(&mut seen.lock().unwrap().replies);
+            replies
+                .into_iter()
+                .map(|(kind, _, payload)| (kind, payload))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            answer_to("demo/group/fits"),
+            [(ReplyKind::Put, b"answer".to_vec())],
+            "CONTROL: a schema the wire carries"
+        );
+        assert_eq!(
+            answer_to("demo/group/past"),
+            [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
+            "the Err in the reply's place"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// A get whose value's schema is past the protocol's `u8` length is asked of no group, whose
     /// writer refuses it as it writes it: the get has no leg and is over in the call. The CONTROL is
     /// the same get with a schema of that length. Turned red by a get on a group that counts one its

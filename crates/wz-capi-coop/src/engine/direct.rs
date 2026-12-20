@@ -14909,7 +14909,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write the leg `legs` hold for the group's row `face`, whose send place the caller holds,
     /// through `group`, the group's send part it holds: each change in the group's own words
-    /// (`group::GroupTx::tell`), the operation's own message through the group's answer sink
+    /// (`group::GroupTx::tell`), the operation's own message through that same part
     /// (`SendTo::answer_group`), and the send then ended as every holder of the row's place ends
     /// one (`group::GroupTx::left`). A group takes each message or counts it a congestion drop, as a put on
     /// the group is, so its leg never steps aside, and it keeps no list of what it was told, so no

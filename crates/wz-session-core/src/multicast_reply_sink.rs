@@ -37,9 +37,9 @@ use crate::owned_send::OwnedSend;
 /// a build carries are this crate's features, read here and in no crate that backs the trait.
 #[derive(Clone, Copy)]
 pub enum MulticastReply<'a> {
-    /// A queryable's reply, as the parts its stage lends.
+    /// A queryable's reply, as the parts its stage lends, read where they lie.
     #[cfg(feature = "codec-response")]
-    Parts(crate::reply_stage::ReplyParts<'a>),
+    Parts(&'a crate::reply_stage::ReplyParts<'a>),
     /// A declaration that answers a member's interest, as the one writer of the declarations a link
     /// and a group send takes it, and the form the group's session writes its Declares in. One
     /// whose keyexpr is past the protocol's bound is answered by nothing: the chain's final still
@@ -101,7 +101,7 @@ impl MulticastReply<'_> {
         match self {
             #[cfg(feature = "codec-response")]
             Self::Parts(parts) => {
-                let response = crate::query::QueryReply::from_parts(&parts)
+                let response = crate::query::QueryReply::from_parts(parts)
                     .into_response()
                     .ok()?;
                 Some(f(&JudgedFacts::of_response(&response, true)))
@@ -291,18 +291,21 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // (`SessionLinkActions::send_reply_or_err`); an Err that cannot be written either has nothing
     // in its place.
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, mut parts: crate::reply_stage::ReplyParts<'_>) {
         // One call to the backing for both, so its writer is compiled in here once.
-        let (mut next, mut own) = (Some(parts), true);
-        while let Some(parts) = next {
-            let reply = MulticastReply::Parts(parts.with_err_form(self.err_form));
-            if self.queue.enqueue_reply(reply) == Enqueued::Taken {
+        let mut own = true;
+        loop {
+            parts = parts.with_err_form(self.err_form);
+            if self.queue.enqueue_reply(MulticastReply::Parts(&parts)) == Enqueued::Taken {
                 return;
             }
             if core::mem::take(&mut own) {
                 self.queue.count_unwritable_reply();
             }
-            next = parts.err_in_place();
+            let Some(err) = parts.err_in_place() else {
+                return;
+            };
+            parts = err;
         }
     }
     #[cfg(feature = "codec-response-final")]
@@ -1256,6 +1259,20 @@ mod tests {
         use crate::network_message::NetworkMessage;
         use crate::policy::DeclareQosExt::Stamped;
         let mapping_id = core::num::NonZero::new(3).expect("a declared id");
+        #[cfg(feature = "codec-response")]
+        let parts = crate::reply_stage::ReplyParts::new(
+            7,
+            "demo/r",
+            None,
+            crate::sample::QosLevel::DEFAULT,
+            crate::reply_stage::PartsKind::Reply {
+                body: crate::reply_stage::PartsBody::Put(crate::byte_run::ReplyRun::of(b"v")),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+        );
         let replies = [
             MulticastReply::Declaration(LentDeclaration::FinalReply { interest_id: 42 }, Stamped),
             MulticastReply::Declaration(
@@ -1300,19 +1317,7 @@ mod tests {
                 Stamped,
             ),
             #[cfg(feature = "codec-response")]
-            MulticastReply::Parts(crate::reply_stage::ReplyParts::new(
-                7,
-                "demo/r",
-                None,
-                crate::sample::QosLevel::DEFAULT,
-                crate::reply_stage::PartsKind::Reply {
-                    body: crate::reply_stage::PartsBody::Put(crate::byte_run::ReplyRun::of(b"v")),
-                    encoding: None,
-                    timestamp: None,
-                    attachment: None,
-                    source_info: None,
-                },
-            )),
+            MulticastReply::Parts(&parts),
             #[cfg(feature = "codec-response-final")]
             MulticastReply::ResponseFinal {
                 request_id: 7,

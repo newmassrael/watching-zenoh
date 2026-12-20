@@ -123,14 +123,14 @@ pub fn multicast_tx_response_final<R>(
 /// field past its bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-response"))]
 pub fn multicast_tx_reply_parts<R>(
-    parts: crate::reply_stage::ReplyParts<'_>,
+    parts: &crate::reply_stage::ReplyParts<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
-    let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
+    let writer = crate::lent_response::ResponseWriter::new(*parts).ok()?;
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     // Counted as the owned `Response` the same parts build is.
     #[cfg(feature = "transport-stats")]
-    let class = crate::network_message::reply_parts_stats_class(&parts);
+    let class = crate::network_message::reply_parts_stats_class(parts);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     Some(f(&crate::transport_tx::OutboundMessage::reply(
@@ -1876,7 +1876,7 @@ mod reply_tallies {
                     let expected = owned(&parts);
                     assert_eq!(
                         read(
-                            &multicast_tx_reply_parts(parts, |m| m.count)
+                            &multicast_tx_reply_parts(&parts, |m| m.count)
                                 .expect("written from its parts")
                         ),
                         expected,
@@ -1896,7 +1896,7 @@ mod reply_tallies {
         assert_eq!(
             read(
                 &multicast_tx_reply_parts(
-                    parts(
+                    &parts(
                         "@/a",
                         PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                         Some(&b"att"[..])

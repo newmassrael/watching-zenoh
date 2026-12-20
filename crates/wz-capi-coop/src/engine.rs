@@ -21043,18 +21043,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = actions.send_reply_or_err(parts);
             true
         };
-        // A query that came in on a group is answered through the group's answer sink, under the
-        // group's row's send place (`Legs::own_group`).
+        // A query that came in on a group is answered through the group's send part, under the
+        // group's row's send place (`Legs::own_group`). A group holds no reply back for its Final.
         #[cfg(feature = "group")]
         let reply = replay::Answer {
             link: reply,
             group: |push: &dyn group::GroupPush| {
-                push.answer(&mut |sink| {
-                    if !raised.get() {
-                        raised.set(sink.hold_replies());
-                    }
-                    sink.send_reply_parts(*parts);
-                });
+                push.reply(parts);
             },
         };
         let refused = core::cell::Cell::new(None);
@@ -21337,7 +21332,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     direct::OwedOn::Group(push),
                     wz_session_core::session_actions::RoomAsk::Tries,
                 );
-                push.answer(&mut |sink| sink.release_replies(replies));
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {
@@ -21389,12 +21383,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let end = replay::Answer {
             link: end,
             group: |push: &dyn group::GroupPush| {
-                push.answer(&mut |sink| {
-                    if let Some(qos) = owes.take() {
-                        sink.send_response_final(rid, qos);
-                    }
-                    sink.release_replies(replies);
-                });
+                if let Some(qos) = owes.take() {
+                    let _ = push.final_taken(rid, qos);
+                }
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {

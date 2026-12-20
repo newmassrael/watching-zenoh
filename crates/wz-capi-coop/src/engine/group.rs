@@ -81,6 +81,8 @@ use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
+use wz_session_core::reply_stage::ReplyParts;
+#[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::session_tables::{Plane, Retracting};
@@ -3503,22 +3505,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         });
     }
 
-    /// Offer the Final of `rid`, of `qos`, at once: whether it left its query's row, taken by the
-    /// group or refused by its codec, which an offer again would refuse the same. One the socket
-    /// had no room for stays in that row, as a link's Final its link had no room for does
-    /// (`Session::send_answers_owed`), and is counted nowhere.
-    #[cfg(wz_owes_answers)]
-    pub(super) fn offer_final(
-        &self,
-        rid: wz_session_core::wire_id::RequestId,
-        qos: wz_session_core::sample::QosLevel,
-    ) -> bool {
-        StageReplies(self).offer(MulticastReply::ResponseFinal {
-            request_id: rid,
-            qos,
-        }) != ReplyOffer::Refused
-    }
-
     /// Tell the group `change` in its own words ([`tell_group`]), as its declarations say: what a
     /// plan's leg to the group's row writes, under the row's send place
     /// (`Session::write_group_leg`).
@@ -3596,13 +3582,18 @@ pub(super) trait GroupPush {
     #[cfg(all(feature = "transport-shm", feature = "query"))]
     fn is_shm(&self) -> bool;
 
-    /// Hand `f` the sink a member's query is answered through, which sends each answer at once.
+    /// Send one reply to a member's query, its `parts` lent for the call, at once: dropped and
+    /// counted where the socket has no room for it, and answered by the Err in its place where its
+    /// own bytes cannot be written (`MulticastReplySink`).
     #[cfg(feature = "queryable")]
-    fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink));
+    fn reply(&self, parts: &ReplyParts<'_>);
 
-    /// Offer the Final of the query `rid`, of `qos`, at once: whether it left its query's row
-    /// (`GroupTx::offer_final`).
-    #[cfg(wz_owes_answers)]
+    /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
+    /// group or refused by its codec, which an offer again would refuse the same. One the socket
+    /// had no room for stays in its query's row where the build keeps it there, as a link's Final
+    /// its link had no room for does (`Session::send_answers_owed`), and is counted nowhere; in a
+    /// build that keeps none it is dropped and counted as a reply is.
+    #[cfg(feature = "queryable")]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -3650,21 +3641,35 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     #[cfg(feature = "queryable")]
-    fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
-        f(&MulticastReplySink::new(
+    fn reply(&self, parts: &ReplyParts<'_>) {
+        MulticastReplySink::new(
             StageReplies(self),
             self.stage().declare_form(),
             self.stage().err_form(),
-        ));
+        )
+        .send_reply_parts(*parts);
     }
 
-    #[cfg(wz_owes_answers)]
+    #[cfg(feature = "queryable")]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) -> bool {
-        self.offer_final(rid, qos)
+        let last = MulticastReply::ResponseFinal {
+            request_id: rid,
+            qos,
+        };
+        #[cfg(wz_owes_answers)]
+        {
+            StageReplies(self).offer(last) != ReplyOffer::Refused
+        }
+        // No row keeps it: sent as a reply is, dropped and counted where one is.
+        #[cfg(not(wz_owes_answers))]
+        {
+            let _ = StageReplies(self).enqueue_reply(last);
+            true
+        }
     }
 }
 
