@@ -367,6 +367,10 @@ pub(super) fn transfer<
         Walked::SendsEnded => replay.discard(&mut core.engine.replays_under_way),
         Walked::Refused => {
             let end = replay.refused(told, now_ms, pacing, &mut core.engine.replays_under_way);
+            #[cfg(feature = "declaration-refusal-excludes")]
+            if let Some(wire) = face.link.wire() {
+                super::exclude_refusing(&face.replay, &wire);
+            }
             if end == TurnEnd::EndsLink {
                 core.engine.transport.links.abort_link(&core.faces, at);
             }

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A client that declares after a refused replay keeps its declaration: the face that refused is excluded at once.
+'''
+changes = '''
+at_once.rs excludes the face whose replay was refused, under declaration-refusal-excludes, as the later replay already does. Before, only its link was ended, and a declaration made before the link was gone was refused whole.
+'''
+verification = '''
+The new test is red without the change, where the declaration fails with ExceedsCapacity. With the fixes queued ahead of it 326 tests of refusals, replays and searches pass with every feature. The nostd, pdef, api and ship images change by 0 bytes of flash and of RAM.
+'''
+carry = '''
+None.
+'''
