@@ -1,0 +1,11 @@
+title = "one read, step 2c-1: one thread reads the session's due word as a read task does"
+design = "docs/design/one-read.md"
+section = "3.8"
+status = "branch"
+branch = "one-read-2c"
+change = "If9b4bedf4b28478406656d55384b7fbc4758977c"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+deletes = ["Session::due_us_unheld where the session takes faces"]
+after = ["one-read-2b-1"]

@@ -1,7 +1,8 @@
 # one-read: one turn and one read, as zenoh-pico's read task and its call chain
 
 Kind: structural replacement `one-read`, five steps (section 6). Made: step 1, the seat of
-step 2 (2a, 3.6) and the step that finds nothing (2b-1, 3.7). Step 3 was built and taken back (section 1).
+step 2 (2a, 3.6), the step that finds nothing (2b-1, 3.7) and one thread's due word (2c-1, 3.8).
+Step 3 was built and taken back (section 1).
 Lane: `one-drive-1220`. Register row: `deploy/size-steps/register/one-read.toml`. It follows
 `docs/design/one-drive.md`, whose section 2 reads zenoh-pico's read line by line, and takes over
 what that note's steps 3 and 4 leave and the rows PC-2, PC-3 and PC-4 of
@@ -317,8 +318,40 @@ A session that joins groups holds itself once for its report, for the input and 
 groups, and turns their rows after an idle wait (3.5). The due of a report counts from the step's last
 reading of the clock, so a callback that ran long after it shows in the due as time to go.
 
+A session that closed itself reads as having no read task before its thread ended
+(`Session::read_task_is_running`). Who asks it are a step's refusal (`Session::step_at`) and the
+doors of the C API and of the ports, each to tell the program who steps the session; none gives
+memory back by the answer, which the stop's join does.
+
 Measured over main `8b63f26613` with steps 1 and 2a, flash: nostd -272, pdef -32, api -64, ship
 -100; RAM +0 in each.
+
+### 3.8 One thread reads the same word
+
+Step 2c-1. A build of one thread that takes faces past the dial role's made its pass another way: it
+kept no due beside the lock, so each pass took the session to read the clock, again to serve the
+session's own entry whatever was due, and the report once more. The flag that is its lock made the
+holds cheap and hid that the bodies were two. It reads the session's due word (`SessionDue`) now, as
+a build with a read task does, so a step that finds nothing holds the session not once there too.
+zenoh-pico's read is one body in both of its forms, its mutex calls compiled out of one.
+
+| deleted, in that form | what did its work |
+|---|---|
+| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_reading`) |
+| the second body of `Session::end_pass`, a `session_turn` each pass | `Session::session_came`, one comparison with the word |
+| the second bodies of `Session::report_read` and `Session::due_us_unheld` | the one `report_read` of 3.7 |
+| `Timing::left_us`, and the ports' time to be listened on again in it | `Session::due_left_us`; `Timing::own_timers_us`, which the word is written from |
+| `QuietPass::lent` and `Waited::run` | the rows the wait found, lent as with threads |
+
+Nothing guards the word there but the one thread. What the read keeps of its wait
+(`ReaderOwn::kept_ms`) it keeps where the stack gives no wake too: nothing moves the entries while
+the one thread waits. Where the program moves the clock and no wake is made, the wait is bounded at a
+look and its entries are put anew.
+
+A hold that lets go writes the word where its inputs moved, which a put of one thread did not do
+before: the comparisons are the put's, and what they cost it is judged by its instruction count
+before and after. A build of the dial role's face alone keeps `left_us` and the second bodies, as it
+keeps no word.
 
 2b-2 is the rest of step 2: the slot of a row in a session with one reader, the one hold of a step
 that finds input, and the refusal by name.
@@ -367,7 +400,8 @@ No type, wrapper or place is added. The one function added answers for a method 
 2. **One reader, one mark.** In two. 2a, made: a session's sole read runs `pump` in every form and
    the seat is one word (3.6). 2b, in two: 2b-1, made, takes the session out of a step that finds
    nothing and hands its one clock reading down (3.7); 2b-2 leaves one hold of the session at most in
-   a step that finds input. A read that
+   a step that finds input. 2c, before 2b-2, in two: 2c-1, made, has a build of one thread read the
+   session's due word (3.8); 2c-2 has a step look at the rows the program's transport marked alone. A read that
    finds the session read already is refused by the seat and says so: `Session::sit_to_read` answers
    it as a step that went well, so a program that loops on that answer makes empty steps for as long
    as the other reads. Under `concurrent-reads` a step with a bound waits for the leader and then
