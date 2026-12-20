@@ -8537,6 +8537,7 @@ mod tests {
     /// what the link owes. Turned red by an answer to a teller that reads a held half as owing
     /// (`StreamFlow::owes_write_if_free` as `owes`), which the teller would count as a write
     /// left owed past the mark the holder drains to (`faces::SiteFacts::read_wrote`).
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_held_send_half_is_owing_to_a_wait_and_untold_to_a_teller() {
         let link = link();
@@ -8976,8 +8977,8 @@ mod tests {
 
     /// A stream that writes without waiting is never asked for room: the write is the question,
     /// as a non-blocking write is. CONTROL: a stream that cannot write without waiting is asked
-    /// before each write, for no wait. Turned red by a write made to a stream that would take it
-    /// only by waiting (`may_write` skipped), or a question that waits.
+    /// before each write. Turned red by a write made to a stream that would take it only by
+    /// waiting.
     #[test]
     fn a_stream_that_writes_without_waiting_is_never_asked_for_room() {
         fn frames(link: &StreamFlow) {
@@ -8995,10 +8996,20 @@ mod tests {
 
         let control = link();
         frames(&control);
+        // A build that keeps the rest of a frame asks for no wait; one that writes it whole asks
+        // the question its wait and the write the link's.
+        #[cfg(feature = "keeps-rest")]
+        let asked = [0].repeat(3);
+        #[cfg(not(feature = "keeps-rest"))]
+        let asked = [
+            1_000,
+            wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
+        ]
+        .repeat(3);
         assert_eq!(
             *control.pipe().room_waits.borrow(),
-            [0, 0, 0],
-            "CONTROL: asked before every write, for no wait"
+            asked,
+            "CONTROL: asked before every write"
         );
 
         let link = trying();
@@ -9123,6 +9134,7 @@ mod tests {
     /// offered meanwhile is published behind the rest, nothing of it written. The next step that
     /// finds the stream room writes the rest and then that frame. Turned red by a frame whose
     /// bytes are written inside the rest of one taken in part.
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_frame_taken_half_is_finished_by_the_next_step_before_any_new_frame() {
         let link = trying();
@@ -9179,6 +9191,7 @@ mod tests {
     /// written, so the session is not lent them again to write over what is owed; once the stream
     /// has taken them they are lent again. Turned red by a ring that lends the bytes of a record
     /// it has not finished writing (`TxRing::take_record_part` that gives a record back early).
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_lent_frame_keeps_its_bytes_until_the_stream_has_taken_them_all() {
         let link = trying();
@@ -9533,6 +9546,36 @@ mod tests {
             assert_eq!(link.pipe().waited_writes.get(), 1, "nothing written");
         }
 
+        /// What is published behind a frame the session still writes leaves with that frame, in the
+        /// same call, each whole: a frame behind a reservation, then the link's Close. CONTROL:
+        /// nothing is written while the reservation leads. Turned red by a send that leaves what
+        /// stands behind its frame unwritten (`settle` skipped).
+        #[test]
+        fn what_stands_behind_a_frame_leaves_in_the_call_that_sends_it() {
+            let link = shaped(WAIT_US);
+            let kept = lend(&link, b"kept");
+            let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+            assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "published");
+            assert!(link.pipe().writes.borrow().is_empty(), "CONTROL");
+            link.pipe().takes.set(Some(3));
+            link.pipe().room_after_wait.set(Some(64));
+            assert_eq!(
+                link.tx_slot_send(
+                    kept.slot,
+                    kept.headroom,
+                    4,
+                    Reliability::Reliable,
+                    Priority::DEFAULT
+                ),
+                LinkSendOutcome::Sent
+            );
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                [batch(b"kept"), batch(&close)].concat()
+            );
+            assert!(ring_is_free(&link));
+        }
+
         /// A link whose stream takes nothing stops no other, nor its own reads: while its send waits,
         /// it hears its peer, and the other link of the session's tables hears its own and sends,
         /// whole. Turned red by links that share a ring, or by a wait that holds what another link's
@@ -9866,6 +9909,7 @@ mod tests {
     /// A KeepAlive behind a frame published before it is answered sent and let go: that frame
     /// speaks the line once written. A KeepAlive that leads is written as any frame. Turned red by
     /// a KeepAlive written behind another frame, or one lost while it leads.
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_keep_alive_behind_another_frame_is_answered_sent_and_not_written() {
         let link = trying();
@@ -9900,6 +9944,7 @@ mod tests {
     /// A Close is published behind every frame lent or published before it, so closing the link
     /// writes the owed frame, a frame a sender held lent meanwhile, and then the Close. A Close is
     /// two bytes. Turned red by a Close written ahead of a frame lent before it.
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_close_is_written_behind_every_frame_before_it() {
         let link = trying();
@@ -9942,6 +9987,7 @@ mod tests {
     /// frame. CONTROL: the stream took the frame's first bytes alone before the close. Turned red
     /// by a link that keeps no Close its ring has no room for (`StreamFlow::tx_last`), or ends its
     /// stream with the Close still kept (`StreamFlow::write_kept_close`).
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is() {
         let told = RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
@@ -9975,6 +10021,7 @@ mod tests {
     /// A link closed while a frame waits behind the owed one writes both as far as the stream
     /// takes them, owed first, and gives back both slots. Turned red by a close that keeps the
     /// waiting frame's slot or writes it ahead of the owed one.
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_link_closed_with_a_frame_waiting_writes_it_behind_the_owed_one() {
         let link = trying();
