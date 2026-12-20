@@ -8013,6 +8013,23 @@
       "carry_forward_bullets": [
         "The receive half is the next step; a group's reply that its link let go is answered Ok until a fix of its own."
       ]
+    },
+    "Round 6710": {
+      "decision_summary": "Diet of the row layer: nearly every call of the program's link table starts with Walk::step, Rows::find or find_mut, which were kept out of line, so the call itself was a share of every receive, query and declaration. They are inlined; the bodies are unchanged. Measured in the release form against its merge base 1232f06ec2: every operation is lower in both forms.",
+      "changes_bullets": [
+        "rows.rs: Walk::step, Rows::find and find_mut are #[inline] instead of #[inline(never)]."
+      ],
+      "verification_bullets": [
+        "Release-form Ir per operation, 9ea5535591 against 1232f06ec2: multi-thread put -126, receive -99, query -412, declaration -490; single-thread put -53, receive -53, query -232, declaration -246.",
+        "session-core app_link_table and app_transport 115 tests pass; clippy rc 0; static gates and wz-verify four rc 0; forms --judge rc 0.",
+        "size-verdict: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
