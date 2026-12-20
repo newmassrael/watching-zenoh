@@ -58,7 +58,6 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::face_table::Strided;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::key_arena::KeySpace;
-#[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::limits::SessionLimits;
 #[cfg(any(
     wz_face_spans,
@@ -252,33 +251,25 @@ pub(super) struct Sets {
 
 impl Sets {
     /// The sets' part of a region whose faces come and go: each place of the face table, of
-    /// `header` bytes, reserved from `arena` after the head as one run, each set's keys in `keys`,
-    /// held to `limits`. Refused when the arena has not the run. The tests' form; an open lends
+    /// `header` bytes, reserved from `arena` after the head as one run, each set's keys in `keys`.
+    /// Refused when the arena has not the run. The tests' form; an open lends
     /// the places as its plan laid them out ([`Self::laid`]).
     #[cfg(all(test, wz_face_spans))]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
         peers: &FacePeers,
-        limits: SessionLimits,
         header: usize,
     ) -> Result<Self, LendRefused> {
-        sets::SetSource::reserved(arena, keys, peers, limits, header).map(Self::of)
+        sets::SetSource::reserved(arena, keys, peers, header).map(Self::of)
     }
 
     /// The sets' part of a region whose faces come and go over the places its plan laid out at `at`
     /// of `laid`, which the open judged hold a place of `header` bytes for each of the plan's
     /// `count` sets ([`sets::SetSource::laid`]): nothing is refused.
     #[cfg(wz_face_spans)]
-    pub(super) fn laid(
-        laid: &Laid,
-        at: At,
-        keys: KeySpace,
-        count: usize,
-        limits: SessionLimits,
-        header: usize,
-    ) -> Self {
-        Self::of(sets::SetSource::laid(laid, at, keys, count, limits, header))
+    pub(super) fn laid(laid: &Laid, at: At, keys: KeySpace, count: usize, header: usize) -> Self {
+        Self::of(sets::SetSource::laid(laid, at, keys, count, header))
     }
 
     /// Where the places lie, the first, the bytes from one place's block to the next and how many:
@@ -326,10 +317,10 @@ impl Sets {
     }
 
     /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
-    /// `keys`, the region's key arena's space, held to `limits`.
+    /// `keys`, the region's key arena's space.
     #[cfg(not(any(wz_face_spans, wz_on_use)))]
-    pub(in crate::engine) fn region(keys: KeySpace, limits: SessionLimits) -> Self {
-        Self::of(sets::SetSource::region(keys, limits))
+    pub(in crate::engine) fn region(keys: KeySpace) -> Self {
+        Self::of(sets::SetSource::region(keys))
     }
 
     /// The sets' part that builds each face's set from `source`.
@@ -339,12 +330,17 @@ impl Sets {
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
     /// the row of the face that takes place `at` of the face table: its tables held to the
-    /// session's limits, their keys in the session's keys, what its peer writes in the session's
+    /// session's `limits`, read where the session holds them, their keys in the session's keys, what its peer writes in the session's
     /// pools or counted, a set of no rows for the dial role's face of a session that dials nothing
     /// (`sets::SetSource::build`). The face's record holds the row where it lies from then on, and
     /// writes the face's number and life into it ([`FaceRow::write_face`]).
-    pub(super) fn make_set(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
-        self.source.build(at, place);
+    pub(super) fn make_set(
+        &mut self,
+        at: usize,
+        place: &mut MaybeUninit<RowHold>,
+        limits: &SessionLimits,
+    ) {
+        self.source.build(at, place, limits);
     }
 
     /// How many places the session's faces take: the places of every table of the session's faces,
@@ -3588,8 +3584,8 @@ pub(super) mod test_faces {
         OnUsePlaces::keeping(rows)
     }
 
-    /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
-    /// as the engine makes a face's: the key it is found by. Read by the lent registry's tests and
+    /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets,
+    /// held to `limits`, as the engine makes a face's: the key it is found by. Read by the lent registry's tests and
     /// by the on-use registry's test of owed tokens.
     #[cfg(any(
         wz_face_spans,
@@ -3599,6 +3595,7 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         at: usize,
         id: FaceId,
+        limits: &SessionLimits,
     ) -> HeldFace {
         let (kind, role) = if id == DIAL_FACE {
             (FaceKind::Dial, LinkRole::Dial)
@@ -3614,7 +3611,7 @@ pub(super) mod test_faces {
                     (TIMES, role, 0),
                     wz_session_core::link_restriction::FaceLink::UNNAMED,
                     true,
-                    |row| sets.make_set(at, row),
+                    |row| sets.make_set(at, row, limits),
                 );
             })
         };
@@ -3630,9 +3627,10 @@ pub(super) mod test_faces {
     pub(in crate::engine) fn add_in(
         state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         id: FaceId,
+        limits: &SessionLimits,
     ) -> Option<HeldFace> {
         let at = (0..state.faces.places()).find(|at| state.faces.kind(*at).is_none())?;
-        Some(put_in(state, at, id))
+        Some(put_in(state, at, id, limits))
     }
 
     /// The face `face` names goes from `state`'s table of faces, as the engine takes a face out
@@ -3703,17 +3701,24 @@ pub(super) mod test_faces {
     pub(in crate::engine) struct TestFaces {
         ids: Vec<Option<FaceId>>,
         sets: Vec<MaybeUninit<RowHold>>,
+        /// What each set's tables are held to.
+        limits: SessionLimits,
     }
 
     impl TestFaces {
-        /// The table of `made`'s places, the dial role's face at the first, its set made there.
-        pub(in crate::engine) fn with_dial(made: &mut Sets) -> Self {
+        /// The table of `made`'s places, the dial role's face at the first, its set made there,
+        /// each set held to `limits`.
+        pub(in crate::engine) fn with_dial(made: &mut Sets, limits: &SessionLimits) -> Self {
             let places = made.face_places();
             let mut ids = Vec::with_capacity(places);
             ids.resize(places, None);
             let mut sets = Vec::with_capacity(places);
             sets.resize_with(places, MaybeUninit::uninit);
-            let mut faces = Self { ids, sets };
+            let mut faces = Self {
+                ids,
+                sets,
+                limits: *limits,
+            };
             faces.put(made, 0, DIAL_FACE);
             faces
         }
@@ -3727,7 +3732,7 @@ pub(super) mod test_faces {
             id: FaceId,
         ) -> HeldFace {
             assert!(self.ids[at].is_none(), "a free place");
-            made.make_set(at, &mut self.sets[at]);
+            made.make_set(at, &mut self.sets[at], &self.limits);
             self.ids[at] = Some(id);
             HeldFace::new(at, id)
         }
@@ -4150,7 +4155,6 @@ mod tests {
                 arena.arena_mut(),
                 keys,
                 &peers,
-                limits,
                 core::mem::size_of::<PeerRow<LinklessParts>>(),
             )?;
             let app = placed::RegistryRegion::bind(registry, &limits, &rows);
@@ -4235,7 +4239,8 @@ mod tests {
             interests: 16,
         };
         let mut held = held_with(1, pools);
-        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let mut faces =
+            TestFaces::with_dial(held.state.faces.maker_mut(), &SessionLimits::defaults());
         holds_no_final(faces.of(DIAL_FACE));
         drop(faces);
     }
@@ -4263,7 +4268,7 @@ mod tests {
             let (first, between, count) = held.state.faces.maker().source.places_at();
             assert_eq!((between, count), (stride, places), "dial {dial}");
             let last = places - 1;
-            let face = put_in(&mut held.state, last, 5);
+            let face = put_in(&mut held.state, last, 5, &SessionLimits::defaults());
             assert_eq!(face.at(), last, "CONTROL: the last place");
             let place = held.state.faces.get(last).expect("the place is held")
                 as *const FacePlace<LinklessParts> as usize;
@@ -4287,7 +4292,8 @@ mod tests {
     #[test]
     fn a_faces_record_gives_back_the_keys_its_set_held() {
         let mut held = held(1);
-        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let mut faces =
+            TestFaces::with_dial(held.state.faces.maker_mut(), &SessionLimits::defaults());
         declare_on(
             &mut held.state.app,
             faces.of(DIAL_FACE),
@@ -4318,7 +4324,8 @@ mod tests {
             interests: 16,
         };
         let mut held = held_with(3, pools);
-        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let mut faces =
+            TestFaces::with_dial(held.state.faces.maker_mut(), &SessionLimits::defaults());
         let lent = held.arena.arena_mut().high_water();
         let late = faces.put(held.state.faces.maker_mut(), 2, 6);
         let early = faces.put(held.state.faces.maker_mut(), 1, 5);
@@ -4357,7 +4364,8 @@ mod tests {
         use wz_session_core::key_arena::block_bytes;
 
         let mut held = held(3);
-        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let mut faces =
+            TestFaces::with_dial(held.state.faces.maker_mut(), &SessionLimits::defaults());
         let five = faces
             .add(held.state.faces.maker_mut(), 5)
             .expect("a free place");
@@ -4441,7 +4449,7 @@ mod tests {
         use wz_session_core_test_support as fx;
 
         let mut held = held(3);
-        put_in(&mut held.state, 0, DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
         held.state
@@ -4464,7 +4472,7 @@ mod tests {
             .map_err(|refused| refused.why)
             .expect("the subscriber is declared");
         for id in [5, 6] {
-            add_in(&mut held.state, id).expect("a free place");
+            add_in(&mut held.state, id, &SessionLimits::defaults()).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
             let delivery = &mut held.state.delivery;
@@ -4514,7 +4522,7 @@ mod tests {
             "their rows kept in the session's pool, with the faces' sets"
         );
         assert!(
-            add_in(&mut held.state, 7).is_none(),
+            add_in(&mut held.state, 7, &SessionLimits::defaults()).is_none(),
             "no face takes a place kept for the tokens of the face that went"
         );
         assert!(
@@ -4569,7 +4577,8 @@ mod tests {
                 "the place at {at} is owed nothing and goes"
             );
         }
-        let next = add_in(&mut held.state, 7).expect("the place a face left");
+        let next =
+            add_in(&mut held.state, 7, &SessionLimits::defaults()).expect("the place a face left");
         assert_eq!(next.at(), 1, "the first place a face left");
         assert_eq!(
             row_in(&mut held.state.faces, 7).peer.tokens().count(),
@@ -4586,9 +4595,9 @@ mod tests {
     #[test]
     fn the_other_faces_of_a_call_are_the_other_faces_held() {
         let mut held = held(3);
-        put_in(&mut held.state, 0, DIAL_FACE);
-        let five = add_in(&mut held.state, 5).expect("a free place");
-        let six = add_in(&mut held.state, 6).expect("a free place");
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
+        let five = add_in(&mut held.state, 5, &SessionLimits::defaults()).expect("a free place");
+        let six = add_in(&mut held.state, 6, &SessionLimits::defaults()).expect("a free place");
         for (id, key) in [(DIAL_FACE, "demo/dial"), (5, "demo/5"), (6, "demo/6")] {
             declare_on(
                 &mut held.state.app,
@@ -4632,7 +4641,7 @@ mod tests {
     #[test]
     fn a_dispatch_tells_the_watches_held_beside_the_registry() {
         let mut held = held(1);
-        put_in(&mut held.state, 0, DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
         Dispatch::over(&mut held.state)
             .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
         let sink = wz_capi_port::DeclWatchSink::shared(
@@ -4666,7 +4675,7 @@ mod tests {
     #[test]
     fn a_dispatch_hands_its_planes_the_states_own_delivery() {
         let mut held = held(1);
-        put_in(&mut held.state, 0, DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
         let dial = held.state.faces.held(DIAL_FACE);
         let own = core::ptr::addr_of!(held.state.delivery);
         let mut handed = None;
@@ -4690,7 +4699,7 @@ mod tests {
     #[test]
     fn the_control_parts_are_the_states_own() {
         let mut held = held(1);
-        put_in(&mut held.state, 0, DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
         let dial = held.state.faces.held(DIAL_FACE);
         let own = core::ptr::addr_of!(held.state.delivery);
         let looked = held.state.delivery.counts.face_lookups;
@@ -4730,7 +4739,7 @@ mod tests {
         use wz_session_core_test_support as fx;
 
         let mut held = held(2);
-        put_in(&mut held.state, 0, DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
         let delivery = &mut held.state.delivery;
         let peer = &mut row_in(&mut held.state.faces, DIAL_FACE).peer;
         let declare = fx::stamped(fx::declare(fx::decl_token(4, 0, Some("demo/a"))));
@@ -4779,7 +4788,7 @@ mod tests {
     #[test]
     fn the_dispatch_counts_lie_in_the_delivery_the_dispatch_borrows() {
         let mut held = held(1);
-        put_in(&mut held.state, 0, DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
         let dial = held.state.faces.held(DIAL_FACE);
         let looked = held.state.delivery.counts.face_lookups;
         assert!(
@@ -4815,8 +4824,8 @@ mod tests {
     fn a_faces_row_lies_in_the_tables_place_of_its_face() {
         use wz_session_core::face_table::FaceKind;
         let mut held = held(2);
-        let dial = put_in(&mut held.state, 0, DIAL_FACE);
-        let five = add_in(&mut held.state, 5).expect("a free place");
+        let dial = put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
+        let five = add_in(&mut held.state, 5, &SessionLimits::defaults()).expect("a free place");
         assert_eq!(held.state.faces.kind(0), Some(FaceKind::Dial));
         assert_eq!(held.state.faces.kind(five.at()), Some(FaceKind::Taken));
         let place: *const FaceRow = &*held
@@ -4866,8 +4875,8 @@ mod tests {
         };
         let (row, _) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         let mut held = held(2);
-        put_in(&mut held.state, 0, DIAL_FACE);
-        let five = add_in(&mut held.state, 5).expect("a free place");
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
+        let five = add_in(&mut held.state, 5, &SessionLimits::defaults()).expect("a free place");
         let told = |held: &Held| {
             let place = held
                 .state
@@ -4927,7 +4936,8 @@ mod tests {
             2,
             "the dial role's place and the face's"
         );
-        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let mut faces =
+            TestFaces::with_dial(held.state.faces.maker_mut(), &SessionLimits::defaults());
         assert!(
             !faces.of(DIAL_FACE).peer.finals.has_room(),
             "the dial role's set has no rows"
@@ -4955,7 +4965,8 @@ mod tests {
         let fewer = MaxPeerKeyexprAliasesHeld::select(Quota::at_most(2))
             .expect("two is inside the domain where a group's quota is");
         let mut held = held(2);
-        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let mut faces =
+            TestFaces::with_dial(held.state.faces.maker_mut(), &SessionLimits::defaults());
         let face = faces
             .add(held.state.faces.maker_mut(), 5)
             .expect("a free place");

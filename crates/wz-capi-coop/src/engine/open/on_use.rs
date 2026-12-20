@@ -216,7 +216,7 @@ pub(in crate::engine) fn lend_session<
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places the locked part of its face's row, made at its place's first face, the
     // groups' members' rows taken at the first member.
-    let sets = registry::Sets::counted(keys, plan.peers(), limits);
+    let sets = registry::Sets::counted(keys, plan.peers());
     #[cfg(feature = "memory-rows")]
     let held = crate::held_memory::HeldMemory::of::<Abi>(
         state.block_bytes(),

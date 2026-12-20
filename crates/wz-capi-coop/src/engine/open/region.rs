@@ -382,7 +382,6 @@ pub(in crate::engine) fn lend_session<
             plan.session().face_rows_at().0,
             keys,
             plan.face_sets(),
-            *limits,
             face_place,
         )
     };
@@ -403,7 +402,7 @@ pub(in crate::engine) fn lend_session<
     // A region of the dial role's face alone builds its one set in its row's place, which the
     // engine's place holds.
     #[cfg(not(wz_face_spans))]
-    let sets = registry::Sets::region(keys, *limits);
+    let sets = registry::Sets::region(keys);
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
     // its application's half yet; the block is held after the handle (`StateHolds`).

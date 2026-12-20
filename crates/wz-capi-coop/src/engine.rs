@@ -13714,6 +13714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
         let at = held.at();
+        let limits = &self.engine.limits;
         // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
         unsafe {
             self.faces.take(at, kind, |row, sets| {
@@ -13724,7 +13725,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     slot,
                     // The face is made in the row by whoever took the place, which holds it then.
                     false,
-                    |set| sets.make_set(at, set),
+                    |set| sets.make_set(at, set, limits),
                 );
             })
         }
@@ -15209,7 +15210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
                         // The dial role's face is held from the open on: no link yet.
                         true,
-                        |row| sets.make_set(0, row),
+                        |row| sets.make_set(0, row, limits),
                     );
                 };
             // The place is the dial role's row's locked part, which its row holds from the open
