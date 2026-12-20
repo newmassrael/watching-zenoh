@@ -412,7 +412,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.12:{port}");
+    let endpoint = format!("udp/239.255.77.12:{port}#iface=lo");
     // Each member hears the other on this one host: the loopback a build lets a session select,
     // the host's own setting otherwise (on, on the hosts that run the test).
     let mut policy = SessionPolicy::defaults();
@@ -496,7 +496,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.15:{port}");
+    let endpoint = format!("udp/239.255.77.15:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let first = open_member(1, &endpoint, policy);
@@ -541,19 +541,17 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
 type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
 
 /// Two groups on one port no other group of this host is on, on the interface the host's tests
-/// name (`WZ_TEST_GROUP_IFACE`), the host's choice otherwise.
+/// name (`WZ_TEST_GROUP_IFACE`), the loopback otherwise.
 #[cfg(all(feature = "threads", feature = "group-shared-port"))]
 fn groups_on_one_port() -> (String, String) {
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let iface = std::env::var("WZ_TEST_GROUP_IFACE")
-        .map(|iface| format!("#iface={iface}"))
-        .unwrap_or_default();
+    let iface = std::env::var("WZ_TEST_GROUP_IFACE").unwrap_or_else(|_| "lo".to_owned());
     (
-        format!("udp/239.255.77.51:{port}{iface}"),
-        format!("udp/239.255.77.52:{port}{iface}"),
+        format!("udp/239.255.77.51:{port}#iface={iface}"),
+        format!("udp/239.255.77.52:{port}#iface={iface}"),
     )
 }
 
@@ -747,7 +745,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.13:{port}");
+    let endpoint = format!("udp/239.255.77.13:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let member = |id: u8| {
@@ -830,7 +828,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.16:{port}");
+    let endpoint = format!("udp/239.255.77.16:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let member = |id: u8| {
@@ -905,7 +903,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.14:{port}");
+    let endpoint = format!("udp/239.255.77.14:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     // Beacons a second apart, so the run's deadline is the look's and not the next JOIN's.
