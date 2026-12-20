@@ -25,14 +25,14 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
-#[cfg(all(feature = "reassembly", feature = "group"))]
-pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
     RowSession, RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState,
     WireMaking,
 };
+#[cfg(all(feature = "reassembly", feature = "group"))]
+pub use state::{GroupPlan, RowLend};
 
 /// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
 /// place of the one they hold: the kernel of a face a second link to the face joins, so the

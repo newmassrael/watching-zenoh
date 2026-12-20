@@ -290,6 +290,12 @@ impl PosixUdpSocket {
         set_nonblocking(self.fd, true).map_err(PosixNetError::NonBlocking)
     }
 
+    /// Make a send of this socket that finds no room wait for it again.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn make_blocking(&self) -> Result<(), PosixNetError> {
+        set_nonblocking(self.fd, false).map_err(PosixNetError::NonBlocking)
+    }
+
     /// Make a receive that passes no flag wait again, up to the socket's receive timeout: `true`
     /// when the kernel took it.
     #[cfg(all(feature = "host-multicast", unix))]

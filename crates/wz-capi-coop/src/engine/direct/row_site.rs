@@ -113,7 +113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::fill`].
-    #[cfg(any(not(wz_place_waits), feature = "group"))]
+    #[cfg(not(wz_place_waits))]
     #[inline(always)]
     pub(super) fn fill_under(
         &self,

@@ -6564,11 +6564,13 @@
 # A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): a stream
 # link's shaped queue and receive pool (`stream_link::`); the lanes of batches and their order are
 # the session core's leg of `link::lanes::`. No filter, so the crate's every test runs in the form.
-# A datagram link's pacing of its fragments (`fragment-pacing`, `udp_link::tests::paced::`) rides it.
+# A datagram link's pacing of its fragments (`fragment-pacing`, `udp_link::tests::paced::`) rides it,
+# and a group's link that keeps what its socket refused (`multicast-send-hold`), in the same module.
 "wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:9cd0d689 alloc" = ""
 "wz-runtime-coop:*:9cd0d689 fragment-pacing" = ""
 "wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
+"wz-runtime-coop:*:9cd0d689 multicast-send-hold" = ""
 "wz-runtime-coop:*:9cd0d689 session-unicast" = ""
 
 # `reassembly-slots` joins: B3 (runtime-zero-copy) added the MCU reassembly arena

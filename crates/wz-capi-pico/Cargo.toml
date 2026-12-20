@@ -1265,11 +1265,11 @@ query-replies-with-final = [
     "wz-capi-coop?/query-replies-with-final",
     "wz-session-core/carries-query-replies-with-final",
 ]
-# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in its slot and
-# the send returns, the next send offering it first and waiting for the socket within its own wait.
+# `multicast-send-hold`: a group's link whose socket has no room for a datagram keeps it and the
+# send returns, the next send offering it first and waiting for the socket within its own wait.
 # On in a build that names nothing and off in the zenoh-pico preset: there a send waits on the
 # socket until it takes the datagram, as zenoh-pico's group send blocks on its socket, and the
-# group's driver keeps no held slot. A session's group holds only while its policy of the same
+# group's link keeps none. A session's group holds only while its policy of the same
 # name is on.
 multicast-send-hold = [
     "wz-capi-coop?/multicast-send-hold",
