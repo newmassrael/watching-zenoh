@@ -1526,17 +1526,10 @@ mod tests {
         assert!(!placed, "a pending get keeps no place");
         #[cfg(any(feature = "query", feature = "advanced"))]
         {
-            use crate::session::{opening_limits, pico_unicast_batch};
-            use wz_capi_coop::arena::{ArenaPlan, PlanShape};
+            use crate::session::opening_limits;
+            use wz_capi_coop::arena::entity_rows;
             let limits = opening_limits();
-            let shape = PlanShape::dial_only(
-                wz_session_core::caps::MAX_STATIC_CONNECT,
-                pico_unicast_batch(&limits),
-                &wz_session_core::policy::SessionPolicy::defaults(),
-            );
-            let rows = ArenaPlan::planned(shape, &limits)
-                .expect("a client of the opening limits lays out")
-                .entities();
+            let rows = entity_rows(&limits).expect("the opening limits are the build's");
             assert!(
                 rows.of_kind(EntityKind::PendingGet) >= 1,
                 "CONTROL: the build's gets have rows"
@@ -1545,23 +1538,17 @@ mod tests {
     }
 
     /// Every kind of entity the build has, whose door it exports, is laid at least one place in
-    /// the arena of a session that opens under the opening limits and states nothing, a client of
-    /// as many endpoints as the build dials; and queriers and liveliness subscribers are laid as
-    /// many as the build's value, what the session opens with, so a program holds a second of each. Turned red by a kind left out of the rows (`entity_rows` in `wz-capi-coop`) or a
-    /// session laid out under counts below the build's bound.
+    /// the arena of a session that opens under the opening limits and states nothing; and queriers
+    /// and liveliness subscribers are laid as many as the build's value, what the session opens
+    /// with, so a program holds a second of each. Turned red by a kind left out of the rows
+    /// (`entity_rows` in `wz-capi-coop`) or a session laid out under counts below the build's
+    /// bound.
     #[test]
     fn every_built_kind_is_laid_a_place_by_the_open_of_a_session_that_states_nothing() {
-        use crate::session::{opening_limits, pico_unicast_batch};
-        use wz_capi_coop::arena::{ArenaPlan, PlanShape};
+        use crate::session::opening_limits;
+        use wz_capi_coop::arena::entity_rows;
         let limits = opening_limits();
-        let shape = PlanShape::dial_only(
-            wz_session_core::caps::MAX_STATIC_CONNECT,
-            pico_unicast_batch(&limits),
-            &wz_session_core::policy::SessionPolicy::defaults(),
-        );
-        let rows = ArenaPlan::planned(shape, &limits)
-            .expect("a client of the opening limits lays out")
-            .entities();
+        let rows = entity_rows(&limits).expect("the opening limits are the build's");
         let built: Vec<(Kind, wz_session_core::session_tables::EntityKind)> = BUILT_KINDS
             .into_iter()
             .flatten()

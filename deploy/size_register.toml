@@ -359,7 +359,7 @@ steps = ["codec-rx-C2"]
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
 cases = ["*"]
 owner = "group-one"
-steps = ["G0-lt"]
+steps = ["ONE-group"]
 
 [[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"
@@ -550,6 +550,10 @@ path = "docs/size/steps/get-one-life.md"
 about = "One get life: its legs owed at once, one end walk"
 
 [[document]]
+path = "docs/size/steps/group-by-the-links-bodies.md"
+about = "A group run by the link's bodies: zenoh-pico's multicast line by line, what stays and what goes"
+
+[[document]]
 path = "docs/size/steps/group-face-kind.md"
 about = "A multicast group as a face kind of the one L2 and L3: the group engine replaced"
 
@@ -684,6 +688,10 @@ about = "the links job of the three images by work, wz body against zenoh-pico b
 [[document]]
 path = "docs/size/steps/in-build.md"
 about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table; complete when no row is kept because its tests read every value and every other kept row states the reason of its kind"
+
+[[document]]
+path = "docs/size/steps/links-pico.md"
+about = "the links job as zenoh-pico's: every call of a link ends in the call, one send, one open, one close; structural replacement LNK"
 
 [[document]]
 path = "docs/size/steps/links-open.md"

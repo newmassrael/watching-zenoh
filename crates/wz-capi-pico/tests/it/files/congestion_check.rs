@@ -252,7 +252,6 @@ unsafe fn every_door_answers(
 /// On a session of `cfg`, every door takes zenoh-pico's two values and answers `want` for the
 /// ones its enum does not name.
 unsafe fn doors_of_a_session_answer(cfg: &mut z_owned_config_t, want: ZResult) {
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     let session = streams.open_listening(&world, cfg);
@@ -286,7 +285,6 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
 /// link hears the CONTROL, and before it each of the others as DROP where `sent`, and none of them
 /// otherwise.
 unsafe fn a_subscriber_hears(writer: &mut z_owned_config_t, sent: bool) {
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     let listener = streams.open_listening(&world, &mut config());
@@ -344,6 +342,7 @@ unsafe fn a_subscriber_hears(writer: &mut z_owned_config_t, sent: bool) {
 /// that follows the build and not the session's policy (`congestion_admitted` in `src/qos.rs`).
 #[test]
 fn every_door_takes_an_unnamed_congestion_control_as_zenoh_pico_does() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, which the open consumes.
     unsafe { doors_of_a_session_answer(&mut config(), Z_OK) };
 }
@@ -352,6 +351,7 @@ fn every_door_takes_an_unnamed_congestion_control_as_zenoh_pico_does() {
 /// by a value sent as BLOCK (`congestion_from_pico` in `src/qos.rs`), or one refused.
 #[test]
 fn an_unnamed_congestion_control_is_heard_as_drop() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, which the open consumes.
     unsafe { a_subscriber_hears(&mut config(), true) };
 }
@@ -363,6 +363,7 @@ fn an_unnamed_congestion_control_is_heard_as_drop() {
 #[cfg(all(feature = "config-policy", feature = "congestion-control-check"))]
 #[test]
 fn every_door_of_a_session_that_checks_refuses_an_unnamed_congestion_control() {
+    let _program = crate::programs::admit();
     // SAFETY: fresh configs, which the opens consume.
     unsafe {
         doors_of_a_session_answer(&mut config_stating(c"on", Z_OK), Z_EINVAL);
@@ -376,6 +377,7 @@ fn every_door_of_a_session_that_checks_refuses_an_unnamed_congestion_control() {
 #[cfg(all(feature = "config-policy", feature = "congestion-control-check"))]
 #[test]
 fn a_put_refused_for_its_congestion_control_is_not_sent() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, which the open consumes.
     unsafe { a_subscriber_hears(&mut config_stating(c"on", Z_OK), false) };
 }
@@ -385,6 +387,7 @@ fn a_put_refused_for_its_congestion_control_is_not_sent() {
 #[cfg(all(feature = "config-policy", not(feature = "congestion-control-check")))]
 #[test]
 fn a_build_without_the_capability_refuses_a_session_that_checks() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, let go of here.
     unsafe {
         let mut cfg = config_stating(c"on", wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE);

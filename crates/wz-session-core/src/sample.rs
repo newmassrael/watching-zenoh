@@ -1427,6 +1427,27 @@ mod tests {
         );
     }
 
+    /// Two spellings of one zid, its trailing zeros written and not, name one entity and hash as
+    /// one. Turned red by an identity that compares the bytes as they are written.
+    #[test]
+    fn an_identity_is_its_zids_whatever_its_trailing_zeros() {
+        use core::hash::{Hash, Hasher};
+        let of_session =
+            EntityGlobalId::of_session(crate::session_zid::SessionZid::from([0x0a, 0x0b]), 7);
+        let written = EntityGlobalId::new(&[0x0a, 0x0b, 0x00], 7).expect("in range");
+        assert_eq!(of_session, written);
+        let hash = |id: &EntityGlobalId| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(hash(&of_session), hash(&written));
+        assert_ne!(
+            of_session,
+            EntityGlobalId::new(&[0x0a, 0x0b, 0x01], 7).expect("in range")
+        );
+    }
+
     /// An id read from its sixteen bytes is the one its trimmed bytes make, at both ends and where
     /// a byte inside it is zero, and names the entity the checked constructor does; the id of no
     /// set bit is the empty one, which names no entity. Turned red by a length counted from the

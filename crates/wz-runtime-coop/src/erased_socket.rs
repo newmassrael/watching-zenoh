@@ -355,6 +355,14 @@ impl SocketFault {
         lost_datagram: None,
     };
 
+    /// A stream that took nothing of a frame for its link's whole wait (`stream_link::in_call`):
+    /// the link ends for it.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub const TAKES_NOTHING: Self = Self {
+        lost: Some(LostCause::Timeout),
+        lost_datagram: None,
+    };
+
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
     /// the host's unnamed failure where it named none.
     pub fn cause(self) -> LostCause {

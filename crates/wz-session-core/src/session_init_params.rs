@@ -929,6 +929,7 @@ impl TxQueueConf {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
                 close_wait_us: keep_alive_us,
+                write_wait_us: self.wait_before_close_us,
             },
         }
     }
@@ -1110,6 +1111,7 @@ mod shape_tests {
         let configured = TxQueueConf {
             batching_time_limit_us: 3_000,
             allocation: crate::link::QueueAllocation::Init,
+            wait_before_close_us: 4_321,
             ..zenoh_queue()
         };
         let shaped = configured.shape(true, 65535, 65535, 1_234).pipeline;
@@ -1118,6 +1120,10 @@ mod shape_tests {
         assert_eq!(
             shaped.close_wait_us, 1_234,
             "the close waits the interval it is told"
+        );
+        assert_eq!(
+            shaped.write_wait_us, 4_321,
+            "a frame written whole waits as a message that may not be dropped does"
         );
     }
 }

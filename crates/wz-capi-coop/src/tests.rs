@@ -60,7 +60,7 @@ use wz_session_core::session_init_params::{
     KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
@@ -2593,8 +2593,8 @@ fn config(router: &Router) -> Stated {
 }
 
 /// The four-byte zid of `byte` a test's config states.
-fn config_zid(byte: u8) -> Option<WireZid> {
-    WireZid::new(&[byte; 4])
+fn config_zid(byte: u8) -> Option<SessionZid> {
+    SessionZid::new(&[byte; 4]).ok()
 }
 
 /// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept
@@ -6909,15 +6909,13 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
 /// anywhere else, or a lend whose tables the ABI never receives.
 #[test]
 fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
-    use crate::arena::ArenaPlan;
     use wz_session_core::session_tables::EntityKind;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
     let placed = open_over::<PlacedCallbacks>(&router);
     let without = open_over::<wz_capi_port::PortCallbacks>(&other_router);
-    let publishers = ArenaPlan::of(&config(&router), &config(&router).limits)
-        .expect("a plan")
-        .entities()
+    let publishers = crate::arena::entity_rows(&config(&router).limits)
+        .expect("under the build's")
         .of_kind(EntityKind::Publisher);
     assert!(publishers > 0, "the session keeps rows of publishers");
     #[cfg(not(wz_on_use))]

@@ -1426,6 +1426,20 @@ impl UnicastLink {
         }
     }
 
+    /// Whether an open that waits for a link past its first walk, whatever the session goes on
+    /// without, waits for this one still: one that was never up, opened or waiting for its next
+    /// try. Not while its dial is under way, where what answers it is not the open's to bring.
+    pub fn opens(&self) -> bool {
+        !self.data.has_been_up
+            && match self.engine.get_current_state() {
+                UnicastLinkState::Idle
+                | UnicastLinkState::Handshaking
+                | UnicastLinkState::Backoff => true,
+                UnicastLinkState::Dialing => self.data.stage != DialStage::Pending,
+                _ => false,
+            }
+    }
+
     /// What is left at `now_us` of the open's retry of a link that has not been up, as a retry
     /// counted from then ([`RetryPace::left`]): what the faces the session adds once this one is
     /// up are given.
@@ -5386,6 +5400,32 @@ mod tests {
             link.input(LinkInput::Open, 0);
             assert!(!link.owes_open(true), "{role:?}, opened");
         }
+    }
+
+    /// An open waits for a link from its idle state on, through a dial made, its handshake and a
+    /// wait for the next try, and not while the dial is under way, whose answer is another's to
+    /// bring; a link that was up is waited for no more, lost or not, nor is one whose life closed.
+    /// Turned red by a state left out of `UnicastLink::opens`, or one that reads a link lost as
+    /// never up.
+    #[test]
+    fn an_open_waits_for_a_link_never_up_and_not_for_a_dial_under_way() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        assert!(link.opens(), "idle");
+        link.input(LinkInput::Open, 0);
+        assert!(link.opens(), "its dial owed");
+        link.input(LinkInput::DialPending, 0);
+        assert!(!link.opens(), "its dial under way");
+        link.input(LinkInput::DialMade, 0);
+        assert!(link.opens(), "its dial made");
+        link.input(LinkInput::HandshakeBegun, 0);
+        assert!(link.opens(), "its handshake under way");
+        link.input(LinkInput::Established, 0);
+        assert!(!link.opens(), "up");
+        link.input(LinkInput::Ended, 0);
+        assert!(!link.opens(), "lost once up");
+        link.input(LinkInput::Close, 0);
+        assert!(!link.opens(), "closed");
     }
 
     /// The life says when it is next to be looked at after every input, whether the input raised an

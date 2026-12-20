@@ -404,8 +404,8 @@ pub trait PeerParts: 'static {
     type Body: 'static;
     /// What the row holds of the group a group's row stands for: its members' rows.
     type Group: 'static;
-    /// Where the row's link stands ([`FaceLife`]), for a row whose place holds a link; nothing
-    /// for a row that holds none, a group's, whose joins keep a life of their own.
+    /// Where the row's link stands ([`FaceLife`]), a group's joins walked by the same life as a
+    /// link's dials.
     type Life: 'static;
     /// What the row's life left of its link ([`FaceUp`](crate::face_table::FaceUp)), for a row whose place holds a link;
     /// nothing for a row that holds none.
