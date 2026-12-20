@@ -623,6 +623,8 @@ fn a_step_that_hands_a_sample_out_takes_the_session_once() {
         router.seen(|s| s.declares) > declares_before
     });
     sim.rest(&engine);
+    // The clock reads past the session's epoch, which the report would read anew.
+    sim.advance_ms(1);
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     for sample in 1..=2 {
         router.push("demo/a", b"hello");
