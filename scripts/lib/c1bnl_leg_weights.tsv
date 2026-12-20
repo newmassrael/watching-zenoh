@@ -693,7 +693,6 @@ wz-session-core:address_text::tests:::912fb12d 0  # wz-session-core --features <
 wz-session-core:app_link_table:::eed4bd40 0  # wz-session-core --features <1> app_link_table::
 wz-session-core:app_transport:::eed4bd40 0  # wz-session-core --features <1> app_transport::
 wz-session-core:byte_cells::tests:::d0d5d718 0  # wz-session-core --features <1> byte_cells::tests::
-wz-session-core:byte_run::tests:::2daa451b 0  # wz-session-core --features <1> byte_run::tests::
 wz-session-core:connect_endpoints:::14392e7c 0  # wz-session-core --features <1> connect_endpoints::
 wz-session-core:credential_identity::tests:::494c216b 0  # wz-session-core --features <1> credential_identity::tests::
 wz-session-core:crossed_body:::b22c9dba 0  # wz-session-core --features <6> crossed_body::
@@ -720,7 +719,6 @@ wz-session-core:held_tick::tests:::dc630f1e 0  # wz-session-core --features <1> 
 wz-session-core:inbound::control_read_tests:::b3e96542 0  # wz-session-core --features <30> inbound::control_read_tests::
 wz-session-core:initial_sn:::9843d809 0  # wz-session-core --features <2> initial_sn::
 wz-session-core:lent_response:::eba6f4e1 0  # wz-session-core --features <2> lent_response::
-wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 0  # wz-session-core --features <5> lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole
 wz-session-core:lifecycle_query::tests::sealed:::fb23acb7 0  # wz-session-core --features <4> lifecycle_query::tests::sealed::
 wz-session-core:limits::enforcement:::46d5f62f 0  # wz-session-core --features <4> limits::enforcement::
 wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b 0  # wz-session-core --features <1> limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent

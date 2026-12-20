@@ -1469,7 +1469,7 @@ pub struct State {
     ///
     /// A handle and not the table, so a host that hands on a record kept apart from every chain
     /// reads it by its token with no lock held while a walk of the state takes and gives other
-    /// chunks (`held::Kept`): a borrow of the state claims none of the share's bytes. `None` for a
+    /// records (`held::Kept`): a borrow of the state claims none of the share's bytes. `None` for a
     /// subscriber with no share.
     #[cfg(feature = "advanced-recovery")]
     held: Option<Held>,

@@ -14,7 +14,7 @@
 
 use wz_session_core::sample::EncodingRef;
 
-use crate::encoding::{read_encoding, z_loaned_encoding_t, SchemaRoom};
+use crate::encoding::{encoding_view, z_loaned_encoding_t};
 use crate::publisher_record::{MetadataAt, MetadataChange, MetadataRoom};
 use crate::pubsub::{publisher_on, source_info_hint_of, z_loaned_publisher_t, z_source_info_t};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -147,8 +147,7 @@ fn metadata_of(at: &MetadataAt) -> zext_publisher_metadata_t {
     }
 }
 
-/// The change `metadata` states, its encoding `encoding` as read in one slice
-/// ([`read_encoding`]): a member stated and null holds that member no more, and a source of an
+/// The change `metadata` states, its encoding `encoding`: a member stated and null holds that member no more, and a source of an
 /// all-zero id is none, as a write's own is. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
 /// library has no member for or a reserved byte set; `Z_EINVAL` for a length with no attachment;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a length no room holds.
@@ -222,14 +221,11 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
             Ok(metadata) => metadata,
             Err(code) => return code,
         };
-        // The encoding stated, its schema copied into this frame where a marshal lends it in
-        // pieces, held for the change.
-        let mut room = SchemaRoom::uninit();
         let encoding = if metadata.stated & ZEXT_METADATA_ENCODING == 0 {
             None
         } else {
             // SAFETY: the caller's: a live loan or null.
-            unsafe { read_encoding(metadata.encoding, &mut room) }
+            unsafe { encoding_view(metadata.encoding) }
         };
         // SAFETY: the caller's.
         match unsafe { change_of(&metadata, encoding) } {

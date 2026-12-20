@@ -460,30 +460,11 @@ impl SampleMarshal {
         }
     }
 
-    /// Write at `dst` the cell naming this marshal with `payload` as the sample's payload: a
-    /// reply's lent as a chain of the pieces it lies in ([`crate::get`]), which a kept copy lays
-    /// whole ([`SampleParts::write_kept`]), or the sample's own slice ([`Self::write_cell`]).
+    /// Write at `dst` the cell naming this marshal with the sample's payload, where it lies: a
+    /// callback's, a reply's, and a kept sample's, whose parts hold their payload in one slice.
     ///
     /// Out of line and written in place, as every delivery, keep and reply writes a cell through
     /// it: a cell returned by value is a copy of it more in each caller that stores it.
-    ///
-    /// # Safety
-    /// `dst` is valid for writes of a cell; `payload` and what it lends outlive the cell, which
-    /// the marshal outlives.
-    #[inline(never)]
-    pub(crate) unsafe fn write_cell_over(&self, dst: *mut SampleCell, payload: &ByteBuf) {
-        // SAFETY: the caller's.
-        unsafe {
-            dst.write(SampleCell {
-                handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
-                shape: SampleShape::viewing(payload),
-            });
-        }
-    }
-
-    /// Write at `dst` the cell naming this marshal with the sample's own payload, where it lies:
-    /// a callback's, and a kept sample's, whose parts hold their payload in one slice. Out of line,
-    /// as [`Self::write_cell_over`] is.
     ///
     /// # Safety
     /// `dst` is valid for writes of a cell.
@@ -491,7 +472,13 @@ impl SampleMarshal {
     pub(crate) unsafe fn write_cell(&self, dst: *mut SampleCell) {
         let parts = self.parts();
         // SAFETY: the caller's; the sample outlives the marshal, and the cell the marshal.
-        unsafe { self.write_cell_over(dst, &ByteBuf::lent_in(parts.payload, parts.payload_cell)) }
+        unsafe {
+            let payload = ByteBuf::lent_in(parts.payload, parts.payload_cell);
+            dst.write(SampleCell {
+                handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
+                shape: SampleShape::viewing(&payload),
+            });
+        }
     }
 
     /// [`Self::write_cell`] into a cell of the caller's frame.
@@ -632,24 +619,11 @@ impl SampleMarshal {
     #[inline(never)]
     fn attachment_view(&self) -> *const z_loaned_bytes_t {
         let attachment = self.parts().attachment.unwrap_or_default();
-        // SAFETY: the attachment's bytes outlive this marshal.
-        unsafe { self.attachment_over(&ByteBuf::lent(attachment)) }
-    }
-
-    /// The loaned view of the sample's attachment, written over `attachment` unless it is
-    /// written: the one write of the view, over the sample's slice or over the pieces its lender
-    /// lends it in ([`Self::bind_lent`]).
-    ///
-    /// # Safety
-    /// `attachment` holds no block, and the bytes it lends outlive the marshal.
-    // Out of line where a marshal is bound over pieces: the accessor and that bind share it.
-    #[cfg_attr(any(feature = "query", feature = "advanced"), inline(never))]
-    unsafe fn attachment_over(&self, attachment: &ByteBuf) -> *const z_loaned_bytes_t {
-        // SAFETY: the caller's; the view written is its own.
+        // SAFETY: the attachment's bytes outlive this marshal; the view written is its own.
         unsafe {
             let views = self.view(View::Attachment, |views| {
                 core::ptr::addr_of_mut!((*views).attachment)
-                    .write(z_loaned_bytes_t::borrowed(attachment));
+                    .write(z_loaned_bytes_t::borrowed(&ByteBuf::lent(attachment)));
             });
             core::ptr::addr_of!((*views).attachment)
         }
@@ -663,56 +637,16 @@ impl SampleMarshal {
         let Some((packed_id, schema)) = self.parts().encoding else {
             return crate::encoding::z_encoding_loan_default();
         };
-        // SAFETY: the schema's bytes outlive this marshal.
-        unsafe { self.encoding_over(crate::encoding::EncodingState::lent(packed_id, schema)) }
-    }
-
-    /// The loaned view of the sample's encoding, written of `state` unless it is written: the one
-    /// write of the view, its schema the sample's slice or the pieces its lender lends it in
-    /// ([`Self::bind_lent`]).
-    ///
-    /// # Safety
-    /// The schema `state` lends outlives the marshal.
-    // Out of line where a marshal is bound over pieces: the accessor and that bind share it.
-    #[cfg_attr(any(feature = "query", feature = "advanced"), inline(never))]
-    unsafe fn encoding_over(
-        &self,
-        state: crate::encoding::EncodingState,
-    ) -> *const crate::encoding::z_loaned_encoding_t {
-        // SAFETY: the caller's; the views written are its own.
+        // SAFETY: the schema's bytes outlive this marshal; the views written are its own.
         unsafe {
             let views = self.view(View::Encoding, |views| {
                 let at = core::ptr::addr_of_mut!((*views).encoding);
-                at.write(state);
+                at.write(crate::encoding::EncodingState::lent(packed_id, schema));
                 let mut loaned = crate::encoding::z_loaned_encoding_t::unbound();
                 loaned.handle = at.cast::<c_void>();
                 core::ptr::addr_of_mut!((*views).loaned_encoding).write(loaned);
             });
             core::ptr::addr_of!((*views).loaned_encoding)
-        }
-    }
-
-    /// Write the views of the sample's attachment and encoding over `attachment` and `schema` where
-    /// its lender lends them as the chain of the pieces they lie in (a reply its own cache
-    /// answers): the sample itself views a part only where it lies in one slice, and a
-    /// part in one is left to its accessor, which views it there. A reader walks the pieces, and one
-    /// that needs them in one slice copies them in its own call.
-    ///
-    /// # Safety
-    /// No reader has asked for either view; `attachment` and `schema` hold no block, and they and
-    /// the bytes they lend outlive the marshal.
-    #[cfg(feature = "query")]
-    pub(crate) unsafe fn bind_lent(&self, attachment: &ByteBuf, schema: &ByteBuf) {
-        // SAFETY: the caller's.
-        unsafe {
-            if attachment.lent_flat().is_none() {
-                let _ = self.attachment_over(attachment);
-            }
-            // A schema in pieces is one the sample carries, which views it as no byte.
-            if let (None, Some((packed_id, _))) = (schema.lent_flat(), self.parts().encoding) {
-                let state = crate::encoding::EncodingState::lent_over(packed_id, Some(schema));
-                let _ = self.encoding_over(state);
-            }
         }
     }
 
@@ -808,46 +742,23 @@ impl SampleParts {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
         let shared = sample.payload_cell.and_then(Block::share_of_cell);
-        // The payload as the cell lends it, a lent chain among them, which is laid whole.
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
-        let [key, zid] = [
+        let [key, attachment, schema, zid] = [
             sample.keyexpr.as_bytes(),
+            sample.attachment.unwrap_or_default(),
+            sample
+                .encoding
+                .and_then(|(_, schema)| schema)
+                .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
-        // The attachment and the schema as the marshal's views lend them where a held sample or a
-        // cached reply can be bound over its pieces, each laid whole; the sample's slices where
-        // none can.
-        let own: [ByteBuf; 2];
-        let (attachment, schema) = if crate::bytes::LENDS_PIECES {
-            // SAFETY: views the marshal writes and holds, over bytes that outlive it.
-            unsafe {
-                (
-                    crate::bytes::bytes_ref(marshal.attachment_view()).unwrap_or(&unlaid),
-                    crate::encoding::encoding_held(marshal.encoding_view())
-                        .and_then(crate::encoding::HandleWord::schema)
-                        .unwrap_or(&unlaid),
-                )
-            }
-        } else {
-            // SAFETY: as the key's.
-            own = [
-                sample.attachment.unwrap_or_default(),
-                sample
-                    .encoding
-                    .and_then(|(_, schema)| schema)
-                    .unwrap_or_default(),
-            ]
-            .map(|bytes| unsafe { ByteBuf::lent(bytes) });
-            let [attachment, schema] = &own;
-            (attachment, schema)
-        };
         let lent = [
             &key,
             if shared.is_some() { &unlaid } else { payload },
-            attachment,
-            schema,
+            &attachment,
+            &schema,
             &zid,
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
@@ -6224,17 +6135,14 @@ mod tests {
         assert_eq!(found.attachment, view.attachment.as_ptr() as usize);
     }
 
-    /// What a C callback found of its sample's payload: its pieces and its bytes.
-    /// What a sample handed over pieces read: its payload's, attachment's and schema's pieces and
-    /// bytes, its schema read joined, and the payload, attachment and schema of a clone kept past
-    /// the call, each in one slice.
+    /// What a C callback found of a held sample: its payload's and attachment's pieces and bytes, its
+    /// schema, and the payload, attachment and schema of a clone kept past the call.
     #[cfg(feature = "advanced")]
     #[derive(Debug, Default, PartialEq)]
     struct FoundParts {
         payload: (usize, Vec<u8>),
         attachment: (usize, Vec<u8>),
-        schema: (usize, Vec<u8>),
-        joined: Option<Vec<u8>>,
+        schema: Option<Vec<u8>>,
         kept: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     }
 
@@ -6257,12 +6165,7 @@ mod tests {
         found.payload = read(crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload"));
         found.attachment =
             read(crate::bytes::bytes_ref(z_sample_attachment(sample)).expect("an attachment"));
-        found.schema = crate::encoding::encoding_held(encoding)
-            .and_then(crate::encoding::HandleWord::schema)
-            .map(read)
-            .unwrap_or_default();
-        let mut room = crate::encoding::SchemaRoom::uninit();
-        found.joined = crate::encoding::read_encoding(encoding, &mut room)
+        found.schema = crate::encoding::encoding_view(encoding)
             .and_then(|view| view.schema.map(<[u8]>::to_vec));
         let mut copy = core::mem::zeroed::<z_owned_sample_t>();
         if z_sample_clone(&mut copy, sample) == crate::result::Z_OK {
@@ -6275,63 +6178,6 @@ mod tests {
                     .unwrap_or_default(),
             ));
             z_sample_drop(z_sample_move(&mut copy));
-        }
-    }
-
-    /// A marshal is bound over a part only where it lies in pieces: an attachment and a schema in
-    /// one slice are left to their accessors, which view the sample's own slices, and an
-    /// attachment in pieces is bound with no view written for the schema in one. Turned red by a
-    /// bind that writes a view over a part in one slice (`SampleMarshal::bind_lent`).
-    #[cfg(feature = "advanced")]
-    #[test]
-    fn a_marshal_is_bound_over_a_part_only_where_it_lies_in_pieces() {
-        use wz_session_core::byte_run::laid_in_chunks;
-        use wz_session_core::reliability::Reliability;
-        use wz_session_core::sample::SampleKind;
-        let mut span = [0u8; 128];
-        let chain = laid_in_chunks(&mut span, 4, b"ATTACHED").expect("a chain");
-        let run = chain.run();
-        // SAFETY: the run and the statics outlive the payloads lent over them.
-        let (pieces, att, s) = unsafe {
-            (
-                ByteBuf::lent_run(&run),
-                ByteBuf::lent(b"att"),
-                ByteBuf::lent(b"s"),
-            )
-        };
-        assert!(
-            pieces.pieces() > 1,
-            "CONTROL: the attachment lies in several chunks"
-        );
-        let mut sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
-        sample.attachment = Some(b"att");
-        sample.encoding = Some((0x0B, Some(b"s")));
-        // SAFETY: each marshal is let go before the sample and the payloads.
-        let (flat, chained) = unsafe {
-            let flat = SampleMarshal::lent(&sample, true);
-            flat.bind_lent(&att, &s);
-            let chained = SampleMarshal::lent(&sample, true);
-            chained.bind_lent(&pieces, &s);
-            (flat, chained)
-        };
-        assert_eq!(flat.written(), 0, "no view written");
-        assert_eq!(
-            chained.written(),
-            View::Attachment as u8,
-            "the attachment's view alone"
-        );
-        // SAFETY: the views read are the marshals', over bytes that outlive them.
-        unsafe {
-            let read = |marshal: &SampleMarshal| {
-                crate::bytes::bytes_ref(marshal.attachment_view())
-                    .expect("an attachment")
-                    .copied()
-                    .expect("room")
-                    .as_slice()
-                    .to_vec()
-            };
-            assert_eq!(read(&flat), b"att");
-            assert_eq!(read(&chained), b"ATTACHED");
         }
     }
 
@@ -6365,8 +6211,7 @@ mod tests {
             FoundParts {
                 payload: (1, b"slice".to_vec()),
                 attachment: (1, b"att".to_vec()),
-                schema: (1, b"s".to_vec()),
-                joined: Some(b"s".to_vec()),
+                schema: Some(b"s".to_vec()),
                 kept: Some((b"slice".to_vec(), b"att".to_vec(), b"s".to_vec())),
             }
         );
