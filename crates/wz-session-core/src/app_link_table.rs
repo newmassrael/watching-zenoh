@@ -471,7 +471,7 @@ struct Dues<'a> {
 }
 
 /// The rows of a session's links that had something come since it last took them
-/// ([`crate::app_transport::RowsLease::take_ready`]): input, room, a link accepted, the answer to
+/// ([`crate::app_transport::ReadyAt::take`]): input, room, a link accepted, the answer to
 /// an open or the end. Each row is a bit, and one bit stands for every row: a row past the others,
 /// and every link of a session that lent the table no rows. What comes with time alone (a lease or
 /// a keep-alive due) marks nothing: the session reads its own due beside these.
@@ -1680,9 +1680,6 @@ pub struct AppLinkTable {
     /// The word of the thread inside a call into the program, 0 while none is under way. One word
     /// suffices where it is read: on a bound transport only the drive thread calls the program.
     calling: usize,
-    /// Datagram sends not made since this was last taken, their thread not allowed to call the
-    /// program.
-    sends_not_made: u32,
     /// What the program hands with every group datagram ([`Self::state_datagram_facts`]).
     facts: DatagramFacts,
     /// Group datagrams handed with a destination no open group link keeps, since this was last
@@ -1710,7 +1707,6 @@ impl AppLinkTable {
             drive: 0,
             drive_binders: 0,
             calling: 0,
-            sends_not_made: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
             owed: Owed::NONE,
@@ -1738,16 +1734,6 @@ impl AppLinkTable {
     /// transport.
     pub fn in_call(&self, word: usize) -> bool {
         self.is_bound() && word != 0 && self.calling == word
-    }
-
-    /// Count a datagram send not made because its thread may not call the program.
-    pub fn count_send_not_made(&mut self) {
-        self.sends_not_made = self.sends_not_made.saturating_add(1);
-    }
-
-    /// The datagram sends not made since the last take, counted anew from here.
-    pub fn take_sends_not_made(&mut self) -> u32 {
-        core::mem::take(&mut self.sends_not_made)
     }
 
     /// The program hands `facts` with every group datagram of this transport: from here a group
@@ -1945,6 +1931,12 @@ impl AppLinkTable {
             .find_map(|row| row.link.wake_due.pop())?;
         self.owed.wakes = self.owed.wakes.saturating_sub(1);
         Some(Due::Wake(waker))
+    }
+
+    /// Whether anything is due for a host that may call the program (`calls`) or may not, as
+    /// [`Self::next_due_where`] would hand it out: a wake, or with `calls` a close or a drained.
+    pub(crate) fn has_due_where(&self, calls: bool) -> bool {
+        self.owed.wakes != 0 || (calls && self.owes_calls())
     }
 
     /// Whether anything is due of the links read down: the host then tells the program of them
@@ -2557,38 +2549,58 @@ impl AppLinkTable {
         waker: Option<&Waker>,
         take: impl FnOnce(LinkHandle, &str) -> T,
     ) -> AcceptRead<T> {
-        if self.link(listener).is_none() {
-            return AcceptRead::End;
-        }
-        // Walked only while a listener holds an accepted link its session has not taken.
-        let oldest = if self.accepted_waiting == 0 {
-            None
-        } else {
-            self.rows
-                .iter_mut()
-                .filter(|row| row.link.accepted_by == listener)
-                .min_by_key(|row| row.link.accepted_order)
-        };
-        if let Some(row) = oldest {
-            row.link.accepted_by = 0;
-            self.accepted_waiting = self.accepted_waiting.saturating_sub(1);
-            let accepted = take(row.handle, row.link.remote.as_str());
-            // The links accepted behind it are taken at the session's next step.
-            if self.accepted_waiting != 0
-                && self.rows.iter().any(|row| row.link.accepted_by == listener)
-            {
-                self.rows.mark_of(listener).set();
+        // With no accepted link waiting, the listener's own row is all there is to read.
+        if self.accepted_waiting == 0 {
+            let Some(link) = self.link_mut(listener) else {
+                return AcceptRead::End;
+            };
+            if link.is_gone() {
+                return AcceptRead::End;
             }
-            return AcceptRead::Accepted(accepted);
+            keep(&mut link.reader, waker);
+            return AcceptRead::Empty;
         }
-        let Some(link) = self.link_mut(listener) else {
+        if listener == 0 {
+            return AcceptRead::End;
+        }
+        // One walk finds the listener's row, the oldest link accepted on it and whether another
+        // waits behind that one.
+        let mut own: Option<(&mut Row, Mark)> = None;
+        let mut oldest: Option<&mut Row> = None;
+        let mut behind = false;
+        for (row, word) in self.rows.iter_marked_mut() {
+            if row.handle == listener {
+                own = Some((row, Mark::of(word, listener)));
+            } else if row.link.accepted_by == listener {
+                match &oldest {
+                    Some(first) if first.link.accepted_order <= row.link.accepted_order => {
+                        behind = true;
+                    }
+                    Some(_) => {
+                        behind = true;
+                        oldest = Some(row);
+                    }
+                    None => oldest = Some(row),
+                }
+            }
+        }
+        let Some((own, mark)) = own else {
             return AcceptRead::End;
         };
-        if link.is_gone() {
-            return AcceptRead::End;
+        let Some(row) = oldest else {
+            if own.link.is_gone() {
+                return AcceptRead::End;
+            }
+            keep(&mut own.link.reader, waker);
+            return AcceptRead::Empty;
+        };
+        row.link.accepted_by = 0;
+        self.accepted_waiting = self.accepted_waiting.saturating_sub(1);
+        // The links accepted behind it are taken at the session's next step.
+        if behind {
+            mark.set();
         }
-        keep(&mut link.reader, waker);
-        AcceptRead::Empty
+        AcceptRead::Accepted(take(row.handle, row.link.remote.as_str()))
     }
 
     /// Whether the program would take bytes sent on `handle` now: the link is open, its last send
@@ -5886,5 +5898,61 @@ mod tests {
                 "the program's mark was lost"
             );
         });
+    }
+
+    /// A listener takes its accepted links oldest first wherever their rows lie, none of another
+    /// listener's; with none of its own waiting it keeps its waker, which the next accept wakes,
+    /// whether or not another listener's link waits. A handle of no listener, 0 among them, ends
+    /// it. Turned red by a walk that takes the first row it meets (`next_accepted`'s order), one
+    /// that takes another listener's link, or a listener with none waiting answered as ended.
+    #[test]
+    fn a_listener_takes_its_own_accepted_links_oldest_first_in_one_walk() {
+        const QUEUE: Quota = Quota::at_most(64);
+        let mut table = AppLinkTable::new();
+        let first = table.reserve(AppLinkKind::StreamListen, QUEUE);
+        let second = table.reserve(AppLinkKind::StreamListen, QUEUE);
+        let _ = table.opened(first, ProgramOpen::Up);
+        let _ = table.opened(second, ProgramOpen::Up);
+        let next = |table: &mut AppLinkTable, listener, waker: Option<&Waker>| {
+            table.next_accepted(listener, waker, |link, _| link)
+        };
+        let accept = |table: &mut AppLinkTable, listener, remote: &str| {
+            table.accepted(listener, remote).unwrap().0
+        };
+        let a = accept(&mut table, first, "tcp/198.51.100.9:40001");
+        let b = accept(&mut table, first, "tcp/198.51.100.9:40002");
+        let c = accept(&mut table, first, "tcp/198.51.100.9:40003");
+        assert_eq!(next(&mut table, first, None), AcceptRead::Accepted(a));
+        assert_eq!(next(&mut table, first, None), AcceptRead::Accepted(b));
+        // The row `a` held is free again, ahead of `c`'s: the link accepted next takes it.
+        let effects = table.release(a);
+        let _ = perform(&mut table, effects);
+        let _ = table.close_done(a);
+        let d = accept(&mut table, first, "tcp/198.51.100.9:40004");
+        let other = accept(&mut table, second, "tcp/198.51.100.9:40005");
+        assert_eq!(
+            next(&mut table, first, None),
+            AcceptRead::Accepted(c),
+            "the oldest"
+        );
+        assert_eq!(next(&mut table, first, None), AcceptRead::Accepted(d));
+
+        let (count, waker) = counter();
+        assert_eq!(
+            next(&mut table, first, Some(&waker)),
+            AcceptRead::Empty,
+            "another listener's link waits, none of its own"
+        );
+        let effects = table.accepted(first, "tcp/198.51.100.9:40006").unwrap().1;
+        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(
+            count.0.load(Ordering::SeqCst),
+            1,
+            "the accept woke the waiting listener"
+        );
+        assert_eq!(next(&mut table, second, None), AcceptRead::Accepted(other));
+        for unknown in [0, a] {
+            assert_eq!(next(&mut table, unknown, None), AcceptRead::End);
+        }
     }
 }

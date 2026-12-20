@@ -143,31 +143,35 @@ mod os_host {
     pub(crate) type DtlsSockets<C> =
         wz_capi_coop::tls::dtls::DtlsSockets<wz_runtime_posix::host::UdpSocket, C>;
 
+    /// The sessions of the `dtls/` links over the host's UDP sockets, timed on `C`.
+    #[cfg(feature = "link-dtls")]
+    pub(crate) type HostDtls<C> =
+        wz_capi_coop::tls::dtls::HostDtls<wz_runtime_posix::host::UdpSocket, C>;
+
     /// The links `S` with `dtls/` links over the host's UDP sockets beside them.
     #[cfg(feature = "link-dtls")]
     pub(crate) type WithDtls<S, C> =
         wz_capi_coop::tls::dtls::WithDtls<S, wz_runtime_posix::host::UdpSocket, C>;
 
-    /// `links`, and `dtls/` links beside them over the host's UDP sockets, each made of the key
-    /// its endpoint states in `tls`, a dial bound on every interface of the peer's family, its
-    /// handshake's flights timed on `clock`. `None` when the library refused a key.
+    /// The sessions the `dtls/` links beside the host's sockets open over its UDP sockets, each
+    /// made of the key its endpoint states in `tls`, a dial bound on every interface of the peer's
+    /// family, its handshake's flights timed on `clock`: what `with_dtls` wraps links with.
+    /// `None` when the library refused a key.
     #[cfg(feature = "link-dtls")]
-    pub(crate) fn with_dtls<S, C>(
-        links: S,
+    pub(crate) fn dtls<C>(
         tls: &wz_platform::tls_material::SessionTls,
         clock: &C,
-    ) -> Option<WithDtls<S, C>>
+    ) -> Option<HostDtls<C>>
     where
         C: wz_capi_coop::ClockSource + Clone + 'static,
     {
-        let dtls = wz_capi_coop::tls::dtls::HostDtls::from_session(
+        wz_capi_coop::tls::dtls::HostDtls::from_session(
             (),
             core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
             tls,
             clock.clone(),
         )
-        .ok()?;
-        Some(wz_capi_coop::tls::dtls::with_dtls(links, dtls))
+        .ok()
     }
 
     /// The groups `G` joins with the `reth/` groups beside them, joined on the host's raw packet

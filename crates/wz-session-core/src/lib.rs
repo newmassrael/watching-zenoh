@@ -1559,10 +1559,10 @@ pub mod face_read;
 // place. Unconditional, no_std and no_alloc.
 pub mod session_timers;
 
-// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
-// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
-// [`tx_buf::SliceTxBuf`] is the fixed form a pool slot's storage is. No
-// allocation and no runtime, so it is unconditional; only the `Vec` impl
+// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::Layout`]
+// is what every outbound encoder writes to, laid over the bytes of a record or a
+// slot ([`tx_buf::over_slice`]) or appended to a vector (`tx_buf::over_vec`). No
+// allocation and no runtime, so it is unconditional; only the vector form
 // needs `alloc`.
 pub mod tx_buf;
 
@@ -1838,11 +1838,8 @@ pub mod lent_control;
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub mod lent_response;
 
-// The one layout of a message written from its borrowed parts, into a window of a transmit
-// buffer, into the codec's sink in turn, or counted: what a lent writer lays its message out over
-// once, so its count and its writes are one compiled body. Every build with the storage profile
-// writes an Interest through it (`lent_control::InterestOf`).
-#[cfg(feature = "storage-profile")]
+// The one buffer an outbound message is written over: a window of the record it is sent from, a
+// closure in turn, or a count. [`tx_buf`] exports it, so a writer of another crate names it there.
 mod lent_layout;
 
 // A `get` written into the slot its link lends from its borrowed description

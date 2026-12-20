@@ -925,7 +925,7 @@ new one, no RAM grown.
    Taken first, in two parts, as the reading of the ledger's events found (the counts a let-go
    compares lie in three crates' types, which no event site can reach the session's word from, so
    the turn keeps its compare). 2a: the rows' bound goes. A wait reads every due off the rows it
-   walks (`unlent_due_us`: each row's entries and its link's word), as zenoh-pico's read task
+   walks (`rows_due_us`: each row's entries and its link's word), as zenoh-pico's read task
    reads each peer, in every form; an entry is written in its row alone (`TimerEntry::set`,
    `lower`) and a link's word is lent with no bound. Deletes `RowsTimers`, `SessionTimers` with
    its `arm`, `arm_earlier`, `lower`, `walk` and `begin_walk`, `walk_dues`,

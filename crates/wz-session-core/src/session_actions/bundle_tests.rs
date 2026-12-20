@@ -1927,14 +1927,14 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                 let (actions, sent) = (Arc::clone(&actions), Arc::clone(&sent));
                 spawn_fn(move || {
                     let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
-                    let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                    let holding = |out: &mut crate::tx_buf::Layout<'_>| {
                         switch_point();
                         crate::tx_buf::WireWrite::write_wire(
                             &crate::lent_control::ResponseFinalOf {
                                 request_id: 9,
                                 qos: blocking,
                             },
-                            sink,
+                            out,
                         )
                     };
                     let len = crate::transport_tx::size_hint(|| {
@@ -1943,10 +1943,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let dispatched = actions.dispatch_network_message_at(
                         super::DispatchStage::Fresh,
                         crate::transport_tx::OutboundMessage::response_final(
-                            blocking,
-                            true,
-                            len,
-                            super::as_encoder(&holding),
+                            blocking, true, len, &holding,
                         ),
                     );
                     sent.store(dispatched.is_ok(), Ordering::SeqCst);
@@ -11990,7 +11987,7 @@ mod group_tx_tests {
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use sce_forge_runtime::codec::{CodecError, SceSink};
+    use sce_forge_runtime::codec::CodecError;
 
     use super::PlainRuntime;
     use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, SessionRuntime};
@@ -11999,7 +11996,6 @@ mod group_tx_tests {
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
     use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
-    use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
     /// A group's send socket that keeps each datagram it is handed, or, once its writer is gone,
@@ -12111,8 +12107,9 @@ mod group_tx_tests {
         size: 2,
     };
 
-    fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
-        sink.write_bytes(&[0xAA, 0xBB])
+    fn body(out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+        out.bytes(&[0xAA, 0xBB]);
+        Ok(())
     }
 
     /// A message leaves as one reliable frame of the group's first number on its one link, and
@@ -12257,7 +12254,10 @@ mod group_tx_tests {
     #[test]
     fn a_message_past_the_budget_leaves_as_a_chain_of_numbers() {
         let payload = [0x5a; 200];
-        let long = |sink: &mut TxSink<'_>| sink.write_bytes(&payload);
+        let long = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&payload);
+            Ok(())
+        };
         let (group, socket) = group_of(GroupTxLimits {
             frame_budget: 64,
             ..limits()
@@ -12292,7 +12292,10 @@ mod group_tx_tests {
     #[test]
     fn a_compressing_group_sends_each_frame_as_a_batch() {
         for (payload, shrinks) in [(&[0x5a; 600][..], true), (&[0x5a][..], false)] {
-            let write = |sink: &mut TxSink<'_>| sink.write_bytes(payload);
+            let write = |out: &mut crate::tx_buf::Layout<'_>| {
+                out.bytes(payload);
+                Ok(())
+            };
             let message = Outbound {
                 size: payload.len(),
                 ..PUT
@@ -12357,7 +12360,7 @@ mod group_tx_tests {
     #[test]
     fn a_message_its_body_refuses_is_answered_as_the_place_refused_it() {
         let (group, socket) = group();
-        let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
+        let refuses = |_: &mut crate::tx_buf::Layout<'_>| Err(CodecError::InvalidUtf8);
         assert!(matches!(
             group.send(PUT, &refuses),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
@@ -12460,9 +12463,9 @@ mod group_tx_tests {
         let (group, _socket) = group();
         assert!(!group.sending(), "no sender at rest");
         let inside = core::cell::Cell::new(false);
-        let probe = |sink: &mut TxSink<'_>| {
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| {
             inside.set(group.sending());
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &probe), Ok(PushOutcome::Pushed)));
         assert!(inside.get(), "the sender held its conduit while it wrote");
@@ -12635,11 +12638,11 @@ mod group_tx_tests {
         };
         let waited = core::cell::Cell::new(None);
         let at_once = core::cell::Cell::new(None);
-        let holding = |sink: &mut TxSink<'_>| {
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
             waited.set(group.send(droppable, &body).ok());
             at_once.set(group.send_at_once(droppable, &body).ok());
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
         (waited.take(), at_once.take())
@@ -12673,12 +12676,12 @@ mod group_tx_tests {
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
         let probed = core::cell::Cell::new(None);
-        let holding = |sink: &mut TxSink<'_>| {
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
             let written = core::cell::Cell::new(false);
-            let probe_body = |sink: &mut TxSink<'_>| {
+            let probe_body = |out: &mut crate::tx_buf::Layout<'_>| {
                 written.set(true);
-                body(sink)
+                body(out)
             };
             let pushed = group.route().push(
                 ConduitTake::Once,
@@ -12704,7 +12707,7 @@ mod group_tx_tests {
                 &probe_body,
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
         assert_eq!(
@@ -17012,9 +17015,9 @@ mod ring_lend {
     impl crate::tx_buf::WireWrite for Put<'_> {
         fn write_wire(
             &self,
-            sink: &mut crate::tx_buf::TxSink<'_>,
+            out: &mut crate::tx_buf::Layout<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-            head().write(sink, &crate::byte_run::RunRef::of(self.value))
+            head().write(out, &crate::byte_run::RunRef::of(self.value))
         }
     }
 
@@ -17142,7 +17145,9 @@ mod ring_lend {
         let link = Ring::new(LinkRoom::Congested);
         let group = group(&link);
         let route = group.route();
-        let three = lent_write(|buf| crate::tx_buf::TxBuf::append(buf, &[7, 8, 9]));
+        let three = lent_write(|room: &mut [u8]| {
+            crate::tx_buf::over_slice(room, crate::tx_buf::kept_body(&[7, 8, 9]))
+        });
         let sent = route.send_lent_on(
             route.own,
             Reliability::Reliable,
@@ -17159,7 +17164,7 @@ mod ring_lend {
             link.memory.lock().expect("the record")[..5],
             [0, 0, 7, 8, 9]
         );
-        let refused = lent_write(|_| Err(CodecError::InvalidUtf8));
+        let refused = lent_write(|_: &mut [u8]| Err(CodecError::InvalidUtf8));
         let sent = route.send_lent_on(
             route.own,
             Reliability::Reliable,

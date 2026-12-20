@@ -63,13 +63,17 @@ mod lent_rows {
     use core::alloc::Layout;
     use core::ptr::NonNull;
 
+    use wz_runtime_coop::session_drive::{
+        BodyPlace, LentRows, LinkWait, LinkWaits, LinksRefused, Locator, SessionLinks, WaitOn,
+    };
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::policy::{SessionPolicy, ZidDerivation};
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     use super::*;
-    use crate::arena::{AllocatorMemory, ArenaMemory, OpenStorage, PlanFrom};
-    use crate::tests::sim::SetClock;
-    use crate::{EngineHold, OpenError, OpenKeyIds};
+    use crate::arena::{AllocatorMemory, ArenaMemory, ArenaRefused, OpenStorage, PlanFrom};
+    use crate::tests::sim::{SeededEntropy, SetClock};
+    use crate::{EngineHold, LinkCount, OpenError, OpenKeyIds};
 
     /// The allocator, which counts the blocks it is asked for and notes how many rows of sessions'
     /// storage the table of `transport` still reaches each time a block is given back. The block
@@ -124,13 +128,8 @@ mod lent_rows {
 
     impl wz_session_core::entropy::EntropyHolding for Dry {}
 
-    /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
-    /// `entropy`.
-    fn open<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
-        sim: &Sim,
-        memory: &'static Noting,
-        entropy: E,
-    ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
+    /// What each session here is opened with: a listener whose zid is drawn at the open.
+    fn stated() -> (crate::tests::Stated, SessionPolicy) {
         let config = client_config()
             .with(|config| CoopConfig {
                 zid: None,
@@ -144,6 +143,17 @@ mod lent_rows {
         policy
             .select_zid_derivation(ZidDerivation::Random)
             .expect("a host build allows every value of the zid derivation");
+        (config, policy)
+    }
+
+    /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
+    /// `entropy`.
+    fn open<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+        sim: &Sim,
+        memory: &'static Noting,
+        entropy: E,
+    ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
+        let (config, policy) = stated();
         let links = app_links(SessionTransport::new(
             Arc::clone(&memory.transport),
             &config.limits,
@@ -165,8 +175,7 @@ mod lent_rows {
     /// An open whose source gives no zid is refused before it takes anything, as zenoh-pico's open
     /// checks its zid before it allocates: it asks the memory for no block and lends the
     /// transport's table no row, while another session's links go on over the same transport in
-    /// rows of their own. No refusal of an open over a program's transport comes after its rows
-    /// are lent. CONTROL: an open the same but for its source's randomness stands with its rows
+    /// rows of their own. CONTROL: an open the same but for its source's randomness stands with its rows
     /// lent, where the session's form lays its tables out, and gives them back before its block
     /// when it is let go. Turned red by a zid drawn after the block is taken (the refused open
     /// asks for one), and by a lend whose storage may go back before its rows leave the table
@@ -232,6 +241,162 @@ mod lent_rows {
                 refused.free();
                 beside.free();
             }
+        });
+    }
+
+    /// What waits that keep nothing refuse a session's open with, in bytes.
+    const KEEP_BYTES: usize = 64;
+
+    /// The program's links, whose waits refuse to keep anything for the session's handles.
+    struct KeepRefused {
+        links: ProgramLinks,
+        transport: Arc<AppTransport>,
+        /// The rows of sessions' storage the transport's table held as the waits were asked.
+        lent: Arc<Mutex<Option<usize>>>,
+    }
+
+    type ProgramLinks = crate::tests::AppLinks<SeededEntropy>;
+
+    /// The waits of [`KeepRefused`].
+    #[derive(Clone)]
+    struct RefusingWaits {
+        inner: <ProgramLinks as SessionLinks<LinkCount>>::Waits,
+        transport: Arc<AppTransport>,
+        lent: Arc<Mutex<Option<usize>>>,
+    }
+
+    impl LinkWaits for RefusingWaits {
+        type Wake = <<ProgramLinks as SessionLinks<LinkCount>>::Waits as LinkWaits>::Wake;
+
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+            self.inner.wait(on, timeout_us);
+        }
+
+        fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+            self.inner.wait_room(on, timeout_us)
+        }
+
+        fn hold_links(&self, _links: usize) -> Result<(), LinksRefused> {
+            *self.lent.lock().unwrap() = Some(self.transport.with(|table| table.lent_rows()));
+            Err(LinksRefused::NoMemory { bytes: KEEP_BYTES })
+        }
+    }
+
+    impl crate::LinksEntropy for KeepRefused {
+        type Source = <ProgramLinks as crate::LinksEntropy>::Source;
+    }
+
+    impl SessionLinks<LinkCount> for KeepRefused {
+        type Body = <ProgramLinks as SessionLinks<LinkCount>>::Body;
+
+        type Pump = <ProgramLinks as SessionLinks<LinkCount>>::Pump;
+
+        type Dial = <ProgramLinks as SessionLinks<LinkCount>>::Dial;
+
+        type Group = <ProgramLinks as SessionLinks<LinkCount>>::Group;
+
+        type Listener = <ProgramLinks as SessionLinks<LinkCount>>::Listener;
+
+        type Waits = RefusingWaits;
+
+        fn waits(&self) -> RefusingWaits {
+            RefusingWaits {
+                inner: self.links.waits(),
+                transport: Arc::clone(&self.transport),
+                lent: Arc::clone(&self.lent),
+            }
+        }
+
+        fn open_acceptor_in(
+            &self,
+            port: u16,
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.links.open_acceptor_in(port, place)
+        }
+
+        fn open_initiator_in(
+            &self,
+            to: Locator,
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.links.open_initiator_in(to, place)
+        }
+
+        // The plan lays the links' cells and rows out by the program's links, as an open over
+        // them does.
+        const LINK_CELL_BYTES: usize = <ProgramLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+        const LINKS_TAKE_CELLS: bool = <ProgramLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
+
+        const PROGRAM_QUEUES: bool = true;
+
+        fn lend_program_queues(&mut self, queues: LentRows) {
+            self.links.lend_program_queues(queues);
+        }
+    }
+
+    /// The session's waits are taken of its links once their rows are lent, so what the waits keep
+    /// of the rows is the session's; an open they refuse there gives the rows back before its
+    /// block, and the block once. CONTROL: the open is refused by what the waits answered, with one
+    /// block asked for. Turned red by waits taken before the lend (no row stands as they are
+    /// asked), and by a refusal after it that leaves the rows lent.
+    #[test]
+    fn an_open_refused_at_its_waits_gives_its_rows_back_before_its_block() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
+            let memory: &'static Noting = Box::leak(Box::new(Noting {
+                transport: Arc::clone(&transport),
+                asked: Mutex::default(),
+                reached: Mutex::default(),
+                kept: Mutex::default(),
+            }));
+            let (config, policy) = stated();
+            let lent = Arc::new(Mutex::new(None));
+            let links = KeepRefused {
+                links: app_links(SessionTransport::new(
+                    Arc::clone(&transport),
+                    &config.limits,
+                )),
+                transport: Arc::clone(&transport),
+                lent: Arc::clone(&lent),
+            };
+            let refused = Session::<_, _>::open_made_in(
+                links,
+                sim.clock(),
+                sim.entropy(),
+                config,
+                policy,
+                OpenKeyIds::none(),
+                OpenStorage {
+                    memory,
+                    plan: PlanFrom::config(),
+                },
+            )
+            .err();
+            assert_eq!(
+                refused,
+                Some(OpenError::Arena(ArenaRefused::NoMemory {
+                    bytes: KEEP_BYTES
+                }))
+            );
+            let rows = lent.lock().unwrap().expect("the waits are asked");
+            assert_eq!(
+                rows > 0,
+                cfg!(not(wz_on_use)),
+                "the rows stand lent as the waits are taken, where tables are laid out"
+            );
+            let blocks = usize::from(cfg!(not(wz_on_use)));
+            assert_eq!(*memory.asked.lock().unwrap(), blocks, "CONTROL");
+            assert_eq!(
+                memory.reached.lock().unwrap().as_slice(),
+                [0].get(..blocks).expect("at most one block"),
+                "the block goes back once, its rows out of the table"
+            );
+            assert_eq!(transport.with(|table| table.lent_rows()), 0);
+            // SAFETY: the table reaches no row of any session, read just above.
+            unsafe { memory.free() };
         });
     }
 }

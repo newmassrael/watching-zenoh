@@ -804,13 +804,9 @@ impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
     // does not carry a copy of it.
     #[inline(never)]
-    fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
-        // is written in turn.
-        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            let Ok(()) = self.0.encode(out);
-            Ok(())
-        })
+    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+        let Ok(()) = self.0.encode(out);
+        Ok(())
     }
 }
 
@@ -872,13 +868,9 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
     // does not carry a copy of it.
     #[inline(never)]
-    fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
-        // is written in turn.
-        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            let Ok(()) = self.encode(out);
-            Ok(())
-        })
+    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+        let Ok(()) = self.encode(out);
+        Ok(())
     }
 }
 
@@ -1616,13 +1608,9 @@ impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
     // does not carry a copy of it.
     #[inline(never)]
-    fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
-        // is written in turn.
-        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            self.declaration
-                .lay(self.form, self.interest, self.namespace, out)
-        })
+    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+        self.declaration
+            .lay(self.form, self.interest, self.namespace, out)
     }
 }
 
@@ -2838,7 +2826,7 @@ mod tests {
     #[cfg(feature = "alloc")]
     fn written_by(writer: &dyn crate::tx_buf::WireWrite) -> Result<Vec<u8>, CodecError> {
         let mut bytes = Vec::new();
-        writer.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))?;
+        crate::tx_buf::over_vec(&mut bytes, |out| writer.write_body(out))?;
         Ok(bytes)
     }
 
@@ -3008,10 +2996,10 @@ mod tests {
         };
         assert_eq!(refused.encoded_len(DeclareQosExt::Stamped), 0);
         let mut sink = Vec::new();
-        assert!(refused
+        assert!(crate::tx_buf::over_vec(&mut sink, |out| refused
             .written_as(DeclareQosExt::Stamped)
-            .write_wire(&mut crate::tx_buf::TxSink::new(&mut sink))
-            .is_err());
+            .write_wire(out))
+        .is_err());
     }
 
     /// An Interest asked on a key expression declaration alone, aggregated over subscribers, is
