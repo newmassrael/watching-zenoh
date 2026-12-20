@@ -50,16 +50,18 @@
 //! `clear`, through the `z_element_free_f` the caller supplies — which is why
 //! both are carried through rather than assumed.
 //!
-//! Element pointers are held as `usize` rather than `*mut c_void` so the
-//! shared state stays `Send` without an `unsafe impl` covering the whole
-//! struct: the pointer's thread-safety obligation belongs to the C side (a
-//! pico channel is explicitly a producer/consumer handoff across threads —
-//! the read task pushes, the application thread `recv`s), and narrowing the
-//! assertion to "these are opaque bits we move" keeps that visible.
+//! Element pointers are held in `AtomicPtr` places rather than as `*mut c_void`
+//! so the shared state stays `Send` without an `unsafe impl` covering the
+//! whole struct: the pointer's thread-safety obligation belongs to the C side
+//! (a pico channel is explicitly a producer/consumer handoff across threads —
+//! the read task pushes, the application thread `recv`s). The places are only
+//! read and written under the channel's lock, through `get_mut`, so no atomic
+//! operation is made; a place keeps the pointer whole, where an integer would
+//! lose the allocation it points into.
 
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{fence, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicPtr, AtomicUsize, Ordering};
 
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
@@ -288,17 +290,17 @@ const FIFO_FULL: FullPolicy = FullPolicy::DropNewest;
 
 /// The elements plus the closed flag, under one mutex.
 struct ChannelState {
-    /// Element pointers as raw bits. Opaque to this module; see the module doc
-    /// for why they are not typed pointers.
+    /// Element pointers, opaque to this module; see the module doc for why
+    /// their places are not plain pointers.
     items: Ring,
     closed: bool,
 }
 
-/// The element pointers a channel holds, as raw bits, oldest first, in places of the channel's
+/// The element pointers a channel holds, oldest first, in places of the channel's
 /// capacity taken when it is made, as pico's ring takes its places at `_z_ring_init`: a push past
 /// them meets the channel's [`FullPolicy`] and never grows the places, so no push allocates.
 struct Ring {
-    places: Box<[usize]>,
+    places: Box<[AtomicPtr<c_void>]>,
     /// The place of the oldest element.
     head: usize,
     /// How many elements are held.
@@ -311,12 +313,13 @@ impl Ring {
         let places = if capacity == 0 {
             Box::default()
         } else {
-            let layout = core::alloc::Layout::array::<usize>(capacity).map_err(|_| NoRoom)?;
+            let layout =
+                core::alloc::Layout::array::<AtomicPtr<c_void>>(capacity).map_err(|_| NoRoom)?;
             let at = crate::object::take_zeroed(layout)
                 .ok_or(NoRoom)?
-                .cast::<usize>();
-            // SAFETY: a block of `capacity` words from the global allocator, zeroed (every word
-            // is a value), this call's alone, laid out as a boxed slice of them.
+                .cast::<AtomicPtr<c_void>>();
+            // SAFETY: a block of `capacity` places from the global allocator, zeroed (every place
+            // a null pointer), this call's alone, laid out as a boxed slice of them.
             unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(at.as_ptr(), capacity)) }
         };
         Ok(Self {
@@ -343,26 +346,26 @@ impl Ring {
     }
 
     /// The oldest element, taken out; `None` when none is held.
-    fn pop_front(&mut self) -> Option<usize> {
+    fn pop_front(&mut self) -> Option<*mut c_void> {
         if self.is_empty() {
             return None;
         }
-        let bits = *self.places.get(self.head)?;
+        let elem = *self.places.get_mut(self.head)?.get_mut();
         self.head = self.place_after_head(1);
         self.len = self.len.saturating_sub(1);
-        Some(bits)
+        Some(elem)
     }
 
-    /// `bits` after the newest element, or handed back when every place is held.
-    fn push_back(&mut self, bits: usize) -> Result<(), usize> {
+    /// `elem` after the newest element, or handed back when every place is held.
+    fn push_back(&mut self, elem: *mut c_void) -> Result<(), *mut c_void> {
         if self.is_full() {
-            return Err(bits);
+            return Err(elem);
         }
         let at = self.place_after_head(self.len);
         let Some(place) = self.places.get_mut(at) else {
-            return Err(bits);
+            return Err(elem);
         };
-        *place = bits;
+        *place.get_mut() = elem;
         self.len = self.len.saturating_add(1);
         Ok(())
     }
@@ -566,7 +569,7 @@ unsafe fn push(
                 }
             }
             FullPolicy::EvictOldest => {
-                evicted = state.items.pop_front().map(|bits| bits as *mut c_void);
+                evicted = state.items.pop_front();
             }
             #[cfg(not(feature = "multi-thread"))]
             FullPolicy::DropNewest => {
@@ -590,16 +593,13 @@ unsafe fn push(
     }
     // A ring of no places holds nothing even once its oldest is evicted: the new element is
     // released, as a fifo's that drops it is, and not kept past the ring's capacity.
-    let refused = state.items.push_back(elem as usize).err();
+    let refused = state.items.push_back(elem.cast_mut()).err();
     drop(state);
     if refused.is_none() {
         channel.not_empty.notify_one();
     }
     if let Some(free) = free_f {
-        for mut raw in [evicted, refused.map(|bits| bits as *mut c_void)]
-            .into_iter()
-            .flatten()
-        {
+        for mut raw in [evicted, refused].into_iter().flatten() {
             free(&mut raw);
         }
     }
@@ -660,14 +660,14 @@ unsafe fn take_one(
     let popped = state.items.pop_front();
     let closed = state.closed;
     drop(state);
-    let Some(bits) = popped else {
+    let Some(elem) = popped else {
         return if closed { Z_RES_CHANNEL_CLOSED } else { empty };
     };
     channel.not_full.notify_one();
     // Outside the lock, for the same re-entrancy reason `push` releases the
     // evicted element outside it.
     if let Some(mover) = move_f {
-        mover(dst, bits as *mut c_void);
+        mover(dst, elem);
     }
     Z_OK
 }
@@ -719,8 +719,7 @@ unsafe fn clear(slot: *mut c_void, free_f: z_element_free_f) {
     );
     drop(channel);
     if let Some(free) = free_f {
-        while let Some(bits) = drained.pop_front() {
-            let mut raw = bits as *mut c_void;
+        while let Some(mut raw) = drained.pop_front() {
             free(&mut raw);
         }
     }
@@ -1271,16 +1270,25 @@ mod ring_tests {
     /// that grows past its capacity or that wraps to the wrong place.
     #[test]
     fn a_ring_holds_its_capacity_and_wraps_oldest_first() {
+        let at = core::ptr::without_provenance_mut::<c_void>;
         let mut ring = Ring::with_capacity(3).expect("the test's heap");
         for bits in 1..=3 {
-            assert_eq!(ring.push_back(bits), Ok(()));
+            assert_eq!(ring.push_back(at(bits)), Ok(()));
         }
         assert!(ring.is_full());
-        assert_eq!(ring.push_back(4), Err(4), "no place past the capacity");
-        assert_eq!(ring.pop_front(), Some(1));
-        assert_eq!(ring.push_back(4), Ok(()), "the freed place, round the ring");
-        let pulled: Vec<usize> = core::iter::from_fn(|| ring.pop_front()).collect();
-        assert_eq!(pulled, [2, 3, 4]);
+        assert_eq!(
+            ring.push_back(at(4)),
+            Err(at(4)),
+            "no place past the capacity"
+        );
+        assert_eq!(ring.pop_front(), Some(at(1)));
+        assert_eq!(
+            ring.push_back(at(4)),
+            Ok(()),
+            "the freed place, round the ring"
+        );
+        let pulled: Vec<*mut c_void> = core::iter::from_fn(|| ring.pop_front()).collect();
+        assert_eq!(pulled, [at(2), at(3), at(4)]);
         assert!(ring.is_empty());
     }
 
@@ -1290,7 +1298,8 @@ mod ring_tests {
     fn a_ring_of_no_places_holds_nothing_and_a_refused_one_is_refused() {
         let mut none = crate::test_heap::refused(|| Ring::with_capacity(0)).expect("no memory");
         assert!(none.is_full() && none.is_empty());
-        assert_eq!(none.push_back(7), Err(7));
+        let seven = core::ptr::without_provenance_mut::<c_void>(7);
+        assert_eq!(none.push_back(seven), Err(seven));
         assert_eq!(none.pop_front(), None);
         assert!(crate::test_heap::refused(|| Ring::with_capacity(4)).is_err());
     }
