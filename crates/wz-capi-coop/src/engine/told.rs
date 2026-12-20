@@ -1002,29 +1002,24 @@ mod seat_tests {
         }
     }
 
-    /// Each cell has a seat of its own, which names it back: a face's place, its joined link's
-    /// cell beside it, and each member's row of the group at a place, the last place and a row
-    /// past the build's among them. Turned red by a seat that two cells share (a change then taken
-    /// out of the other cell) or one that names another cell back.
+    /// Each cell has a seat of its own, which names it back: each place of the build, of which a
+    /// build of one link has one, with its joined link's cell beside it and rows of the members of
+    /// a group there, one past the build's among them. Turned red by a seat that two cells share
+    /// (a change then taken out of the other cell) or one that names another cell back.
     #[test]
     fn a_cells_seat_is_its_own_and_names_it_back() {
-        let last = crate::arena::MAX_FACE_SETS - 1;
-        #[cfg(wz_face_joins)]
-        let links = [RowAt::Link(0), RowAt::Link(last)];
-        #[cfg(not(wz_face_joins))]
-        let links: [RowAt; 0] = [];
-        #[cfg(feature = "group")]
-        let members = [
-            RowAt::Member(0, 0),
-            RowAt::Member(last, 0),
-            RowAt::Member(0, group::GROUP_MEMBERS + 7),
-        ];
-        #[cfg(not(feature = "group"))]
-        let members: [RowAt; 0] = [];
-        let cells: alloc::vec::Vec<RowAt> = [RowAt::Face(0), RowAt::Face(last)]
-            .into_iter()
-            .chain(links)
-            .chain(members)
+        let cells: alloc::vec::Vec<RowAt> = (0..crate::arena::MAX_FACE_SETS)
+            .flat_map(|place| {
+                [
+                    RowAt::Face(place),
+                    #[cfg(wz_face_joins)]
+                    RowAt::Link(place),
+                    #[cfg(feature = "group")]
+                    RowAt::Member(place, 0),
+                    #[cfg(feature = "group")]
+                    RowAt::Member(place, group::GROUP_MEMBERS + 7),
+                ]
+            })
             .collect();
         let seats: alloc::vec::Vec<Seat> = cells.iter().map(|cell| cell.seat()).collect();
         for (at, seat) in seats.iter().enumerate() {

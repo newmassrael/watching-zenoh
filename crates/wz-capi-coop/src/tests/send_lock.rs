@@ -406,7 +406,7 @@ mod group {
     }
 
     /// A member whose program puts without pause learns a member that joins after it, answers its
-    /// JOIN and is heard by it, and hears it: the group's read (`group_look`), its answer to a
+    /// JOIN and is heard by it, and hears it: the group's read (`Session::group_turn`), its answer to a
     /// member (`answer_member`) and every send on the group's row (`Session::group_row_place`)
     /// take the send lock beside the program's sends. The CONTROL is each member hearing the
     /// other. Turned red, by name within the stall, by a path that takes the send lock again on

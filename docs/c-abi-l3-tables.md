@@ -64,7 +64,7 @@ One `SessionTables<F, P>` per session, in the session's region (P3):
 
 | table | row | bound (`caps`) |
 |---|---|---|
-| `keyexprs` | `KeyexprRow`: expr id, key, holders | `MAX_DECLARED_KEYEXPRS` |
+| `keyexprs` | `KeyDeclarationRow`: expr id, key, holders | `MAX_DECLARED_KEYEXPRS` |
 | `subscribers` | `SubscriberRow`: entity id, key form, origin, callback | `MAX_SUBSCRIPTIONS` |
 | `queryables` | `QueryableRow`: entity id, key form, origin, complete, callback | `MAX_QUERYABLES` |
 | `tokens` | `TokenRow`: entity id, key form | `MAX_LOCAL_TOKENS` |

@@ -1,7 +1,8 @@
 title = "a group's joins moved by the link's one life machine"
 design = "docs/size/steps/group-one-face.md"
 section = "2.8"
-status = "not-started"
+status = "folded"
+into = ["ONE-group"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-join-open-1219"
@@ -11,3 +12,5 @@ owner = "group-join-open-1219"
 estimate = [1000, 2600]
 deletes = ["Session::move_group_life", "JoinLife::look"]
 after = ["G0-s1"]
+# Folded into ONE-group by the coordinating session's decision of 2026-12-20: its bodies are that
+# replacement's, whose design is docs/size/steps/group-by-the-links-bodies.md.

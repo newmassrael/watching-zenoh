@@ -1,11 +1,12 @@
 title = "a member's Interest answered as a link peer's, owed across steps the same way"
 design = "docs/size/steps/group-one-face.md"
 section = "2.9"
-status = "not-started"
+status = "folded"
+into = ["ONE-group"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
+# Folded into ONE-group by the coordinating session's decision of 2026-12-20: its bodies are that
+# replacement's, whose design is docs/size/steps/group-by-the-links-bodies.md.
 owner = "group-join-open-1219"
 # GroupNotes::answer_owed 1,465 B whole at 7fa31a59d7, of it the shared answer walk (1,085) stays.
 # The body is out of the case's image since group-answer-resume, off by default, holds it: what is

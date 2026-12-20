@@ -925,7 +925,6 @@ mod tests {
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
-        use wz_session_core::session_tables::KeyexprCount;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -980,7 +979,7 @@ mod tests {
                 .expect("room for a hold");
             // SAFETY: the declaration's row stands while the entity's record holds it, which it
             // does until the entities are dropped below, after the last read of the count.
-            let count = unsafe { &*(held.row_address() as *const KeyexprCount) };
+            let count = unsafe { held.head() }.expect("its row").count();
             assert_eq!(count.holds(), 2, "{by} record and the program's hold");
             held.release(EngineHold::as_ref(&engine));
         }

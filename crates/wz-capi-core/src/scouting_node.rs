@@ -226,7 +226,7 @@ impl ScoutLink {
                     posted.clear();
                 }
                 // A node does not dial itself: its own Scout may come back through the group.
-                if hello.zid == zid || !posted.insert(hello.zid.to_vec()) {
+                if asker == Some(hello.zid) || !posted.insert(hello.zid.to_vec()) {
                     return true;
                 }
                 match autoconnect_verdict(&policy, hello) {

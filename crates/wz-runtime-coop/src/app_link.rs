@@ -68,6 +68,7 @@
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;
+use core::cell::Cell;
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -144,53 +145,122 @@ use wait_turns as wait;
 #[cfg(any(unix, windows))]
 mod wait_parked {
     use crate::atomic::{AtomicBool, Ordering};
-    use alloc::sync::Arc;
-    use alloc::task::Wake;
-    use core::task::Waker;
+    use crate::kept::Shared;
+    use crate::session_drive::WakePlace;
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+    use core::task::{RawWaker, RawWakerVTable, Waker};
     use core::time::Duration;
 
     use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
     /// The count of the wakes a link has had, the condition variable its waiters wait on,
-    /// whether the stack's wake was woken since a wait last took it, and the wake of another
-    /// stack's that each of these wakes as well ([`Waits::wake_beside`]).
+    /// whether the stack's wake was woken since a wait last took it, the wake of another
+    /// stack's that each of these wakes as well ([`Waits::wake_beside`]), and whether that wake
+    /// was written since the wait over it last ended ([`Waits::beside_waited`]).
     struct LinkWake {
         wakes: Mutex<u64>,
         changed: Condvar,
         woken: AtomicBool,
         beside: Mutex<Option<Waker>>,
+        beside_written: AtomicBool,
     }
 
-    /// The stack's wake ([`Waits::stack_waker`]): it marks itself woken before it wakes the
-    /// link's waiters, so a wait that begins after the wake still finds it, as a descriptor
-    /// stays readable until it is read.
-    struct StackWoken(Arc<LinkWake>);
-
-    impl Wake for StackWoken {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
+    impl LinkWake {
+        fn new() -> Self {
+            Self {
+                wakes: Mutex::new(0),
+                changed: Condvar::new(),
+                woken: AtomicBool::new(false),
+                beside: Mutex::new(None),
+                beside_written: AtomicBool::new(false),
+            }
         }
 
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.0.woken.store(true, Ordering::Release);
-            Wake::wake_by_ref(&self.0);
-        }
-    }
-
-    impl Wake for LinkWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
+        /// Wake every waiter, and the wake beside these unless it was written since the wait over
+        /// it last ended: what that wake is for is looked at after the wait ends, so a second
+        /// write before then tells nothing new.
+        fn wake(&self) {
             let mut wakes = lock(&self.wakes);
             *wakes = wakes.wrapping_add(1);
             drop(wakes);
             self.changed.notify_all();
             if let Some(beside) = self.beside.lock().as_ref() {
-                beside.wake_by_ref();
+                // A swap, not a compare: one left out still publishes what its caller marked
+                // before it to the wait's own swap in `Waits::beside_waited`.
+                if !self.beside_written.swap(true, Ordering::AcqRel) {
+                    beside.wake_by_ref();
+                }
             }
         }
+    }
+
+    /// The table of a wake's wakers: each holds a count of the wake, as `Arc`'s waker holds its
+    /// value, so a waker the program keeps past the session keeps the wake and the memory it lies
+    /// in. The stack's waker is a word of the same wake with [`STACK_BIT`] set, which marks the
+    /// wake woken before it wakes the waiters: one table, and one body of each call, for both.
+    const WAKER: RawWakerVTable =
+        RawWakerVTable::new(clone_word, wake_word, wake_word_by_ref, let_go);
+
+    /// The bit of a waker's word that makes it the stack's: clear in every wake's place, which is
+    /// aligned past it.
+    const STACK_BIT: usize = 1;
+
+    const _: () = assert!(core::mem::align_of::<LinkWake>() > STACK_BIT);
+
+    /// A waker of `wake`, the stack's where `stack`, which takes the count `wake` is.
+    fn waker_of(wake: Shared<LinkWake>, stack: bool) -> Waker {
+        let at = Shared::into_raw(wake).as_ptr().cast_const().cast::<()>();
+        let word = if stack {
+            at.map_addr(|addr| addr | STACK_BIT)
+        } else {
+            at
+        };
+        // SAFETY: the word is a wake's place, its stack bit aside, with a count of it handed over,
+        // which each call of the table reads as such and gives back once.
+        unsafe { Waker::from_raw(RawWaker::new(word, &WAKER)) }
+    }
+
+    /// The wake a waker's word names.
+    ///
+    /// # Safety
+    /// `word` is a word [`waker_of`] made, whose count is still held.
+    unsafe fn wake_at(word: *const ()) -> NonNull<LinkWake> {
+        let at = word.map_addr(|addr| addr & !STACK_BIT);
+        // SAFETY: the caller's: the word is a wake's place, which is not null, its stack bit cleared.
+        unsafe { NonNull::new_unchecked(at.cast_mut().cast::<LinkWake>()) }
+    }
+
+    unsafe fn clone_word(word: *const ()) -> RawWaker {
+        // SAFETY: the waker being cloned holds a count for this call; the count taken here is the
+        // clone's, which names the same wake by the same word.
+        let held = unsafe { Shared::another_of(wake_at(word)) };
+        let _ = Shared::into_raw(held);
+        RawWaker::new(word, &WAKER)
+    }
+
+    // Out of line, so the call that consumes its waker wakes by this one body.
+    #[inline(never)]
+    unsafe fn wake_word_by_ref(word: *const ()) {
+        // SAFETY: the waker's count holds the wake for this call.
+        let wake = unsafe { wake_at(word).as_ref() };
+        if word.addr() & STACK_BIT != 0 {
+            wake.woken.store(true, Ordering::Release);
+        }
+        wake.wake();
+    }
+
+    unsafe fn wake_word(word: *const ()) {
+        // SAFETY: the waker is consumed: woken under its count, then the count given back.
+        unsafe {
+            wake_word_by_ref(word);
+            let_go(word);
+        }
+    }
+
+    unsafe fn let_go(word: *const ()) {
+        // SAFETY: the waker's count, handed out by `waker_of` or `clone_word`, is taken back once.
+        drop(unsafe { Shared::from_raw(wake_at(word)) });
     }
 
     /// The lock, taken as a panic left it: a count has no state a panic can leave half made.
@@ -251,39 +321,91 @@ mod wait_parked {
         }
     }
 
-    /// The waits of one link: its wake and the waker made of it, once, when the link is opened.
-    /// A clone is a second reference to the same wake, for a wait on the link made from outside
-    /// the loop that owns it.
+    /// The waits of the links: the waker of their wake, made once in the place the session lends
+    /// it ([`Self::lend`]), which every wait hands the program's calls; its word names the wake and
+    /// its count holds it, so the waker is all the waits hold of it. A clone is a second reference
+    /// to the same wake, for a wait on a link made from outside the loop that owns it. Waits that
+    /// were lent no wake park on none: each wait looks once and returns, as an image's waits do.
     #[derive(Clone)]
     pub(super) struct Waits {
-        wake: Arc<LinkWake>,
-        waker: Waker,
+        waker: Option<Waker>,
         /// The session's clock every bounded wait counts on, when it is one the program moves.
         /// Held here and not in the wake: the clock's watch holds the wake's waker.
         clock: Option<super::SharedClock>,
     }
 
     impl Waits {
-        /// The waits of a new link, sharing one wake.
-        pub(super) fn new() -> Self {
-            let wake = Arc::new(LinkWake {
-                wakes: Mutex::new(0),
-                changed: Condvar::new(),
-                woken: AtomicBool::new(false),
-                beside: Mutex::new(None),
-            });
-            let waker = Waker::from(Arc::clone(&wake));
+        /// The place a wake takes ([`Self::lend`]).
+        pub(super) const LAYOUT: Layout = Shared::<LinkWake>::layout();
+
+        /// The waits of new links, which have no wake until one is lent them.
+        pub(super) const fn new() -> Self {
             Self {
-                wake,
-                waker,
+                waker: None,
                 clock: None,
             }
+        }
+
+        /// The waits of new links, with a wake of the heap: the waits of links no session lends a
+        /// wake, as an `Arc` would make it, a heap with no room for it ending the program.
+        #[cfg(test)]
+        pub(super) fn heap() -> Self {
+            let mut waits = Self::new();
+            if waits.lend_heap().is_err() {
+                alloc::alloc::handle_alloc_error(Self::LAYOUT);
+            }
+            waits
+        }
+
+        /// Make the wake in `place`, which the waits and each clone made of them from now on wait
+        /// on. Waits that have a wake keep it, and leave the place as it was.
+        ///
+        /// # Safety
+        /// `place.at` is aligned and valid for writes of [`Self::LAYOUT`], and used by nothing
+        /// else while a count of its memory is held.
+        pub(super) unsafe fn lend(&mut self, place: WakePlace) {
+            if self.waker.is_none() {
+                // SAFETY: the caller's.
+                let wake = unsafe { Shared::placed(place.at, LinkWake::new(), &place.memory) };
+                self.keep(wake);
+            }
+        }
+
+        /// Make the wake of the heap, as [`Self::lend`] makes it in a place: `Err` with the bytes
+        /// it takes when the heap has no room for it, the waits as they were. Waits that have a
+        /// wake keep it: a second of the heap would be the same wake.
+        pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
+            if self.waker.is_none() {
+                let wake = Shared::try_boxed(LinkWake::new()).map_err(|_| Self::LAYOUT.size())?;
+                self.keep(wake);
+            }
+            Ok(())
+        }
+
+        /// Wait on `wake` from now on, its moves of the session's clock among what wakes it.
+        fn keep(&mut self, wake: Shared<LinkWake>) {
+            let waker = waker_of(wake, false);
+            if let Some(clock) = &self.clock {
+                clock.watch_moves(waker.clone());
+            }
+            self.waker = Some(waker);
+        }
+
+        /// The waker of the wake lent, and the wake it names.
+        fn lent(&self) -> Option<(&Waker, &LinkWake)> {
+            self.waker.as_ref().map(|waker| {
+                // SAFETY: every waker held here is one `waker_of` made, whose count holds the wake
+                // for as long as the waker is held.
+                (waker, unsafe { wake_at(waker.data()).as_ref() })
+            })
         }
 
         /// Count every bounded wait on these longer than a look ([`Deadline`]), and on each clone
         /// made of them from now on, on `clock`, the session's, whose every move wakes them.
         pub(super) fn count_on(&mut self, clock: super::SharedClock) {
-            clock.watch_moves(self.waker.clone());
+            if let Some(waker) = &self.waker {
+                clock.watch_moves(waker.clone());
+            }
             self.clock = Some(clock);
         }
     }
@@ -292,49 +414,67 @@ mod wait_parked {
         /// The stack's wake of these: a waker of its own, made when asked, that ends a wait on
         /// them from any thread, and is taken by the wait that finds it ([`Self::take_woken`]).
         pub(super) fn stack_waker(&self) -> Option<Waker> {
-            Some(Waker::from(Arc::new(StackWoken(Arc::clone(&self.wake)))))
+            self.waker.as_ref().map(|waker| {
+                // SAFETY: the held waker's count holds the wake while the stack's takes its own.
+                waker_of(unsafe { Shared::another_of(wake_at(waker.data())) }, true)
+            })
         }
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
-            self.wake.woken.swap(false, Ordering::AcqRel)
+            self.lent()
+                .is_some_and(|(_, wake)| wake.woken.swap(false, Ordering::AcqRel))
         }
 
         /// The waker every wait on these hands the program's calls.
         pub(super) fn waker(&self) -> Option<&Waker> {
-            Some(&self.waker)
+            self.waker.as_ref()
         }
 
         /// Wake `waker` as well at every wake of these from now on, in place of any named before.
         pub(super) fn wake_beside(&self, waker: &Waker) -> bool {
-            *self.wake.beside.lock() = Some(waker.clone());
+            let Some((_, wake)) = self.lent() else {
+                return false;
+            };
+            *wake.beside.lock() = Some(waker.clone());
             true
         }
 
-        /// How many wakes the link has had: read before a look is made, so a wake that comes between
-        /// its answer and the wait ends the wait at once.
-        fn seen(&self) -> u64 {
-            *lock(&self.wake.wakes)
+        /// The wait over the wake beside these ended, after it drained that wake where it found it
+        /// written: the next wake of these writes it again. Lowered after the drain and before
+        /// anything is looked at again, so a wake left out between the two marked what that look
+        /// finds; lowered after the look, it would be lost.
+        pub(super) fn beside_waited(&self) {
+            if let Some((_, wake)) = self.lent() {
+                wake.beside_written.swap(false, Ordering::AcqRel);
+            }
         }
 
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
-        /// it the waker the program's calls wake the link's waiters by.
+        /// it the waker the program's calls wake the link's waiters by. Waits lent no wake look
+        /// once.
         pub(super) fn wait_while(&self, timeout_ms: u64, look: &mut dyn super::Look) {
+            let Some((waker, wake)) = self.lent() else {
+                let _ = look.pending(None);
+                return;
+            };
             // A wait of no time is a look: it makes no deadline and reads no clock.
             if timeout_ms == 0 {
-                let _ = look.pending(Some(&self.waker));
+                let _ = look.pending(Some(waker));
                 return;
             }
             let deadline = Deadline::after_ms(self.clock.as_ref(), timeout_ms);
             loop {
-                let seen = self.seen();
-                if !look.pending(Some(&self.waker)) {
+                // The wakes counted before the look, so a wake between its answer and the wait
+                // ends the wait at once.
+                let seen = *lock(&wake.wakes);
+                if !look.pending(Some(waker)) {
                     return;
                 }
                 let Some(left) = deadline.left() else {
                     return;
                 };
-                wait_past(&self.wake.changed, lock(&self.wake.wakes), seen, left);
+                wait_past(&wake.changed, lock(&wake.wakes), seen, left);
             }
         }
     }
@@ -355,6 +495,26 @@ mod wait_turns {
         /// The waits of a new link: nothing to make.
         pub(super) const fn new() -> Self {
             Self
+        }
+
+        /// No place: an image's waits make no wake.
+        pub(super) const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+
+        /// The waits of new links: nothing to make.
+        #[cfg(test)]
+        pub(super) const fn heap() -> Self {
+            Self
+        }
+
+        /// Nothing to make: an image's waits park on no wake.
+        ///
+        /// # Safety
+        /// None: the place is not written.
+        pub(super) unsafe fn lend(&mut self, _place: crate::session_drive::WakePlace) {}
+
+        /// Nothing to make, of the heap or anywhere: an image's waits park on no wake.
+        pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
+            Ok(())
         }
 
         /// Nothing to count: an image's wait is bounded by its turns, never by a clock.
@@ -379,6 +539,9 @@ mod wait_turns {
         pub(super) fn wake_beside(&self, _waker: &Waker) -> bool {
             false
         }
+
+        /// Nothing chained, so nothing to lower.
+        pub(super) fn beside_waited(&self) {}
 
         /// Look while what `look` looks for is pending, for a bounded number of turns whatever the
         /// clock: an image's loop comes back, and an open's own deadline on the session's clock is
@@ -905,12 +1068,44 @@ pub struct AppWaits {
 }
 
 impl AppWaits {
-    /// The waits of the links of `transport`, with a wake of their own.
-    pub fn new(transport: Arc<AppTransport>) -> Self {
+    /// The waits of the links of `transport`, with a wake of their own: the waits a test makes
+    /// of links no session lends a wake.
+    #[cfg(test)]
+    fn new(transport: Arc<AppTransport>) -> Self {
+        Self {
+            transport,
+            wake: wait::Waits::heap(),
+        }
+    }
+
+    /// The waits of the links of `transport`, whose wake the session lends them at its open
+    /// (`SessionLinks::lend_wake`): until then each wait looks once.
+    fn unwoken(transport: Arc<AppTransport>) -> Self {
         Self {
             transport,
             wake: wait::Waits::new(),
         }
+    }
+
+    /// What every wait over `on` makes first, what the drive thread owes the program (a wait is
+    /// made by a step, on the drive thread), and then the bound of the wait in the transport's
+    /// milliseconds: `None` for an empty `on`, which waits for nothing. An entry another stack
+    /// names bounds it at a look ([`LOOK_US`]).
+    fn settled_bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
+        self.transport.settle();
+        if on.is_empty() {
+            return None;
+        }
+        let foreign = on
+            .iter()
+            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
+        let timeout_us = if foreign {
+            timeout_us.min(LOOK_US)
+        } else {
+            timeout_us
+        };
+        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
+        Some(looked(&self.transport, timeout_us.div_ceil(1_000)))
     }
 
     /// Whether `wait` already has what it waits for, keeping `waker` for each side it asks when it
@@ -937,6 +1132,30 @@ impl AppWaits {
     }
 }
 
+/// A look for which of several waits of the transport's are ready ([`AppWaits::ready`]): each
+/// look asks every entry once and moves those ready to the front of `on`, `ready` of them, so the
+/// wait's last look leaves its answers there. The entries are the caller's, seen through cells.
+struct Found<'a> {
+    waits: &'a AppWaits,
+    on: &'a [Cell<LinkWait>],
+    ready: usize,
+}
+
+impl Look for Found<'_> {
+    fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
+        self.ready = 0;
+        for entry in self.on {
+            if self.waits.ready(entry.get(), waker) {
+                if let Some(front) = self.on.get(self.ready) {
+                    entry.swap(front);
+                }
+                self.ready = self.ready.saturating_add(1);
+            }
+        }
+        self.ready == 0
+    }
+}
+
 /// A look for any of several waits of the transport's being ready ([`AppWaits::ready`]).
 struct AnyReady<'a> {
     waits: &'a AppWaits,
@@ -955,24 +1174,36 @@ impl LinkWaits for AppWaits {
     type Wake = StackWake;
 
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        // A wait is made by a step: what a thread that may not call the program left due is made
-        // first, on the drive thread.
-        self.transport.settle();
-        if on.is_empty() {
-            return;
+        if let Some(timeout_ms) = self.settled_bound(on, timeout_us) {
+            self.wake
+                .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
         }
-        let foreign = on
-            .iter()
-            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
-        let timeout_us = if foreign {
-            timeout_us.min(LOOK_US)
-        } else {
-            timeout_us
+    }
+
+    // The entries the wait's own looks found ready, each link asked once a look and its last
+    // look's answers kept: the step then reads only those, and asks only those ports for a
+    // connection. A socket or an event is not this transport's, so the wait cannot tell it ready,
+    // and it is answered ready, as a stack that cannot tell answers every entry.
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        let Some(timeout_ms) = self.settled_bound(on, timeout_us) else {
+            return 0;
         };
-        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
-        let timeout_ms = looked(&self.transport, timeout_us.div_ceil(1_000));
-        self.wake
-            .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
+        let mut found = Found {
+            waits: self,
+            on: Cell::from_mut(on).as_slice_of_cells(),
+            ready: 0,
+        };
+        self.wake.wait_while(timeout_ms, &mut found);
+        let Found { on, mut ready, .. } = found;
+        for entry in on {
+            if matches!(entry.get().on, WaitOn::Socket(_) | WaitOn::Event(_)) {
+                if let Some(front) = on.get(ready) {
+                    entry.swap(front);
+                }
+                ready = ready.saturating_add(1);
+            }
+        }
+        ready
     }
 
     // The room a sender outside the link's loop waits for is the room the link's own write asks
@@ -1004,6 +1235,10 @@ impl LinkWaits for AppWaits {
     // so the program's call that brings a link input or room wakes `waker` through it.
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         self.wake.wake_beside(waker)
+    }
+
+    fn beside_waited(&self) {
+        self.wake.beside_waited();
     }
 
     // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
@@ -1644,7 +1879,7 @@ pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
     pub fn new(transport: SessionTransport) -> Self {
-        let waits = AppWaits::new(Arc::clone(&transport.transport));
+        let waits = AppWaits::unwoken(Arc::clone(&transport.transport));
         Self {
             transport,
             waits,
@@ -1745,7 +1980,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             owner_waits,
             clock,
         } = making;
-        let mut waits = AppWaits::new(Arc::clone(&transport.transport));
+        let mut waits = AppWaits::unwoken(Arc::clone(&transport.transport));
         if let Some(clock) = clock {
             waits.wake.count_on(clock);
         }
@@ -1959,6 +2194,19 @@ where
         self.rows = self.transport.lend_rows(queues);
     }
 
+    // The links' one wake, which every link they open and every waiter on them waits on.
+    const WAKE_LAYOUT: core::alloc::Layout = wait::Waits::LAYOUT;
+
+    unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
+        // SAFETY: the caller's, which is the waits' own.
+        unsafe { self.waits.wake.lend(place) };
+        Ok(())
+    }
+
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        self.waits.wake.lend_heap()
+    }
+
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
     const LINK_CELL_BYTES: usize = CellRc::<BodyOf<N, P>>::cell_bytes();
 
@@ -2105,7 +2353,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::session_drive::HeldDial;
+    use crate::session_drive::{HeldDial, WakePlace};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
@@ -2237,6 +2485,15 @@ mod tests {
             transport: Arc::clone(transport),
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
             rows: None,
+        }
+    }
+
+    impl AppLinks {
+        /// The links with a wake of the heap, as a session whose tables take their memory on use
+        /// lends them at its open: what the links a test drives with no session park on.
+        fn woken(mut self) -> Self {
+            assert_eq!(self.lend_heap_wake(), Ok(()));
+            self
         }
     }
 
@@ -2737,6 +2994,7 @@ mod tests {
         let (script, pending) = transport();
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
         let begun = AppLinks::new(session(&pending, 64))
+            .woken()
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
         let opening = script.opens.lock().unwrap()[0].0;
@@ -3074,7 +3332,7 @@ mod tests {
     #[test]
     fn the_links_open_a_stream_and_a_datagram_link_and_refuse_tls() {
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let tcp = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**tcp.sink()));
         let udp = links
@@ -3129,7 +3387,7 @@ mod tests {
     #[test]
     fn a_begun_dial_waits_for_no_open_and_is_made_once_the_program_reports_it_up() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3168,7 +3426,7 @@ mod tests {
         }
 
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let waits = AppWaits::new(Arc::clone(&transport));
         let mut made = links
             .begin_initiator(Locator::tcp(PEER))
@@ -3232,7 +3490,7 @@ mod tests {
     #[test]
     fn a_dial_that_came_up_and_ended_before_it_was_asked_is_made() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut late = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3268,7 +3526,7 @@ mod tests {
     #[test]
     fn a_begun_dial_the_program_closes_is_refused_and_one_given_up_is_closed() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut refused = links
             .begin_initiator(Locator::udp(PEER))
             .expect("the program is asked");
@@ -3301,7 +3559,7 @@ mod tests {
     #[test]
     fn a_listener_hands_out_the_streams_the_program_accepts() {
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
         assert!(matches!(listener.accepted(), Ok(None)));
         let listening = listener.port.held.handle;
@@ -3327,7 +3585,7 @@ mod tests {
     #[test]
     fn a_datagram_listener_hands_out_each_source_the_program_accepts_as_a_datagram_link() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links
             .open_listener(Locator::udp(PEER))
             .expect("a udp/ listen is carried");
@@ -3366,7 +3624,7 @@ mod tests {
     #[test]
     fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
         let (_script, transport) = bindable();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
         let datagram = links
             .open_listener(Locator::udp(PEER))
@@ -3391,7 +3649,7 @@ mod tests {
     #[test]
     fn an_accepted_source_reads_every_datagram_as_its_own() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let _listener = links.open_listener(Locator::udp(PEER)).unwrap();
         let (listening, _) = datagram_listener_of(&script);
         transport
@@ -3404,7 +3662,7 @@ mod tests {
         }) else {
             panic!("the accepted source waits on the listener");
         };
-        let held = Held::accepted(&transport, &wait::Waits::new(), handle);
+        let held = Held::accepted(&transport, &wait::Waits::heap(), handle);
         let socket = AppDatagramSocket {
             held,
             peer,
@@ -3443,6 +3701,34 @@ mod tests {
                 SocketAddr::from(([203, 0, 113, 7], 9))
             )))
         );
+    }
+
+    /// A wait that tells which entries are ready moves to the front the link whose input is there
+    /// and a socket another stack names, which it cannot tell, and leaves a quiet link behind, so
+    /// the step reads only what has something. The CONTROL is the same wait before any input: the
+    /// socket alone. Turned red by an answer of every entry ready, the trait's own body.
+    #[test]
+    fn a_wait_that_tells_ready_moves_only_the_links_with_input_to_the_front() {
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
+        let (quiet, fed) = (
+            quiet.held.as_ref().unwrap().handle,
+            fed.held.as_ref().unwrap().handle,
+        );
+        let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
+        let socket = LinkWait::input(WaitOn::Socket(3));
+        let mut on = [input(quiet), input(fed), socket];
+        assert_eq!(waits.wait_ready(&mut on, 0), 1, "CONTROL: the socket alone");
+        assert_eq!(on[0], socket);
+        transport
+            .received(fed, b"ten bytes!", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        let mut on = [input(quiet), input(fed), socket];
+        assert_eq!(waits.wait_ready(&mut on, 0), 2);
+        assert!(on[..2].contains(&input(fed)) && on[..2].contains(&socket));
+        assert_eq!(on[2], input(quiet), "the quiet link is left behind");
     }
 
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
@@ -3541,7 +3827,7 @@ mod tests {
             .expect("the group table");
 
         let (script, transport) = transport();
-        let mut links = AppLinks::new(session(&transport, 64));
+        let mut links = AppLinks::new(session(&transport, 64)).woken();
         links.lend_groups(Some(groups));
         let group = group_of(GROUP);
         let mut first = links
@@ -3592,7 +3878,7 @@ mod tests {
             let (_script, transport) = transport();
             let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
             transport.with(|table| table.state_datagram_facts(facts));
-            let links = AppLinks::new(session(&transport, 64));
+            let links = AppLinks::new(session(&transport, 64)).woken();
             let apart = links.tells_groups_apart();
             let _first = links
                 .open_group(FIRST, &group_of(FIRST), GroupOptions::default())
@@ -3624,7 +3910,7 @@ mod tests {
     #[test]
     fn the_links_join_a_group_through_the_program_and_refuse_what_names_none() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         // A group that names no interface is a datagram listen on the group's address, not a
         // group the program joins: refused, with nothing asked of the program.
         let unpinned = "udp/239.7.7.7:7447";
@@ -3763,7 +4049,7 @@ mod tests {
     #[test]
     fn a_look_reads_no_clock() {
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut asked = 0;
         waits.wait_while(0, &mut |_: Option<&core::task::Waker>| {
@@ -3792,7 +4078,7 @@ mod tests {
         // The looks after which a wait still going has missed its bound.
         const STALL: usize = 64;
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         assert!(
             until.moves.lock().is_some(),
@@ -3832,7 +4118,7 @@ mod tests {
         // A due of the session's, past a look, which ends on the host's time.
         const BOUND_MS: u64 = 60_000;
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut looks = 0;
         waits.wait_while(BOUND_MS, &mut |_: Option<&core::task::Waker>| {
@@ -3866,8 +4152,9 @@ mod tests {
         let until = Arc::new(Until::default());
         // The clock has passed every bound already, so each open is given up at once.
         until.pass();
-        let links =
-            AppLinks::new(session(&transport, 64)).counted_on(Arc::clone(&until) as SharedClock);
+        let links = AppLinks::new(session(&transport, 64))
+            .woken()
+            .counted_on(Arc::clone(&until) as SharedClock);
         for round in 0..ROUNDS {
             assert!(
                 links.open_initiator(Locator::udp(PEER)).is_err(),
@@ -3902,12 +4189,13 @@ mod tests {
         let until = Arc::new(Until::default());
         until.pass();
         let built = AppLinks::new(session(&transport, 64))
+            .woken()
             .with_rx_capacity(usize::MAX)
             .waited_by_owner()
             .counted_on(Arc::clone(&until) as SharedClock);
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
-        let made = unsafe {
+        let mut made = unsafe {
             <AppLinks>::make_in(
                 NonNull::from(&mut place).cast(),
                 session(&transport, 64),
@@ -3919,6 +4207,8 @@ mod tests {
             );
             place.assume_init()
         };
+        // The wake a session lends links made where they lie at its open.
+        assert_eq!(made.lend_heap_wake(), Ok(()));
         assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
         assert_eq!(made.datagram_rx, built.datagram_rx);
         assert!(made.place.owner_waits && built.place.owner_waits);
@@ -3944,7 +4234,7 @@ mod tests {
     #[test]
     fn links_made_where_they_lie_with_nothing_asked_are_the_new_ones() {
         let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
-        let fresh = AppLinks::new(session(&transport, 64));
+        let fresh = AppLinks::new(session(&transport, 64)).woken();
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         let made = unsafe {
@@ -3963,6 +4253,124 @@ mod tests {
         assert!(!made.place.owner_waits && !fresh.place.owner_waits);
     }
 
+    /// The count of the memory a test lends a wake in: how many holders it has, read by the last
+    /// run of none (the memory is the test's).
+    #[cfg(any(unix, windows))]
+    unsafe fn memory_kept(_memory: NonNull<crate::kept::Kept>) {}
+
+    /// Links made where they lie park on no wake until the session lends them one, and a wake lent
+    /// at a place of the session's image lies there, its wakers and the waits each holding a count
+    /// of the image's memory: a waker the program keeps past the links keeps the memory, and the
+    /// last one gives it back. Turned red by links made with a wake of their own (the heap's,
+    /// `AppWaits::new`), by a lent wake made elsewhere than its place, or by a waker that holds no
+    /// count of it.
+    /// The links' wakes write the waker beside them once until the wait over it ends
+    /// (`LinkWaits::beside_waited`), and once more after it; the stack's waker writes it the same
+    /// way. Turned red by a wake that writes the waker beside at every wake, or by a mark the end of
+    /// the wait leaves up, after which nothing writes it.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_waker_beside_the_links_is_written_once_until_a_wait_ends() {
+        struct Count(std::sync::atomic::AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let waits = AppWaits::new(transport);
+        let written = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
+        let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
+        let links = waits.wake.waker().expect("the waits' wake").clone();
+        let stack = LinkWaits::wake(&waits).expect("the stack's wake").waker;
+        links.wake_by_ref();
+        links.wake_by_ref();
+        stack.wake_by_ref();
+        assert_eq!(writes(), 1, "once until a wait ends");
+        waits.beside_waited();
+        stack.wake_by_ref();
+        links.wake_by_ref();
+        assert_eq!(writes(), 2, "once more after it");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_wait_on_the_wake_the_session_lends() {
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let mut made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: 0,
+                    owner_waits: false,
+                    clock: None,
+                },
+            );
+            place.assume_init()
+        };
+        assert!(made.waits.wake.waker().is_none(), "no wake before the lend");
+        assert!(made.waits.wake.stack_waker().is_none());
+        let memory = NonNull::from(Box::leak(Box::new(crate::kept::Kept::new(memory_kept))));
+        // SAFETY: the count of one holder made just above is the test's, handed over once.
+        let hold = unsafe { crate::kept::KeptHold::of(memory) };
+        let holders = || {
+            // SAFETY: the test leaks the memory's count, so its place stands.
+            unsafe { memory.as_ref() }.holders()
+        };
+        let mut room = core::mem::MaybeUninit::<[u64; 32]>::uninit();
+        const { assert!(wait::Waits::LAYOUT.size() <= core::mem::size_of::<[u64; 32]>()) };
+        const { assert!(wait::Waits::LAYOUT.align() <= core::mem::align_of::<[u64; 32]>()) };
+        let at = NonNull::from(&mut room).cast::<u8>();
+        // SAFETY: the room is aligned and large enough for the wake, the test's alone, and stands
+        // past every holder of the wake, dropped below before it.
+        let lent = unsafe {
+            made.lend_wake(WakePlace {
+                at,
+                memory: hold.clone(),
+            })
+        };
+        assert_eq!(lent, Ok(()));
+        let waker = made.waits.wake.waker().expect("the lent wake").clone();
+        let range = at.as_ptr() as usize..at.as_ptr() as usize + wait::Waits::LAYOUT.size();
+        assert!(
+            range.contains(&(waker.data() as usize)),
+            "the wake lies in its place"
+        );
+        assert_eq!(holders(), 2, "the wake holds a count of the memory");
+        let stack = made.waits.wake.stack_waker().expect("the stack's waker");
+        assert!(!made.waits.wake.take_woken());
+        stack.wake_by_ref();
+        assert!(made.waits.wake.take_woken(), "the stack's waker marks it");
+        waker.wake_by_ref();
+        assert!(
+            !made.waits.wake.take_woken(),
+            "the links' waker marks nothing"
+        );
+        let again = stack.clone();
+        drop(stack);
+        again.wake();
+        assert!(
+            made.waits.wake.take_woken(),
+            "a clone of the stack's is the stack's"
+        );
+        assert_eq!(
+            holders(),
+            2,
+            "the wakers count the wake, which counts the memory once"
+        );
+        drop(made);
+        assert_eq!(holders(), 2, "a waker kept past the links keeps the wake");
+        waker.wake();
+        assert_eq!(holders(), 1, "the last waker gives the memory's count back");
+        drop(hold);
+    }
+
     /// The links open each link held by its session's sink, the one owner, and read by its pump
     /// through a reference on that very link: a dialled stream and datagram link, and a begun dial
     /// once the program reports it up. Turned red by links that hand a counted handle on, or a
@@ -3973,7 +4381,7 @@ mod tests {
         use crate::session_drive::SessionDatagramLink;
 
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let datagram = links
             .open_initiator(Locator::udp(PEER))
@@ -4145,7 +4553,7 @@ mod tests {
             AppTransport::new(AppLinkTable::new(), Box::new(Deferred(Arc::clone(&script))))
                 .with_thread_reader(this_thread),
         );
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -4226,7 +4634,7 @@ mod tests {
         ] {
             let (script, transport) = bindable();
             let word = transport.bind_drive().expect("the test's thread binds");
-            let links = AppLinks::new(session(&transport, 64));
+            let links = AppLinks::new(session(&transport, 64)).woken();
             let up = links.open_listener(at).expect("CONTROL: a port up at once");
             assert_eq!(up.opening(), PortOpen::Listening, "CONTROL: {kind:?}");
             drop(up);
@@ -4260,7 +4668,7 @@ mod tests {
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
             assert!(matches!(
                 links.open_listener(at),
@@ -4278,7 +4686,7 @@ mod tests {
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("under way");
         let port = port_of(&script, AppLinkKind::StreamListen);
         transport.event(port, ProgramEvent::Connected).unwrap();
@@ -4301,6 +4709,7 @@ mod tests {
         let endpoint = "udp/239.7.7.7:7447#iface=lan7";
         let (_, unbound) = transport();
         let joined = AppLinks::new(session(&unbound, 64))
+            .woken()
             .open_group(
                 endpoint,
                 &group_of(endpoint),
@@ -4311,7 +4720,7 @@ mod tests {
 
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         for (report, then, open) in [
             (ProgramEvent::Connected, GroupOpen::Joined, true),
             (ProgramEvent::Closed, GroupOpen::Refused, false),
@@ -4540,7 +4949,9 @@ mod tests {
                     // The links stay on the thread that opens them, as a session's links stay behind
                     // its engine's lock: the buffers a session lends them are not `Send`. The clock is
                     // moved from another thread, as a program's time base moves it.
-                    let links = AppLinks::new(session(&transport, 64)).counted_on(clock);
+                    let links = AppLinks::new(session(&transport, 64))
+                        .woken()
+                        .counted_on(clock);
                     let ended = AtomicBool::new(false);
                     scope(|threads| {
                         let clock = threads.spawn(|| {
@@ -4588,7 +4999,7 @@ mod tests {
             check(|| {
                 use core::task::Waker;
 
-                let waits = wait::Waits::new();
+                let waits = wait::Waits::heap();
                 let ready = AtomicBool::new(false);
                 let held: wz_host_sync::Mutex<Option<Waker>> = wz_host_sync::Mutex::new(None);
                 let waited = spent_ms(|| {
@@ -4684,7 +5095,9 @@ mod tests {
         fn a_listeners_wait_ends_on_an_accept_and_a_datagram_links_on_a_datagram() {
             check(|| {
                 let (_script, transport) = transport();
-                let links = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let links = AppLinks::new(session(&transport, 64))
+                    .woken()
+                    .waited_by_owner();
                 let waits = links.waits();
                 let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
                 let listening = listener.port.held.handle;
@@ -5081,7 +5494,7 @@ mod tests {
                 }
 
                 let (_script, own_transport) = transport();
-                let own_loop = AppLinks::new(session(&own_transport, 64));
+                let own_loop = AppLinks::new(session(&own_transport, 64)).woken();
                 for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_none(),
@@ -5102,7 +5515,9 @@ mod tests {
                 );
 
                 let (_script, transport) = transport();
-                let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let owner = AppLinks::new(session(&transport, 64))
+                    .woken()
+                    .waited_by_owner();
                 for (at, link) in opened(&transport, &owner).iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_some(),
