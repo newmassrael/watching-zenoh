@@ -364,6 +364,10 @@ fn pico_has_anyke(parameters: &[u8]) -> bool {
 /// asking session hears what was sent. Turned red by the engine reading zenoh's dialect
 /// (`\xff;_anyke`, `_anyke=true`), or by `reply_code` answering `Z_OK` for a refusal.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test asks 2,222 gets through two sessions, which the interpreter has not ended in 35 minutes"
+)]
 fn the_door_answers_the_responders_verdict_as_pico_does() {
     use crate::reply_keyexpr::{Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY};
     let segments: [&[u8]; 10] = [
