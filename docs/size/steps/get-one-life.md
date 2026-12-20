@@ -464,3 +464,137 @@ estimates, are what the operation is held to:
 The layers sum to W 13,857 and P 11,125; the rest of each operation (W 727, P 711) is in none of
 them. K2 is the receive side's own step and is not part of
 this section.
+
+## 10. The query paired with zenoh-pico's, work by work
+
+Read on 2026-12-20 at `f6f971d20c` (three queued items merged), the several-thread form, profile
+`host-peer-admin`, one get of 8 B between two peers: the asking side 12,188.8 instructions against
+10,368.9 (+1,820), the answering side 10,606.0 against 8,872.4 (+1,734). No code changes with it.
+
+**How the rows are made.** A row is a body with everything it calls, less the bodies another row names,
+so the rows of a side add up to its line. The calls are those of the raw profiles of main at
+`86d4150f2f`; the totals of `f6f971d20c` are laid over them (wz's sends -78 and -153, its turn +8 a
+side, `read_request` +12; zenoh-pico's allocator -27 and -4). The paced loop (155.0) is in the
+program's row on both arms of the asking side. An instruction count in the text under the tables is the
+raw profile's. A lane is the one that holds the work today; **none** is work no lane holds.
+
+### 10.1 The asking side, an operation
+
+| work | zenoh-pico | Ir | wz | Ir | over | lane |
+|---|---|---:|---|---:|---:|---|
+| program (send pacing, the callback that ends the operation) | `op_get`, `on_reply_final` | 821 | the same | 834 | +13 | none: the probe |
+| the get's door | `z_get`, `z_get_with_parameters_substr`, `z_get_options_default` | 178 | `order_get`, `stated_by`, `write_defaults`, `z_get` | 520 | +342 | **none** |
+| the query made and registered | `_z_query` without its send: `_z_unsafe_register_pending_query`, `_z_n_msg_make_query`, `_z_string_copy` | 1,207 | `issue_order` without its send: `take_span_slot`, `KeySpace::kept`, `faces_reached`, `settle_leg` | 1,275 | +68 | **none**; `faces_reached` (167) session |
+| the Request sent | `_z_send_n_msg` | 1,859 | `send_by_passes`, `push_within`, `RequestWriter::write_layout` | 2,406 | +547 | send |
+| the turn and the wait | `_zp_unicast_read_task_fn`, `_z_socket_wait_readable`, `_z_executor_spin` | 853 | `pump`, `row_turn`, `seat_wait`, `wait_rows`, `poll_on` | 1,087 | +234 | drive |
+| two reads of the socket, two Frames walked | `_z_unicast_process_messages` without its messages | 1,335 | `StreamFlow::receive`, `walk_lent`, `walk_read`, `take_held` | 1,445 | +110 | link |
+| the Response read | `_z_network_message_decode` | 1,230 | `lend_view::<ResponseRead>`, `read_response`, `walk_chain_with`, `ChainAdmit::admit` | 1,741 | +511 | **none** |
+| the Final read | `_z_response_final_decode` | 96 | `lend_view::<ResponseFinalView>` | 269 | +173 | **none** |
+| the get matched, the reply's key made | `_z_handle_network_message`, `_z_trigger_query_reply_partial` | 376 | `hand_reply`, `decode_responder_ext_body`, `PublicationBody::lent` | 485 | +109 | **none** |
+| the reply kept until the Final | `_z_trigger_query_reply_partial_inner` | 1,159 | `admit_to`, `HeldReply::keep` | 490 | -669 | **none** |
+| the Final counted, the reply handed, the row removed | `_z_trigger_reply_final` | 1,410 | `end_held`, `retire_gets_by`, `take_get`, `next_to_end`, `call_pinned`, `marshal_reply` | 1,792 | +382 | **none** |
+| unknown | | 0 | | 0 | 0 | |
+| **the line** | | **10,524** | | **12,344** | **+1,820** | |
+
+### 10.2 The answering side, a query
+
+| work | zenoh-pico | Ir | wz | Ir | over | lane |
+|---|---|---:|---|---:|---:|---|
+| the turn and the wait | `_zp_unicast_read_task_fn`, `_z_socket_wait_readable`, `_z_executor_spin` | 819 | `pump`, `row_turn`, `seat_wait`, `wait_rows`, `poll_on` | 1,237 | +418 | drive |
+| one read of the socket, one Frame walked | `_z_unicast_process_messages` without its message | 486 | `StreamFlow::receive`, `walk_lent`, `walk_read`, `take_held` | 787 | +301 | link |
+| the Request read | `_z_network_message_decode` | 792 | `lend_view::<RequestRead>`, `read_request`, `walk_chain_with`, `ChainAdmit::admit`, `QueryView::read_with` | 1,496 | +704 | **none** |
+| the queryable matched, the query made, called and let go | `_z_trigger_queryables`, `_z_queryable_cache_data_clear`, `_z_rc_decrease_strong` | 2,044 | `DirectSink::request`, `pin_request`, `pin_walk`, `run_peer_queryable`, `call_pinned` | 1,573 | -471 | **none** |
+| program | `on_query` | 35 | the same | 40 | +5 | none: the probe |
+| the reply's payload made | `z_bytes_copy_from_buf` | 497 | `Block::with_room`, `slice_from` | 368 | -129 | **none** |
+| the reply's door and its bookkeeping | `z_query_reply`, `_z_send_reply` | 752 | `send_reply` 579, `reply_query` with `write_at_query_place` 556 | 1,135 | +383 | **none** |
+| the reply and the Final sent | `_z_send_n_msg`, twice | 3,147 | `Answer::send_to`, twice: `dispatch_reply_parts`, `push_within` | 3,842 | +695 | send |
+| the Final's bookkeeping, the query dropped | `_z_query_clear` without its send | 395 | `end_answer` with `write_at_query_place` | 327 | -68 | **none** |
+| unknown | | -5 | | 0 | +5 | |
+| **a query past the first 400** | | **8,962** | | **10,805** | **+1,843** | |
+| the first 400 queries, some read several at a time, and the idle run taken off | | -90 | | -199 | -109 | |
+| **the line** | | **8,872** | | **10,606** | **+1,734** | |
+
+### 10.3 What the tables say
+
+| | asking | answering |
+|---|---:|---:|
+| the sends (send lane) | +547 | +695 |
+| the turn and the wait (drive lane) | +234 | +418 |
+| the socket and the Frame (link lane) | +110 | +301 |
+| the messages read (no lane) | +684 | +704 |
+| the rest no lane holds | +232 | -285 |
+| the program, what is unknown, the first 400 queries | +13 | -99 |
+| **the line** | **+1,820** | **+1,734** |
+
+- **The send is a part of the gap.** A put reads 2,081 against 2,072 because its head is prebuilt: its
+  encoding is 164 against 524. Outside the encoding a message costs wz about 1,100 and zenoh-pico about
+  850, in a put, a Request and a reply alike, and a Request and a reply have no prebuilt head to pay for
+  it. A Request pays 307 more in the passes over the faces (`send_by_passes` 236, its closure 71), and
+  the reply and the Final 451 in preparing the writer before the first byte is written.
+- **The messages read are the largest share no lane holds.** The walk of the extension chain is 930
+  against `_z_msg_ext_decode_iter`'s 502 on the asking side (+428) and 698 against 323 on the answering
+  side (+375), two entries a message on both sides.
+- **A reply's life is not a loss.** Matched, kept, counted and handed, it costs 2,767 against 2,945: what
+  its end costs over zenoh-pico (+382) is less than what its keep saves (-669). Section 9 stands.
+- **The get's door** (+342) has one body already (`order_get`, 268 of its own). **The reply's door**
+  (+383) has two, `send_reply` and `Session::reply_query`, and is the next to read.
+
+### 10.4 The wz functions with no pair
+
+Their instructions are in the rows above and are not to be added. Own instructions alone, calls left out.
+
+| what they do | asking | answering |
+|---|---|---|
+| the reader's seat taken and given back | `seat_wait` 289 | `seat_wait` 362 |
+| the passes over the faces around a send | `send_by_passes` 236 and its closure 71 | `told_owes` 26, `let_go_called` 22, `taken_called` 12, `group_at` 16 |
+| the legs of a get as bits | `settle_leg` 149, `count_bits` 36, `first_bit_from` 30, `set_bit` 13 | |
+| a link's own times and held bytes | `take_held` 110, `due_ms` 49 | `take_held` 55 |
+| a delivery counted, a callback entered | `Deliveries::enter` and `leave` 69, `InCallback` 45 | `InCallback` 45 |
+| a key's facts read | | `KeyFacts::of` 45 at the match, 45 at the reply |
+| a key's text checked to be UTF-8 | `from_utf8` 58 | `from_utf8` 58 |
+| the chain's rule and the hook beside its walk | `RuleScan` 34, `ChainAdmission::show` 34 | `RuleScan` 39, `ChainAdmission::show` 34 |
+| an identity's rank found by counting bits in software | 54, in `ChainAdmit::admit` | in `ChainAdmit::admit`, not read apart |
+| the body of an extension read a second time | `decode_responder_ext_body` 40, the ZInt it reads 25 | |
+
+### 10.5 The one structure: an extension entry judged and read once, in the arm of its identity
+
+**What zenoh-pico does.** `_z_msg_ext_decode_iter` reads an entry and hands it to the message's one
+function, which switches on the identity and in that arm reads the body into the message or refuses
+(`vendor/zenoh-pico/src/protocol/codec/network.c` @
+`z_result_t _z_response_decode_extension(_z_msg_ext_t *extension, void *ctx) {`). One read of the
+identity, one of the body. Its same work is 2,803 B in the whole image
+(`docs/size/steps/codec-parity.md`, the paragraph on zenoh-pico's same work).
+
+**What wz does.** The identity is looked up in a table of bits, its rank counted, its repeat and its flag
+judged; the body's reader is searched by the identity and reads the body to judge it; the entry is shown to a
+hook, moved into the slot of its rank, and its body is read again from there by the delivery.
+
+**What goes.** Bytes are the symbols of main at `c83f2b1a01`, the same on api and pdef.
+
+| body | B |
+|---|---:|
+| `ChainAdmit::admit`: the judgement apart from the read | 1,695 |
+| `walk_chain_with`, two instances: one walk stays | 1,833 |
+| `chain::read_body`, four instances: the read that only judges | 306 |
+| `RuleScan::next`, `after`, `close` | 169 |
+| `ChainAdmission::show`, `admitted`, `refuse` | 224 |
+| `decode_source_info_payload`, `decode_responder_ext_body`: the second read | 474 |
+| **together** | **4,701** |
+
+The arms that replace them are not in this sum. Estimates, none measured: at zenoh-pico's cost the walk gives
+back 428 and 375 instructions, and the second read of the responder 65 more on the asking side; at its
+bytes, 1,900 B.
+
+**No new design comes with it.** It is `codec-rx-C2` and `C2W` of the register, with the body handed over by
+the codec. All of these bodies but 698 B are the codec runtime's, so it is taken in SCE and reaches wz by the
+pin; wz then deletes its 698 B. Two things the first try showed must hold:
+
+- **One walk for every chain of an entry codec.** The pin that handed the bodies over made one walk a chain, 15
+  in the api image, and grew it by 14,128 B. The arms have to be a choice of one type by the identity's number,
+  since a function handed to the walk, as zenoh-pico does it, is a pointer the stack bound does not follow.
+- **The second readers go with it.** While the delivery reads the body from the slot, the work is added and not
+  moved. The owned paths, which no hook reaches, read the same two bodies and have to read by the codec first.
+
+Until then no wz step here takes the chain's share. What is left of the messages read once the chain is taken
+out (+256 asking, +329 answering) is the view filled, lent and checked: `lend_view` and `read_response` or
+`read_request`, which `docs/size/steps/codec-one-form.md` section 3 (R1) already deletes.
