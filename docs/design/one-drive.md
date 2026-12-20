@@ -680,7 +680,7 @@ no row.
 | 150 | `<engine::Session>::standing` | capi-coop/engine.rs:18035 | 193 / 176 / 176 | session 193 | open/close | - | none |
 | 151 | `wz_capi_pico::connectivity::declare_listener` | wz-capi-pico/src/connectivity.rs:1293 | 193 / 0 / 0 | connectivity 193 | entity | - | none |
 | 152 | `arena::admit_region` | capi-coop/arena.rs:1277 | 191 / 0 / 0 | session 191 | open/close | - | none |
-| 153 | `<engine::Session>::put_as_kept` | capi-coop/engine/push/put.rs:5256 | 189 / 189 / 189 | publisher 189 | entity | - | none |
+| 153 | `<engine::Session>::put_as_kept` | capi-coop/engine/push/put.rs:5256 | 189 / 189 / 189 | publisher 189 | entity | - | S3-6-1m |
 | 154 | `<rc::faces::wait::IdleWait>::wait` | runtime-coop/faces/wait.rs:744 | 188 / 0 / 188 | link 188 | wait/walk | `Session::pump` one-face form: `one_face_wait` (direct.rs:9833) | one-drive |
 | 155 | `<engine::Session>::end_answer` | capi-coop/engine.rs:21754 | 186 / 0 / 0 | session 186 | open/close | - | none |
 | 156 | `<engine::group::GroupNotes>::tell_member` | capi-coop/engine/group.rs:4384 | 186 / 0 / 0 | group 186 | life | - | ONE-group |

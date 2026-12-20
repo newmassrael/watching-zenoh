@@ -1388,14 +1388,13 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// A session whose every read finds its link holding input, so that no read waits or works out a
 /// wait, read without a pause for several of its short leases with a get nobody answers pending:
 /// the get still ends at its deadline while the reads go on, and the router's lease of the
-/// session is still kept, since what fell due is served whether or not the read waited. Where a
-/// read looks at each face it turns, each such read reads the session's clock once, for that look,
-/// and none for a wait; where it steps a face with no look (`STEPS_WITH_NO_LOOK`), it reads the
-/// session's clock not at all, its pass reading the clock with nothing of the session held. The
+/// session is still kept, since what fell due is served whether or not the read waited. Each such
+/// read reads the clock once and none for a wait: for its look at the face where it looks at each
+/// face it turns, and for its pass, with nothing of the session held, where it steps a face with
+/// no look (`STEPS_WITH_NO_LOOK`). The
 /// CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held input
 /// that leaves the look at the life or the pump's due work to the next read that waits
-/// (`Session::row_turn`), or that still reads the clock for its wait (`Session::seat_wait`,
-/// `Session::seat_wait`).
+/// (`Session::row_turn`), or that still reads the clock for its wait (`Session::seat_wait`).
 #[cfg(all(feature = "push", feature = "query"))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1449,8 +1448,8 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         );
         assert_eq!(
             engine.clock_reads() - clock_before,
-            if STEPS_WITH_NO_LOOK { 0 } else { READS },
-            "one reading of the session's clock for each look at the life, none for a wait"
+            READS,
+            "one reading of the clock for each read, none for a wait"
         );
         let mut opts = super::get::remote_get();
         opts.timeout_ms = 300;
