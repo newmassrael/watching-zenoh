@@ -89,7 +89,7 @@ from lane_graph import TomlError, read_toml  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unread modules of unsafe code this tree holds; see "The count".
-UNREAD_CEILING = 119
+UNREAD_CEILING = 120
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
 #: that needs more.
@@ -466,6 +466,13 @@ def _attr_cfg(inner: list[str]) -> Pred | None:
     return None
 
 
+def _is_test(inner: list[str]) -> bool:
+    """Whether the attribute marks a test: `test`, or a path that ends in `test` (`tokio::test`),
+    with or without arguments."""
+    path = inner[:inner.index("(")] if "(" in inner else inner
+    return path == ["test"] or (len(path) >= 4 and path[-3:] == [":", ":", "test"])
+
+
 def _attr_ignore(inner: list[str]) -> Pred | None:
     """Where the attribute ignores the test it marks: always for `ignore`, where its predicate holds
     for a `cfg_attr` one of whose attributes is `ignore`; None for another attribute. ValueError
@@ -501,7 +508,7 @@ def _test_fns(body: list[str]) -> list[tuple[str, tuple[Pred, ...], Pred | None]
             nxt, inner = _attr(body, j)
             inners.append(inner)
             j = nxt
-        if ["test"] in inners:
+        if any(map(_is_test, inners)):
             fn = _Walk._fn_after(body, j, len(body))
             if fn is not None:
                 cfgs = tuple(p for p in map(_attr_cfg, inners) if p is not None)
@@ -591,7 +598,7 @@ class _Walk:
                     if found_path is not None:
                         mod_path_attr = found_path
                     if not inner_attr:
-                        marked = marked or inner == ["test"]
+                        marked = marked or _is_test(inner)
                         ignore = _attr_ignore(inner)
                         if ignore is not None:
                             ignores.append(ignore)
@@ -1093,7 +1100,8 @@ def selftest() -> int:
                                     "    #[cfg_attr(miri, ignore = \"a host call\")]\n    fn t() {}\n"
                                     "    #[ignore]\n    #[test]\n    fn u() {}\n}\n"),
         "crates/r/src/partly.rs": ("pub fn p() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n"
-                                   "    #[cfg_attr(miri, ignore)]\n    fn t() {}\n    #[test]\n    fn u() {}\n}\n"),
+                                   "    #[cfg_attr(miri, ignore)]\n    fn t() {}\n"
+                                   "    #[tokio::test(flavor = \"current_thread\")]\n    async fn u() {}\n}\n"),
         "crates/r/src/own.rs": ("pub fn o() { unsafe {} }\n#[cfg_attr(miri, should_panic, ignore = \"x\")]\n"
                                 "#[test]\nfn own_ignored() {}\n#[test]\n#[cfg(feature = \"base\")]\nfn own_gated() {}\n"),
         "crates/r/src/lone.rs": ("pub fn l() { unsafe {} }\n#[cfg(all(test, feature = \"lone\"))]\n"
