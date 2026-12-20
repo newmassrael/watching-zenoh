@@ -885,6 +885,10 @@ mod tests {
     /// thread reads it too. Turned red by a family whose read takes the lock alone, which this
     /// waits ten seconds for and then fails rather than hangs.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn a_read_through_the_family_shares_the_lock_with_another_thread_s_read() {
         let lock = family_rw_lock(5);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -959,6 +963,10 @@ mod tests {
     /// when it has waited the bound and the reads under way have ended: twenty writes, each far under
     /// a second. A writer that does not get in fails the test at ten seconds and does not hang it.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn a_writer_gets_in_past_readers_that_never_leave_the_lock_unread() {
         const BOUND: Duration = Duration::from_millis(10);
         let lock = Arc::new(PlainRwLock::new(0u64));
@@ -1006,6 +1014,10 @@ mod tests {
     /// A writer that waited leaves no record behind it, so that once no writer waits a reader takes
     /// the recursive read again and does not queue behind a writer that has gone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn a_writer_that_waited_is_forgotten_once_it_got_in() {
         let lock = Arc::new(PlainRwLock::new(0u64));
         let held = lock.read();

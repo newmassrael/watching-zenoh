@@ -181,6 +181,10 @@ fn a_chain_the_lane_can_hold_is_held_and_not_waited_for_when_the_lane_is_full() 
 /// deep and no further. The router has to leave a message that is a chain to the send that waits
 /// for room under the chain's own lock, as it did before it held anything back.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+)]
 fn a_message_longer_than_the_lane_is_delivered_whole_through_a_real_queue() {
     use wz_session_core::put_payload::payload_len;
     const PAYLOAD: usize = 600_000;

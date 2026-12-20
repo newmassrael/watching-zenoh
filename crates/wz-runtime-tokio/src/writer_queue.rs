@@ -5201,6 +5201,10 @@ mod tests {
     /// a second ask at the same priority waits its full `wait_us` and is
     /// refused, another priority is free, and a release wakes a waiter.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn the_block_first_slot_is_one_per_priority_and_a_release_wakes_a_waiter() {
         let (tx, _rx) = outbound_channel();
         assert!(tx.block_first_acquire(Priority::Data, 0));
@@ -6017,6 +6021,10 @@ mod tests {
     /// A sender blocked on the lane's condition is woken by the room a dropped permit gives back,
     /// as it is by a permit of the older door: the release notifies.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn a_sender_waiting_for_room_is_woken_by_a_room_permit_that_drops() {
         let (tx, _rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
         let held = tx.try_reserve_room(Priority::Data).expect("room");
@@ -6194,6 +6202,10 @@ mod tests {
     /// waiting for a wake-up that was lost. The bound on time is the test's: a lost wake-up would
     /// hang it, and a leaked promise would leave the lane full.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     async fn many_tasks_reserving_and_sending_lose_no_frame_no_wakeup_and_no_room() {
         const TASKS: usize = 32;
         const PER_TASK: usize = 200;
@@ -6307,6 +6319,10 @@ mod tests {
     /// its wait; one whose wait runs out is told the lane is congested; and
     /// one waiting when the queue closes is told so.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn a_waiting_sender_is_woken_by_room_and_released_by_its_deadline() {
         let (tx, mut rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
         tx.send(Priority::Data, vec![1u8; 4]).expect("enqueue");
