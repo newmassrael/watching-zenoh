@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A link's wake counts its wakes in an atomic and takes its lock and notifies only when a waiter is counted (Dekker order, all four accesses SeqCst); the wake beside is looked at under its lock only when one is set and not yet written. A time base that moves with no waiter wakes the link's wakers with no lock, where it took two locks for each.
+'''
+changes = '''
+- wz-runtime-coop app_link.rs wait_parked: LinkWake.wakes is an atomic, a gate word counts waiters and marks a beside wake set, waits count themselves and look again under the gate lock before they park.
+- Removed: the Mutex<u64> wake count, its lock helper, wait_past, and the wake body that locked and notified whatever waited.
+'''
+verification = '''
+- wz-runtime-coop app_link 46 pass; with model 70 pass, including a_wake_with_no_waiter_counted_takes_no_lock and its control.
+- Mutants red (deadlock): each of the four accesses Relaxed, the look again removed, the wake locking whatever waits, the beside lock taken before the swap.
+- wz-capi-coop host_app tests pass; clippy rc 0 for app-link and app-link,model; static gates 14 and wz-verify four rc 0.
+- size-verdict against 16efe94ab8: four images, flash, RAM and symbols +0.
+'''
+carry = '''
+- The program transport table goes under the session's own hold.
+'''
