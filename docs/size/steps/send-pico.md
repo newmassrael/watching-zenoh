@@ -218,7 +218,10 @@ put deleted. So the plan stays, and the list is cut in two:
 | step | deletes | keeps, and why |
 |---|---|---|
 | SND-2a | a get's own walk of the faces (the put's `write_lane` is the one), `TxRoute::write` apart from the push, the flush of a frame the place sends itself, the second claim of a chain's first fragment, the drain of an express message in a build of one conduit | the conduit's lock and the plan |
-| SND-2b | the conduit's lock and its sender flag, the lock the prepared plan is read under | after `reseed_tx_sn` and `settle_class` run under the send lock |
+| SND-2b | the conduit's lock and its sender flag | not built: without the lock 0 / -128, before what the read needs to take the send lock |
+
+The plan is read under the send lock alone where the faces share one. The lock of its own
+(`prepared_lock`) is in the form of a place a face, which has no lock its puts share.
 
 What a send that does not end in its call still needs stays in the source and leaves the images of
 the others by `SENDS_END_IN_CALL`: the stages `Probe`, `Spent`, `ToEnd` and `Reserved`, the chain
@@ -238,11 +241,15 @@ place with it; and, in api, the place's calls through that trait.
 | who | holds |
 |---|---|
 | `put_by`, `send_get_parts`, `send_declare_entity_in`, `dispatch_written`, the batch's step and stop, `tell_link_end` | the send place |
-| `send_keep_alive` and the `flush_open_batch` before it, in the read | the read's seat, a slot, the face's place |
-| `reseed_tx_sn` at the handshake's OpenSyn and OpenAck, in the read | the read's seat, a slot, the face's place |
-| `settle_class`, as the link is established | the read's seat, a slot, the face's place |
+| `send_keep_alive`'s `flush_open_batch`, in the read | the read's seat and a slot |
+| `reseed_tx_sn` at the handshake's OpenSyn and OpenAck, in the read | the read's seat and a slot |
 
-Read by a lockset run over SND-1 that wrote each taker's locks. A put holds the send lock and the
-place. The last three hold the place and not the send lock, so the conduit's own lock is what they
-and a sender share, and it stays until SND-2b runs them under the send lock.
+Read by a lockset run over SND-2a that wrote each taker's locks (`71bec553ec`). A put holds the send
+lock and the place; the read holds neither. So the conduit's own lock is all that a put and the
+read's KeepAlive share, and with the conduit under no lock of its own the check fails the put.
+`settle_class` reaches no conduit: the limits lie with the link.
+
+zenoh-pico's KeepAlive takes the transmit lock a put takes (`vendor/zenoh-pico/src/transport/common/tx.c`
+@ `z_result_t _z_transport_tx_send_t_msg(`). A read that took the send lock for it here would try it, as the read waits on no send
+(`Session::try_send_for_read`).
 
