@@ -2,23 +2,25 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one layout of a message written from its borrowed parts, and the three places it is
-//! written to: a window of a transmit buffer, front to back; the codec's sink, in turn, for a
-//! buffer that hands out no window (the fragment window of `transport-fragmentation`, a count of
-//! a transmit buffer); and nowhere, each byte counted.
+//! written to: a window of the record it is sent from, front to back; a closure, in turn, for
+//! bytes that are no window of their own (a fragment's part of a message, a digest, a heap
+//! vector); and nowhere, each byte counted.
 //!
-//! A writer that lays its message out once over [`Layout`] is one compiled body for its count, its
-//! window and its sink. Laid out over an output generic in its type, the writer is a copy for each
+//! Every outbound message is written over a [`Layout`] and over nothing else, as zenoh-pico writes
+//! each into one `_z_wbuf_t`: a writer is one compiled body for its count, its window and its
+//! sink. Laid out over an output generic in its type, the writer is a copy for each
 //! output; counted field by field, the count is a second statement of the layout that has to be
 //! kept equal to it. Every store is one call out of line: a generated writer stores at every field
 //! of every arm it can write, and a store inlined there cost more at each place than the call.
 
 use sce_forge_runtime::codec::{CodecError, SceSink};
 
-use crate::tx_buf::{TxBuf, TxSink};
+/// What a layout in turn writes each store to: the store's bytes, after the ones before it.
+type InTurn<'w> = dyn FnMut(&[u8]) -> Result<(), CodecError> + 'w;
 
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
 /// turn ([`Layout::in_turn`]), or counted ([`Layout::count`]).
-pub(crate) struct Layout<'w> {
+pub struct Layout<'w> {
     /// What is left of the window: empty for a sink in turn and for a count.
     rest: &'w mut [u8],
     /// What a store that finds no room in the window does: counted (`Layout::past`), or counted
@@ -33,14 +35,14 @@ pub(crate) struct Layout<'w> {
     /// in turn and of a count. Saturated: a count past `usize` is a window no buffer lends.
     beyond: usize,
     /// The sink a store past the window is written to, in turn.
-    sink: Option<&'w mut dyn InTurnSink>,
+    sink: Option<&'w mut InTurn<'w>>,
     /// The first refusal of the sink: nothing is written to it after one.
     refused: Option<CodecError>,
 }
 
 impl<'w> Layout<'w> {
     /// A layout into `window`, from its front.
-    pub(crate) fn window(window: &'w mut [u8]) -> Self {
+    pub fn window(window: &'w mut [u8]) -> Self {
         Self {
             whole: window.len(),
             rest: window,
@@ -52,7 +54,7 @@ impl<'w> Layout<'w> {
     }
 
     /// A layout written into `sink` in turn.
-    pub(crate) fn in_turn(sink: &'w mut dyn InTurnSink) -> Self {
+    pub fn in_turn(sink: &'w mut InTurn<'w>) -> Self {
         Self {
             rest: Default::default(),
             overflow: Self::past_into_sink,
@@ -64,7 +66,7 @@ impl<'w> Layout<'w> {
     }
 
     /// A layout that writes nothing and counts each byte.
-    pub(crate) fn count() -> Self {
+    pub fn count() -> Self {
         Self {
             rest: Default::default(),
             overflow: Self::past,
@@ -77,17 +79,27 @@ impl<'w> Layout<'w> {
 
     /// The bytes of the window left unwritten, or `None` when a store found no room in it: a
     /// window of the measured length is filled when this is `Some(0)`.
-    pub(crate) fn left(&self) -> Option<usize> {
+    pub fn left(&self) -> Option<usize> {
         (self.beyond == 0).then_some(self.rest.len())
     }
 
-    /// The bytes a count laid out.
-    pub(crate) fn counted(&self) -> usize {
+    /// How many bytes the window holds, or [`CodecError::BufferOverflow`] when a store found no
+    /// room in it.
+    pub fn stored(&self) -> Result<usize, CodecError> {
+        if self.beyond == 0 {
+            Ok(self.whole.wrapping_sub(self.rest.len()))
+        } else {
+            Err(CodecError::BufferOverflow)
+        }
+    }
+
+    /// The bytes a count laid out, or a layout in turn.
+    pub fn counted(&self) -> usize {
         self.beyond
     }
 
     /// What the sink in turn answered: its first refusal, or none.
-    pub(crate) fn finish(self) -> Result<(), CodecError> {
+    pub fn finish(self) -> Result<(), CodecError> {
         match self.refused {
             Some(error) => Err(error),
             None => Ok(()),
@@ -96,7 +108,7 @@ impl<'w> Layout<'w> {
 
     /// `value` next.
     #[inline(never)]
-    pub(crate) fn byte(&mut self, value: u8) {
+    pub fn byte(&mut self, value: u8) {
         match core::mem::take(&mut self.rest).split_first_mut() {
             Some((slot, rest)) => {
                 *slot = value;
@@ -110,7 +122,7 @@ impl<'w> Layout<'w> {
     /// `value`'s bytes next. A store that does not fit what is left of the window writes nothing
     /// of it there, and the window takes no store after it.
     #[inline(never)]
-    pub(crate) fn bytes(&mut self, value: &[u8]) {
+    pub fn bytes(&mut self, value: &[u8]) {
         let room = self.rest.len();
         match core::mem::take(&mut self.rest).split_at_mut_checked(value.len()) {
             Some((into, rest)) => {
@@ -127,7 +139,7 @@ impl<'w> Layout<'w> {
     ///
     /// Out of line: a message writes several, and each inlined copy cost more than the call.
     #[inline(never)]
-    pub(crate) fn vle(&mut self, value: u64) {
+    pub fn vle(&mut self, value: u64) {
         let Some(out) = self.rest.first_chunk_mut() else {
             return self.vle_apart(value);
         };
@@ -155,7 +167,7 @@ impl<'w> Layout<'w> {
         feature = "codec-init-body",
         feature = "codec-open-body"
     ))]
-    pub(crate) fn zbuf(&mut self, bytes: &[u8]) {
+    pub fn zbuf(&mut self, bytes: &[u8]) {
         self.vle(len_of(bytes.len()));
         self.bytes(bytes);
     }
@@ -169,6 +181,33 @@ impl<'w> Layout<'w> {
     pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
         self.vle(len_of(run.len()));
         run.each(&mut |slice| self.bytes(slice));
+    }
+
+    /// The body of an identity extension, after its length: the nibble of the zid's length, the
+    /// zid, the entity's id and, for a source info, the sequence number
+    /// (`[(zid_len - 1) << 4 | zid | VLE(eid) | VLE(sn)?]`). The length is counted from the parts
+    /// first, as zenoh-pico's `_z_source_info_encode_ext` counts it, so the body is laid out where
+    /// it goes. The caller has checked that `zid` is 1 to 16 bytes.
+    ///
+    /// Out of line: a reply lays out two (its responder and its source info), a publication and a
+    /// get one each.
+    #[inline(never)]
+    pub fn identity(&mut self, zid: &[u8], eid: u32, sn: Option<u32>) {
+        use wz_codecs::vle::zint_len;
+        let eid = u64::from(eid);
+        let sn = sn.map(u64::from);
+        self.vle(
+            len_of(zid.len())
+                .saturating_add(1)
+                .saturating_add(len_of(zint_len(eid)))
+                .saturating_add(sn.map_or(0, |sn| len_of(zint_len(sn)))),
+        );
+        self.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
+        self.bytes(zid);
+        self.vle(eid);
+        if let Some(sn) = sn {
+            self.vle(sn);
+        }
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
@@ -197,7 +236,7 @@ impl<'w> Layout<'w> {
             return;
         };
         if self.refused.is_none() {
-            self.refused = sink.put(value).err();
+            self.refused = sink(value).err();
         }
     }
 }
@@ -205,6 +244,7 @@ impl<'w> Layout<'w> {
 /// A message's or an extension's header, marked as followed by an extension where `more` of them
 /// are left: the `Z` bit a writer sets from the count of the extensions it has still to write, as
 /// zenoh-pico sets it from the extensions left of its list.
+#[cfg(feature = "storage-profile")]
 pub(crate) const fn chained(header: u8, more: usize) -> u8 {
     if more == 0 {
         header
@@ -214,6 +254,7 @@ pub(crate) const fn chained(header: u8, more: usize) -> u8 {
 }
 
 /// The `Z` bit of a header: an extension follows.
+#[cfg(feature = "storage-profile")]
 const EXT_FLAG_Z: u8 = 0x80;
 
 /// One extension entry as [`Layout::entry`] writes it: the header the entry is held with, whose
@@ -304,148 +345,6 @@ pub(crate) fn len_of(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-/// What a layout in turn writes each store past its window to: the store's bytes, after the ones
-/// before it. A layout holds its sink as this and not as the codec's `dyn SceSink`: a table of
-/// that trait holds every method of the codec's sink, its fixed-width and QUIC writes included,
-/// for each buffer type made one, where a layout in turn hands its sink bytes alone.
-pub(crate) trait InTurnSink {
-    /// `bytes` after what the sink holds, or the sink's refusal.
-    fn put(&mut self, bytes: &[u8]) -> Result<(), CodecError>;
-}
-
-impl<S: SceSink<Error = CodecError> + ?Sized> InTurnSink for S {
-    fn put(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-        self.write_bytes(bytes)
-    }
-}
-
-/// The message `lay` lays out, stored into the transmit sink `sink`: into the whole room of a buffer
-/// with an end (a slot) in one pass, with no count first; into a window of the counted length of a
-/// buffer without one; and, for a buffer that hands out no window, in turn when `windowless` says
-/// the build writes such a buffer (the fragment window), refused with `BufferOverflow` otherwise.
-///
-/// The one store of every laid-out message, so no writer states the three places itself. `lay`'s
-/// refusal is the store's; a message refused, or one that does not fit, keeps nothing in the sink.
-///
-/// Out of line: inlined, each sender's closure that writes a get, a reply or a publication held
-/// a copy of it, where a call is a few bytes and `lay` is reached through its reference anyway.
-#[inline(never)]
-pub(crate) fn store_tx<B: TxBuf<Error = CodecError>>(
-    sink: &mut TxSink<'_, B>,
-    windowless: bool,
-    lay: &dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>,
-) -> Result<(), CodecError> {
-    let at = sink.position();
-    if let Some(room) = sink.reserve_rest() {
-        let total = room.len();
-        let mut out = Layout::window(room);
-        let laid = lay(&mut out);
-        let written = out
-            .left()
-            .map(|left| total.wrapping_sub(left))
-            .filter(|_| laid.is_ok());
-        sink.rewind_to(at.saturating_add(written.unwrap_or(0)));
-        laid?;
-        return written.map(|_| ()).ok_or(CodecError::BufferOverflow);
-    }
-    let mut count = Layout::count();
-    lay(&mut count)?;
-    match sink.reserve(count.counted())? {
-        Some(window) => {
-            let mut out = Layout::window(window);
-            lay(&mut out)?;
-            if out.left() == Some(0) {
-                Ok(())
-            } else {
-                Err(CodecError::BufferOverflow)
-            }
-        }
-        None if windowless => {
-            let mut out = Layout::in_turn(sink);
-            lay(&mut out)?;
-            out.finish()
-        }
-        None => Err(CodecError::BufferOverflow),
-    }
-}
-
-/// The bytes of an identity extension's body at its longest: the length nibble, a 16-byte zid,
-/// and two VLE `u32`s of five bytes (a responder carries only the first).
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(
-        feature = "codec-push",
-        feature = "alloc",
-        feature = "pubsub-source-info"
-    )
-))]
-const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
-
-/// The body of an identity extension (`[(zid_len - 1) << 4 | zid | VLE(eid) | VLE(sn)?]`): a
-/// reply's responder and source info, and a publication's source info, laid out in an array of
-/// the writer's, whose bytes the codec's extension writer then writes as the entry's value.
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(
-        feature = "codec-push",
-        feature = "alloc",
-        feature = "pubsub-source-info"
-    )
-))]
-#[derive(Clone)]
-pub(crate) struct IdentityBody {
-    bytes: [u8; IDENTITY_EXT_BODY_BYTES],
-    len: u8,
-}
-
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(
-        feature = "codec-push",
-        feature = "alloc",
-        feature = "pubsub-source-info"
-    )
-))]
-impl IdentityBody {
-    /// No body: a reply that names no responder or no source.
-    #[cfg(feature = "codec-response")]
-    pub(crate) const NONE: Self = Self {
-        bytes: [0; IDENTITY_EXT_BODY_BYTES],
-        len: 0,
-    };
-
-    /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked that
-    /// `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would be
-    /// refused as `BufferOverflow`, not cut.
-    ///
-    /// Out of line: a reply makes two (its responder and its source info), a publication and a
-    /// get one each, and each inlined copy of the array and its layout cost more than the call.
-    #[inline(never)]
-    pub(crate) fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
-        let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
-        let mut out = Layout::window(&mut bytes);
-        out.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
-        out.bytes(zid);
-        out.vle(u64::from(eid));
-        if let Some(sn) = sn {
-            out.vle(u64::from(sn));
-        }
-        let left = out.left().ok_or(CodecError::BufferOverflow)?;
-        // What is left is a part of the array, so the length laid out is at most its 27 bytes.
-        let len = u8::try_from(IDENTITY_EXT_BODY_BYTES.wrapping_sub(left))
-            .map_err(|_| CodecError::BufferOverflow)?;
-        Ok(Self { bytes, len })
-    }
-
-    /// The body's bytes, as the extension's value.
-    pub(crate) fn value(&self) -> &[u8] {
-        self.bytes.get(..usize::from(self.len)).unwrap_or_default()
-    }
-}
-
 /// A layout is a sink of the codec, so a part of a message a codec writer writes (the timestamp
 /// stack a get carries) is laid out where the rest of it is. It refuses nothing: what a store
 /// past a window or a sink's refusal means is the layout's to answer.
@@ -499,7 +398,8 @@ mod tests {
         assert_eq!(out.left(), Some(0), "the window of the count is filled");
         let mut written = [0u8; 256];
         let mut sink = SliceSink::new(&mut written);
-        let mut out = Layout::in_turn(&mut sink);
+        let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
+        let mut out = Layout::in_turn(&mut turn);
         lay(&mut out);
         out.finish().expect("the sink holds it");
         assert_eq!(sink.position(), counted, "the sink is written the count");
@@ -625,7 +525,8 @@ mod tests {
 
         let mut room = [0u8; 2];
         let mut sink = SliceSink::new(&mut room);
-        let mut out = Layout::in_turn(&mut sink);
+        let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
+        let mut out = Layout::in_turn(&mut turn);
         out.vle(0x1000_0005);
         assert_eq!(out.counted(), 5, "counted whole");
         assert_eq!(out.finish(), Err(CodecError::BufferOverflow));
@@ -638,7 +539,8 @@ mod tests {
     fn a_sink_in_turn_is_answered_with_its_first_refusal() {
         let mut room = [0u8; 3];
         let mut sink = SliceSink::new(&mut room);
-        let mut out = Layout::in_turn(&mut sink);
+        let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
+        let mut out = Layout::in_turn(&mut turn);
         out.bytes(&[1, 2]);
         out.bytes(&[3, 4]);
         out.byte(5);
@@ -673,142 +575,6 @@ mod tests {
             "the stored byte and the store past the window"
         );
         assert_eq!(out.left(), None);
-    }
-
-    /// A buffer of fixed storage that hands out no window: every store is an append.
-    struct NoWindow {
-        storage: [u8; 16],
-        len: usize,
-    }
-
-    impl TxBuf for NoWindow {
-        type Error = CodecError;
-
-        fn len(&self) -> usize {
-            self.len
-        }
-
-        fn as_slice(&self) -> &[u8] {
-            self.storage.get(..self.len).unwrap_or_default()
-        }
-
-        fn truncate(&mut self, len: usize) {
-            self.len = self.len.min(len);
-        }
-
-        fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-            let end = self.len.wrapping_add(bytes.len());
-            let into = self
-                .storage
-                .get_mut(self.len..end)
-                .ok_or(CodecError::BufferOverflow)?;
-            into.copy_from_slice(bytes);
-            self.len = end;
-            Ok(())
-        }
-    }
-
-    /// A buffer that hands out a window of the length asked and no more: a slot of a buffer with
-    /// no end of its own.
-    struct Held(NoWindow);
-
-    impl TxBuf for Held {
-        type Error = CodecError;
-
-        fn len(&self) -> usize {
-            self.0.len
-        }
-
-        fn as_slice(&self) -> &[u8] {
-            self.0.as_slice()
-        }
-
-        fn truncate(&mut self, len: usize) {
-            self.0.truncate(len);
-        }
-
-        fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-            self.0.append(bytes)
-        }
-
-        fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
-            let end = self.0.len.wrapping_add(n);
-            let window = self
-                .0
-                .storage
-                .get_mut(self.0.len..end)
-                .ok_or(CodecError::BufferOverflow)?;
-            self.0.len = end;
-            Ok(Some(window))
-        }
-    }
-
-    const LAID: [u8; 6] = [0xAA, 1, 2, 3, 0xAC, 0x02];
-
-    fn lay(out: &mut Layout<'_>) -> Result<(), CodecError> {
-        out.byte(0xAA);
-        out.bytes(&[1, 2, 3]);
-        out.vle(300);
-        Ok(())
-    }
-
-    fn refuse(out: &mut Layout<'_>) -> Result<(), CodecError> {
-        out.byte(0xAA);
-        Err(CodecError::LengthOutOfRange)
-    }
-
-    /// A laid-out message lands whole in the place each buffer offers: the whole room of a slot
-    /// (given back past the message), a window of the counted length, or appends where a build
-    /// writes a buffer with no window, and is refused, nothing kept, where it does not fit, where
-    /// the build writes no such buffer, or where its layout refuses it. Turned red by a store that
-    /// keeps the room a slot handed out (`rewind_to`), keeps the bytes of a refused message, writes a
-    /// windowless buffer the build says it does not write, or counts a window it then overruns.
-    #[test]
-    fn a_laid_out_message_is_stored_in_each_place_a_buffer_offers() {
-        let mut storage = [0u8; 16];
-        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage);
-        store_tx(&mut TxSink::over(&mut slot), false, &lay).expect("the room holds it");
-        assert_eq!(slot.as_slice(), LAID, "the slot keeps the message alone");
-
-        let mut short = [0u8; 3];
-        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut short);
-        assert_eq!(
-            store_tx(&mut TxSink::over(&mut slot), false, &lay),
-            Err(CodecError::BufferOverflow)
-        );
-        assert_eq!(slot.len(), 0, "nothing of a message that does not fit");
-
-        let mut storage = [0u8; 16];
-        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage);
-        assert_eq!(
-            store_tx(&mut TxSink::over(&mut slot), false, &refuse),
-            Err(CodecError::LengthOutOfRange)
-        );
-        assert_eq!(slot.len(), 0, "nothing of a refused message");
-
-        let mut held = Held(NoWindow {
-            storage: [0; 16],
-            len: 0,
-        });
-        store_tx(&mut TxSink::over(&mut held), false, &lay).expect("the window holds it");
-        assert_eq!(held.as_slice(), LAID, "a window of the counted length");
-
-        let mut windowless = NoWindow {
-            storage: [0; 16],
-            len: 0,
-        };
-        store_tx(&mut TxSink::over(&mut windowless), true, &lay).expect("appended");
-        assert_eq!(windowless.as_slice(), LAID, "appended in turn");
-
-        let mut refused = NoWindow {
-            storage: [0; 16],
-            len: 0,
-        };
-        assert_eq!(
-            store_tx(&mut TxSink::over(&mut refused), false, &lay),
-            Err(CodecError::BufferOverflow)
-        );
-        assert_eq!(refused.len(), 0, "a build that writes no windowless buffer");
     }
 
     /// A generated writer's VLE of each width is laid out as the codec's own sink writes it, so a
@@ -852,39 +618,32 @@ mod tests {
         assert_eq!(compared, 7);
     }
 
-    /// An identity body is the length nibble, the zid and the VLEs of the entity and the sequence
-    /// number, the last only when it is given. Turned red by a nibble that is not the zid's length
-    /// less one, or a body that writes the sequence number of a responder.
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "request-query",
-        all(
-            feature = "codec-push",
-            feature = "alloc",
-            feature = "pubsub-source-info"
-        )
-    ))]
+    /// An identity body is its length, the length nibble, the zid and the VLEs of the entity and the
+    /// sequence number, the last only when it is given, the length exactly the bytes after it.
+    /// Turned red by a nibble that is not the zid's length less one, a body that writes the
+    /// sequence number of a responder, or a length counted short of a number's VLE.
     #[test]
-    fn an_identity_body_is_its_nibble_its_zid_and_its_numbers() {
-        let source = IdentityBody::new(&[0xa1, 0xa2, 0xa3], 0x5150, Some(9001)).expect("fits");
+    fn an_identity_body_is_its_length_its_nibble_its_zid_and_its_numbers() {
+        let (source, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], 0x5150, Some(9001)));
         assert_eq!(
-            source.value(),
-            [0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01, 0xa9, 0x46]
+            source[..len],
+            [9, 0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01, 0xa9, 0x46]
         );
-        let responder = IdentityBody::new(&[7u8; 16], u32::MAX, None).expect("fits");
-        assert_eq!(responder.value().len(), 1 + 16 + 5);
-        assert_eq!(responder.value()[0], 0xf0);
-        assert_eq!(responder.value()[17..], [0xff, 0xff, 0xff, 0xff, 0x0f]);
+        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], u32::MAX, None));
+        assert_eq!(len, 1 + 1 + 16 + 5);
+        assert_eq!(responder[..2], [22, 0xf0]);
+        assert_eq!(responder[18..len], [0xff, 0xff, 0xff, 0xff, 0x0f]);
+        for eid in [0, 0x7f, 0x80, 0x3fff, 0x4000, u32::MAX] {
+            for sn in [None, Some(0), Some(0x80), Some(u32::MAX)] {
+                let (body, len) = each_way(|out| out.identity(&[7], eid, sn));
+                assert_eq!(usize::from(body[0]), len - 1, "{eid:#x} {sn:x?}");
+            }
+        }
     }
 
     /// An extension's header carries the `Z` bit exactly while another is left, and keeps its own
     /// bits. Turned red by a `chained` that marks the last extension or drops a bit of the header.
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "request-query",
-        feature = "codec-declare",
-        all(feature = "codec-push", feature = "alloc")
-    ))]
+    #[cfg(feature = "storage-profile")]
     #[test]
     fn an_extension_is_chained_while_another_is_left() {
         assert_eq!(chained(0x51, 0), 0x51);
