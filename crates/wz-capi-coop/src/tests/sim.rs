@@ -2077,29 +2077,55 @@ pub(super) enum DialPlan {
 /// The plan the dials of [`DialLinks`] meet and how many met it, shared by the test and the
 /// links of its session.
 #[derive(Clone)]
-pub(super) struct Dials(Arc<Mutex<(DialPlan, usize)>>);
+pub(super) struct Dials(Arc<Mutex<DialBook>>);
+
+/// What [`Dials`] shares.
+struct DialBook {
+    plan: DialPlan,
+    /// The one end whose dials meet the plan, every other made as the plain network makes it;
+    /// without one every dial meets it.
+    only: Option<Locator>,
+    met: usize,
+}
 
 impl Dials {
     /// Dials made as the plain network makes them, none counted yet.
     pub(super) fn new() -> Self {
-        Self(Arc::new(Mutex::new((DialPlan::Made, 0))))
+        Self(Arc::new(Mutex::new(DialBook {
+            plan: DialPlan::Made,
+            only: None,
+            met: 0,
+        })))
     }
 
     /// Meet every dial from now on with `plan`, counting from none.
     pub(super) fn plan(&self, plan: DialPlan) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (plan, 0);
+        self.book(plan, None);
+    }
+
+    /// Meet every dial of `to` from now on with `plan`, counting those alone from none.
+    #[cfg(feature = "listen")]
+    pub(super) fn plan_to(&self, to: Locator, plan: DialPlan) {
+        self.book(plan, Some(to));
+    }
+
+    fn book(&self, plan: DialPlan, only: Option<Locator>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = DialBook { plan, only, met: 0 };
     }
 
     /// The dials begun or made since the plan was last set.
     pub(super) fn count(&self) -> usize {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).1
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).met
     }
 
-    /// The plan a dial made now meets, the dial counted.
-    fn met(&self) -> DialPlan {
+    /// The plan a dial of `to` made now meets, the dial counted where the plan is its.
+    fn met(&self, to: Locator) -> DialPlan {
         let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        book.1 += 1;
-        book.0
+        if book.only.is_some_and(|only| only != to) {
+            return DialPlan::Made;
+        }
+        book.met += 1;
+        book.plan
     }
 }
 
@@ -2262,7 +2288,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         to: Locator,
         place: &mut dyn BodyPlace<SimBody>,
     ) -> Result<(), LinkOpenError> {
-        match self.dials.met() {
+        match self.dials.met(to) {
             DialPlan::Made | DialPlan::MadeWhenTold => self.links.open_initiator_in(to, place),
             DialPlan::HeldThenRefused(ms) | DialPlan::RefusedAfter(ms) => {
                 self.clock.advance_ms(ms);
@@ -2283,7 +2309,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         to: Locator,
         place: &mut dyn BodyPlace<SimBody>,
     ) -> Result<DialBegun<PlannedDial>, LinkOpenError> {
-        let under_way = match self.dials.met() {
+        let under_way = match self.dials.met(to) {
             DialPlan::Made => {
                 return self
                     .links
