@@ -145,13 +145,6 @@ pub trait GroupRecord {
     /// group's link go.
     fn stop(&self);
 
-    /// Whether the group is joined, so the session holds a transport on it: not while its stack
-    /// has not said whether it joined, nor once it refused the join. The provided answer is a
-    /// group joined as its transport was.
-    fn joined(&self) -> bool {
-        true
-    }
-
     /// Where an answer to a query that came in on the group under `generation` goes, while its
     /// session runs: `None` for a query that came in elsewhere.
     fn answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {

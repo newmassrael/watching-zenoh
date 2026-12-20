@@ -1435,6 +1435,20 @@ impl UnicastLink {
         }
     }
 
+    /// Whether an open that waits for a link past its first walk, whatever the session goes on
+    /// without, waits for this one still: one that was never up, opened or waiting for its next
+    /// try. Not while its dial is under way, where what answers it is not the open's to bring.
+    pub fn opens(&self) -> bool {
+        !self.data.has_been_up
+            && match self.engine.get_current_state() {
+                UnicastLinkState::Idle
+                | UnicastLinkState::Handshaking
+                | UnicastLinkState::Backoff => true,
+                UnicastLinkState::Dialing => self.data.stage != DialStage::Pending,
+                _ => false,
+            }
+    }
+
     /// What is left at `now_us` of the open's retry of a link that has not been up, as a retry
     /// counted from then ([`RetryPace::left`]): what the faces the session adds once this one is
     /// up are given.
