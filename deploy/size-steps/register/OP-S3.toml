@@ -1,7 +1,8 @@
 title = "the open's config handed by reference and moved once"
 design = "docs/size/steps/open-placement.md"
 section = "5"
-status = "not-started"
+status = "withdrawn"
+reason = "once OP-S4 closes a refused open past it, the door's frames are not on the open's deepest chain"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"

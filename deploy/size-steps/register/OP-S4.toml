@@ -1,0 +1,15 @@
+title = "a refused open closed by its caller, past the open's frame"
+design = "docs/size/steps/open-placement.md"
+section = "5.3"
+status = "branch"
+branch = "open-door-values-1221"
+change = "I78721878752e16332e43889689132869ba53622a"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Replacement OP, stack step 4, the last of its stack half. The close of a refused open runs on
+# the caller's frame, as zenoh-pico's z_open drops its session (open-placement.md 5.3); in a
+# program with the package's features .text falls by 1,040 B. The deepest chain left is the
+# engine's turns' and the group's rows'. RAM +0 in all four.
+deletes = ["place_session's close of a refused engine", "PicoSessionHandle::make_in's drive handed back", "the engine's Result chain in place_session"]
+estimate = [-1100, 0]
