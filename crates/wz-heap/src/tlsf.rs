@@ -250,6 +250,8 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// [`Self::take`], the block's size word written with the holder's bits `holder` beside its
     /// size, so a holder that marks what it keeps in the block never writes the word the
     /// allocator marks too. Bits outside the top [`HOLDER_BITS`] are not written.
+    // Out of line, as [`Self::give`]: an image with two arenas of one type has one body of each.
+    #[inline(never)]
     pub fn take_holding(&mut self, bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
         if bytes == 0 {
             return None;
@@ -303,6 +305,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// # Safety
     /// A granule of the area that `place` names is the start of a block `take` handed out, read by
     /// nothing after, or of one given back already.
+    #[inline(never)]
     pub unsafe fn give(&mut self, place: NonNull<u8>) -> Option<usize> {
         let offset = (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize);
         if !offset.is_multiple_of(GRANULE) || offset / GRANULE >= self.granules as usize {
