@@ -1011,9 +1011,14 @@ unsafe fn sample_holding(cell: *const c_void) -> crate::abi::Holding {
     };
     match marshal.held {
         Held::Kept => crate::abi::Holding::Owns,
-        // A reply's sample marshal is the reply's first field (`crate::get::ReplyMarshal`).
+        // A reply's sample marshal is the reply's first field (`crate::get::ReplyMarshal`). The
+        // reply is read through the cell's handle, not a pointer made of the sample's borrow,
+        // which reaches the sample alone and not the reply's fields past it.
         #[cfg(feature = "query")]
-        Held::OfReply => crate::get::reply_part_holding(core::ptr::from_ref(marshal).cast()),
+        Held::OfReply => match crate::abi::handle_at::<c_void, c_void>(cell) {
+            Some(reply) => crate::get::reply_part_holding(reply),
+            None => crate::abi::Holding::Lends,
+        },
         Held::Lent => crate::abi::Holding::Lends,
     }
 }
