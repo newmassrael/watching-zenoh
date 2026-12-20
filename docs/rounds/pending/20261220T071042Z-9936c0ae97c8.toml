@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test's reader of a publisher is built where a test reads it.
+'''
+changes = '''
+crates/wz-capi-c/src/publisher.rs: keeps_plain is built with tests of a build with `peer`, as its two readers are.
+'''
+verification = '''
+Clippy of wz-capi-c over all targets passes in the form app-transport, config-drive, os-host and session-step, which refused it, and in the default form.
+'''
+carry = '''
+none
+'''
