@@ -272,11 +272,11 @@ Each step lands as soon as its tests are green, its measured deltas written in i
   frame of `engine_of` to the engine's half; the linked code gives it to `PathTasks::of`, inlined
   there (section 5.1), so the step is that body's.
 - **OP-S3** the config handed by reference into the open and moved once, into the state's place.
-  OP-S1 took the limits (584 B) out of it. Withdrawn: once OP-S4 took the close off the open's
-  frame, the door's frames are not on the open's deepest chain (5.3), so a copy taken out of them
-  lowers no maximum.
+  OP-S1 took the limits (584 B) out of it. Withdrawn: the open's deepest chain read by its frames
+  (5.3) runs through the engine's turns, not the door's frames, so a copy taken out of them lowers
+  no maximum.
 - **OP-S4** a refused open closed by its caller, past the open's frame, as zenoh-pico's `z_open`
-  drops the session it made when a step after it fails (section 5.3).
+  drops the session it made when a step after it fails. Withdrawn: the four images grew (5.3).
 
 ### 5.1 OP-S2 as written
 
@@ -379,53 +379,36 @@ while the group's plan is read as a value that passes through the reader, the it
 row's writer (`read_joins`, `GroupRows::filled`), over three frames of the address's reading
 (1,096, 1,032, 632); and the door's own values: the links, the config, the stated limits.
 
-### 5.3 OP-S4 as written
+### 5.3 OP-S4, withdrawn
 
 A refusal after the engine stands (a key set held, the table of peers judged, the session's
-extension made) closed the engine inside `place_session`, so the close's whole chain ran under the
+extension made) closes the engine inside `place_session`, so the close's chain runs under the
 open's largest frame. zenoh-pico makes its session first and drops it from `z_open` when a later
-step fails (`vendor/zenoh-pico/src/api/api.c` @ `z_session_drop(z_session_move(zs));`): the
-drop is the caller's, on the caller's frame.
+step fails (`vendor/zenoh-pico/src/api/api.c` @ `z_session_drop(z_session_move(zs));`). The
+step wrote that: the caller of the open held a slot for the engine, the open moved the engine
+there as soon as it stood, and a refusal left it for the caller to let go of past the open's
+frame.
 
-- The caller of the open (`open_of`) holds a slot for the engine (`unplaced`), and the open
-  moves the engine there as soon as it stands. The handle takes it from that slot, its extension
-  made first from the engine the slot holds.
-- A refusal returns its code and leaves the engine in the slot; the caller lets the slot go after
-  the open's frame has returned, and the engine closes as it drops. Nothing new is sent: a
-  refusal closes the same engine, by the same close, one frame higher.
+It was measured and withdrawn. In a program with the package's features `.text` fell by 1,040 B,
+but the four images grew, OP-S1 and OP-S4 together against main `d74ccb6889`
+(`bash scripts/size-verdict.sh`): nostd +64, pdef +16, api +224, ship +92, RAM +0 (OP-S1 alone,
+against an earlier main, was nostd +0, pdef -16, api +32, ship -16). `z_open` grew by 65 to 72 B
+in each image, as it carried the drop of the engine's hold whether or not a refusal could leave
+one, and `place_session` by 8 to 98 B, as it wrote the engine into the slot and read it back. In
+those images no refusal follows the engine, so the close the step moved was never linked into
+them. The chain through the close passes a body more than once, so the depth the step would take
+off it is not read by the frames' sums, and no gain of the stack stood against the bytes.
 
-Deleted: the close of a refused engine in `place_session` (`drive.close()`), the drive handed
-back with a refusal (`Err((ExtRefused, HeldDrive))` of `PicoSessionHandle::make_in`), and the
-`inspect` / `and_then` chain the engine passed through as a `Result`.
+The step's test of the table of peers stays: a row is refused for a slot the session numbers a
+link of its own by, not for a slot past the links it has (`peer_slots.rs`).
 
-Measured on one build with the package's features, by the sum of the frames on a chain that calls
-no body twice:
-
-| | before | after |
-|---|---:|---:|
-| `place_session` to the end of its deepest chain through `assemble` | 13,568 | 13,568 |
-| the same through the close of a refused session | 21,800 | no such chain |
-| `.text` of the program | | -1,040 |
-
-The four images, OP-S1 and OP-S4 together against main `d74ccb6889` (`bash scripts/size-verdict.sh`):
-nostd +64, pdef +16, api +224, ship +92, RAM +0 in all four. OP-S1 alone was nostd +0, pdef -16,
-api +32, ship -16. What grew is `z_open` (+65 to +72 in each image), which now lets the slot go and
-so carries the drop of the engine's hold, and `place_session` (+8 to +98), which writes the engine
-into the slot and reads it back where it held it in a register. In those images no refusal can
-follow the engine (no table of peers, no closed key set), so the close the step moves was never
-linked into them, and the drop in `z_open` is linked whether or not it can run.
-
-The test `an_open_refused_past_its_engine_dials_nothing_and_sends_nothing` holds what goes out:
-an open refused by the table of peers dials nothing and carries nothing, and the same open with
-a slot the session does not take dials and carries.
-
-**What is left of the open's stack.** The deepest chain of `z_open` no longer passes through the
-door: it is `open_of` > `open_links` > `read_until_open` > ... > `row_turn` > `group_turn` >
-`leave_group_row` > `step_group` > ... > `hand_lent_push_held` > `pin_and_call` > ..., 46
-frames, no body twice, 14,816 B with the panic chain at its end (about 13,400 without it). Those
-are the bodies of the engine's turns and of the group's rows, and the chain is handed to the lanes
-that own them. The one copy of the links (2,784 B in the door's frame) stays, for the reason of
-5.2: making them in the image needs a maker's type beside them.
+**What is left of the open's stack.** The deepest chain of `z_open` read by the sum of frames
+that call no body twice is `open_of` > `open_links` > `read_until_open` > ... > `row_turn` >
+`group_turn` > `leave_group_row` > `step_group` > ... > `hand_lent_push_held` >
+`pin_and_call` > ..., 46 frames, 14,816 B with the panic chain at its end (about 13,400 without
+it). Those are the bodies of the engine's turns and of the group's rows, and the chain is handed to
+the lanes that own them. The one copy of the links (2,784 B in the door's frame) stays, for the
+reason of 5.2: making them in the image needs a maker's type beside them.
 
 ## 6. Completion
 
@@ -436,8 +419,8 @@ that own them. The one copy of the links (2,784 B in the door's frame) stays, fo
 - RAM of the four images and of each session does not grow;
 - every step's tests green, its deltas in its row.
 
-The stack half closes with OP-S4: the steps OP-S1, OP-S2 and OP-S4 are its whole, OP-S3 is
-withdrawn, and the deepest chain left (5.3) belongs to the engine's turns and the group's rows.
+The stack half closes with OP-S1 and OP-S2 (the open's frames 15,672 to 9,368, 5.2), OP-S3 and
+OP-S4 withdrawn; the deepest chain left (5.3) belongs to the engine's turns and the group's rows.
 
 ## 7. Questions
 
