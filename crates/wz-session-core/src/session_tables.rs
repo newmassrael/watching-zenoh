@@ -1394,8 +1394,11 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// What a holder reads at the row's address ([`KeyexprFacts`]).
     pub fn facts(&self) -> &KeyexprFacts {
-        // SAFETY: the count is this head's, its first field.
-        unsafe { self.count.facts() }
+        // Read over the head and not its count: a pointer taken of the count reaches the count's
+        // bytes alone, and the facts lie past them.
+        // SAFETY: the facts' fields lead this `#[repr(C)]` head at their offsets (asserted
+        // beside `new`), and the head's later fields cover the facts' padding.
+        unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
     }
 
     /// The links the declaration is told to: every link for one declared on none.
@@ -5068,12 +5071,12 @@ impl<'a, P: Storage> Declaring<'a, P> {
     }
 }
 
-/// A declaration a row is to hold, found once at the row's admission: its handle and the count of
-/// holders at its row's address, which the row's put takes the row's hold of.
+/// A declaration a row is to hold, found once at the row's admission: its handle and the facts at
+/// its row's address, whose count the row's put takes the row's hold of.
 #[derive(Clone, Copy)]
 struct FoundDeclaration<'a> {
     handle: KeyexprHandle,
-    count: &'a KeyexprCount,
+    facts: &'a KeyexprFacts,
 }
 
 /// An entity's key as its admission kept it ([`admit_key`]), the id left for it (`0` for a row
@@ -5104,7 +5107,7 @@ fn admit_key<'a, P: Storage>(
 ) -> Result<KeyAdmitted<'a, P::Key>, RegisterError> {
     let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
         handle,
-        count: row.head.count(),
+        facts: row.head.facts(),
     };
     let prefix = form.prefix.and_then(|prefix| {
         keyexprs
@@ -5131,7 +5134,7 @@ fn admit_key<'a, P: Storage>(
     // before anything is kept.
     let found = named.or(prefix);
     let hold = found.filter(|found| Some(found.handle) != form.handed());
-    if hold.is_some_and(|found| !found.count.has_room(found.handle)) {
+    if hold.is_some_and(|found| !found.facts.count().has_room(found.handle)) {
         return Err(RegisterError::KeyexprHoldsFull);
     }
     let key = KeyMaker::key(keys, text).map_err(unkept)?;
@@ -5171,7 +5174,7 @@ fn number_and_hold(ids: Option<&mut EntityIds>, id: EntityId, hold: Option<Found
         ids.spend(id);
     }
     if let Some(found) = hold {
-        let held = found.count.hold(found.handle);
+        let held = found.facts.count().hold(found.handle);
         debug_assert_ne!(
             held,
             Err(RowHoldRefused::Full),
@@ -5228,14 +5231,8 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
         // key only on the links of its set, so the program, which may name the key on any link,
         // is lent the text alone.
         let held = found
-            // SAFETY: a found declaration's count is one a row's head leads, in a table of this
-            // storage, and the row stands under the borrow the place was found in.
-            .filter(|found| {
-                unsafe { found.count.facts() }
-                    .links()
-                    .admits(FaceLink::UNNAMED)
-            })
-            .map(|found| (found.handle, found.count));
+            .filter(|found| found.facts.links().admits(FaceLink::UNNAMED))
+            .map(|found| (found.handle, found.facts.count()));
         // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
         // the row keeps it, and the row holds the declaration, for as long as the row stands.
         unsafe { row.loan().lend(key.text(), held) };
