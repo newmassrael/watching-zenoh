@@ -254,6 +254,72 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
     });
 }
 
+/// A close made on one thread while another's put waits for its link's room waits behind that put,
+/// which holds the send lock the Close is written under, as zenoh-pico's waits for its transmit lock
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`): for what is left of the put's
+/// bound, and the stream the put found full takes its Close at once or not at all. So a program's
+/// close returns within one send's bound and the close's own drain. CONTROL: the put waited its
+/// whole bound. Turned red by a Close written beside the put's frame, or by a close that waits for
+/// the stream's room a second time.
+#[cfg(all(wz_send_lock, not(wz_runtime_link_owes)))]
+#[test]
+fn a_close_beside_a_put_that_waits_is_held_no_longer_than_the_puts_bound() {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    /// The most the closing thread is waited for before the test fails rather than hangs.
+    const STALL: Duration = Duration::from_secs(30);
+    /// The turns a close that waits for nothing is given to return in.
+    const TURNS: usize = 1_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, client) = opened(&sim, true);
+        sim.withhold_room(STAND_IN_AT);
+        let closer = Rc::new(RefCell::new(None));
+        let (begun, session, clock) = (Rc::clone(&closer), client.clone(), sim.clock());
+        sim.beside_withheld_room(move || {
+            let closing = session.clone();
+            let thread = std::thread::spawn(move || {
+                SessionDrive::close(&*closing);
+                clock.now_us()
+            });
+            let deadline = Instant::now() + STALL;
+            while !SessionDrive::is_closed(&*session) {
+                assert!(Instant::now() < deadline, "the close never began");
+                std::thread::yield_now();
+            }
+            (0..TURNS).for_each(|_| std::thread::yield_now());
+            assert!(!thread.is_finished(), "the close waits behind the put");
+            *begun.borrow_mut() = Some(thread);
+        });
+        let from = sim.clock().now_us();
+        let _ = client.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            b"blocking",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        let put_us = sim.clock().now_us() - from;
+        assert_eq!(put_us, WAIT_US, "CONTROL: the put's bound (seed {seed:#x})");
+        let closed_at = closer
+            .borrow_mut()
+            .take()
+            .expect("CONTROL: the close was made inside the put's wait")
+            .join()
+            .expect("the close returns");
+        let held_us = closed_at - from;
+        assert!(
+            (WAIT_US..=WAIT_US + drain_us()).contains(&held_us),
+            "the close returned {held_us} us after the put began (seed {seed:#x})"
+        );
+    });
+}
+
 /// A peer that asks and then reads nothing costs the session's other peer no more than one wait:
 /// the answers behind the first find the stream that took nothing since and wait for none, so the
 /// session's KeepAlive reaches the other peer within the lease. CONTROL: an answer waited its whole

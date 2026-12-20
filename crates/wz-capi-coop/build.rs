@@ -330,14 +330,6 @@ fn main() {
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
     }
-    // Each feature that has the runtime's links keep what their streams did not take
-    // (`wz-runtime-coop/keeps-rest`), read by the tests alone.
-    if set("CARGO_FEATURE_READER_NEVER_WAITS")
-        || set("CARGO_FEATURE_APP_TRANSPORT")
-        || set("CARGO_FEATURE_WS_LINK_TESTS")
-    {
-        println!("cargo:rustc-cfg=wz_runtime_link_owes");
-    }
     let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
