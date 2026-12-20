@@ -518,13 +518,13 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
 /// A peer that asks and then reads nothing costs the session's other peer no more than one wait:
 /// the answers behind the first find the stream that took nothing since and wait for none, so the
 /// session's KeepAlive reaches the other peer within the lease. CONTROL: an answer waited its whole
-/// wait, and a wait made for each answer would pass the lease; the link stands, as the expiry policy
-/// keeps it. Turned red by a wait made again on a stream that took nothing since.
+/// wait (`blocking_wait_us`), and a wait made for each answer would pass the lease; the link
+/// stands, as the expiry policy keeps it. Turned red by a wait made again on a stream that took
+/// nothing since.
 #[cfg(all(feature = "listen", not(wz_runtime_link_owes)))]
 #[test]
 fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     use super::sim::{Sim, SESSION_HOST};
-    use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
     /// The peer beside the one at [`STAND_IN_AT`], which asks nothing.
     const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
@@ -533,11 +533,14 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     const QUERIES: u8 = 2;
     /// How far the clock moves at a step.
     const STEP_MS: u32 = 100;
-    let lease_us = super::client_config().lease_ms * 1_000;
-    assert!(
-        2 * u64::from(QUERIES) * WAIT_BEFORE_CLOSE_US > lease_us,
-        "CONTROL"
+    let config = super::client_config();
+    let lease_us = config.lease_ms * 1_000;
+    let wait_us = crate::engine::blocking_wait_us(
+        config.tx_queue.wait_before_close_us,
+        config.lease_ms,
+        &config.keep_alive,
     );
+    assert!(2 * u64::from(QUERIES) * wait_us > lease_us, "CONTROL");
     each_seed(|seed| {
         let sim = Sim::new(seed);
         sim.record_writes_from(SESSION_HOST);
@@ -570,10 +573,7 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
             QUERIES,
             "CONTROL: every query is handed"
         );
-        assert!(
-            silent_us >= WAIT_BEFORE_CLOSE_US,
-            "CONTROL: an answer waited"
-        );
+        assert!(silent_us >= wait_us, "CONTROL: an answer waited");
         assert!(
             silent_us < lease_us,
             "the other peer heard nothing for {silent_us} us (seed {seed:#x})"

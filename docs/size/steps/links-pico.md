@@ -211,10 +211,14 @@ the turn; `TxHalf` keeps its flag; the faces count writes nothing owes. Step 2a 
 guard nothing in the send-lock form: what a read sends (the KeepAlive, a Close, a step of the
 handshake) it sends under the lock the session's sends take (`EventSink::sends`), as
 `_zp_unicast_send_keep_alive` does, so it waits behind a send that waits. Where several links wait behind one lock that wait is
-`min(wait_before_close, lease, lease - 2 keep-alive intervals)` (`blocking_wait_us`), 3.334 s at the
-defaults, so a stalled link leaves another its KeepAlive within the lease. Not held by it: two
+`min(wait_before_close, lease - 2 keep-alive intervals)` (`blocking_wait_us`, the intervals those of
+the session's `keep_alive` in its stated lease), 3.334 s at the defaults: a line that spoke just after
+its keep-alive's tick began is silent two intervals before its KeepAlive is due, and that KeepAlive
+waits behind one stalled send, so another link hears it within the lease. Not held by it: two
 stalled links wait one after the other and their sum may pass the lease, and a peer that takes a byte
-now and then gives its link the whole wait again, as zenoh-pico's `SO_SNDTIMEO` does.
+now and then gives its link the whole wait again. zenoh-pico sets no send timeout on its sockets (no
+`SO_SNDTIMEO` under `src/link`), so its write and the KeepAlive behind its `_mutex_tx` wait as long as
+the peer reads nothing.
 
 `app_link.rs` implements the same traits and is another lane's: step 1 leaves the trait's calls as
 they are and changes what the IP link does in them. The stacks for Windows, Zephyr and lwIP write

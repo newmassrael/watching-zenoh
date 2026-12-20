@@ -5929,15 +5929,27 @@ impl<W: LinkWaits> LinkRooms<W> {
 }
 
 /// The longest a message that may not be dropped waits for a link's room with nothing held:
-/// its `wait_before_close`, and never past the session's lease, by the end of which a link whose
-/// peer reads nothing is ended anyway.
+/// its `wait_before_close`, and never past what the lease leaves after two intervals of the
+/// session's keep-alive. A line that spoke just after its keep-alive's tick began is silent two
+/// intervals before its KeepAlive is due, as zenoh-pico's keep-alive task wakes every share of the
+/// lease and sends where nothing left since its last wake
+/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `return _z_fut_fn_result_wake_up_after((unsigned long)ztu->_common._lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`),
+/// and a blocking message that holds the session then keeps that KeepAlive behind its whole wait:
+/// the two together stay inside the lease by which the peer ends a silent link. The intervals are
+/// the ones `keep_alive` divides the stated lease into; a lease two of them fill leaves no wait.
 #[cfg(wz_blocking_waits)]
-const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
-    let lease_us = lease_ms.saturating_mul(1_000);
-    if wait_before_close_us < lease_us {
+pub(crate) const fn blocking_wait_us(
+    wait_before_close_us: u64,
+    lease_ms: u64,
+    keep_alive: &KeepAliveConf,
+) -> u64 {
+    let silent_ms = keep_alive.interval_ms(lease_ms, lease_ms).saturating_mul(2);
+    let left_us = lease_ms.saturating_sub(silent_ms).saturating_mul(1_000);
+    if wait_before_close_us < left_us {
         wait_before_close_us
     } else {
-        lease_us
+        left_us
     }
 }
 
@@ -5969,17 +5981,29 @@ pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
 #[cfg(test)]
 mod room_wait_tests {
-    /// A blocking message waits for room its `wait_before_close`, and never past the session's
-    /// lease. Turned red by a wait read off one of the two alone, or a lease read as
-    /// microseconds.
+    /// A blocking message waits for room its `wait_before_close`, and never past what the lease
+    /// leaves after two of the keep-alive's intervals, in the lease's own milliseconds; a lease two
+    /// intervals fill leaves no wait. Turned red by a wait read off one of the two alone, by a
+    /// bound of the lease whole, or by a lease read as microseconds.
     #[test]
     #[cfg(wz_blocking_waits)]
-    fn a_blocking_wait_ends_at_its_wait_or_the_lease_whichever_is_first() {
+    fn a_blocking_wait_ends_at_its_wait_or_what_the_lease_leaves_past_two_keep_alives() {
         use super::blocking_wait_us;
-        assert_eq!(blocking_wait_us(5_000_000, 10_000), 5_000_000);
-        assert_eq!(blocking_wait_us(5_000_000, 2_000), 2_000_000);
-        assert_eq!(blocking_wait_us(0, 2_000), 0);
-        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX), u64::MAX);
+        use wz_session_core::session_init_params::KeepAliveConf;
+        let pico = &KeepAliveConf::PICO;
+        assert_eq!(blocking_wait_us(5_000_000, 10_000, pico), 3_334_000);
+        assert_eq!(blocking_wait_us(1_000_000, 10_000, pico), 1_000_000);
+        assert_eq!(blocking_wait_us(5_000_000, 60_000, pico), 5_000_000);
+        assert_eq!(
+            blocking_wait_us(5_000_000, 10_000, &KeepAliveConf::zenoh(4)),
+            5_000_000
+        );
+        assert_eq!(
+            blocking_wait_us(5_000_000, 2_000, &KeepAliveConf::pico(2)),
+            0
+        );
+        assert_eq!(blocking_wait_us(0, 2_000, pico), 0);
+        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX, pico), u64::MAX);
     }
 
     /// At the session's default times, a line that spoke a microsecond after its keep-alive's
@@ -6001,7 +6025,8 @@ mod room_wait_tests {
         );
         let spoke_us = 1;
         let due_us = 2 * interval_us;
-        let silent_us = due_us - spoke_us + blocking_wait_us(WAIT_BEFORE_CLOSE_US, lease_ms);
+        let silent_us =
+            due_us - spoke_us + blocking_wait_us(WAIT_BEFORE_CLOSE_US, lease_ms, &keep_alive);
         assert!(
             silent_us < lease_ms * 1_000,
             "silent {silent_us} us in a lease of {lease_ms} ms"
@@ -14223,6 +14248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait_before_close_us: blocking_wait_us(
                     self.config.tx_queue.wait_before_close_us,
                     self.config.lease_ms,
+                    &self.config.keep_alive,
                 ),
                 ..self.config.tx_queue
             },
@@ -15662,6 +15688,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed_wait_us = blocking_wait_us(
             core.engine.config.tx_queue.wait_before_close_us,
             core.engine.config.lease_ms,
+            &core.engine.config.keep_alive,
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(feature = "push")]
@@ -23195,6 +23222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 == blocking_wait_us(
                     state.config.tx_queue.wait_before_close_us,
                     state.config.lease_ms,
+                    &state.config.keep_alive,
                 ),
         )]);
         Some(copies.collect())
@@ -23790,6 +23818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             now_us.saturating_add(blocking_wait_us(
                 config.tx_queue.wait_before_close_us,
                 config.lease_ms,
+                &config.keep_alive,
             ))
         });
         drop(core);
@@ -23873,6 +23902,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 now_us.saturating_add(blocking_wait_us(
                     config.tx_queue.wait_before_close_us,
                     config.lease_ms,
+                    &config.keep_alive,
                 ))
             });
             let links = &core.0.engine.transport.links;
