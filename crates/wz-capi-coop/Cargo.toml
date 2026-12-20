@@ -613,9 +613,9 @@ link-admission = [
     "wz-session-core/carries-link-admission",
 ]
 # `link-sets`: an entity limited to a set of links (policy `entity-link-restriction`), as the tokio
-# engine honours one: each face keeps the slot it is numbered by from its making (the dial role's 0,
-# a port's faces 1 and the port's row in the list the session listens on, a group's face 32 and the
-# group's row in the list of groups), the session's rows keep their entity's set (`wz-session-core`'s
+# engine honours one: each face keeps the slot it is numbered by from its making (the row of
+# the connect list, of the listen list or of the list of groups it came from, each list's slots after
+# the one before: `wz-session-core`'s `link_restriction`), the session's rows keep their entity's set (`wz-session-core`'s
 # `link-sets`), and a put, a declaration, its retraction, the replay to a face that comes up later
 # and a get go to the faces and groups of the set alone. A publish states its set in its options
 # (`wz-session-core`'s `publish-statements`). A session whose policy is off refuses a set by
