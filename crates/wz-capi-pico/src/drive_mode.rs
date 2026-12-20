@@ -385,7 +385,17 @@ mod world_tests {
         owned: z_owned_bytes_t,
         congestion: Option<z_congestion_control_t>,
     ) -> ZResult {
-        // SAFETY: every pointer is to a live value of this frame or the node's session.
+        put_owned_on(node.place(), owned, congestion)
+    }
+
+    /// [`put_owned`] on the session at `session`, from whichever thread calls it: a session of
+    /// the world's, which stands while the test holds its node.
+    fn put_owned_on(
+        session: *const z_owned_session_t,
+        owned: z_owned_bytes_t,
+        congestion: Option<z_congestion_control_t>,
+    ) -> ZResult {
+        // SAFETY: every pointer is to a live value of this frame or the world's session.
         unsafe {
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
@@ -397,7 +407,7 @@ mod world_tests {
                 options.congestion_control = congestion;
             }
             z_put(
-                z_session_loan(node.place()),
+                z_session_loan(session),
                 z_view_keyexpr_loan(&key),
                 &mut payload,
                 &options,
@@ -757,11 +767,19 @@ mod world_tests {
     /// A sample past a frame, sent as a chain of fragments.
     static LARGE_PAYLOAD: [u8; 70_000] = [0xa5; 70_000];
 
-    /// As much of [`LARGE_PAYLOAD`] as a link that has nothing to send takes at once in any build,
-    /// and past a frame in each: the program takes the chain's first frame and the link's bound
-    /// the rest, with a quarter of the two left for the frames' heads.
+    /// The whole frames a link that has nothing to send takes of puts made with no step between
+    /// them: the first, which the program takes whole where its send holds a frame
+    /// (`SEND_CAP`), and one in each slot of the link's send ring behind it, each slot holding
+    /// one batch at the least (`wz_capi_coop::arena::LINK_TX_SLOTS`).
+    fn frames_a_drained_link_takes() -> usize {
+        wz_capi_coop::arena::LINK_TX_SLOTS + usize::from(SEND_CAP >= FRAME)
+    }
+
+    /// As much of [`LARGE_PAYLOAD`] as a link that has nothing to send takes at once in any build
+    /// whose program takes a frame in one send: the frames it takes
+    /// (`frames_a_drained_link_takes`), with a quarter of them left for the frames' heads.
     fn chain_a_drained_link_takes() -> &'static [u8] {
-        let most = (wz_session_core::caps::APP_LINK_QUEUE_BYTES + FRAME) / 4 * 3;
+        let most = frames_a_drained_link_takes() * FRAME / 4 * 3;
         &LARGE_PAYLOAD[..most.min(LARGE_PAYLOAD.len())]
     }
 
@@ -792,8 +810,8 @@ mod world_tests {
     /// between them: how many were taken and how many refused. Each returns at once, as a wait
     /// there is one for a step only that thread makes; each is taken or refused with zenoh-pico's
     /// code for a failed send (`Z_ERR_TRANSPORT_TX_FAILED`), none taken after a refusal, as
-    /// nothing drained between them; the puts whose bytes fit the link's bound with a frame's room
-    /// to spare are taken, and the bound is passed.
+    /// nothing drained between them; the puts whose frames the link takes at once
+    /// (`frames_a_drained_link_takes`) are taken, and its send ring is passed.
     fn puts_with_no_step(
         driven: &Node,
         payload: &'static [u8],
@@ -802,7 +820,7 @@ mod world_tests {
     ) -> (usize, usize) {
         // A put that waited for room would take its blocking wait, a second at the least.
         let at_once = std::time::Duration::from_millis(500);
-        let held = (wz_session_core::caps::APP_LINK_QUEUE_BYTES - FRAME) / (payload.len() + 64);
+        let held = frames_a_drained_link_takes() * FRAME / (payload.len() + 64);
         let (mut taken, mut refused) = (0_usize, 0_usize);
         for at in 0..count {
             let began = std::time::Instant::now();
@@ -827,20 +845,20 @@ mod world_tests {
         }
         assert!(
             taken >= held,
-            "under {congestion:?} {taken} puts taken, where the link's bound holds {held}"
+            "under {congestion:?} {taken} puts taken, where the link's send ring holds {held}"
         );
         assert!(
             refused > 0,
-            "{count} puts under {congestion:?} with no step between pass the bound: one taken \
-             that the link had no room for was answered as sent"
+            "{count} puts under {congestion:?} with no step between pass the send ring: one \
+             taken that the link had no room for was answered as sent"
         );
         (taken, refused)
     }
 
     /// An application-driven session puts on its drive thread over a transport that would block,
     /// BLOCK and DROP alike (`capped_world`). A hundred puts of a frame's sample made with no step
-    /// between them each return at once, the link holding what its program has not taken up to
-    /// its bound and the puts past it refused (`puts_with_no_step`); every put taken is heard,
+    /// between them each return at once, the link's send ring holding what its program has not
+    /// taken and the puts past it refused (`puts_with_no_step`); every put taken is heard,
     /// none dropped unseen, and no other. A hundred puts each stepped until heard are all taken.
     /// Turned red by a put of a session its program drives that waits for room
     /// (`Session::until_room` reading the reader alone, `Session::waits_for_no_room`), and
@@ -883,8 +901,8 @@ mod world_tests {
     }
 
     /// The same for puts of a sample past a frame, each a chain of fragments, BLOCK and DROP
-    /// alike: forty made with no step between them each return at once, those the link's bound
-    /// holds taken and the rest refused (`puts_with_no_step`); the session stays up, every step
+    /// alike: forty made with no step between them each return at once, those the link's send
+    /// ring holds taken and the rest refused (`puts_with_no_step`); the session stays up, every step
     /// after them answers `Z_OK` and a put of one byte made once the world rests is heard, so
     /// no chain cut short left the session closing or the stream unread; forty made each with
     /// the world at rest before it are all taken. The subscribing session reassembles no sample
@@ -931,10 +949,142 @@ mod world_tests {
         }
     }
 
+    /// The largest put one batch carries, its message's head given room of its own: a put whose
+    /// frame is as long as the link's frames are.
+    const LARGEST_PUT: usize = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES - 96;
+
+    static LARGEST_PAYLOAD: [u8; LARGEST_PUT] = [0x3c; LARGEST_PUT];
+
+    /// A link whose program takes nothing holds a whole frame of the largest put one batch carries
+    /// whatever the build's send ring, so the first put made with no step is taken; the puts past
+    /// the ring are refused with zenoh-pico's code for a failed send, BLOCK and DROP alike, and a
+    /// put refused leaves nothing of itself on the link: once the program takes bytes again,
+    /// exactly the puts taken are heard, the program takes no byte of the refused one, and the
+    /// link stays up. Turned red by a ring that holds no whole frame, by a refused put whose
+    /// bytes were written in part, which a peer reads as a broken stream, and by one answered as
+    /// sent.
+    #[test]
+    fn a_link_whose_program_takes_nothing_holds_a_frame_and_refuses_past_its_ring_whole() {
+        for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
+            let heard = AtomicUsize::new(0);
+            let (world, listening, driven, mut subscriber) = capped_world(&heard);
+            world.cap_sends(0);
+            #[cfg(feature = "config-limits")]
+            let _ = world.take_carried();
+            assert_eq!(
+                put_static(&driven, &LARGEST_PAYLOAD, congestion),
+                Z_OK,
+                "under {congestion:?} the link holds one frame of the largest put"
+            );
+            let mut taken = 1_usize;
+            let refused = loop {
+                match put_static(&driven, &LARGEST_PAYLOAD, congestion) {
+                    Z_OK => taken += 1,
+                    Z_ERR_TRANSPORT_TX_FAILED => break true,
+                    other => panic!("a put under {congestion:?} answered {other}"),
+                }
+                if taken > 4 * wz_capi_coop::arena::LINK_TX_SLOTS {
+                    break false;
+                }
+            };
+            assert!(
+                refused,
+                "under {congestion:?} {taken} puts taken by a program that takes nothing: the \
+                 ring was passed with no refusal"
+            );
+            world.cap_sends(usize::MAX);
+            world.turns_until("the puts taken heard", || {
+                heard.load(Ordering::SeqCst) >= taken
+            });
+            world.turns_to_rest();
+            assert_eq!(
+                heard.load(Ordering::SeqCst),
+                taken,
+                "under {congestion:?} only the puts taken are heard"
+            );
+            #[cfg(feature = "config-limits")]
+            {
+                let carried = world.take_carried();
+                assert!(
+                    carried < (taken + 1) * LARGEST_PUT,
+                    "under {congestion:?} the program took {carried} bytes for {taken} puts of \
+                     {LARGEST_PUT}: bytes of the refused put were written"
+                );
+            }
+            assert_eq!(
+                faces_up(&driven),
+                1,
+                "under {congestion:?} the link stays up"
+            );
+            // SAFETY: the subscriber declared above, let go of once, before its counter.
+            unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+            world.end([driven, listening]);
+        }
+    }
+
+    /// A put made on another thread than an application-driven session's drive thread is taken
+    /// and held: the program is not called there, and the put's frame waits in its link's send
+    /// ring. The drive thread's next step writes it, and it is heard. The CONTROL is the put of
+    /// one byte the world carried before. Turned red by a step that does not write on what its
+    /// link's ring owes (`StreamFlow::service` without its writes of what is owed), and by a put
+    /// that calls the program off the drive thread.
+    #[test]
+    fn a_put_made_off_the_drive_thread_is_written_by_the_drive_threads_next_step() {
+        let heard = AtomicUsize::new(0);
+        let world = World::new();
+        let listening = world.listening();
+        let driven = world.driven();
+        world.turns_until("the driven session's link to come up", || {
+            faces_up(&driven) == 1
+        });
+        let mut subscriber = subscribe(&listening, &heard);
+        world.turns_until("CONTROL: a put of one byte heard", || {
+            put(&driven);
+            heard.load(Ordering::SeqCst) > 0
+        });
+        world.turns_to_rest();
+        heard.store(0, Ordering::SeqCst);
+        #[cfg(feature = "config-limits")]
+        let _ = world.take_carried();
+        let at = driven.place() as usize;
+        let answered = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let mut owned = z_owned_bytes_t::null_value();
+                    // SAFETY: a null payload of this frame, and one byte valid for the call.
+                    let copied = unsafe {
+                        crate::bytes::z_bytes_copy_from_buf(&mut owned, b"w".as_ptr(), 1)
+                    };
+                    assert_eq!(copied, Z_OK);
+                    put_owned_on(at as *const z_owned_session_t, owned, None)
+                })
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(answered, Z_OK, "a put off the drive thread is taken, held");
+        #[cfg(feature = "config-limits")]
+        assert_eq!(
+            world.take_carried(),
+            0,
+            "the program is not called off the drive thread"
+        );
+        assert_eq!(step(&driven), Z_OK);
+        #[cfg(feature = "config-limits")]
+        assert!(
+            world.take_carried() > 0,
+            "the drive thread's next step wrote the held put"
+        );
+        world.turns_until("the put made off the drive thread heard", || {
+            heard.load(Ordering::SeqCst) == 1
+        });
+        // SAFETY: the subscriber declared above, let go of once, before its counter.
+        unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+        world.end([driven, listening]);
+    }
+
     /// A put of a chain its link cannot take at once, made again once the world rests each time
-    /// it is refused, is taken whole once, BLOCK and DROP alike. The link's bound is the least a
-    /// link holds (`APP_LINK_QUEUE_BYTES`), so what the program does not take of a put's frames
-    /// is held up to a batch and owed in the link's slots past it: the chain is cut at the first
+    /// it is refused, is taken whole once, BLOCK and DROP alike. What the program does not take
+    /// of a put's frames is owed in the link's send ring: the chain is cut at the first
     /// fragment that finds no room, the put refused, and the put made again goes on with the chain
     /// from that fragment (`Session::program_sender`), so the program takes its bytes once,
     /// with the frames' heads. The subscribing session reassembles no sample past its fragment
@@ -948,10 +1098,10 @@ mod world_tests {
     fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
         /// The puts of the chain refused past which it never went on.
         const PUTS: usize = 16;
-        // One put places at most the link's bound, its transmit slots (each no wider than the
-        // bound) and one send of the program; a chain twice that is cut on its first put whatever
-        // the build's batch, where a host profile's batch of 65535 takes a chain of 70,000 whole.
-        let placed = FRAME * (1 + wz_capi_coop::arena::LINK_TX_SLOTS) + SEND_CAP;
+        // One put places at most the link's transmit slots and one send of the program; a chain
+        // twice that is cut on its first put whatever the build's batch, where a host profile's
+        // batch of 65535 takes a chain of 70,000 whole.
+        let placed = FRAME * wz_capi_coop::arena::LINK_TX_SLOTS + SEND_CAP;
         let payload: &'static [u8] = if LARGE_PAYLOAD.len() > 2 * placed {
             &LARGE_PAYLOAD
         } else {
@@ -963,7 +1113,6 @@ mod world_tests {
             let world = World::new();
             world.cap_sends(SEND_CAP);
             let listening = world.listening();
-            world.limit_next_open(&format!("APP_LINK_QUEUE_BYTES={FRAME}"));
             let driven = world.driven();
             world.turns_until("the driven session's link to come up", || {
                 faces_up(&driven) == 1

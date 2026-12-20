@@ -350,8 +350,8 @@ unsafe extern "C" fn world_entropy_dropped(context: *mut c_void) {
 }
 
 /// One whole frame of a stream, the longest batch the build sends and its two-byte length: the
-/// least a link of a program's transport queues (`APP_LINK_QUEUE_BYTES`), and the room one keeps
-/// for a frame.
+/// least a link of a program's transport queues of what the program hands in
+/// (`APP_LINK_QUEUE_BYTES`), and a frame of the link's send ring.
 pub(crate) const FRAME: usize = {
     let unicast = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
     let multicast = wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES;

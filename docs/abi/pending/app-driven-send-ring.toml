@@ -1,0 +1,17 @@
+summary = '''
+On a session the application drives over a transport the program supplies, what a send the
+transport cannot take now leaves is held in the link's send ring, which holds one batch at the
+least, and a put or a delete past the ring is refused with `ZEXT_ERR_TRANSPORT_TX_FAILED`. It
+was held up to the link's `APP_LINK_QUEUE_BYTES` before, beside the ring, so fewer puts may be
+taken before the first refusal than before. A refused put of one frame leaves nothing of itself
+in the ring, a put of fragments is cut at the first one with no room as before, the program is
+never called off the drive thread, and `APP_LINK_QUEUE_BYTES` bounds what the program hands in
+alone.
+'''
+change = "meaning"
+reason = '''
+One place keeps what the program has not taken: the ring every link writes from already. The
+second store took the bound's bytes of memory for every link of the transport and copied each
+frame into it; a ring as large as the bound would cost the same memory again.
+'''
+approved_by = "the owner's delegate, 2026-12-20"

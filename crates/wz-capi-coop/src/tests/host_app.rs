@@ -616,8 +616,6 @@ mod puts_beside_a_group {
     #[test]
     fn a_put_that_states_a_retry_goes_to_the_group_on_its_first_pass_alone() {
         use wz_session_core::admission_retry::AdmissionRetry;
-        use wz_session_core::app_link_table::STREAM_FRAME_MAX;
-        use wz_session_core::limit_binding::Quota;
         use wz_session_core::policy::PublisherAdmissionRetry;
         use wz_session_core::qos::Priority;
         use wz_session_core::session_init_params::TxQueueConf;
@@ -628,8 +626,8 @@ mod puts_beside_a_group {
         };
         /// What each put carries: one Frame of the group's batch, and a fortieth of a link's.
         static PAYLOAD: [u8; 1_500] = [b'r'; 1_500];
-        /// The most puts made before one finds the peer's link full: past the frame the link holds
-        /// for the program and the two batches of the lane behind it.
+        /// The most puts made before one finds the peer's link full: past the frames its send ring
+        /// holds and the two batches of the lane behind it.
         const FILL_AT_MOST: usize = 256;
 
         let bridge = Arc::new(Bridge::default());
@@ -647,11 +645,6 @@ mod puts_beside_a_group {
         // group's send place free.
         config.groups[0].profile.join_interval_ms = 600_000;
         config.groups[0].profile.lease_ms = 1_800_000;
-        // A link's queue of one frame, which any byte held for the program fills.
-        config
-            .limits
-            .select_app_link_queue_bytes(Quota::at_most(STREAM_FRAME_MAX))
-            .expect("a queue of one whole frame");
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_publisher_admission_retry(PublisherAdmissionRetry::On)

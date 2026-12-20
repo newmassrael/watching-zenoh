@@ -26,10 +26,11 @@
 //! A program whose stack must be called from one thread it owns opens its sessions driven by the
 //! application, and the transport is then bound to that thread ([`AppTransport::bind_drive`]):
 //! every call into the program is made on it. A call that would reach the program from another
-//! thread is not made there. A send answers that the program took nothing, so the link holds the
-//! bytes (the cooperative link's remainder); a close and a drained stay due in the table, which
-//! [`AppTransport::settle`] performs on the drive thread at the next step; an open is refused. The
-//! binding needs the ABI's reader of the calling thread ([`AppTransport::with_thread_reader`]), so
+//! thread is not made there. A send answers that the program took nothing, so the frame stays
+//! in the link's send ring for the drive thread's next step to write; a close and a drained stay
+//! due in the table, which [`AppTransport::settle`] performs on the drive thread at the next
+//! step; an open is refused. The binding needs the ABI's reader of the calling thread
+//! ([`AppTransport::with_thread_reader`]), so
 //! a transport made without one is never bound and calls the program from any thread, as before.
 
 use alloc::boxed::Box;
@@ -70,23 +71,6 @@ pub trait AppPort: Send + Sync {
     }
 }
 
-/// A run of a link's remainder lent by [`AppTransport::offer_remainder`], given back when it is
-/// dropped, so a writer that unwinds out of its offer still gives it back.
-struct LentRemainder<'t> {
-    transport: &'t AppTransport,
-    link: LinkHandle,
-    taken: usize,
-}
-
-impl Drop for LentRemainder<'_> {
-    fn drop(&mut self) {
-        let effects = self
-            .transport
-            .with(|table| table.give_back_remainder(self.link, self.taken));
-        self.transport.perform(effects);
-    }
-}
-
 /// The mark of a call into the program under way ([`AppTransport::call`]), put back as it was when
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
@@ -116,17 +100,6 @@ pub enum Sent {
     Closed,
     /// The program's send failed; the link is closed.
     Failed,
-}
-
-/// What an offer of a link's held bytes came to ([`AppTransport::offer_remainder`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Offered {
-    /// The front run was offered: how many of its bytes the program took, and its length.
-    Run { taken: usize, len: usize },
-    /// Another writer is offering the link's bytes now, so they are still held.
-    Lent,
-    /// The link holds nothing for the program.
-    Empty,
 }
 
 /// A transport the program supplies: its port and the table of its links.
@@ -301,40 +274,6 @@ impl AppTransport {
     /// that brings it, outside the lock ([`Self::perform`]). A stale `link` answers `true` at once.
     pub fn wait_link(&self, link: LinkHandle, interest: LinkInterest, waker: &Waker) -> bool {
         self.with(|table| table.wait_link(link, interest, Some(waker)))
-    }
-
-    /// Offer `offer` the bytes `link` holds for the program, in place, with no lock held: the
-    /// front run of its remainder, lent until `offer` answers how many of them the program took
-    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. What was taken
-    /// and the length of the run offered, which a writer that was given all of it asks again for
-    /// the rest; or, asked under the same hold, whether the bytes are lent to another writer now or
-    /// none are held, so a writer learns whether new bytes go behind held ones with no other look.
-    pub fn offer_remainder(&self, link: LinkHandle, offer: impl FnOnce(&[u8]) -> usize) -> Offered {
-        let lend = self.with(|table| {
-            table
-                .lend_remainder(link)
-                .ok_or_else(|| table.holds_remainder(link))
-        });
-        let (base, len) = match lend {
-            Ok(run) => run,
-            Err(true) => return Offered::Lent,
-            Err(false) => return Offered::Empty,
-        };
-        let mut lent = LentRemainder {
-            transport: self,
-            link,
-            taken: 0,
-        };
-        // SAFETY: `[base, base + len)` is the front run of the link's remainder, lent by the table
-        // until `give_back_remainder`, which the guard calls: until then the table writes no byte of
-        // it, frees neither its storage nor the row that holds it, and lends it to no one else
-        // (`AppLinkTable::lend_remainder`). The table outlives this call, which borrows `self`.
-        let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), len) };
-        lent.taken = offer(bytes).min(len);
-        Offered::Run {
-            taken: lent.taken,
-            len,
-        }
     }
 
     /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
@@ -1120,76 +1059,6 @@ mod tests {
         transport.count_send_not_made();
         assert_eq!(transport.take_sends_not_made(), 2);
         assert_eq!(transport.take_sends_not_made(), 0);
-    }
-
-    /// An open stream link of `transport` holding `held` for the program.
-    fn holding(transport: &AppTransport, held: &[u8]) -> LinkHandle {
-        let link = transport.begin_open(
-            AppLinkKind::StreamDial,
-            "tcp/192.0.2.1:7447",
-            Quota::at_most(64),
-        );
-        transport
-            .with(|table| table.hold_remainder(link, held))
-            .expect("an open link holds a remainder");
-        link
-    }
-
-    /// The bytes offered by an offer that takes nothing.
-    fn offered(transport: &AppTransport, link: LinkHandle) -> Option<Vec<u8>> {
-        let mut seen = None;
-        let _ = transport.offer_remainder(link, |bytes| {
-            seen = Some(bytes.to_vec());
-            0
-        });
-        seen
-    }
-
-    /// An offer lends the front run in place and takes what the program took from it; an offer
-    /// made while another is out is lent nothing, and the run comes back to the next. Turned red
-    /// by a run lent twice at once, or one not given back.
-    #[test]
-    fn an_offer_lends_the_front_run_to_one_writer_and_takes_what_was_taken() {
-        let (_, transport) = transport();
-        let link = holding(&transport, b"abcdef");
-        let nested = transport.offer_remainder(link, |bytes| {
-            assert_eq!(bytes, b"abcdef");
-            assert_eq!(
-                transport.offer_remainder(link, |_| 0),
-                Offered::Lent,
-                "a second writer is lent nothing while the run is out, and told it is held"
-            );
-            // Appended around the lent run, which stays as it was.
-            transport
-                .with(|table| table.hold_remainder(link, b"gh"))
-                .expect("room in the ring");
-            assert_eq!(bytes, b"abcdef");
-            4
-        });
-        assert_eq!(nested, Offered::Run { taken: 4, len: 6 });
-        assert_eq!(offered(&transport, link).as_deref(), Some(&b"efgh"[..]));
-        assert_eq!(
-            transport.offer_remainder(link, <[u8]>::len),
-            Offered::Run { taken: 4, len: 4 }
-        );
-        assert_eq!(
-            transport.offer_remainder(link, |_| panic!("nothing is held to offer")),
-            Offered::Empty,
-            "a link that holds nothing offers nothing and says so"
-        );
-    }
-
-    /// A writer that unwinds out of its offer still gives the run back, with nothing taken: the
-    /// next offer is lent it again. Turned red by a run that stays lent after an unwind.
-    #[test]
-    fn an_offer_that_unwinds_gives_the_run_back() {
-        let (_, transport) = transport();
-        let link = holding(&transport, b"abc");
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            transport.offer_remainder(link, |_| panic!("the writer fails mid-offer"))
-        }));
-        assert!(unwound.is_err());
-        assert_eq!(offered(&transport, link).as_deref(), Some(&b"abc"[..]));
     }
 
     #[test]

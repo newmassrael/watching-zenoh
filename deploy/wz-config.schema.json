@@ -2602,7 +2602,7 @@
               "x-zext-wire": "none"
             },
             "APP_LINK_QUEUE_BYTES": {
-              "description": "The most bytes one link of a transport the program supplies queues in either direction: what the program handed in and the session has not read, and what a session that cannot wait handed over and the program has not taken.",
+              "description": "The most bytes one link of a transport the program supplies queues of what the program handed in and the session has not read.",
               "oneOf": [
                 {
                   "type": "integer",
