@@ -1955,7 +1955,8 @@ pub trait BoxedLinkDriver {
     /// waited for as `wait` says: the answer to the room, and the record where that is
     /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
     /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
-    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], and the place writes
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], or until the link
+    /// goes, which takes a record still out with it, and the place writes
     /// its bytes where they lie ([`RingRecord::bytes_mut`]; `docs/design/link-tx-ring.md`
     /// section 4.2).
     ///

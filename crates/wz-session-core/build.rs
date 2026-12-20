@@ -258,7 +258,8 @@ fn main() {
     // Whether a link's send place keeps a batch its link had no room to begin
     // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
     // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
-    // A place keeps one where a group's does too (`wz_place_keeps`): the condition of the kept
+    // A place keeps one where a build carries a group's `multicast-send-hold` too
+    // (`wz_place_keeps`; without it a group's send waits on its socket): the condition of the kept
     // batch's state and of every step that offers it again, stated once.
     //
     // Not the lend-only build, the pico preset's: zenoh-pico keeps no batch its link did not take.
@@ -281,7 +282,7 @@ fn main() {
     if link_keeps {
         println!("cargo:rustc-cfg=wz_link_keeps");
     }
-    if link_keeps || on("CARGO_FEATURE_SESSION_MULTICAST") {
+    if link_keeps || on("CARGO_FEATURE_CARRIES_MULTICAST_SEND_HOLD") {
         println!("cargo:rustc-cfg=wz_place_keeps");
     }
 
@@ -371,14 +372,25 @@ fn main() {
 
     // Whether a sender hands its link a frame to wait behind what the link holds
     // (`transport_tx::Handover::Queued`): a handshake message, and a batch of a build whose link
-    // keeps none of a place's. A Close is the link's last write and a
+    // keeps none of a place's; a link's ring takes both as records. A Close is the link's last write and a
     // KeepAlive overtakes, so a build with none of these has no such frame.
     println!("cargo:rustc-check-cfg=cfg(wz_hands_queued)");
     let handshake = (on("CARGO_FEATURE_CODEC_INIT_BODY") || on("CARGO_FEATURE_CODEC_OPEN_BODY"))
         && (on("CARGO_FEATURE_SESSION_UNICAST_OPEN") || on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT"));
     let batches_wait = data_send && !link_keeps;
-    if handshake || batches_wait {
+    if (handshake || batches_wait) && !ring_place {
         println!("cargo:rustc-cfg=wz_hands_queued");
+    }
+
+    // Whether a transport hands its link a frame beside a ring's records
+    // (`transport_tx::TransportTx::emit_on_link`): a KeepAlive and a Close everywhere, and the
+    // handshake's messages and the batches where the link lends no ring.
+    println!("cargo:rustc-check-cfg=cfg(wz_emits_bytes)");
+    let ends_or_keeps = on("CARGO_FEATURE_CODEC_CLOSE") || on("CARGO_FEATURE_TRANSPORT_KEEPALIVE");
+    if (session_unicast && (ends_or_keeps || (handshake && !ring_place)))
+        || (data_send && !ring_place)
+    {
+        println!("cargo:rustc-cfg=wz_emits_bytes");
     }
 
     // Whether the link bundle's tests hand a frame to wait behind what the link holds
