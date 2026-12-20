@@ -207,11 +207,17 @@ impl Held {
         unsafe { self.table.as_mut() }
     }
 
-    /// Keep `sample` as a record of no chain: `None` when the table has too few chunks free.
+    /// Keep `sample` as a record of no chain: `None` when the table has too few chunks free, and
+    /// for a key longer than a session stores (`MAX_KEYEXPR_BYTES`), which its reader takes in one
+    /// slice of that room where the record lays it across chunks, and which is kept no more than a
+    /// sample too long for the chunks.
     // Out of line: a held sample, an entry kept for its turn and a token's key keep through this
     // one body.
     #[inline(never)]
     fn place(&mut self, sample: &WalkedSample<'_>) -> Option<ChunkId> {
+        if sample.keyexpr.len() > wz_session_core::caps::MAX_KEYEXPR_BYTES {
+            return None;
+        }
         let schema = sample.schema();
         // The record's parts in its stream's order, each part's length read once for the stream's
         // bytes and the header alike.
@@ -562,6 +568,32 @@ mod tests {
         assert_eq!(record.qos.map(|qos| qos.raw), Some(3));
         assert!(matches!(record.reliability, Reliability::BestEffort));
         assert!(matches!(record.kind, SampleKind::Put));
+    }
+
+    /// A key of the longest a session stores is held across chunks and reads back whole; one byte
+    /// longer is refused, takes no chunk and lets no held record go. Turned red by `Held::place`
+    /// keeping a key its reader has no room to read in one slice, or refusing the longest one.
+    #[test]
+    fn a_key_past_the_longest_a_session_stores_is_not_held() {
+        let longest = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
+        let mut span = Span::of(16);
+        let mut held = span.held();
+        let mut chain = Chain::default();
+        let view = SampleRef::new(&longest, b"v", SampleKind::Put, Reliability::Reliable);
+        assert!(held.hold_in(&mut chain, Order::Sn, &WalkedSample::of(&view)));
+        let (_, id) = held.chain_first(&chain, Order::Sn).expect("a held record");
+        let runs = held.chained(&chain, id).expect("the record reads back");
+        assert!(
+            runs.sample().flat().is_none(),
+            "CONTROL: the key lies across chunks"
+        );
+        assert_eq!(parts_of(&runs).0, longest.as_bytes());
+        let free = held.free();
+        let past = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        let view = SampleRef::new(&past, b"v", SampleKind::Put, Reliability::Reliable);
+        assert!(!held.hold_in(&mut chain, Order::Sn, &WalkedSample::of(&view)));
+        assert_eq!(held.free(), free, "no chunk taken");
+        assert_eq!(chain.len(), 1, "the held record stays");
     }
 
     /// A sample too long for the chunks free is refused, takes none and lets no held record go.

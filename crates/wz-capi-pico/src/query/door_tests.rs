@@ -1101,10 +1101,8 @@ fn refused_escapes_leave_the_next_one_its_place() {
     );
 }
 
-/// The gets of a key a program lends as made, with no check, in a build without the outbound key
-/// gate (`outbound-key-canon`), whose policy would refuse a key not in canon form.
-#[cfg(not(feature = "outbound-key-canon"))]
-mod canon_get {
+/// The gets of a key a program lends as made, with no check.
+mod unchecked_get {
     use super::*;
 
     impl Answering {
@@ -1142,9 +1140,9 @@ mod canon_get {
     }
 
     /// `z_get` of a key not in canon form asks it as the key holds it, as zenoh-pico asks the text
-    /// a key holds: a build without the gate sends no canon form. The CONTROL is a key in canon
-    /// form, asked as it is given. Turned red by `order_get` handing its engine a form for a key
-    /// not in canon form (`declared_form` naming one in this build), which asks it rewritten.
+    /// a key holds: a key's form is judged where the key is made, and an unchecked view is its
+    /// maker's to answer for. The CONTROL is a key in canon form, asked as it is given. Turned red
+    /// by `order_get` handing its engine a form for a key not in canon form.
     #[test]
     fn a_get_is_asked_under_its_key_as_the_key_holds_it() {
         let answering = Answering::open(c"demo/q/**");

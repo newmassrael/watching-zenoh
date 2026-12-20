@@ -356,6 +356,10 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::liveliness_gets::a_liveliness_get_behind_a_run_of_tokens_finds_its_peers_token_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::liveliness_gets::a_liveliness_get_its_peer_answers_too_late_ends_at_its_deadline_with_no_token|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery|\

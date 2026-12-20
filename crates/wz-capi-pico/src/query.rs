@@ -30,7 +30,7 @@
 //! does. Either engine keeps the query by the row it handed the callback and
 //! names the keep by a row of its own (`wz_capi_port::SessionApi::keep_query`), and the
 //! copy owns its key and parameters (in
-//! the process pools' payload blocks, or on the heap in a library without
+//! the process pools' payload arena, or on the heap in a library without
 //! them) and holds its session weakly, as pico's `_z_query_t` owns its key and
 //! parameters and holds a weak session, so a copy kept past its session holds
 //! none of the session's memory. The family
@@ -369,12 +369,12 @@ pub(crate) struct QueryMarshal {
     /// accessor to return NULL for absence, which is the one thing a pico
     /// program cannot survive; see the accessors' own docstrings.
     ///
-    /// One piece by its type, as it is lent over the bytes a query carried in one run: what keeps
-    /// it reads it in one slice ([`Self::escaped_parts`]).
-    payload: crate::bytes::Flat,
+    /// One piece, as it is lent over the bytes a query carried in one run: what keeps it copies
+    /// that run ([`Self::escaped_parts`]).
+    payload: crate::bytes::ByteBuf,
     /// The query's attachment, EMPTY when absent. Same no-presence-flag rule as
     /// [`Self::payload`].
-    attachment: crate::bytes::Flat,
+    attachment: crate::bytes::ByteBuf,
     pub(crate) loaned_keyexpr: z_loaned_keyexpr_t,
     pub(crate) loaned_payload: z_loaned_bytes_t,
     pub(crate) loaned_attachment: z_loaned_bytes_t,
@@ -444,8 +444,8 @@ impl QueryMarshal {
             parameters: shown.parameters as *const [u8],
             // SAFETY (each): the bytes outlive the marshal, the view's for the call or the block's
             // it holds (`QueryShown`).
-            payload: unsafe { crate::bytes::Flat::lent(shown.payload) },
-            attachment: unsafe { crate::bytes::Flat::lent(shown.attachment) },
+            payload: unsafe { crate::bytes::ByteBuf::lent(shown.payload) },
+            attachment: unsafe { crate::bytes::ByteBuf::lent(shown.attachment) },
             encoding: shown.encoding.map(|(packed_id, schema)| {
                 // SAFETY: as the payload's.
                 unsafe { crate::encoding::EncodingState::lent(packed_id, schema) }
@@ -569,13 +569,7 @@ impl QueryMarshal {
         let [key, parameters, schema] =
             [self.key_text().as_bytes(), self.parameter_bytes(), schema]
                 .map(|bytes| unsafe { crate::bytes::ByteBuf::lent(bytes) });
-        let lent = [
-            &key,
-            &parameters,
-            self.payload.as_buf(),
-            self.attachment.as_buf(),
-            &schema,
-        ];
+        let lent = [&key, &parameters, &self.payload, &self.attachment, &schema];
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
             crate::bytes::Block::laid(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
@@ -674,8 +668,8 @@ impl QueryMarshal {
     fn bind(&mut self) {
         let key = self.key_text();
         self.loaned_keyexpr = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
-        self.loaned_payload = z_loaned_bytes_t::borrowed(self.payload.as_buf());
-        self.loaned_attachment = z_loaned_bytes_t::borrowed(self.attachment.as_buf());
+        self.loaned_payload = z_loaned_bytes_t::borrowed(&self.payload);
+        self.loaned_attachment = z_loaned_bytes_t::borrowed(&self.attachment);
         if let Some(encoding) = self.encoding.as_ref() {
             self.loaned_encoding.handle =
                 encoding as *const crate::encoding::EncodingState as *mut c_void;
@@ -1771,14 +1765,12 @@ unsafe fn send_reply(
     facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
-        let payload = crate::pubsub::read_moved_bytes(payload)
-            .map(crate::pubsub::MovedBytes::joined_for_send)
-            .transpose();
+        let payload = crate::bytes::take_moved_bytes(payload);
         let parts = SendParts::of(options, facts);
         // A payload or an attachment of more than one piece is joined as it is sent; with no room
         // for the join the reply is refused, every moved argument consumed all the same.
         let payload = match &payload {
-            Ok(Some(payload)) => &***payload,
+            Ok(Some(payload)) => payload.flat().unwrap_or_default(),
             Ok(None) if kind == ReplyKind::Del => &[][..],
             Ok(None) => return Z_ERR_NULL,
             Err(no_room) => return no_room.code(),
@@ -1982,12 +1974,12 @@ mod tests {
 
         assert_eq!(
             marshal.loaned_payload.handle as usize,
-            marshal.payload.as_ptr() as usize,
+            marshal.payload.as_slice().as_ptr() as usize,
             "the cached payload view must read THIS marshal's payload"
         );
         assert_eq!(
             marshal.loaned_attachment.handle as usize,
-            marshal.attachment.as_ptr() as usize,
+            marshal.attachment.as_slice().as_ptr() as usize,
             "the cached attachment view must read THIS marshal's attachment"
         );
         assert_eq!(
@@ -2210,10 +2202,9 @@ mod tests {
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);
             put.attachment = crate::bytes::z_bytes_move(&mut attachment);
-            let moved = crate::pubsub::read_moved_bytes(crate::bytes::z_bytes_move(&mut payload))
-                .expect("a payload is moved")
-                .joined_for_send()
-                .expect("room for the join");
+            let moved = crate::bytes::take_moved_bytes(crate::bytes::z_bytes_move(&mut payload))
+                .expect("room for the join")
+                .expect("a payload is moved");
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
@@ -2221,7 +2212,7 @@ mod tests {
             let answer = door_answer(
                 ReplyKind::Put,
                 "a/b",
-                &moved,
+                moved.as_slice(),
                 sent,
                 &parts,
                 (timestamp.as_ref(), source_info.as_ref()),
@@ -2584,16 +2575,17 @@ mod tests {
         let marshal = unsafe { QueryMarshal::new(&view.record()) };
         // What `marshal_query` never drops owns nothing a drop would let go of.
         assert!(marshal.deferred.is_none() && marshal._block.is_none());
-        assert_eq!(marshal.payload.as_ptr(), view.payload.as_ptr());
-        assert_eq!(marshal.attachment.as_ptr(), view.attachment.as_ptr());
+        let lies_at = |bytes: &crate::bytes::ByteBuf| bytes.as_slice().as_ptr();
+        assert_eq!(lies_at(&marshal.payload), view.payload.as_ptr());
+        assert_eq!(lies_at(&marshal.attachment), view.attachment.as_ptr());
         let parts = marshal
             .escaped_parts(crate::bytes::LayIn::ARENA)
             .expect("room for the copy");
         let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
         drop(marshal);
-        assert_ne!(kept.payload.as_ptr(), view.payload.as_ptr());
-        assert_eq!(&*kept.payload, b"in place");
-        assert_eq!(&*kept.attachment, b"att");
+        assert_ne!(lies_at(&kept.payload), view.payload.as_ptr());
+        assert_eq!(kept.payload.as_slice(), b"in place");
+        assert_eq!(kept.attachment.as_slice(), b"att");
     }
 
     /// The encoding a query carried is held in its marshal: the loaned encoding
@@ -3272,8 +3264,8 @@ mod tests {
     }
 }
 
-/// What a kept copy reads lies in one block of the pools of payload blocks of the process pools, in
-/// a library that has them.
+/// What a kept copy reads lies in one block of the payload arena of the process pools, in a library
+/// that has them.
 #[cfg(test)]
 mod pooled_text_tests {
     use super::*;
@@ -4067,6 +4059,274 @@ mod kept_query_tests {
             }
             world.end([listener, dialler]);
         }
+    }
+
+    /// What a callback was handed: by which door it was sent, its payload and its attachment.
+    type Handed = Mutex<Vec<(&'static str, Vec<u8>, Vec<u8>)>>;
+
+    /// What the two sessions' callbacks of [`a_table_of_one_piece_reaches_the_peer_from_every_door`]
+    /// write: what each was handed, the codes the reply doors answered, and the get's end.
+    #[derive(Default)]
+    struct Doors {
+        handed: Handed,
+        answered: Mutex<Vec<ZResult>>,
+        ended: core::sync::atomic::AtomicBool,
+    }
+
+    impl Doors {
+        /// Keep what `door` handed.
+        ///
+        /// # Safety
+        /// Both are null or payloads lent to the caller.
+        unsafe fn hand(
+            &self,
+            door: &'static str,
+            payload: *const crate::z_loaned_bytes_t,
+            attachment: *const crate::z_loaned_bytes_t,
+        ) {
+            let [payload, attachment] = [payload, attachment].map(|lent| {
+                // SAFETY: the caller's.
+                unsafe { crate::bytes::bytes_ref(lent) }
+                    .map_or_else(Vec::new, |bytes| bytes.as_slice().to_vec())
+            });
+            self.handed
+                .lock()
+                .expect("an unpoisoned lock")
+                .push((door, payload, attachment));
+        }
+    }
+
+    /// A payload of `text` appended to an empty writer: a table of that one piece.
+    fn one_piece_table(text: &core::ffi::CStr) -> z_owned_bytes_t {
+        let mut piece = payload(text);
+        // SAFETY: zeroed values are the null ones, which the doors write, all of this frame.
+        unsafe {
+            let mut writer: crate::z_owned_bytes_writer_t = core::mem::zeroed();
+            let mut table: z_owned_bytes_t = core::mem::zeroed();
+            assert_eq!(crate::z_bytes_writer_empty(&mut writer), Z_OK);
+            assert_eq!(
+                crate::z_bytes_writer_append(
+                    crate::z_bytes_writer_loan_mut(&mut writer),
+                    z_bytes_move(&mut piece)
+                ),
+                Z_OK
+            );
+            crate::z_bytes_writer_finish(crate::z_bytes_writer_move(&mut writer), &mut table);
+            table
+        }
+    }
+
+    unsafe extern "C" fn doors_sample(
+        sample: *const crate::z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the context is the test's `Doors`, which outlives the subscriber.
+        unsafe {
+            (*context.cast::<Doors>()).hand(
+                "sample",
+                crate::z_sample_payload(sample),
+                crate::z_sample_attachment(sample),
+            );
+        }
+    }
+
+    /// Answers the query with a reply and an error, each a table of one piece.
+    unsafe extern "C" fn doors_query(query: *const z_loaned_query_t, context: *mut c_void) {
+        // SAFETY: the context is the test's `Doors`, which outlives the queryable, and the query
+        // is the callback's own.
+        unsafe {
+            let doors = &*context.cast::<Doors>();
+            doors.hand(
+                "query",
+                crate::z_query_payload(query),
+                crate::z_query_attachment(query),
+            );
+            let (mut reply, mut attachment) = (one_piece_table(c"reply"), one_piece_table(c"r-at"));
+            let mut options: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut options);
+            options.attachment = z_bytes_move(&mut attachment);
+            let replied = z_query_reply(
+                query,
+                z_query_keyexpr(query),
+                z_bytes_move(&mut reply),
+                &options,
+            );
+            let mut error = one_piece_table(c"error");
+            let refused = z_query_reply_err(query, z_bytes_move(&mut error), core::ptr::null());
+            doors
+                .answered
+                .lock()
+                .expect("an unpoisoned lock")
+                .extend([replied, refused]);
+        }
+    }
+
+    unsafe extern "C" fn doors_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        // SAFETY: the context is the test's `Doors`, which outlives the get, and the reply is the
+        // callback's own.
+        unsafe {
+            let doors = &*context.cast::<Doors>();
+            if z_reply_is_ok(reply) {
+                let sample = crate::z_reply_ok(reply);
+                doors.hand(
+                    "reply",
+                    crate::z_sample_payload(sample),
+                    crate::z_sample_attachment(sample),
+                );
+            } else {
+                let error = crate::z_reply_err_payload(crate::z_reply_err(reply));
+                doors.hand("error", error, core::ptr::null());
+            }
+        }
+    }
+
+    unsafe extern "C" fn doors_ended(context: *mut c_void) {
+        // SAFETY: as `doors_reply`'s.
+        let doors = unsafe { &*context.cast::<Doors>() };
+        doors.ended.store(true, Ordering::SeqCst);
+    }
+
+    /// A payload and an attachment that are each a table of one piece reach the peer as that
+    /// piece's bytes from every door that sends one: a put, a publisher's put, a get, a reply and
+    /// an error. Turned red by a door that reads the table's own start, which is no byte's.
+    #[test]
+    fn a_table_of_one_piece_reaches_the_peer_from_every_door() {
+        let doors = Doors::default();
+        let context = core::ptr::from_ref(&doors).cast_mut().cast::<c_void>();
+        let handed = || doors.handed.lock().expect("an unpoisoned lock").len();
+        // SAFETY: every pointer is to a live owned value of this frame, and `doors` outlives both
+        // sessions, whose callbacks write it.
+        unsafe {
+            let world = World::new();
+            let mut listener = world.listening();
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+            let key = z_view_keyexpr_loan(&key);
+
+            let mut closure: crate::z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                crate::z_closure_sample(&mut closure, Some(doors_sample), None, context),
+                Z_OK
+            );
+            let mut subscriber: crate::z_owned_subscriber_t = core::mem::zeroed();
+            assert_eq!(
+                crate::z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    key,
+                    crate::z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(doors_query), None, context),
+                Z_OK
+            );
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&*listener),
+                    &mut queryable,
+                    key,
+                    z_closure_query_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
+
+            let (mut value, mut attachment) = (one_piece_table(c"put"), one_piece_table(c"p-at"));
+            let mut put: crate::z_put_options_t = core::mem::zeroed();
+            crate::z_put_options_default(&mut put);
+            put.attachment = z_bytes_move(&mut attachment);
+            assert_eq!(
+                crate::z_put(
+                    z_session_loan(&*dialler),
+                    key,
+                    z_bytes_move(&mut value),
+                    &put
+                ),
+                Z_OK
+            );
+            world.turns_until("the put's sample", || handed() >= 1);
+
+            let mut publisher: crate::z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                crate::z_declare_publisher(
+                    z_session_loan(&*dialler),
+                    &mut publisher,
+                    key,
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
+            let (mut value, mut attachment) = (one_piece_table(c"pub"), one_piece_table(c"b-at"));
+            let mut put: crate::z_publisher_put_options_t = core::mem::zeroed();
+            crate::z_publisher_put_options_default(&mut put);
+            put.attachment = z_bytes_move(&mut attachment);
+            assert_eq!(
+                crate::z_publisher_put(
+                    crate::z_publisher_loan(&publisher),
+                    z_bytes_move(&mut value),
+                    &put
+                ),
+                Z_OK
+            );
+            world.turns_until("the publisher's sample", || handed() >= 2);
+
+            let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(&mut closure, Some(doors_reply), Some(doors_ended), context),
+                Z_OK
+            );
+            let (mut value, mut attachment) = (one_piece_table(c"get"), one_piece_table(c"g-at"));
+            let mut get: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut get);
+            get.consolidation = crate::get::z_query_consolidation_none();
+            get.payload = z_bytes_move(&mut value);
+            get.attachment = z_bytes_move(&mut attachment);
+            assert_eq!(
+                z_get(
+                    z_session_loan(&*dialler),
+                    key,
+                    core::ptr::null(),
+                    z_closure_reply_move(&mut closure),
+                    &mut get,
+                ),
+                Z_OK
+            );
+            world.turns_until("the get's end", || doors.ended.load(Ordering::SeqCst));
+
+            crate::z_publisher_drop(crate::z_publisher_move(&mut publisher));
+            crate::z_subscriber_drop(crate::z_subscriber_move(&mut subscriber));
+            assert_eq!(
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+                Z_OK
+            );
+            for session in [&mut listener, &mut dialler] {
+                assert_eq!(world.close(session), Z_OK);
+            }
+            world.end([listener, dialler]);
+        }
+        assert_eq!(
+            *doors.answered.lock().expect("an unpoisoned lock"),
+            [Z_OK, Z_OK]
+        );
+        let sent =
+            |door, payload: &[u8], attachment: &[u8]| (door, payload.to_vec(), attachment.to_vec());
+        assert_eq!(
+            *doors.handed.lock().expect("an unpoisoned lock"),
+            [
+                sent("sample", b"put", b"p-at"),
+                sent("sample", b"pub", b"b-at"),
+                sent("query", b"get", b"g-at"),
+                sent("reply", b"reply", b"r-at"),
+                sent("error", b"error", b""),
+            ]
+        );
     }
 }
 

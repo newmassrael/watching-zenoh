@@ -1162,29 +1162,15 @@ pub struct HandshakeFacts {
     /// `params.cookie` on the OpenSyn outbound, implementing the
     /// RFC §5.M echo contract on the Initiator side.
     pub inbound_cookie: Option<SessionBytes<COOKIE_MAX>>,
-    /// R86 — `zid` field captured from the most recent inbound
-    /// `InitSyn` frame (`InboundFrame::Init { is_ack: false, .. }`).
-    /// The Accepting side reads this slot inside
-    /// `send_init_ack_with_cookie` to bind the outbound cookie's
-    /// HMAC input to the peer's claimed identity per RFC §5.M
-    /// anti-amplification: `cookie = HMAC-SHA256(cookie_signing_key,
-    /// peer_zid)[..16]`. An absent slot means no InitSyn has
-    /// arrived yet (handshake hasn't started) and the action falls
-    /// back to `params.cookie` verbatim — callers that need strict
-    /// HMAC-only behavior must validate the slot before signalling
-    /// `inbound.start`. A zid by type: the parser refused an INIT whose zid
-    /// is zero ([`crate::parse_error::InboundParseError::InvalidZid`]).
-    pub inbound_peer_zid: Option<SessionZid>,
-    /// R311qh — the remote peer's zid learned at handshake, captured for the
-    /// ROUTING layer from BOTH the inbound InitSyn (Accepting side) and the
-    /// inbound InitAck (Initiating side) — the remote peer's stable network
-    /// identity, the key a peer-mesh routing graph keys faces on. Distinct from
-    /// [`inbound_peer_zid`](Self::inbound_peer_zid) by design: that slot is the
-    /// R86 Accepting-side cookie-HMAC capture (InitSyn only —
-    /// `r86_handle_inbound_init_ack_does_not_overwrite_peer_zid` forbids InitAck
-    /// touching it, to avoid cross-role confusion), whereas this slot is the
-    /// role-agnostic remote identity a face exposes once Established. Reset on
-    /// re-handshake alongside the other captured slots.
+    /// The peer's zid, off the Init of either side: the InitSyn an acceptor admits, the InitAck an
+    /// initiator does. The stable network identity a routing graph keys faces on, the key of the
+    /// chains a Router several links share rejoins, and on the accepting side the zid the next
+    /// InitAck's cookie is HMAC-bound to (RFC §5.M anti-amplification). A link admits the Init of
+    /// its own role alone (`crate::link_step`), so one slot serves both. With none, no InitSyn has
+    /// arrived, and `send_init_ack_with_cookie` answers with `params.cookie` verbatim. A zid by
+    /// type: the parser refused an INIT whose zid is zero
+    /// ([`crate::parse_error::InboundParseError::InvalidZid`]). Reset on re-handshake alongside
+    /// the other captured slots.
     pub remote_peer_zid: Option<SessionZid>,
     /// The zid of the node this session's dial was made for, or `None` for a
     /// dial made to a locator alone (decision D4 of
@@ -1246,7 +1232,7 @@ pub struct HandshakeFacts {
     /// `OpenSyn` frame (`InboundFrame::Open { is_ack: false, .. }`).
     /// Set by `handle_inbound` for the Accepting side; consumed by
     /// the `cookie_valid()` guard which re-computes the expected
-    /// HMAC-SHA256(cookie_signing_key, inbound_peer_zid)[..16] and
+    /// HMAC-SHA256(cookie_signing_key, remote_peer_zid)[..16] and
     /// compares it against this slot. RFC §5.M anti-amplification
     /// closes the loop opened by R86: R86 mints the cookie on the
     /// outbound InitAck; R89 verifies the same cookie on the
@@ -1327,6 +1313,18 @@ pub struct HandshakeFacts {
 }
 
 impl HandshakeFacts {
+    /// The link's two ends as this row holds them, this node being of role `own`
+    /// ([`crate::extbound::LinkEnds`]): read off it by every reader of the link's direction, so
+    /// each reads both bounds the handshake told.
+    pub(crate) fn link_ends(&self, own: crate::WhatAmI) -> crate::extbound::LinkEnds {
+        crate::extbound::LinkEnds {
+            own,
+            own_bound: self.local_remote_bound,
+            peer: self.peer_whatami.and_then(crate::WhatAmI::from_wire),
+            peer_bound: self.peer_remote_bound,
+        }
+    }
+
     /// Whether the negotiated patch level has the peer mark its fragment chains' boundaries, read
     /// off this row by every reader that holds it already, so the rule is written once.
     pub(crate) fn fragmentation_markers(&self) -> bool {
@@ -1375,7 +1373,7 @@ impl HandshakeFacts {
     ))]
     pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
         let node = self
-            .inbound_peer_zid
+            .remote_peer_zid
             .as_deref()
             .and_then(|zid| self.node_answers.of(zid));
         self.answered_node = node;
@@ -1641,7 +1639,6 @@ fact_doors! {
     #[cfg(feature = "action-trace")]
     fact_trace => trace: ActionTrace,
     fact_inbound_cookie => handshake.inbound_cookie: Option<SessionBytes<COOKIE_MAX>>,
-    fact_inbound_peer_zid => handshake.inbound_peer_zid: Option<SessionZid>,
     fact_remote_peer_zid => handshake.remote_peer_zid: Option<SessionZid>,
     fact_peer_whatami => handshake.peer_whatami: Option<u8>,
     #[cfg(feature = "session-unicast-accept")]
@@ -3695,8 +3692,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         ResponseSink::end_burst(self, opened)
     }
     // The reply is written into the lent slot by the one writer of the declarations a link and a
-    // group send (`LentDeclaration::TokenReply`), on the control band with the default QoS a
-    // reply with no `ext_qos` reads as.
+    // group send (`LentDeclaration::TokenReply`), at the declare QoS.
     #[cfg(feature = "liveliness-token")]
     fn send_declare_token_reply(
         &self,
@@ -3884,11 +3880,12 @@ macro_rules! write_fields {
 }
 
 /// What opening a link in the session's stats partition leaves for the two halves of the bundle:
-/// the partition's metrics for the kernel and the link's slot in them for the link. Empty
-/// without `transport-stats`.
+/// the partition's metrics for the kernel and the link's slot in them for the link, neither where
+/// the session's host keeps no registry ([`MadeIn::unregistered`]). Empty without
+/// `transport-stats`.
 struct LinkSeed {
     #[cfg(feature = "transport-stats")]
-    metrics: crate::stats_registry::TransportMetrics,
+    metrics: Option<crate::stats_registry::TransportMetrics>,
     #[cfg(feature = "transport-stats")]
     slot: Option<crate::stats_registry::LinkSlot>,
 }
@@ -3900,9 +3897,16 @@ impl LinkSeed {
     /// asks (`crate::link_facts`). A link with no ends, or a place that
     /// resolves to none, gets no slot: its link-scoped families are not
     /// recorded, rather than recorded under invented labels.
-    fn open<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
+    /// A session whose host keeps no registry opens its link in none.
+    fn open<R: SessionRuntime>(place: &R::LinkPlace, made_in: &MadeIn) -> Self {
         #[cfg(feature = "transport-stats")]
         {
+            if made_in.unregistered {
+                return Self {
+                    metrics: None,
+                    slot: None,
+                };
+            }
             let mut metrics = crate::stats_registry::TransportMetrics::default();
             let slot = R::hold_link(place).and_then(|link| {
                 crate::link::BoxedLinkDriver::link_ends(&*link)
@@ -3912,30 +3916,50 @@ impl LinkSeed {
                             .open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                     })
             });
-            Self { metrics, slot }
+            Self {
+                metrics: Some(metrics),
+                slot,
+            }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = place;
+            let _ = (place, made_in);
             Self {}
         }
     }
 }
 
-/// The namespace a session is made in, fixed for its life (`HalvesMaking::made_in`). The same
-/// type in every build, so an opener states it whatever the build: `MadeIn::default()` makes a
-/// session in none, and only a build with `routing-namespace` can name one (`MadeIn::new`).
+/// The namespace a session is made in and whether its host keeps the registry its links count
+/// into, fixed for its life (`HalvesMaking::made_in`). The same type in every build, so an opener
+/// states it whatever the build: `MadeIn::default()` makes a session in no namespace whose
+/// partition is kept, and only a build with `routing-namespace` can name one (`MadeIn::new`).
 #[derive(Clone, Debug, Default)]
 pub struct MadeIn {
     #[cfg(feature = "routing-namespace")]
     namespace: Option<Namespace>,
+    /// Whether no host reads the session's registry partition (`Self::unregistered`).
+    #[cfg(feature = "transport-stats")]
+    unregistered: bool,
 }
 
-#[cfg(feature = "routing-namespace")]
 impl MadeIn {
     /// Made in `namespace`, `None` for none.
+    #[cfg(feature = "routing-namespace")]
     pub fn new(namespace: Option<Namespace>) -> Self {
-        Self { namespace }
+        Self {
+            namespace,
+            #[cfg(feature = "transport-stats")]
+            unregistered: false,
+        }
+    }
+
+    /// For a host that keeps no registry ([`crate::stats_registry::StatsRegistry`]): the session
+    /// makes no partition of one, which nothing would read, and takes no memory for it as a link
+    /// opens. Its wire counters ([`SessionLinkActions::stats_report`]) count all the same.
+    #[cfg(feature = "transport-stats")]
+    pub fn unregistered(mut self) -> Self {
+        self.unregistered = true;
+        self
     }
 }
 
@@ -3949,11 +3973,10 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     place: R::LinkPlace,
     params: SessionInitParams,
     clock: T,
-    seed: LinkSeed,
     /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
     due: Option<DueLend<R::Word>>,
-    /// The namespace the session is made in (`Self::made_in`).
-    namespace: MadeIn,
+    /// What the session is made in (`Self::made_in`).
+    made_in: MadeIn,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -3972,7 +3995,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
     /// caller drew of the session's source (`Namespace::draw`).
     pub fn made_in(mut self, made_in: MadeIn) -> Self {
-        self.namespace = made_in;
+        self.made_in = made_in;
         self
     }
 
@@ -3988,15 +4011,15 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             place,
             params,
             clock,
-            seed,
             due,
-            namespace,
+            made_in,
         } = self;
+        let seed = LinkSeed::open::<R>(&place, &made_in);
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
             SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
-            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, namespace);
+            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, made_in);
         }
     }
 
@@ -4137,14 +4160,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let seed = LinkSeed::open::<R>(&place);
         let (link, core) = hold(HalvesMaking {
             place,
             params,
             clock,
-            seed,
             due: None,
-            namespace: MadeIn::default(),
+            made_in: MadeIn::default(),
         })?;
         Ok(Self {
             link,
@@ -4172,7 +4193,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) {
         let place = R::place_link(driver);
-        let seed = LinkSeed::open::<R>(&place);
+        let made_in = MadeIn::default();
+        let seed = LinkSeed::open::<R>(&place, &made_in);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
             Self::init_link(
@@ -4262,7 +4284,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let namespace_egress = made_in.namespace.map(Namespace::into_prefix);
         #[cfg(not(feature = "routing-namespace"))]
-        let MadeIn {} = made_in;
+        let _ = made_in;
         // R121e — seed the outbound Frame SN with `params.initial_sn`
         // so the first emitted Frame matches the value announced in
         // the OpenSyn/OpenAck body. The peer enforces this start
@@ -4291,6 +4313,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
+        // Zeroed first, so a field whose first value is zero bytes costs no store of its own: the
+        // compiler drops a store of what the memory already holds.
+        // SAFETY: `at` is valid for writes of a `SessionCore` and holds no live value.
+        unsafe { core::ptr::write_bytes(at, 0, 1) };
         write_fields!(
             at,
             SessionCore {
@@ -4317,7 +4343,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         remote_peer_zid: None::<SessionZid>,
                         peer_whatami: None::<u8>,
                         inbound_cookie: None::<SessionBytes<COOKIE_MAX>>,
-                        inbound_peer_zid: None::<SessionZid>,
                         #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
@@ -4925,10 +4950,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2825 — a copy of this session's stats-registry partition, what a host
     /// hands its registry through
-    /// [`crate::stats_registry::StatsRegistry::set_transport_metrics`].
+    /// [`crate::stats_registry::StatsRegistry::set_transport_metrics`]; an empty one for a session
+    /// that keeps none ([`MadeIn::unregistered`]).
     #[cfg(feature = "transport-stats")]
     pub fn stats_metrics(&self) -> crate::stats_registry::TransportMetrics {
-        self.tx.metrics(|metrics| metrics.clone())
+        self.tx
+            .metrics(|metrics| metrics.clone())
+            .unwrap_or_default()
     }
 
     /// R2843 — the stats registry of a node that IS this session: this node's
@@ -5077,16 +5105,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         class: crate::stats::NetworkStatsClass,
         keyexpr: impl FnOnce() -> Option<K>,
     ) -> crate::stats::NetworkStatsClass {
-        if class.payload.is_none() || self.tx.metrics(|metrics| metrics.key_filters().is_empty()) {
+        let filtered = |metrics: &mut crate::stats_registry::TransportMetrics| {
+            !metrics.key_filters().is_empty()
+        };
+        if class.payload.is_none() || self.tx.metrics(filtered) != Some(true) {
             return class;
         }
         let Some(keyexpr) = keyexpr() else {
             return class;
         };
-        let keys = self
-            .tx
-            .metrics(|metrics| metrics.key_filters().matching(keyexpr.as_ref()));
-        class.with_keys(keys)
+        self.tx
+            .metrics(|metrics| metrics.key_filters().matching(keyexpr.as_ref()))
+            .map_or(class, |keys| class.with_keys(keys))
     }
 
     /// R2825 — count one network message on the link that carries it
@@ -6573,10 +6603,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
     /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
-    /// way under it.
+    /// way under it. A session whose sends end in the call that makes them
+    /// (`SessionRuntime::SENDS_END_IN_CALL`) asks as [`RoomAsk::Waits`] whatever is named.
     #[cfg(feature = "alloc")]
     pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
         let before = self.room_ask();
+        if R::SENDS_END_IN_CALL {
+            return before;
+        }
         crate::runtime_cell::FlagCell::store(
             &self.room_spent,
             ask == RoomAsk::Spent,
@@ -6642,6 +6676,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
         #[cfg(feature = "tx-kept-chain")]
         {
+            if R::SENDS_END_IN_CALL {
+                return 0;
+            }
             let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
             crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
             before
@@ -6674,7 +6711,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return false;
             }
             self.tx.conduits.keeps_chain_for(sender)
@@ -6696,7 +6733,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         #[cfg(feature = "tx-kept-chain")]
         {
-            if sender == 0 {
+            if R::SENDS_END_IN_CALL || sender == 0 {
                 return None;
             }
             self.tx.conduits.kept_chain_sent(sender)
@@ -6720,6 +6757,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wait, and one that cannot ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]) is asked once.
     #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
+        if R::SENDS_END_IN_CALL {
+            return RoomAsk::Waits;
+        }
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
             if R::LINKS_WAIT_FOR_ROOM {
                 RoomAsk::Waits
@@ -7470,10 +7510,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `io/zenoh-transport/src/unicast/establishment/cookie.rs` @ `pub(crate) zid: ZenohIdProto,`
     /// — and its acceptor holds none of them between InitAck and OpenSyn: the
     /// state `send_init_ack` consumed is gone, and `recv_open_syn` rebuilds
-    /// from the cookie. wz keeps those four facts in four slots, one of them
-    /// twice: the peer's zid is both the accept-side `inbound_peer_zid` and
-    /// the role-agnostic routing `remote_peer_zid`, and both are the same
-    /// value off the same InitSyn, so both go and both come back.
+    /// from the cookie. wz keeps those four facts in three slots, the last two
+    /// as the peer's caps, and all of them go and come back.
     ///
     /// The caps come back through the same decoder the InitSyn went through:
     /// the cookie holds the peer's advertisement as the byte it sent
@@ -7491,7 +7529,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let whatami = head.map(|h| h.peer_whatami);
         let caps = head.map(|h| PeerInitCaps::from_init_body(Some(h.sn_res), Some(h.batch_size)));
         self.with_facts(|f| {
-            f.handshake.inbound_peer_zid = zid;
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
             #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
@@ -7821,7 +7858,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let ends = link
                 .tx
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
-            let slot = ends.map(|ends| {
+            let slot = ends.and_then(|ends| {
                 self.tx.metrics(|metrics| {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                 })
@@ -8277,12 +8314,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether this link carries `sent`, an interest of this node's or the end of one, to its peer
     /// ([`crate::extbound::carries_interest`]): read off this node's role, the one the handshake
-    /// told it the peer has and the session's policies of what it asks the peers beside it. Asked
-    /// in the one send of both (`Self::send_interest`).
+    /// told it the peer has, the bounds each end announced for the other and the session's
+    /// policies of what it asks the peers beside it. Asked in the one send of both
+    /// (`Self::send_interest`).
     pub fn carries_interest(&self, sent: crate::extbound::InterestSent) -> bool {
+        let own = self.params.whatami;
         crate::extbound::carries_interest(
-            self.params.whatami,
-            self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire),
+            self.with_facts(|facts| facts.handshake.link_ends(own)),
             sent,
             crate::extbound::PeerAsks::of(&self.params.policy),
         )
@@ -10097,17 +10135,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return;
         }
         // The zid the read made (`InitFacts::zid`): both reads refuse an INIT whose zid is no
-        // zid, and a frame built by hand that names none records none. R311qh — it is the
-        // role-agnostic routing identity on either side, so a held face exposes its remote
-        // peer's zid whichever side opened it; R86 — on the accepting side it is also the zid the
-        // next InitAck's cookie is HMAC-bound to (RFC §5.M), a slot an InitAck never touches
-        // (`r86_handle_inbound_init_ack_does_not_overwrite_peer_zid`: cross-role confusion).
-        let zid = init.zid;
-        #[cfg(feature = "session-unicast-accept")]
-        if !init.is_ack {
-            f.handshake.inbound_peer_zid = zid;
-        }
-        f.handshake.remote_peer_zid = zid;
+        // zid, and a frame built by hand that names none records none.
+        f.handshake.remote_peer_zid = init.zid;
         // R311td — the peer's WhatAmI role (raw 2-bit wire form) alongside its zid, off either
         // Init (a face may be opened from either side); the routing boundary maps wire -> the
         // graph's API-form role. The gossip-policy prerequisite ("F1").
@@ -10357,6 +10386,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::MaxLinks);
     }
 
+    /// Close this session because the node refuses to hold it: its region rules cannot place the
+    /// remote, or it would be a client node's second north-bound link. The three steps of
+    /// [`Self::close_for_capacity`], with the reason upstream closes a transport its runtime
+    /// refused with (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self.notify_new_transport_unicast(&t),`, `GENERIC`).
+    pub fn close_refused(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses
@@ -10534,8 +10572,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the peer is told as the session's `link-refusal` policy tells a link the session has no
     /// room for, the refusal zenoh makes of a link past the count it holds. Under
     /// `close-with-reason` it is told why, with the reason zenoh gives a link refused for the node
-    /// it already holds (`MAX_LINKS`); under `fin` nothing is written and the link's end is all
-    /// the peer reads, as zenoh-pico writes nothing on a link it refuses
+    /// it already holds (`MAX_LINKS`); under `fin` nothing is written and the link is closed at
+    /// once, its end all the peer reads, as zenoh-pico writes nothing on a link it refuses
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `_Z_INFO("Refusing connection as max connections currently reached");`).
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -10547,6 +10585,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     pub(crate) fn refuse_link(&self) {
         if self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin {
+            // The end is what the peer reads, so it comes now: a link left standing with nothing
+            // written ends only at its handshake's deadline, and its peer waits for that too.
+            self.link.tx.transport_available.close();
+            self.link
+                .intents
+                .record(crate::link_intent::LinkIntent::Close);
+            self.carry_link_intents();
             return;
         }
         self.send_close_with_reason(CloseReason::MaxLinks);
@@ -11062,14 +11107,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "alloc")]
-        {
-            self.dispatch_asked(stage, &message)
+        if !R::SENDS_END_IN_CALL {
+            return self.dispatch_asked(stage, &message);
         }
-        #[cfg(not(feature = "alloc"))]
-        {
-            let own = stage == DispatchStage::Fresh;
-            self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
-        }
+        let own = stage == DispatchStage::Fresh;
+        self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
     }
 
     /// Every send of a network message at `stage` but a Push's, for the sender that names no way
@@ -11511,7 +11553,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => deadline,
         };
         #[cfg(feature = "tx-kept-chain")]
-        let deadline = deadline.of_sender(self.chain_sender());
+        let deadline = if R::SENDS_END_IN_CALL {
+            deadline
+        } else {
+            deadline.of_sender(self.chain_sender())
+        };
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -13062,11 +13108,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         let form = parts.form(key)?;
-        // The network counters classify a publication by its owned message.
-        #[cfg(all(feature = "transport-stats", feature = "transport-tx-lend"))]
-        if matches!(form, PushForm::Publication(..)) {
-            return None;
-        }
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
         #[cfg(wz_egress_gate)]
@@ -14341,8 +14382,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// `None`, with nothing sent, where the owned message is what goes out
     /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]): a publication of a build that writes
-    /// none from its parts, one the counters classify by its owned message (`transport-stats`),
-    /// and every Push of a session that rewrites what it originates
+    /// none from its parts, and every Push of a session that rewrites what it originates
     /// ([`Self::rewrites_originated_keys`]), which the caller then sends. A Push the gate refuses
     /// is answered [`Probed::Sent`]: it is dropped by a rule that is not congestion.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -14403,14 +14443,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let qos = push_qos(parts.meta.qos);
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         #[cfg(feature = "transport-stats")]
-        let class = match form {
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(..) => return None,
-            PushForm::Head(_) | PushForm::Plain => self.stats_keys_of(
-                crate::network_message::named_put_stats_class(key.text(), value.len()),
-                || Some(key.text()),
+        let class = self.stats_keys_of(
+            crate::network_message::publication_stats_class(
+                0,
+                Some(key.text()),
+                parts.kind,
+                value.len(),
+                parts.meta,
+                |_| None,
             ),
-        };
+            || Some(key.text()),
+        );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let write = PushWire {
@@ -16049,18 +16092,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether the key expression this session declared as `declared` may be told to this link
-    /// (`LinkKeys::asked_for`), whose peer the session stands north of as their announcements
-    /// say (`shared_key_ids::stands_north_of`).
+    /// (`LinkKeys::asked_for`), whose peer the session stands north of as the handshake placed
+    /// them (`extbound::LinkEnds::stands_north`).
     #[cfg(feature = "keyexpr-declare-on-interest")]
     fn asked_for_on_link(&self, declared: &str) -> bool {
         let own = self.params.whatami;
         self.with_facts(|facts| {
-            let peer = facts
-                .handshake
-                .peer_whatami
-                .and_then(crate::WhatAmI::from_wire);
-            let keys = &facts.link_keys;
-            keys.asked_for(declared, crate::shared_key_ids::stands_north_of(own, peer))
+            let south = facts.handshake.link_ends(own).stands_north();
+            facts.link_keys.asked_for(declared, south)
         })
     }
 
@@ -16071,12 +16110,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keeps_key_interests(&self) -> bool {
         let own = self.params.whatami;
         self.with_facts(|facts| {
-            let peer = facts
-                .handshake
-                .peer_whatami
-                .and_then(crate::WhatAmI::from_wire);
-            let keys = &facts.link_keys;
-            keys.keeps_key_interests() && crate::shared_key_ids::stands_north_of(own, peer)
+            facts.link_keys.keeps_key_interests() && facts.handshake.link_ends(own).stands_north()
         })
     }
 
@@ -18701,7 +18735,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `inbound_opensyn_cookie`, `last_inbound_at`,
     /// `established_at` and the [`EstablishPhase`] (so [`Self::is_established`] reads `false` until
     /// the re-handshake completes), the armed keepalive worker and lease
-    /// monitor, the staged close reason, `inbound_peer_zid`,
+    /// monitor, the staged close reason, `remote_peer_zid`,
     /// `inbound_peer_init_caps`, the RX SN gate (`rx_sn`, re-seeded by
     /// the reopen handshake's OpenSyn/OpenAck), the open batching window
     /// (`transport-batching`), and the frame numbers of `tx` (re-seeded to
@@ -18773,7 +18807,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 {
                     f.handshake.inbound_opensyn_cookie = None;
                 }
-                f.handshake.inbound_peer_zid = None;
                 f.handshake.remote_peer_zid = None;
                 f.handshake.peer_whatami = None;
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
@@ -19980,7 +20013,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             a.stage_negotiated_patch(ExtChainRole::InitAck);
             // R86 — Accepting-side cookie binding per RFC §5.M
             // anti-amplification. If the inbound InitSyn already arrived
-            // (`inbound_peer_zid` slot populated by `handle_inbound`),
+            // (`remote_peer_zid` slot populated by `handle_inbound`),
             // mint a fresh cookie via HMAC-SHA256(cookie_signing_key,
             // nonce || peer_zid)[..16] and pass it as the encode override; the
             // cookie is now bound to the specific peer's claimed
@@ -19988,7 +20021,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // `params.cookie` verbatim if no peer_zid has been observed.
             // Cookie minted out of the slot first — `encode_init_with_role`
             // re-acquires `inbound_peer_init_caps` + the ext-chain mutex, so
-            // the `inbound_peer_zid` guard must drop before the encode call
+            // the `remote_peer_zid` guard must drop before the encode call
             // (non-reentrant per-profile mutex; 2b-① reentrancy discipline).
             //
             // R311y813 — the nonce is the second REQUIRED input, read from its
@@ -20044,7 +20077,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             };
             #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]
             let cookie_carried = {
-                let peer_zid: Option<SessionZid> = a.fact_inbound_peer_zid(|slot| *slot);
+                let peer_zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
                 let cookie_bytes: Option<Vec<u8>> = match (peer_zid, nonce) {
                     (Some(zid), Some(n)) => encode_accept_cookie(
                         a.params.cookie_signing_key.signing_key(),
@@ -20085,7 +20118,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // does, and the state below is then not released.
             #[cfg(all(feature = "accept-cookie", feature = "tx-lend-only"))]
             let cookie_carried = {
-                let zid: Option<SessionZid> = a.fact_inbound_peer_zid(|slot| *slot);
+                let zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
                 let peer_zid: Option<&[u8]> = zid.as_deref();
                 let mut cookie_buf = [0u8; crate::accept_cookie::LENT_MINT_COOKIE_BYTES];
                 let cookie: Option<&[u8]> = match (peer_zid, nonce) {
@@ -20523,11 +20556,10 @@ mod lent_declaration_tests {
     use super::LentDeclaration;
     use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
 
-    /// A token reply is written as the declaration of its own kind, whose envelope carries no
-    /// `ext_qos`, and leaves at the QoS a message without one reads as; a final reply leaves at
-    /// the declare QoS its envelope states. Turned red by a `TokenReply` arm that writes another
-    /// declaration or swaps its two ids, a count that is not the written length, or a `qos` that
-    /// answers the declare QoS for every kind.
+    /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
+    /// its envelope states, as the final reply after it does. Turned red by a `TokenReply` arm
+    /// that writes another declaration, swaps its two ids or leaves the `ext_qos` out, or a count
+    /// that is not the written length.
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
@@ -20535,10 +20567,13 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
+        let want = fx::stamped(fx::answering(
+            fx::declare(fx::decl_token(3, 0, Some("lv/a"))),
+            7,
+        ))
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;
@@ -20550,7 +20585,7 @@ mod lent_declaration_tests {
         assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
             reply.written_as(form).qos(),
-            crate::sample::QosLevel::DEFAULT
+            crate::declare_ext_qos::QOS_DECLARE
         );
         assert_eq!(
             LentDeclaration::FinalReply { interest_id: 7 }

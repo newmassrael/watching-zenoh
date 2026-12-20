@@ -344,15 +344,24 @@ type WaitMs = u64;
 #[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
 type WaitMs = u16;
 
-/// A pace's wait in microseconds, saturating: the widening is the narrow form's alone, since the
-/// wide one already counts in the clock's width.
+/// `ms` in microseconds, saturating.
+// Out of line: the making of a link's life converts each of its times, and a copy of the saturating
+// product is larger than the call.
+#[inline(never)]
+const fn us_of_ms(ms: u64) -> u64 {
+    ms.saturating_mul(1000)
+}
+
+/// A pace's wait in microseconds: the widening is the narrow form's alone, since the wide one
+/// already counts in the clock's width.
 #[cfg(any(feature = "retry-schedule", feature = "link-times"))]
 fn wait_us_of(wait_ms: WaitMs) -> u64 {
-    wait_ms.saturating_mul(1000)
+    us_of_ms(wait_ms)
 }
+// No product of the narrow form saturates.
 #[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
 fn wait_us_of(wait_ms: WaitMs) -> u64 {
-    u64::from(wait_ms).saturating_mul(1000)
+    u64::from(wait_ms) * 1000
 }
 
 /// The shortest wait before a round of dials comes again, in microseconds: the smallest the engine
@@ -573,6 +582,16 @@ impl RetryPace {
     /// The longest wait (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
     /// `#define _Z_SLEEP_BACKOFF_MAX_MS 1000`).
     pub const MOST_MS: u16 = 1000;
+
+    /// A pace under `rule` whose tries are over, as [`Self::end`] leaves one: what a life holds
+    /// before its open counts one.
+    const fn ended(rule: PaceRule) -> Self {
+        Self {
+            until_us: 0,
+            wait_ms: rule.first_ms(),
+            rule,
+        }
+    }
 
     /// The pace of `retry` under `rule`, counted from `start_us`.
     pub const fn from(retry: OpenRetry, rule: PaceRule, start_us: u64) -> Self {
@@ -918,18 +937,17 @@ struct TimesUs {
 impl TimesUs {
     /// `times` in microseconds, each saturating as the deadline it is added to does.
     fn of(times: LinkTimes) -> Self {
-        let us = |ms: u64| ms.saturating_mul(1000);
         Self {
-            open_us: us(times.open_timeout_ms),
-            redial_us: times.redial_ms.map(|ms| us(ms.get())),
+            open_us: us_of_ms(times.open_timeout_ms),
+            redial_us: times.redial_ms.map(|ms| us_of_ms(ms.get())),
             #[cfg(feature = "retry-schedule")]
             redial_ms: times.redial_ms.map(NonZeroU64::get),
-            dial_look_us: us(times.dial_look_ms),
-            accept_us: us(times.accept_timeout_ms),
+            dial_look_us: us_of_ms(times.dial_look_ms),
+            accept_us: us_of_ms(times.accept_timeout_ms),
             retry: times.open_retry,
             pace: times.pace,
             #[cfg(feature = "carries-reconnect-pace")]
-            first_us: us(times.reconnect.first_ms),
+            first_us: us_of_ms(times.reconnect.first_ms),
             attempt: times.reconnect.attempt_timeout,
             #[cfg(all(feature = "retry-schedule", feature = "carries-reconnect-pace"))]
             grows: times.reconnect.grows,
@@ -1153,9 +1171,7 @@ impl LinkData {
         if !self.times.grows() {
             return first_us;
         }
-        let wait_us = self
-            .redial_next_ms
-            .map_or(first_us, |ms| ms.saturating_mul(1000));
+        let wait_us = self.redial_next_ms.map_or(first_us, us_of_ms);
         let wait_ms = self.redial_next_ms.or(self.times.redial_ms).unwrap_or(0);
         self.redial_next_ms = Some(self.times.pace.after(wait_ms));
         wait_us
@@ -1235,7 +1251,7 @@ impl UnicastLink {
                 deadline_us: 0,
                 until_us: 0,
                 has_been_up: false,
-                pace: RetryPace::from(OpenRetry::Once, times.pace, 0),
+                pace: RetryPace::ended(times.pace),
                 #[cfg(feature = "retry-schedule")]
                 redial_next_ms: None,
                 rests_unreached: false,
@@ -1386,14 +1402,14 @@ impl UnicastLink {
     #[cfg(feature = "link-settings")]
     pub fn bound_dial(&mut self, times: LifeTimes) {
         if self.data.stage == DialStage::Owed {
-            self.data.dial_open_us = times.handshake_ms.map(|ms| ms.saturating_mul(1000));
+            self.data.dial_open_us = times.handshake_ms.map(us_of_ms);
             #[cfg(feature = "link-times")]
             {
                 self.data.dial_retry = times
                     .retry
                     .states()
                     .then(|| self.data.times.pace.over(times.retry));
-                self.data.dial_attempt_us = times.attempt_ms.map(|ms| ms.saturating_mul(1000));
+                self.data.dial_attempt_us = times.attempt_ms.map(us_of_ms);
             }
         }
     }
@@ -4995,7 +5011,10 @@ mod tests {
         link.input(LinkInput::Open, 0);
         link.bound_dial(LifeTimes {
             handshake_ms: Some(3),
-            ..LifeTimes::default()
+            #[cfg(feature = "link-times")]
+            retry: Default::default(),
+            #[cfg(feature = "link-times")]
+            attempt_ms: None,
         });
         assert!(link.input(LinkInput::DialPending, 0).is_empty());
         assert!(link.input(LinkInput::Tick, 3 * MS - 1).is_empty());

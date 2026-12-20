@@ -1326,8 +1326,12 @@ pub(crate) const DECLARED_KEY: &CStr = c"faults/declared/**";
 
 /// How long a run waits for what it waits for: a crossing, a get's end, a drop.
 pub(crate) const WAIT_BOUND: Duration = Duration::from_secs(10);
-/// A get's own timeout.
+/// A get's own timeout, under [`WAIT_BOUND`], where a get may go unanswered.
 pub(crate) const GET_TIMEOUT_MS: u64 = 2_000;
+/// The timeout of a get whose answer a test judges, past the test's own wait for the get's end:
+/// a host that stalls then ends no get before its answer is read, and a get that ends with none
+/// lost it. One whose end is lost too reds at [`WAIT_BOUND`].
+pub(crate) const ANSWERED_GET_TIMEOUT_MS: u64 = 2 * WAIT_BOUND.as_millis() as u64;
 
 pub(crate) unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
@@ -1548,11 +1552,12 @@ pub(crate) unsafe fn payload() -> z_owned_bytes_t {
 pub(crate) unsafe fn get(
     session: &z_owned_session_t,
     closure: &mut z_owned_closure_reply_t,
+    timeout_ms: u64,
 ) -> ZResult {
     let ke = view(ASK_KEY);
     let mut opts: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut opts);
-    opts.timeout_ms = GET_TIMEOUT_MS;
+    opts.timeout_ms = timeout_ms;
     z_get(
         z_session_loan(session),
         z_view_keyexpr_loan(&ke),
@@ -1685,7 +1690,11 @@ impl Pair {
             let replies = self.counts.replies.load(Ordering::SeqCst);
             let over = self.counts.gets_over.load(Ordering::SeqCst);
             let mut closure = reply_closure(&self.counts);
-            assert_eq!(get(self.dialler(), &mut closure), Z_OK, "a get is taken");
+            assert_eq!(
+                get(self.dialler(), &mut closure, GET_TIMEOUT_MS),
+                Z_OK,
+                "a get is taken"
+            );
             assert!(
                 wait_for(WAIT_BOUND, || self.counts.gets_over.load(Ordering::SeqCst)
                     > over),

@@ -410,11 +410,10 @@ unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
 fn print_pools() {
     use wz_capi_pico::object_pool::{
         zext_object_pool_get_kind, zext_object_pool_kind_t, ZEXT_OBJECT_POOL_KIND_GET,
-        ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
-        ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK,
+        ZEXT_OBJECT_POOL_KIND_PAYLOAD, ZEXT_OBJECT_POOL_KIND_SAMPLE,
     };
 
-    for kind in 0..=ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK {
+    for kind in 0..=ZEXT_OBJECT_POOL_KIND_PAYLOAD {
         let mut pool = zext_object_pool_kind_t::default();
         // SAFETY: `pool` is this frame's, of the size it states.
         if unsafe { zext_object_pool_get_kind(kind, &mut pool) } != Z_OK || pool.bytes == 0 {
@@ -423,9 +422,7 @@ fn print_pools() {
         let name = match kind {
             ZEXT_OBJECT_POOL_KIND_SAMPLE => "samples",
             ZEXT_OBJECT_POOL_KIND_GET => "gets",
-            ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK => "small-payload-blocks",
-            ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK => "medium-payload-blocks",
-            ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK => "large-payload-blocks",
+            ZEXT_OBJECT_POOL_KIND_PAYLOAD => "payload-bytes",
             _ => "other",
         };
         println!(

@@ -98,8 +98,7 @@ get	W	entry	wz_capi_pico::session::open_session_handle
 get	W	entry	wz_capi_pico::keyexpr::*
 get	W	entry	*KeyText*
 get	W	entry	wz_capi_pico::abi::*
-get	W	entry	wz_capi_pico::pubsub::read_moved_bytes
-get	W	entry	wz_capi_pico::pubsub::take_moved_bytes
+get	W	entry	wz_capi_pico::bytes::take_moved_bytes
 get	W	entry	wz_capi_pico::get::order_get
 get	W	entry	wz_capi_pico::get::session_source
 get	W	entry	*get::GetShape>::of
@@ -158,7 +157,10 @@ get	W	request	*TxSink*
 get	W	request	*TxLender*
 get	W	request	*>::tx_slot_*
 get	W	request	*>::write_owed
-get	W	request	*>::wait_for_room
+get	W	request	*>::wait_for_room*
+# the link's own send bodies, which the read's row for every other body of the link would take
+get	W	request	<wz_runtime_coop::stream_link::StreamFlow<*>::hand_over
+get	W	request	<wz_runtime_coop::stream_link::StreamFlow<*>::room_for
 get	W	request	wz_session_core::frame_encode::*
 get	W	request	*StreamSocket>::write
 get	W	request	*SessionLinkActions*>::dispatch_network_message_in*

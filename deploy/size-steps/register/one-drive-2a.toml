@@ -1,0 +1,13 @@
+title = "one read, step 2a: every wait's due read off the rows, no bound kept"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-2"
+change = "Id1f4e4be7590977e63ce0c8a100ea549f9212ad8"
+families = ["read-turn", "peers", "lease", "multicast", "rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+estimate = [800, 1400]
+# Step 2a: a wait walks its rows for their dues in every form; nothing bounds them beside the rows.
+deletes = ["RowsTimers", "SessionTimers", "SessionTimers::arm", "SessionTimers::arm_earlier", "SessionTimers::lower", "SessionTimers::walk", "SessionTimers::begin_walk", "Session::walk_dues", "Session::timers_due_us", "Session::due_bound", "Session::settle_timers", "bound_came", "Session::wait_due's rows form", "DueWord::lower_bound", "DueLend's bound", "RowWake's bound"]
+after = ["one-drive-1b"]

@@ -144,48 +144,17 @@ fn a_tcp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
 /// The ports of a transport the program supplies, listened on again after the open.
 #[cfg(feature = "app-transport")]
 mod app {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
     };
-    use wz_session_core::app_transport::{
-        AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-    };
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 
     use super::*;
     use crate::tests::app_links;
     use crate::Session;
-
-    /// The program's table of links, behind a lock of the test's own.
-    struct Table(Mutex<AppLinkTable>);
-
-    impl TableLock for Table {
-        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-            call.run(&mut self.0.lock().unwrap())
-        }
-    }
-
-    /// The program's table behind a lock of the test's own that counts each call under it that
-    /// moved the table's room for rows (`AppLinkTable::room`) once an earlier call had taken some:
-    /// a growth of the table after its room was first taken.
-    struct Watched {
-        table: Mutex<AppLinkTable>,
-        grew: Arc<AtomicUsize>,
-    }
-
-    impl TableLock for Watched {
-        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-            let mut table = self.table.lock().unwrap();
-            let room = table.room();
-            let ran = call.run(&mut table);
-            if room > 0 && table.room() != room {
-                self.grew.fetch_add(1, Ordering::Relaxed);
-            }
-            ran
-        }
-    }
 
     /// A program that takes every open and keeps the handle of the last listener it opened (`.0`),
     /// which it accepts streams on.
@@ -239,7 +208,7 @@ mod app {
         let held = Arc::new(AtomicBool::new(true));
         let (config, policy) = listening_again_config(scheme, at);
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(Holding(Arc::clone(&held))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
@@ -283,13 +252,9 @@ mod app {
             let at = SocketAddr::new(SESSION_HOST, PORT);
             let (config, policy) = listening_again_config("tcp", at);
             let most = crate::arena::links_of(&config).expect("the links are counted");
-            let grew = Arc::new(AtomicUsize::new(0));
             let listener = Arc::new(Mutex::new(None));
             let transport = Arc::new(AppTransport::new(
-                Box::new(Watched {
-                    table: Mutex::new(AppLinkTable::new()),
-                    grew: Arc::clone(&grew),
-                }),
+                AppLinkTable::new(),
                 Box::new(Listening(Arc::clone(&listener))),
             ));
             let links = app_links(SessionTransport::new(
@@ -331,16 +296,13 @@ mod app {
                     transport.accepted(listener, &remote).is_ok(),
                     "CONTROL: seed {seed:#x}: stream {at} of {most} is accepted"
                 );
+                assert_eq!(
+                    transport.with(|table| table.room()),
+                    room,
+                    "seed {seed:#x}: the table grew after the open first took its room, by \
+                     stream {at} of {most} accepted"
+                );
             }
-            assert_eq!(
-                (
-                    grew.load(Ordering::Relaxed),
-                    transport.with(|table| table.room())
-                ),
-                (0, room),
-                "seed {seed:#x}: the table grew after the open first took its room, by its \
-                 listener or one of {most} links accepted"
-            );
             uncounted(|| drop(engine));
         });
     }

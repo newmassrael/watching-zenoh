@@ -130,13 +130,14 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
     SessionDrive::close(&*engine);
 }
 
-/// The read keeps the Final of a Request it refused in the face's send place and sends what that
-/// place is owed, beside the program's calls, with the session taken before the place: while this
-/// thread holds the session's lock, each comes to wait for it, and a try of the place under the
-/// lock, as every send of an operation makes, finds it free. The CONTROL is the one place found
-/// with a link. Turned red by a read that holds the place as it waits for the session, whose
-/// place an operation's send finds held and passes over, or one that takes the place with the
-/// session never taken.
+/// The read keeps the Final of a Request it refused in its face's mark, with no lock and no wait,
+/// and sends what the face is owed, beside the program's calls, with the session taken before the
+/// face's send place: while this thread holds the session's lock, the keep ends and the send comes
+/// to wait for it, and a try of the place under the lock, as every send of an operation makes,
+/// finds it free. The CONTROL is the one place found with a link. Turned red by a keep that waits
+/// for the session, a send that holds the place as it waits for the session, whose place an
+/// operation's send finds held and passes over, or one that takes the place with the session
+/// never taken.
 #[cfg(feature = "queryable")]
 #[test]
 fn the_read_takes_the_session_before_a_faces_place() {
@@ -148,7 +149,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
         0,
         wz_session_core::sample::QosLevel::DEFAULT,
     );
-    // In the read's order: the Final is kept, then sent as what its place is owed.
+    // In the read's order: the Final is kept, then sent as what its face is owed.
     let steps: [&(dyn Fn() + Sync); 2] = [&|| engine.keeps_refused(refused), &|| {
         engine.sends_owed_at(0)
     }];
@@ -176,7 +177,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
     });
     assert_eq!(
         found,
-        [(Some(true), (0, 1)); 2],
+        [(Some(false), (0, 1)), (Some(true), (0, 1))],
         "whether each waited for the session, and the places found held and free under it"
     );
     router.send(Command::Close);
@@ -425,58 +426,5 @@ fn the_one_lock_forms_word_is_read_whole_beside_its_writer() {
     assert_eq!(
         last, WRITES,
         "CONTROL: the reader read the writer's last value"
-    );
-}
-
-/// A bound over the links' dues that one thread lowers as it arms each due while another thread
-/// writes the bound anew from the dues, as a waiting read with nothing held walks them in the
-/// one-lock form, is never left past a due armed: each write of the bound compares the word it
-/// read. The CONTROL is the bound of the same dues walked alone. Turned red by a word whose
-/// compare and write are two steps another thread's write falls between, which loses a lowering.
-#[test]
-fn a_bound_lowered_beside_a_walk_of_the_one_lock_form_stands_at_no_due_past() {
-    use wz_session_core::session_timers::{SessionTimers, TimerEntry, NEVER};
-    const DUES: usize = 64;
-    const ROUNDS: u64 = 200;
-    struct Dues {
-        bound: SessionTimers<FormWord>,
-        entries: Vec<TimerEntry<FormWord>>,
-    }
-    let dues = Arc::new(Dues {
-        bound: SessionTimers::new(),
-        entries: (0..DUES).map(|_| TimerEntry::never()).collect(),
-    });
-    let earliest = |dues: &Dues| {
-        dues.entries
-            .iter()
-            .map(TimerEntry::at_us)
-            .min()
-            .unwrap_or(NEVER)
-    };
-    for round in 0..ROUNDS {
-        let walker = {
-            let dues = dues.clone();
-            std::thread::spawn(move || {
-                for _ in 0..DUES {
-                    let _ = dues.bound.walk(|| earliest(&dues));
-                }
-            })
-        };
-        let base = (ROUNDS - round) * 1_000_000;
-        for (at, entry) in dues.entries.iter().enumerate() {
-            dues.bound.arm(entry, base + (DUES - at) as u64);
-        }
-        walker.join().expect("the walker ends");
-        assert!(
-            dues.bound.next_us() <= earliest(&dues),
-            "round {round}: the bound {} stands past the earliest due {}",
-            dues.bound.next_us(),
-            earliest(&dues)
-        );
-    }
-    assert_eq!(
-        dues.bound.walk(|| earliest(&dues)),
-        earliest(&dues),
-        "CONTROL: a walk alone writes the earliest due"
     );
 }

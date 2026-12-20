@@ -8,19 +8,14 @@
 //! ## What is measured
 //!
 //! - Each sample the history gives is handed with every byte the publisher put, in the order put.
-//! - Its payload is as the build's `held-payload-pieces` policy says: under `whole`, the default,
-//!   one piece the contiguous view answers for; under `fragments`, the pieces the sample lies in
-//!   across the subscriber's chunks, more than one, which the contiguous view refuses.
+//! - Its payload is lent as the pieces the sample lies in across the subscriber's chunks, more
+//!   than one, which the contiguous view refuses: nothing is laid whole for the call.
 //!
 //! ## What keeps it non-vacuous
 //!
 //! Each payload is several times a chunk's bytes, so a sample held back lies across several
 //! chunks; and the subscriber is declared once the cache's declaration has crossed the link, its
-//! history waited for, so the samples the assertions read came through the hold-back. The
-//! `fragments` leg is the build with `WZ_POLICY_HELD_PAYLOAD_PIECES=fragments` in its environment.
-//! A leg states the value it expects in `WZ_TEST_HELD_PAYLOAD_PIECES`, which the test holds the
-//! build's value to, so a leg whose build did not take its policy fails rather than repeating
-//! the other; each sample's pieces are written to the test's output for the leg's report.
+//! history waited for, so the samples the assertions read came through the hold-back.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
@@ -55,7 +50,6 @@ use wz_capi_pico::{
     z_slice_data, z_slice_len, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     z_view_slice_loan, Z_OK,
 };
-use wz_session_core::policy::{HeldPayloadPieces, Original, SessionPolicy};
 
 use crate::streams::Streams;
 use crate::world::{Node, World};
@@ -78,12 +72,6 @@ const SAMPLE_BYTES: usize = 384;
 
 /// World time past a publisher's declaration by which the dialler holds it: a few turns.
 const CACHE_DECLARED_MS: u64 = 100;
-
-/// The build's `held-payload-pieces`: the value a session of the pico ABI opens at, which the
-/// build alone chooses.
-fn held_pieces() -> HeldPayloadPieces {
-    SessionPolicy::of_original(Original::ZenohPico).held_payload_pieces()
-}
 
 /// The payload of sample `n`: bytes no two samples share at any offset.
 fn payload(n: u8) -> Vec<u8> {
@@ -179,7 +167,7 @@ unsafe fn publisher_with_history(
 }
 
 #[test]
-fn held_samples_across_chunks_are_handed_whole_or_in_pieces_as_the_policy_says() {
+fn held_samples_across_chunks_are_handed_in_their_pieces() {
     let _program = crate::programs::admit();
     unsafe {
         let world = World::new();
@@ -250,23 +238,12 @@ fn held_samples_across_chunks_are_handed_whole_or_in_pieces_as_the_policy_says()
             .collect();
         let put: Vec<Vec<u8>> = (0..SAMPLES).map(payload).collect();
         assert_eq!(bytes, put, "every byte put, in the order put");
-        let policy = held_pieces();
-        if let Ok(expected) = std::env::var("WZ_TEST_HELD_PAYLOAD_PIECES") {
-            assert_eq!(policy.id(), expected, "the build took the leg's policy");
-        }
-        let pieces: Vec<usize> = handed.iter().map(|(pieces, _, _)| *pieces).collect();
-        eprintln!("held-payload-pieces {}: pieces {pieces:?}", policy.id());
         for (pieces, contiguous, _) in &handed {
-            if policy == HeldPayloadPieces::Fragments {
-                assert!(*pieces > 1, "lent in the pieces it lies in: {pieces}");
-                assert!(
-                    !contiguous,
-                    "the contiguous view refuses a payload of pieces"
-                );
-            } else {
-                assert_eq!(*pieces, 1, "laid whole in one piece");
-                assert!(*contiguous, "the contiguous view answers for one piece");
-            }
+            assert!(*pieces > 1, "lent in the pieces it lies in: {pieces}");
+            assert!(
+                !contiguous,
+                "the contiguous view refuses a payload of pieces"
+            );
         }
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),

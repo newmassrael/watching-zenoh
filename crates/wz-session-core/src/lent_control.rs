@@ -954,8 +954,7 @@ pub enum LentDeclaration<'a> {
         /// The keyexpr, literal.
         keyexpr: &'a str,
     },
-    /// The answer to an interest in liveliness tokens for one held token, written as the token
-    /// responder answers: its envelope carries no `ext_qos` in either form.
+    /// The answer to an interest in liveliness tokens for one held token.
     #[cfg(feature = "liveliness-token")]
     TokenReply {
         /// The held token's id.
@@ -1226,8 +1225,6 @@ impl LentDeclaration<'_> {
             } => {
                 let pieces = KeyPieces::of(namespace, 0, Some(keyexpr));
                 DeclarationFields {
-                    // The token responder's reply: its envelope carries no `ext_qos`.
-                    qos: false,
                     id: Some(token_id),
                     key: Some((0, pieces.held())),
                     ..DeclarationFields::envelope(
@@ -1453,13 +1450,8 @@ impl<'d> WrittenDeclaration<'d, '_> {
 
     /// The QoS the declaration is framed and sent at, as its owned `Declare` is read
     /// (`declare_ext_qos::read_declare_qos`): the declare QoS, which a `stamped` envelope
-    /// carries and an `implied` one means. A token reply's envelope carries no `ext_qos` in
-    /// either form, so it is read as any unstamped Declare of the form is.
+    /// carries and an `implied` one means.
     pub fn qos(&self) -> crate::sample::QosLevel {
-        #[cfg(feature = "liveliness-token")]
-        if let LentDeclaration::TokenReply { .. } = self.declaration {
-            return crate::declare_ext_qos::unstamped_declare_qos(self.form);
-        }
         QOS_DECLARE
     }
 
@@ -1681,41 +1673,6 @@ mod tests {
             crate::policy_binding::in_build(form) == DeclareQosExt::Stamped,
             declare,
         ))
-    }
-
-    /// A peer's answer to the interest `interest_id` declaring the token `token_id` on `keyexpr`,
-    /// inline: what a token responder's reply is held to, with no `ext_qos` in either form. Built
-    /// where a test that reads it is: `a_token_reply_of_one_kind_is_a_peers_reply` and
-    /// `the_one_writer_of_a_declaration_writes_its_kind_alone`.
-    #[cfg(all(
-        feature = "liveliness-token",
-        feature = "declare-subscriber",
-        any(
-            all(
-                feature = "declare-queryable",
-                any(
-                    feature = "session-multicast",
-                    all(
-                        feature = "declare-keyexpr",
-                        feature = "declare-token",
-                        feature = "declare-undeclare"
-                    )
-                )
-            ),
-            all(
-                feature = "alloc",
-                any(feature = "session-multicast", feature = "tx-lend-only")
-            )
-        )
-    ))]
-    fn peer_token_reply(token_id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
-        fx::answering(
-            fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
-            interest_id,
-        )
-        .try_as_borrowed()
-        .expect("a fixture has a borrowed view")
-        .encode_to_vec()
     }
 
     /// The bytes the one writer lays out for a declaration, which its count counts, and the arm
@@ -1954,7 +1911,14 @@ mod tests {
                             keyexpr,
                             interest_id
                         }),
-                        (peer_token_reply(token_id, keyexpr, interest_id), TOKEN),
+                        (
+                            peer_in(
+                                DeclareQosExt::Stamped,
+                                Some(interest_id),
+                                fx::decl_token(token_id, 0, Some(keyexpr))
+                            ),
+                            TOKEN
+                        ),
                         "token reply {token_id} {keyexpr:?} {interest_id}"
                     );
                     compared += 1;
@@ -2803,10 +2767,10 @@ mod tests {
     }
 
     /// The lent declaration a session or a group writes is the owned one's bytes in
-    /// either form, and is framed at the declare QoS, a token reply too under `implied`. Compiled
-    /// where the lent declaration is (`LentDeclaration`). Turned red by an envelope that stamps
-    /// under `implied` (`lent_control::envelope_chain`), or a token reply framed at the default
-    /// QoS under `implied` (`WrittenDeclaration::qos`).
+    /// either form, and is framed at the declare QoS. Compiled where the lent declaration is
+    /// (`LentDeclaration`). Turned red by an envelope that stamps under `implied`
+    /// (`lent_control::envelope_chain`), or a QoS other than the declare one
+    /// (`WrittenDeclaration::qos`).
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     #[test]
     fn an_implied_lent_declare_is_written_as_zenoh_picos_and_framed_at_the_declare_qos() {
@@ -2817,20 +2781,6 @@ mod tests {
             assert_eq!(bytes, expected, "{form:?}");
             assert_eq!(written.encoded_len(), expected.len(), "{form:?}");
             assert_eq!(written.qos(), QOS_DECLARE, "{form:?}");
-        }
-        #[cfg(feature = "liveliness-token")]
-        {
-            use crate::policy_binding::PolicyValue;
-            let reply = LentDeclaration::TokenReply {
-                token_id: 3,
-                keyexpr: "demo/t",
-                interest_id: 42,
-            };
-            let at = |form| reply.written_as(form).qos();
-            assert_eq!(at(DeclareQosExt::Stamped), QosLevel::DEFAULT);
-            if <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied) {
-                assert_eq!(at(DeclareQosExt::Implied), QOS_DECLARE);
-            }
         }
     }
 
@@ -2889,9 +2839,11 @@ mod tests {
 
     /// The one writer of the declarations a link and a group send writes each kind as the
     /// declaration of that kind alone, counts it as long as it is, and reads the declare QoS off
-    /// every kind but the token reply, whose envelope carries none; a key past the protocol's
-    /// bound is refused and counted as nothing. Turned red by an arm that writes another kind's
-    /// declaration or other arguments, or a QoS its envelope does not carry.
+    /// it, a token reply's too, as zenoh's router answers with it
+    /// (`zenoh/src/net/routing/hat/peer/interests.rs` @ `ext_qos: declare::ext::QoSType::DECLARE,`);
+    /// a key past the protocol's bound is refused and counted as nothing. Turned red by an arm
+    /// that writes another kind's declaration or other arguments, or an envelope that leaves the
+    /// declare QoS out.
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
@@ -2929,6 +2881,19 @@ mod tests {
                     fx::decl_subscriber(300, 5, Some("demo/s")),
                 ),
             ),
+            #[cfg(feature = "liveliness-token")]
+            (
+                LentDeclaration::TokenReply {
+                    token_id: 3,
+                    keyexpr: "demo/t",
+                    interest_id: 42,
+                },
+                peer_in(
+                    DeclareQosExt::Stamped,
+                    Some(42),
+                    fx::decl_token(3, 0, Some("demo/t")),
+                ),
+            ),
         ];
         for (declaration, expected) in &cases {
             let bytes =
@@ -2938,22 +2903,6 @@ mod tests {
             assert_eq!(
                 declaration.written_as(DeclareQosExt::Stamped).qos(),
                 QOS_DECLARE
-            );
-        }
-        #[cfg(feature = "liveliness-token")]
-        {
-            let reply = LentDeclaration::TokenReply {
-                token_id: 3,
-                keyexpr: "demo/t",
-                interest_id: 42,
-            };
-            assert_eq!(
-                written_by(&reply.written_as(DeclareQosExt::Stamped)).expect("written"),
-                peer_token_reply(3, "demo/t", 42)
-            );
-            assert_eq!(
-                reply.written_as(DeclareQosExt::Stamped).qos(),
-                QosLevel::DEFAULT
             );
         }
         let past = "k".repeat(usize::from(u16::MAX) + 1);

@@ -761,7 +761,9 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
 
 /// A hold that moves what the write filters' words are read off but nothing a plan stands on
 /// (another filter declared and undeclared, which moves the session's own declarations alone)
-/// keeps every plan: the next bare put is written from it, its key named no more. CONTROL: a
+/// keeps every plan: the next bare put is written from it, its key named no more. A put the build
+/// keeps itself (`HeldPuts`) stands on the words too, so that hold forgets it: the next bare put
+/// names its key once and is kept again. CONTROL: a
 /// peer's declaration, which a plan stands on (`PlanInputs`), forgets it, and the put after it
 /// names its key and plans again. Turned red by a walk of the words that forgets the plans when
 /// any of its inputs moved (`Declarations::publish_verdicts_at`), not only those a plan stands on.
@@ -801,8 +803,8 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
-            "the plan stands past another filter's declaration and undeclaration"
+            (true, !cfg!(wz_prepared_puts), Some(true)),
+            "a plan stands past another filter's declaration and undeclaration, a put kept does not"
         );
         let named = namings(&engine);
         assert_eq!(
@@ -810,10 +812,11 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(
-            namings(&engine),
-            named,
-            "written from the plan, its key named no more"
+            namings(&engine) - named,
+            usize::from(cfg!(wz_prepared_puts)),
+            "written from the plan, its key named no more, or named once to be kept again"
         );
+        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
 
         let written = before.1;
         router.send(Command::DeclareSubscriber(2, "demo/x"));
@@ -911,15 +914,14 @@ where
 }
 
 /// Where each face's leg is sent apart, and where every face is sent under the session's send lock,
-/// the bare puts of a publisher after the first two are sent as the take of the second prepared
-/// them, with nothing of the session taken but the place they are sent under: the first plans
-/// its way under a take, the second is written from the plan under a take and prepares it, and
-/// each after it takes nothing and still reaches the router. A way stated again forgets what was
-/// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
+/// the bare puts of a publisher after the first are sent as the take of the first kept them, with
+/// nothing of the session taken but the place they are sent under: each takes nothing and still
+/// reaches the router. A way stated again forgets what was kept as its hold lets go, so the next
+/// bare put takes the session again. CONTROL: a put
 /// that brings its own facts takes the session at each put and is never sent as prepared. Turned
 /// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
-/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
-/// `Session::put_leg`).
+/// moved its way (`HeldPuts::forget_all`), or by one the first take did not keep
+/// (`Session::keep_plan`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
@@ -941,13 +943,13 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
         bare_puts(5);
         assert_eq!(
             takes(&engine) - taken,
-            2,
-            "the put that plans and the one that prepares take the session"
+            1,
+            "the first put alone takes the session"
         );
         assert_eq!(
             prepared(&engine) - ready,
-            3,
-            "each put after them is sent as prepared"
+            4,
+            "each put after it is sent as prepared"
         );
         sim.reads_until(&engine, "the router to receive the puts", || {
             router.seen(|s| s.pushes) == 5
@@ -968,13 +970,13 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
         bare_puts(3);
         assert_eq!(
             takes(&engine) - taken,
-            2,
-            "a way stated again is planned and prepared again under takes"
+            1,
+            "a way stated again is kept again under one take"
         );
         assert_eq!(
             prepared(&engine) - ready,
-            1,
-            "and the put after them is sent as prepared"
+            2,
+            "and the puts after it are sent as prepared"
         );
 
         let (taken, ready) = (takes(&engine), prepared(&engine));
@@ -1103,7 +1105,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 /// sent as prepared nor from the plan. A put decided under the same hold after the write does not
 /// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
 /// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
-/// `forget`) or the prepared put (`PreparedPuts::forget_all`).
+/// `forget`) or the prepared put (`HeldPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
@@ -1186,8 +1188,8 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
         }
         assert_eq!(
             prepared(&engine) - ready,
-            3,
-            "each put after the one that plans and the one that prepares"
+            4,
+            "each put after the one that keeps them"
         );
         sim.reads_until(&engine, "the router to receive the puts", || {
             router.seen(|s| s.pushes) == 5
@@ -1201,12 +1203,11 @@ fn ways(engine: &IpEngine) -> usize {
     engine.takes.ways.load(Ordering::SeqCst)
 }
 
-/// A publisher's bare put is asked for as prepared before its way is read: the plan a take found
-/// standing says what its filter's word would, so a prepared put reads no word. Where every face
+/// A publisher's bare put is asked for as prepared before its way is read: the put a take kept
+/// says what its filter's word would, so a prepared put reads no word. Where every face
 /// shares the send lock a put of a row no put is kept for takes no lock to learn so, as a put held
 /// back takes none (`HeldPuts::marked`).
-/// CONTROL: the put that plans and the one that prepares read it once each, and every put reaches
-/// the router. Turned red by a build that reads a put's way before it asks for the prepared put
+/// CONTROL: the put that keeps those after it reads it once, and every put reaches the router. Turned red by a build that reads a put's way before it asks for the prepared put
 /// (`Session::put_on_links`), or that never asks for it (`Session::put_prepared`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -1225,13 +1226,13 @@ fn a_prepared_put_reads_no_way_where_it_is_asked_for_first() {
         }
         assert_eq!(
             prepared(&engine) - ready,
-            3,
-            "each put after the one that plans and the one that prepares"
+            4,
+            "each put after the one that keeps them"
         );
         assert_eq!(
             ways(&engine) - read,
-            2,
-            "CONTROL: the two puts no plan prepared read the word, the prepared ones none"
+            1,
+            "CONTROL: the put that kept the others read the word, the prepared ones none"
         );
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 5
@@ -1256,7 +1257,7 @@ fn prepared_puts_reach_the_router_at_rest_and_in_a_window_each_counted_once() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        // The first plans the way and the second is sent by the take that prepares those after it.
+        // The first keeps those after it.
         for _ in 0..2 {
             assert_eq!(
                 engine.publish_filtered(filter, b"v", super::bare()),
@@ -1478,10 +1479,11 @@ fn filter_rows(engine: &IpEngine) -> usize {
 /// A put through a publisher's write filter looks the filter's row up once, for its plan, its
 /// filter's answer and the head its plain way wrote, which the leg's send writes it from: a planned
 /// bare put and a put with options once each, and the first bare put with no plan once more, to
-/// plan its way. The put with options is still written from that head where its build names
-/// the key by the head's declaration. CONTROL: a publish no publisher made has no row to look up.
-/// Turned red by a leg that looks the row up again to find the head, or by a put with options
-/// handed no head by its decision.
+/// plan its way. Where the build keeps the put itself (`HeldPuts`) the bare put after the first is
+/// sent as kept and looks up no row. The put with options is still written from that head where its
+/// build names the key by the head's declaration. CONTROL: a publish no publisher made has no row
+/// to look up. Turned red by a leg that looks the row up again to find the head, by a first put its
+/// take does not keep, or by a put with options handed no head by its decision.
 #[test]
 fn a_put_looks_its_write_filters_row_up_once() {
     each_seed(|seed| {
@@ -1508,8 +1510,8 @@ fn a_put_looks_its_write_filters_row_up_once() {
         );
         assert_eq!(
             filter_rows(&engine) - before,
-            1,
-            "a planned put looks it up once"
+            usize::from(cfg!(not(wz_prepared_puts))),
+            "a planned put looks it up once, and a kept one not at all"
         );
 
         let options = PublishOptions::put();
@@ -2204,6 +2206,90 @@ mod searches {
     use super::super::sim::every_schedule;
     use super::*;
     use wz_host_sync::model::scope;
+    use wz_session_core::qos::CongestionControl;
+
+    /// Puts of one publisher on two threads while one of them has its prepared put forgotten and
+    /// kept again: whichever thread reads the slot and whichever writes it, each is alone there
+    /// under the puts' lock, so no put is sent from a slot half written, and every put reaches the
+    /// router once. The CONTROL is that among the schedules a put beside the other thread's was
+    /// sent as prepared and one took the session. Turned red by a read (`Session::prepared_of`) or
+    /// a keep (`Session::put_on_faces`) of a prepared put under no lock of theirs, at which the
+    /// slots name both threads (`HeldPuts`, in a build with the model checker).
+    #[test]
+    fn a_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        /// The puts of the two threads, which no more than each send as prepared.
+        const BESIDE: usize = 4;
+        let seen: Arc<[AtomicUsize; BESIDE + 1]> =
+            Arc::new(core::array::from_fn(|_| AtomicUsize::new(0)));
+        let counted = Arc::clone(&seen);
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            // Blocking, so that a put that meets the other's send waits for it and is not dropped.
+            let params = PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .plain_put_params()
+                .expect("a plain put");
+            let (_hold, filter) = way_sent_by(sim, &engine, &router, "demo/x", params);
+            let bare_put = || {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            };
+            for _ in 0..3 {
+                bare_put();
+            }
+            assert!(
+                engine.prepared_stands(filter),
+                "CONTROL: a put is kept before the threads start"
+            );
+            let ready = prepared(&engine);
+            scope(|threads| {
+                let keeper = threads.spawn(|| {
+                    engine
+                        .declare_entity_on_wire(
+                            "other/s",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::EntityOrder::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .map(|_| ())
+                        .expect("a session with rows left declares");
+                    bare_put();
+                    bare_put();
+                });
+                // A thread of its own, so that the keeper, which the join lets run first, is one
+                // preemption away from a put read beside its keep.
+                let beside = threads.spawn(|| {
+                    bare_put();
+                    bare_put();
+                });
+                keeper.join();
+                beside.join();
+            });
+            let sent = prepared(&engine) - ready;
+            counted[sent].fetch_add(1, Ordering::Relaxed);
+            sim.reads_until(&engine, "the router to receive every put", || {
+                router.seen(|s| s.pushes) == 3 + BESIDE
+            });
+        });
+        let met = |sent: usize| seen[sent].load(Ordering::Relaxed) > 0;
+        assert!(
+            (1..=BESIDE).any(met),
+            "CONTROL: a put of the two threads was sent as prepared"
+        );
+        assert!(
+            (0..BESIDE).any(met),
+            "CONTROL: one of them took the session"
+        );
+    }
 
     /// A put after another thread's hold that wrote: that hold forgot the prepared put as it let
     /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes

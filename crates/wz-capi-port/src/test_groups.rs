@@ -18,7 +18,7 @@ use wz_platform::os::{Mutex, MutexGuard};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableCall, TableLock};
+use wz_session_core::app_transport::{AppPort, AppTransport};
 
 /// One group link a member's stack opened.
 struct Joined {
@@ -64,7 +64,7 @@ impl Groups {
     pub fn transport(self: &Arc<Self>, member: u8) -> Arc<AppTransport> {
         let own = Arc::new(Mutex::new(Weak::new()));
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(Stack {
                 groups: Arc::clone(self),
                 member,
@@ -128,14 +128,5 @@ impl AppPort for Stack {
         self.groups
             .joined()
             .retain(|j| !(j.member == self.member && j.link == link));
-    }
-}
-
-/// A member's table of links, under a lock of its own.
-struct Table(Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock())
     }
 }

@@ -595,7 +595,8 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
 /// `_Z_INFO("Refusing connection as max connections currently reached");`). The listener asks its
 /// admission at the OpenSyn, once its InitAck went, so the refused peer reads the InitAck first.
 /// Either way the face that holds the node stands. Turned red by an admission's refusal that does
-/// not read the policy (`refuse_link` of the session core). Run under each seed of `SEEDS`.
+/// not read the policy (`refuse_link` of the session core), or a `fin` refusal that leaves the
+/// link standing until its handshake's deadline. Run under each seed of `SEEDS`.
 #[cfg(feature = "link-admission")]
 #[test]
 fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says() {
@@ -653,10 +654,14 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 "{value:?}: the OpenSyn goes whole"
             );
             let mut read = Vec::new();
-            // A Close is given time to leave before the link ends.
-            sim.turns_with_time(10, "the listener to refuse the link", || {
-                read_to_end(&second, &mut read)
-            });
+            // A Close is given time to leave before the link ends; under `fin` nothing is to leave,
+            // and the link ends with the clock standing, before its handshake's deadline.
+            let refused = || read_to_end(&second, &mut read);
+            if value == LinkRefusal::Fin {
+                sim.turns_until("the listener to end the refused link at once", refused);
+            } else {
+                sim.turns_with_time(10, "the listener to refuse the link", refused);
+            }
             assert_eq!(
                 read, told,
                 "{value:?}: what the refused peer reads past the InitAck {ack:?}"
@@ -1234,22 +1239,44 @@ fn a_port_held_right_after_the_seat_is_handed_on_is_left_out_of_the_next_wait() 
 
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
-/// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
-/// the ports that does not read the session's role (`AddedFaces::hold_ports_while_handshaking`).
+/// peer's port takes it and lets it go at that bound. A client that is a node, the gateway of what
+/// its south partition places south, takes it as the peer does. CONTROL: the peer. Turned red by a
+/// hold of the ports that does not read the session's role, or that holds a client node's
+/// (`AddedFaces::hold_ports_while_handshaking`).
 #[test]
 fn a_clients_port_is_bound_and_takes_no_connection() {
+    #[allow(unused_mut)]
+    let mut rows = vec![
+        (WhatAmI::Peer, false, true),
+        (WhatAmI::Client, false, false),
+    ];
+    #[cfg(feature = "router")]
+    rows.push((WhatAmI::Client, true, true));
     each_seed(|seed| {
-        for (whatami, takes) in [(WhatAmI::Peer, true), (WhatAmI::Client, false)] {
+        for &(whatami, node, takes) in &rows {
             let sim = Sim::new(seed);
             let (listener, endpoint) = world_listening(&sim, |config| {
                 config.whatami = whatami;
                 config.timeouts.accepting_inactivity_ms = 300;
+                #[cfg(feature = "router")]
+                if node {
+                    config.node = Some(crate::NodeAsk {
+                        south: wz_session_core::region_partition::SouthPartition::Auto,
+                        timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                        runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                        drop_future_timestamp: false,
+                        interest_timeout: None,
+                        link_weights: Default::default(),
+                    });
+                }
+                #[cfg(not(feature = "router"))]
+                let _ = node;
             });
             let waiting = raw_dial(&endpoint, 3);
             if takes {
                 sim.turns_with_time(
                     10,
-                    "CONTROL: the peer's port to take it and let it go",
+                    "the port of a peer or of a client node to take it and let it go",
                     || closed_by_peer(&waiting),
                 );
             } else {
@@ -1263,7 +1290,11 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
                     "a connection to a client's port waits on it, never taken"
                 );
             }
-            assert_eq!(listener.faces_up(), 0, "{whatami:?}: no face stands");
+            assert_eq!(
+                listener.faces_up(),
+                0,
+                "{whatami:?} (a node: {node}): no face stands"
+            );
         }
     });
 }
@@ -2557,6 +2588,8 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for RunsDry {}
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let dry = Arc::new(AtomicBool::new(false));
@@ -2569,8 +2602,8 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
         let policy = crate::engine::resolve_policy(&config);
-        let listener = IpEngine::open_made_in(
-            sim.ip_links(SESSION_HOST),
+        let listener = crate::Session::<_, _>::open_made_in(
+            sim.ip_links::<RunsDry>(SESSION_HOST),
             sim.clock(),
             RunsDry {
                 dry: dry.clone(),
@@ -3186,11 +3219,13 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 
 /// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
 /// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
-/// is: heard by no client and its caller told (`FanoutError::HeldConduit`), with its filter's
-/// word not read (`Session::put_prepared` asks for the prepared put first). Where sends end in
-/// their calls the waiting put holds the send lock, and the prepared put is dropped as it finds it
-/// held, before anything kept is read; elsewhere it takes the lock and is dropped behind the
-/// waiters. CONTROL: of the three bare puts before the wait the first plans, the second prepares
+/// is: heard by no client and its caller told (`FanoutError::HeldConduit`). Where sends end in
+/// their calls the waiting put holds the send lock, and the prepared put finds it held with
+/// nothing kept read: it is left to the take every put makes, which reads its filter's word once
+/// before it tries the lock, the order zenoh-pico's put reads its filter and tries its transmit
+/// lock in, and is dropped there. Elsewhere it takes the lock, reads no word
+/// (`Session::put_prepared` asks for the prepared put first) and is dropped behind the waiters.
+/// CONTROL: of the three bare puts before the wait the first plans, the second prepares
 /// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
 /// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
 /// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
@@ -3266,8 +3301,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         }
         assert_eq!(
             prepared() - ready,
-            1,
-            "CONTROL: the third is sent as prepared"
+            2,
+            "CONTROL: each after the first is sent as prepared"
         );
         sim.turns_until("CONTROL: every client to hear the three", || {
             heard_each() == [3; 4]
@@ -3325,8 +3360,8 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         assert_eq!(heard_each(), [3; 4], "heard by no client");
         assert_eq!(
             ways() - read,
-            fills,
-            "the blocking puts' ways alone: the prepared put's word is not read"
+            fills + usize::from(cfg!(wz_in_place)),
+            "the blocking puts' ways, and the dropped put's where it finds the lock held"
         );
         assert_eq!(
             prepared() - ready,
@@ -3340,7 +3375,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
 /// send-lock form, is written to every face its take reached, each face once and marked as the
 /// send's (`SendingOn`), from the head the plan kept, and every client hears it once: a lane of one
 /// face read off its set once, one of four walked. CONTROL: of the three bare puts before it the
-/// third is sent as prepared, each heard by every client. Turned red by a prepared put's lane that
+/// second and the third are sent as prepared, each heard by every client. Turned red by a prepared put's lane that
 /// stops at a face before the set's last (`Session::write_lane` walking one face), sends a face
 /// twice, or writes a face unmarked or from no head. Run under each seed of `SEEDS`, every session
 /// handed to the world.
@@ -3414,8 +3449,8 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     }
     assert_eq!(
         read(&takes.prepared) - ready,
-        1,
-        "CONTROL: the third is sent as prepared, {faces} faces"
+        2,
+        "CONTROL: each after the first is sent as prepared, {faces} faces"
     );
     sim.turns_until("CONTROL: every client to hear the three", || {
         heard_each() == vec![3; every]
@@ -4109,7 +4144,7 @@ fn read_until_quiet(listener: &IpEngine) {
 /// whose lease is short and whose wait bound is long, read as its read task reads it, keeps its one
 /// client's link up across eight KeepAlives while nothing but keep-alives crosses it. CONTROL: the
 /// face was found quiet, and the listener waited in quiet reads meanwhile. Turned red by a quiet
-/// read whose deadline leaves out the pump's due (`Session::timers_due_us`, or the run's own after
+/// read whose deadline leaves out the pump's due (`Session::unlent_due_us`, or the run's own after
 /// each step), which would wait past the lease the client holds the listener to, and so lose the
 /// link before the KeepAlives are sent. Run under each seed of `SEEDS`, the client handed to the
 /// world and every wait at rest spending its bound of the world's clock, so the lease is read on
@@ -4699,28 +4734,26 @@ fn an_established_faces_row_holds_its_links_due() {
     });
 }
 
-/// The session keeps one bound over every due its reads wait for: an established link's lease and
-/// keep-alive due, which its row's word holds, lies under the bound of the rows' entries, so a wait
-/// that reads the bound alone ends no later than the link asks. CONTROL: the listener holds an
-/// established face whose word holds a due. Turned red by a link's word lent a bound of its own
-/// (`DueLend` given any bound but the rows' `RowsTimers`), which the rows' bound then stands
-/// past. Run under each seed of `SEEDS`.
+/// A read's wait reads every due off the rows themselves: the earliest of an established link's
+/// lease and keep-alive due, which its row's word holds, and of the rows' entries, so a wait ends
+/// no later than the link asks and no earlier than any row is due. CONTROL: the listener holds an
+/// established face whose word holds a due. Turned red by a walk of the rows that leaves out the
+/// links' words or the entries (`Session::unlent_due_us`). Run under each seed of `SEEDS`.
 #[test]
-fn the_rows_bound_stands_under_each_links_due() {
+fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let (bound_us, dues_us) = listener.rows_bound_and_link_dues_us();
+        let (waited_us, dues_us, entries_us) = listener.rows_wait_and_link_dues_us();
         assert!(
             dues_us.iter().any(|due_us| *due_us != u64::MAX),
             "CONTROL: an established link's due, {dues_us:?}"
         );
-        for due_us in dues_us {
-            assert!(
-                bound_us <= due_us,
-                "the rows' bound {bound_us} stands past a link's due {due_us}"
-            );
-        }
+        let earliest_us = dues_us.iter().copied().fold(entries_us, u64::min);
+        assert_eq!(
+            waited_us, earliest_us,
+            "the wait {waited_us} against the rows' entries {entries_us} and links' dues {dues_us:?}"
+        );
     });
 }
 
@@ -4760,30 +4793,6 @@ fn a_faces_pump_is_due_where_its_links_word_is() {
         for (pump_us, word_us) in dues {
             assert_eq!(pump_us, word_us, "the pump due where the link's word is");
         }
-    });
-}
-
-/// A link's due word is lent with the one bound a wait reads, the rows': the lend's first write
-/// lowers it to be read at once, so a wait that reads the bound alone wakes for a link's due as
-/// for a row's entry. CONTROL: a walk of the rows left the bound at a due. Turned red by a link's
-/// word lent a bound of its own (`Session::due_bound` answering any bound but `RowsTimers`),
-/// which the rows' bound then never hears of. Run under each seed of `SEEDS`.
-#[test]
-fn a_lent_link_word_lowers_the_rows_bound() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let (walked, lent) = listener.rows_bound_around_a_lend();
-        assert_ne!(
-            walked,
-            wz_session_core::due_word::DUE_READ_ANEW,
-            "CONTROL: the walk left the bound at a due"
-        );
-        assert_eq!(
-            lent,
-            wz_session_core::due_word::DUE_READ_ANEW,
-            "the lend lowered the bound a wait reads"
-        );
     });
 }
 
@@ -4956,8 +4965,8 @@ fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
 
 /// The earliest due over the rows moves when a row goes: of two faces due at different times, the
 /// earlier one's going leaves its row due never once its link is let go of (its face stops
-/// standing as the peer's Close is read, before the link drains), and the read, once the bound
-/// that row left has passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
+/// standing as the peer's Close is read, before the link drains), and the read then waits for the
+/// later one. CONTROL: the faces are due apart, the earlier first, once the
 /// step after each face's coming up read its link's due (a due re-armed is due at once, read by
 /// the next step), and the read waits no later than it. Turned red by a link let go of with its
 /// row's entries armed

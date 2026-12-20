@@ -27,7 +27,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
     member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
-    Table, GROUP,
+    GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -231,7 +231,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// group.
 /// A group whose session ended is joined again at its row's due: once the turn of the group's row
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
-/// every face's (`Session::timers_due_us`). CONTROL: the end was read, and the group waits to be
+/// every face's (`Session::unlent_due_us`). CONTROL: the end was read, and the group waits to be
 /// joined again. Turned red by a join again whose time lies in the row's life alone, the row due
 /// at no time (`Session::group_after` not arming the life's wake).
 #[test]
@@ -642,7 +642,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let config = member_config(1, GROUP);
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(BatchRefusedAtJoin(MemberStack {
             network: Arc::clone(&network),
             member: 1,
@@ -1113,7 +1113,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// the session again. CONTROL: a put that brings its own facts takes the session at each put and
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
-/// (`PreparedPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
+/// (`HeldPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
 /// after its filter's word is read where each face's place is apart (`Session::put_prepared`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]
@@ -3936,6 +3936,49 @@ mod watched {
         SessionDrive::close(&*first);
     }
 
+    /// A cursor counts the rows that stand as they are asked for, and no other: a member that went
+    /// while a history is read is no row of those that stand, so the member after it is the first
+    /// of them and the last, while the history reads both as they were announced, in their order,
+    /// until it ends and the departure is told. Turned red by a walk that counts a row that does
+    /// not stand as it is asked for, or that reads a history's row as it stands
+    /// (`Telling::read_row`).
+    #[test]
+    fn a_cursor_counts_the_members_that_stand_as_they_are_asked_for() {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        told.wait_for(FaceEventKind::Up, 3, 1);
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        told.wait_for(FaceEventKind::Up, 2, 1);
+
+        let standing = || {
+            (0..)
+                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
+                .map(|(row, _)| row.zid[0])
+                .collect::<Vec<u8>>()
+        };
+        let announced = || {
+            (0..)
+                .map_while(|at| first.announced_face_link_at(at))
+                .map(|told| told.row.zid[0])
+                .collect::<Vec<u8>>()
+        };
+        let _ = first.begin_face_history();
+        SessionDrive::close(&*third);
+        eventually("the third to go", || standing() == [2]);
+        assert_eq!(announced(), [3, 2], "the history's faces, as announced");
+        first.end_face_history();
+        told.wait_for(FaceEventKind::Down, 3, 1);
+        assert_eq!(announced(), [2], "the departure told, the second alone");
+
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
@@ -4889,7 +4932,7 @@ mod cut {
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
             let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                AppLinkTable::new(),
                 Box::new(Gated {
                     stack: MemberStack {
                         network: Arc::clone(network),
@@ -5642,7 +5685,7 @@ mod woken {
         config.idle_wait_ms = idle_wait_ms;
         let stack = Arc::new(Alone::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(AlonePort(Arc::clone(&stack))),
         ));
         let links = app_links(SessionTransport::new(
@@ -7739,7 +7782,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, Table, GROUP};
+    use super::{eventually, member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -7813,7 +7856,7 @@ mod link_slots {
         config.groups.push(second);
         let sent = Arc::new(Sent::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(GroupsPort(Arc::clone(&sent))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
@@ -8657,7 +8700,7 @@ mod member_interest {
 
         use super::*;
         use crate::tests::app_links;
-        use crate::tests::group_stack::{MemberStack, Table};
+        use crate::tests::group_stack::MemberStack;
         use crate::EngineHold;
 
         /// The group socket of member 1's stack: it takes every datagram until the one that
@@ -8722,7 +8765,7 @@ mod member_interest {
         ) -> (EngineHold<Engine>, Arc<AppTransport>) {
             let own = Arc::new(Mutex::new(Weak::new()));
             let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                AppLinkTable::new(),
                 Box::new(Refusing {
                     stack: MemberStack {
                         network: Arc::clone(network),
@@ -9404,5 +9447,79 @@ mod tx_coalesce {
             );
             SessionDrive::close(&*session);
         }
+    }
+}
+
+/// A member's calls on two threads, every schedule of them run by the model checker.
+#[cfg(all(feature = "model", wz_prepared_puts, feature = "prepared-group-puts"))]
+mod searches {
+    use super::*;
+    use crate::tests::sim::every_schedule;
+    use wz_capi_port::{FilteredPut, FilteredWrite};
+    use wz_host_sync::model::scope;
+    use wz_session_core::publish_options::QosLevels;
+    use wz_session_core::qos::CongestionControl;
+
+    /// Puts of one publisher to a member's group on two threads while one of them has its kept put
+    /// forgotten and kept again: whichever thread reads the slot and whichever writes it, each is
+    /// alone there under the puts' lock, and every put is sent. The thread that keeps runs first
+    /// by the join, so a read beside its keep is one preemption away. Turned red by a read
+    /// (`Session::put_prepared_group`) or a keep (`Session::keep_group_put`) of a put kept for the
+    /// groups under no lock of theirs, at which the slots name both threads (`HeldPuts`).
+    #[test]
+    fn a_group_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
+        every_schedule(|_| {
+            let network = Arc::new(Network::default());
+            let member = open_member(&network, 1, member_config(1, GROUP)).expect("it joins");
+            let filter = member
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/group/beside",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            // Blocking, so that a put that meets the other's send waits for it and is not dropped.
+            let params = PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .plain_put_params()
+                .expect("a plain put");
+            let facts = crate::tests::facts_of(QosLevels::of_plain(&params));
+            let state_way = || {
+                member.keep_write_filter_plain(
+                    filter,
+                    Some((QosLevels::of_plain(&params), WireKey::literal().declared())),
+                );
+            };
+            let bare_put = || {
+                assert_eq!(
+                    member.publish_filtered(filter, b"v", FilteredWrite::Bare(facts)),
+                    FilteredPut::Sent(Ok(0))
+                );
+            };
+            state_way();
+            bare_put();
+            assert!(
+                member.prepared_stands(filter),
+                "CONTROL: a put is kept before the threads start"
+            );
+            scope(|threads| {
+                let keeper = threads.spawn(|| {
+                    state_way();
+                    bare_put();
+                });
+                let beside = threads.spawn(bare_put);
+                keeper.join();
+                beside.join();
+            });
+            assert!(
+                member.prepared_stands(filter),
+                "CONTROL: a put after the way stated again was kept"
+            );
+            SessionDrive::close(&*member);
+        });
     }
 }

@@ -759,7 +759,7 @@ impl Block {
             None => {}
         }
         let publisher =
-            PlainPublisher::declare(session, keyexpr, None, declared, options.links, None, None)?;
+            PlainPublisher::declare(session, keyexpr, None, declared, options.links, None)?;
         let eid = publisher.entity_id(session.engine);
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
         Ok(publisher)
@@ -875,7 +875,6 @@ impl Block {
             None,
             (beacon_qos(sporadic), None),
             options.links,
-            None,
             None,
         )?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
@@ -1494,7 +1493,6 @@ mod tests {
                 None,
                 (beacon_qos(sporadic), None),
                 EntityLinks::ANY,
-                None,
                 None,
             )
             .expect("the beacon's publisher");

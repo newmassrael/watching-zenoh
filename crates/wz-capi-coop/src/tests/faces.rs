@@ -260,11 +260,13 @@ fn walking_the_faces_a_row_at_a_time_allocates_nothing() {
 
 /// A face's change is told by the look that made it, before the read hands out any record it reads
 /// after the change: a listener holding two clients' faces is told the first's departure before the
-/// sample the second pushed in the same turn of the world, which the read reads after it, the first
-/// face's row lying ahead of the second's. The CONTROL is each face's arrival, told as it came.
-/// Turned red by a change left to a hand-out at the end of the read's pass, which tells it after
-/// the sample, or by a read with no read task that claims one face a pass as a team's does
-/// (`Session::team_follows`), which reads the second face first.
+/// sample the second pushed, which the same read reads after it, the first face's row lying ahead
+/// of the second's: the Close and the sample both wait at the listener's ends before it reads
+/// again, and one turn of the world, a read of the listener's, tells both. The CONTROL is each
+/// face's arrival, told as it came. Turned red by a change left to a hand-out at the end of the
+/// read's pass, which tells it after the sample, by a departure left to the read after the one
+/// that read the Close, or by a read with no read task that claims one face a pass as a team's
+/// does (`Session::team_follows`), which reads the second face first.
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_face_change_is_told_before_the_records_that_follow_it() {
@@ -330,25 +332,20 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
             ["up", "up"],
             "CONTROL: each face's arrival, told as it came"
         );
-        // The first client's Close leaves it as the world turns, which steps the listener first:
-        // the listener reads it with the sample pushed after that turn, in one read.
+        // The Close is written as it is sent, and the sample as its client is turned alone, so
+        // the listener's next read finds both.
         first.send(Command::Close);
-        sim.turn();
+        second.push("demo/after", b"x");
+        second.turn_alone();
         assert!(
             told.lock().unwrap().is_empty(),
-            "CONTROL: the Close is not read in the turn it leaves"
+            "CONTROL: the listener read nothing before both waited for it"
         );
-        second.push("demo/after", b"x");
-        // What was told after each turn of the world, read when the order is not the one asserted.
-        let mut turns = Vec::new();
-        while told.lock().unwrap().len() < 2 && turns.len() < 64 {
-            sim.turn();
-            turns.push(told.lock().unwrap().clone());
-        }
+        sim.turn();
         assert_eq!(
             *told.lock().unwrap(),
             ["down", "sample"],
-            "the departure is told before the record read after it: {turns:?}"
+            "the read that read both told the departure before the record read after it"
         );
         // A read with no read task has no thread of a team to leave a face to.
         #[cfg(all(wz_leaders, feature = "read-team"))]

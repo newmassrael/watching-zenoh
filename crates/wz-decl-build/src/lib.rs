@@ -317,7 +317,7 @@ macro_rules! built_feature_bits {
     }
 
     fn tree_declaration() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/wz-config.toml")
+        wz_codegen_build::data("deploy/wz-config.toml")
     }
 
     #[test]

@@ -465,114 +465,6 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
     });
 }
 
-/// A get whose door read its key out of canon form is asked under the key's canon form, named
-/// whole; one the door read in canon form is asked as the door wrote it. The CONTROL is the second.
-/// Turned red by `Session::issue_get` asking an order's key as given where the order states a form
-/// (`in_canon_form` passed over), or by a rewritten key named by the order's wire. A build without
-/// the outbound key gate reads no form (`carried_form`).
-#[test]
-#[cfg(feature = "outbound-key-canon")]
-fn an_order_is_asked_in_the_form_its_door_read() {
-    use wz_session_core::keyexpr_canon::KeyexprDialect;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let opts = remote_get();
-        let query = opts.ask();
-        for (keyexpr, canon) in [
-            ("demo/g/a", None),
-            ("demo/g/**/*", Some(KeyexprDialect::Pico)),
-        ] {
-            let leg = Arc::new(Mutex::new(Leg::default()));
-            let ends = Ends::mint(&leg);
-            let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
-                ends.0.lock().unwrap().replies.push((
-                    view.kind,
-                    view.keyexpr.to_owned(),
-                    view.payload.to_vec(),
-                ));
-            });
-            let order = wz_capi_port::GetOrder {
-                keyexpr,
-                canon,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&query),
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
-                filter: None,
-            };
-            assert_eq!(engine.issue_get(&order, None, callback), Ok(1), "{keyexpr}");
-            sim.reads_until(&engine, "the get to end", || ended(&leg));
-        }
-        assert_eq!(
-            router.seen(|s| s.request_wire.clone()),
-            vec![
-                (0, Some("demo/g/a".to_owned())),
-                (0, Some("demo/g/*/**".to_owned()))
-            ],
-            "the CONTROL as the door wrote it, the other under its canon form"
-        );
-    });
-}
-
-/// A get whose door asks a key in a canon form the build's bound has no room for is refused as a key
-/// no row holds, and its callback let go once within the call, nothing asked. The CONTROL is a key
-/// whose form fits, asked in it and ended. Turned red by an issue that answers such a key as asked,
-/// or that keeps or lets go twice the callback of a get it refused.
-#[test]
-#[cfg(feature = "outbound-key-canon")]
-fn an_order_with_no_form_within_the_bound_is_refused_and_let_go() {
-    use wz_session_core::keyexpr_canon::KeyexprDialect;
-    /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
-    struct Dropped(Arc<AtomicUsize>);
-    impl Drop for Dropped {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    each_seed(|seed| {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let callback = || {
-            let dropped = Dropped(Arc::clone(&drops));
-            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                let _ = &dropped;
-            })
-        };
-        let sim = Sim::new(seed);
-        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let opts = remote_get();
-        let query = opts.ask();
-        let long = format!("demo/g/{}", "x".repeat(64 * 1024));
-        let wire = WireKey::literal();
-        let order = |keyexpr| wz_capi_port::GetOrder {
-            keyexpr,
-            canon: Some(KeyexprDialect::Pico),
-            wire: &wire,
-            of: wz_capi_port::GetOf::Query(&query),
-            links: wz_session_core::link_restriction::LinkRestriction::Any,
-            filter: None,
-        };
-        assert_eq!(
-            engine.issue_get(&order("demo/g/**/*"), None, callback()),
-            Ok(1),
-            "CONTROL: seed {seed:#x}: a form within the bound is asked"
-        );
-        sim.reads_until(&engine, "the get to end", || {
-            drops.load(Ordering::SeqCst) == 1
-        });
-        assert_eq!(
-            engine.issue_get(&order(&long), None, callback()),
-            Err(Refusal::KeyTooLong),
-            "seed {seed:#x}: no canon form within the bound"
-        );
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            2,
-            "let go once, within the call"
-        );
-        SessionDrive::close(&*engine);
-    });
-}
-
 /// The engine's issue of a get reads its session's life first: a session held for its start
 /// refuses it as not started and one whose close has begun as closed, and a query on a session its
 /// program drives with no link up yet asks nobody and is counted, over at once. Each lets the get's
@@ -601,7 +493,6 @@ fn an_order_is_refused_by_the_life_of_its_session() {
         let query = opts.ask();
         let order = wz_capi_port::GetOrder {
             keyexpr: "demo/g/a",
-            canon: None,
             wire: &WireKey::literal(),
             of: wz_capi_port::GetOf::Query(&query),
             links: wz_session_core::link_restriction::LinkRestriction::Any,
@@ -2127,6 +2018,35 @@ fn a_get_past_its_table_is_refused_and_sends_nothing() {
         });
         let (issued, _next) = ask(&engine, "demo/g/c", &remote_get(), None);
         assert_eq!(issued, Ok(1), "the row the first gave back holds the next");
+    });
+}
+
+/// A get on a key longer than the session stores (`MAX_KEYEXPR_BYTES`) is refused by that key, its
+/// callback dropped in the call and no query sent: the row that would judge its replies cannot keep
+/// the key. The CONTROL is the get on a key one byte shorter, held and sent. Turned red by an issue
+/// that answers the row's refusal as a get that reached nobody.
+#[test]
+fn a_get_on_a_key_past_the_sessions_bound_is_refused_and_sends_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_keyexpr_bytes(Quota::at_most(8)));
+        let (router, engine) = opened(
+            &sim,
+            sim.config().with(|config| CoopConfig { limits, ..config }),
+            Command::Silence,
+        );
+        let (issued, _held) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: a key at the bound");
+        sim.reads_until(&engine, "the first query to reach the router", || {
+            router.seen(|s| s.queries) == 1
+        });
+
+        let (refused, leg) = ask(&engine, "demo/g/ab", &remote_get(), None);
+        assert_eq!(refused, Err(Refusal::KeyTooLong));
+        assert!(ended(&leg), "its callback was dropped in the call");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.queries), 1, "nothing was sent");
     });
 }
 

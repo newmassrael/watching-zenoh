@@ -239,6 +239,17 @@ fn in_quiet_wait(session: &Engine) -> bool {
     begun > session.takes.quiet_waits_ended.load(Ordering::Acquire)
 }
 
+/// Wait for the pass of `session`'s read task that handed the last sample heard to end, so what
+/// that pass counted is read whole: a sample is handed inside its face's step, before the step
+/// counts what it took (`Takes::pump_reads`), so a count read at the sample alone may miss it.
+/// The pass under way when this is called ends it, or, ended already, the next one does.
+fn until_pass_ended(session: &Engine) {
+    let ended = session.takes.passes_ended.load(Ordering::Acquire);
+    until("the pass that handed the last sample to end", || {
+        session.takes.passes_ended.load(Ordering::Acquire) > ended
+    });
+}
+
 /// How many KeepAlives the faces of `session` sent.
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn keep_alives(session: &Engine) -> usize {
@@ -382,6 +393,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
         put(&peers[n % 2]);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
@@ -432,6 +444,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
@@ -522,6 +535,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
@@ -687,6 +701,7 @@ fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let seat = listener.takes.waits_past_look.load(Ordering::SeqCst) - seat;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     (seat, takes)
@@ -919,6 +934,120 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     arrival
 }
 
+/// A `udp/` listener whose walk steps a face whose read takes another face's datagram off the
+/// socket they share, after the walk turned that other face, turns it again before the pass ends:
+/// the datagram is heard in that pass and no wait after it is bounded at nothing
+/// ([`sorted_behind_the_walk`]). Turned red by a pass that turns again only what its ports
+/// sorted, or nothing (`Session::turn_sorted`, `Session::tell_sorted_behind`): the face then
+/// holds the datagram into the next wait, which is bounded at nothing.
+// The seat's walk of the faces, which no read makes where the team's threads own the faces
+// (`owners`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
+    let (listener, endpoint) = listening(two_udp_faces);
+    let (behind, polls) = sorted_behind_the_walk(&listener, &endpoint);
+    assert!(behind > 0, "CONTROL: no sort landed behind the walk");
+    assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
+}
+
+/// [`a_datagram_sorted_behind_the_walk_is_read_in_its_pass`] where reads lead and follow each
+/// other and the pass claims its faces, stepped once the read stood up from the seat
+/// (`Session::step_lent`): the datagram the second face's step sorts for the first, which that
+/// read stepped already, is turned before the next pass waits. The pass owes both faces a turn
+/// (`Takes::owes_every_face`), so both are claimed. Turned red by a lead that waits with the tell
+/// left (`Session::lead`), or a step of a claim that tells no sort behind it.
+#[cfg(all(wz_leaders, feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_datagram_sorted_behind_a_claimed_step_is_read_before_the_next_wait() {
+    let (listener, endpoint) = listening_under(reading_concurrently(), two_udp_faces);
+    listener.takes.owes_every_face.store(true, Ordering::SeqCst);
+    let (behind, polls) = sorted_behind_the_walk(&listener, &endpoint);
+    assert!(
+        behind > 0,
+        "CONTROL: no sort landed behind the claimed steps"
+    );
+    assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
+}
+
+/// A listener of two `udp/` faces on a loopback port, whose reads wait 10 s and whose faces' leases
+/// fall due past the test.
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+fn two_udp_faces(config: &mut crate::tests::Stated) {
+    config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
+    config.max_faces = 2;
+    config.idle_wait_ms = 10_000;
+    config.lease_ms = 60_000;
+}
+
+/// Two clients of `listener`, on `endpoint`, each a quiet face; then a put of the second client,
+/// whose pass is held after its turn of the first face (`Takes::walk_holds`) while the first client
+/// puts, and asks no port (`Takes::ports_kept_out`), so the second face's read alone takes that
+/// put off the socket, behind the first face's turn. The sorts that landed behind a walk under
+/// way, and the quiet waits bounded at nothing, from the second put until the read waits for a
+/// time again, both puts heard.
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+fn sorted_behind_the_walk(listener: &Stepped, endpoint: &str) -> (usize, usize) {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
+        )
+        .expect("the listener declares the subscriber");
+    let first = client(endpoint, 0xc1);
+    until("the first client's face", || listener.faces_up() == 1);
+    until_known(&first);
+    let second = client(endpoint, 0xc2);
+    until("the second client's face", || listener.faces_up() == 2);
+    until_known(&second);
+    for peer in [&first, &second] {
+        let before = heard.load(Ordering::SeqCst);
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > before);
+    }
+    until("both faces found quiet", || listener.quiet_faces() == 2);
+    until("CONTROL: the quiet read waiting", || {
+        in_quiet_wait(listener)
+    });
+    let takes = &listener.takes;
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (from, polls, behind) = (
+        heard.load(Ordering::SeqCst),
+        read(&takes.quiet_zero_waits),
+        read(&takes.sorts_behind_walk),
+    );
+    takes.ports_kept_out.store(true, Ordering::SeqCst);
+    takes.walk_holds.store(true, Ordering::SeqCst);
+    put(&second);
+    until("the walk held after the first face's turn", || {
+        takes.walk_held.load(Ordering::SeqCst)
+    });
+    put(&first);
+    takes.walk_holds.store(false, Ordering::SeqCst);
+    until("both puts heard", || {
+        heard.load(Ordering::SeqCst) >= from + 2
+    });
+    until("the listener's read waiting for a time", || {
+        in_quiet_wait(listener) && takes.quiet_wait_bound_us.load(Ordering::SeqCst) > 0
+    });
+    takes.ports_kept_out.store(false, Ordering::SeqCst);
+    let sorted = (
+        read(&takes.sorts_behind_walk) - behind,
+        read(&takes.quiet_zero_waits) - polls,
+    );
+    drop(second);
+    drop(first);
+    sorted
+}
+
 /// The read task's stop ends a quiet read within one wait bound of the session: the read's
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
@@ -1095,6 +1224,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
             "CONTROL: get {n} answered"
         );
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     assert!(
         turns * 4 < GETS,
@@ -1325,17 +1455,18 @@ impl Work {
 /// its put writes once under its transmit mutex
 /// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
 /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
-/// wake, the one read, the one write and the one try of the face's read slot; its three takes of
-/// the session's lock, the wait's (`Session::seat_wait`), the dispatch of the sample and the put's
-/// decision, stand for zenoh-pico's takes of its peer's mutex, its session's and its transmit
-/// mutex. Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of a steady trip
-/// repeats the Push kept on its key and is handed with nothing of the session held
-/// (`Session::begin_repeat`), so the wait's and the put's decision are the trip's two takes. The read
+/// wake, the one read, the one write and the one try of the face's read slot; its takes of the
+/// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
+/// of its session's mutex and its transmit mutex, and its wait's on a session that listens, whose
+/// ports' entries the wait reads (`LISTENING_TRIP`): one that holds no port waits with nothing held
+/// (`Session::own_wait`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
+/// (`Session::begin_repeat`). The read
 /// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
 /// and neither hold reads that due anew: the dispatch and the put change nothing it is read off
 /// (`Timing::left_due_us`).
 const ONE_TRIP: Work = Work {
-    takes: if cfg!(wz_push_runs) { 2 } else { 3 },
+    takes: if cfg!(wz_push_runs) { 1 } else { 2 },
     waits: 1,
     wakes: 1,
     deadlines: 0,
@@ -1344,6 +1475,13 @@ const ONE_TRIP: Work = Work {
     slots: 1,
     turns: 0,
     dues: 0,
+};
+
+#[cfg(all(not(wz_one_lock), not(wz_owners)))]
+/// [`ONE_TRIP`] on the side that listens, whose wait takes the session's lock for its ports.
+const LISTENING_TRIP: Work = Work {
+    takes: ONE_TRIP.takes + 1,
+    ..ONE_TRIP
 };
 
 #[cfg(all(not(wz_one_lock), not(wz_owners)))]
@@ -1378,8 +1516,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 #[cfg(not(wz_one_lock))]
 /// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
 /// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
-/// bound ([`ONE_TRIP`]), and each read task takes the session's lock once after its callback
-/// returned, for its next wait (`Session::seat_wait`), and for nothing else. A listener answers each
+/// bound ([`ONE_TRIP`], [`LISTENING_TRIP`]), and after its callback returned the listener's read task
+/// takes the session's lock once, for its next wait (`Session::seat_wait`), and the client's never. A listener answers each
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
@@ -1477,14 +1615,14 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     for trip in 0..TRIPS {
         let (asked, answered) = round_trip(&ping, &pong, &heard);
         assert_eq!(asked, ONE_TRIP, "trip {trip}: the asking side");
-        assert_eq!(answered, ONE_TRIP, "trip {trip}: the answering side");
+        assert_eq!(answered, LISTENING_TRIP, "trip {trip}: the answering side");
         assert_eq!(
             (
                 ping.takes.core.load(Ordering::SeqCst) - ping_after.load(Ordering::SeqCst),
                 pong.takes.core.load(Ordering::SeqCst) - pong_after.load(Ordering::SeqCst),
             ),
-            (1, 1),
-            "trip {trip}: a read task took the session's lock after its callback returned other than for its next wait"
+            (0, 1),
+            "trip {trip}: a read task took the session's lock after its callback returned other than for its ports' wait"
         );
     }
     assert_eq!(

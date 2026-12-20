@@ -285,6 +285,14 @@ Each is a row of the size register:
 | row | step | what it is | where |
 |---|---|---|---|
 | `S3-6-1b` | 1b | the lane in the row | sections 7.2 and 8.3, in both forms below |
+| `S3-6-1e` | 1b | one store of prepared puts, and D4's door | sections 8.3 and 8.4 |
+| `S3-6-1f` | 1b | what of the front still stands | section 8.3 |
+| `S3-6-1g` | 1b | no chain kept where sends end in their call | section 8.4 |
+| `S3-6-1h` | 1b | a bare put kept at the take that first sends it | section 8.4 |
+| `S3-6-1i` | 1b | a session's transport asked in one body | section 8.4 |
+| `S3-6-1j` | 1b | a put that goes to no peer decided in the one take | section 8.4 |
+| `S3-6-1k` | 1b | whether a bare put may be dropped asked once | section 8.4 |
+| `S3-6-1l` | 1b | a publisher's write made its options in one place | section 8.4 |
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
 | `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4, 7.2 and 8.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
@@ -479,7 +487,7 @@ before it built.
 it: the key already named (its declaration's id checked as it is kept), the head, the send's facts
 as the one send reads them (`SendAs` and the QoS of `PushMetadata`), whether it may be dropped,
 and the faces' set. A put reads the slot once, under the lock where every face shares the send lock
-and between the slot's two counts where each face's place is apart, and hands the face's one send
+and under the puts' own lock where each face's place is apart, and hands the face's one send
 the lane by reference with its payload beside it: no `PreparedPut`, no `PutBody` made for a
 put, no copy of the faces' set. The lane is valid while the version it was kept at stands: the
 let-go of a hold that moves what a lane stands on moves the version (`forget_all`), and a put
@@ -495,6 +503,14 @@ the package arm; no RAM grown: the slot keeps what it keeps now, in another orde
 **Lands in two parts**, the send-lock form first (`HeldPuts`, the default arm), then the
 face-places form (`PreparedPuts`), each with its test that a lane kept before a hold that moves
 the version is not sent from.
+
+**What the two parts did** (2026-12-19). The send-lock put decodes its row once. The face-places
+form keeps its puts in the same `HeldPuts`, under a lock of the puts' own held for the copy of one
+slot, so the word slots (`PreparedPuts`), `PutHead::from_words` and `FaceSlots::of_words` are gone
+and one store of prepared puts is left. A put there takes one short lock where it read between two
+counts, so it may wait for another put's copy of a slot; its instructions are not yet counted.
+Still standing: `PreparedPut`, `prepared_body` and `send_prepared`, the copy of the slot among
+them, and `way_of`, which the filters' plain ways read (`S3-6-1f`).
 
 ### 8.4 The send-lock form's put from the door to the Push writer (2026-12-19)
 
@@ -552,7 +568,30 @@ put on.
 | D2 | the face's send is its walk's: `LinkLeg::send_as`, whose one caller in this form is `write_face`'s step once D1 lands, is written there, and the Push's parts are read where `send_put` writes them | the out-of-line `LinkLeg::send_as` and its call, the `PushParts` handed between them | api about -150 B, a put about -20 Ir |
 | D2b | `write_lane` one body out of line, called by `put_on_links` and `put_on_faces` alike: D1 inlined it into both | the copy of the walk in `put_on_faces` (+1,065 B at D2) | api about -1,000 B, a put one call more |
 | D3 | a Push the send lock's holder sends asks at one stage (S3-6-2's plan) | `put_by`'s ask match and `asked_pass` loop for a Push sent under the lock | a put about -100 Ir |
-| D4 | the door hands a bare publisher put to the lane (S3-6-1b) | `SendParts::fold`, `SendParts::of` for a bare put | api about -900 B, a put about -80 Ir |
+| D4 | the door hands a bare publisher put to the lane (S3-6-1e) | `SendParts::fold`; `SendParts::of` still stands | measured: nostd -96 B, pdef -64 B, api -80 B, ship -116 B; `write_family` took 346 B of the 890 B `fold` left in api, `SendParts::options` 497 B; a put's instructions not counted yet |
+| D5 | a send that ends in its call is asked one way and keeps no chain: the runtime says which sends do (`SessionRuntime::SENDS_END_IN_CALL`), the place's wire hands it on (`PlaceWire::KEEPS_CHAINS`), and no feature or policy is added (S3-6-1g) | `message_digest` and `dispatch_asked` in pdef and api, `dispatch_asked` in nostd; ship keeps both | measured: nostd -768 B, pdef -1,696 B, api -1,744 B, ship +144 B; `push_within` 2,120 to 1,715 B, `dispatch_network_message_in` 1,329 to 891 B in api; a put's instructions not counted yet |
+| D6 | the first bare put's take keeps the put itself (`HeldPuts::keep`), where a form keeps puts: no plan is made in the row for a second take to find (S3-6-1h). A hold that moves what any kept put stands on forgets them all, so the next bare put of each filter names its key once more and is kept again | the row's plan read, written and forgotten in pdef, api and ship (`planned_put`, `forget_plan`, `PlanInputs` kept in the engine), each inlined where it stood; nostd keeps it | measured: nostd +48 B, pdef -848 B, api -672 B, ship -1,520 B; a put's instructions not counted yet |
+| D7 | whether the session holds a transport is asked in one body, `transport_under`, out of line where ports or groups are read for it (S3-6-1i). It is not kept as a word: a port that finishes its open and a group that finishes its join move none of the counts a hold compares, so a kept "no transport" could refuse a put that has one | the copies in `has_transport`, `publish_verdicts_at`, `refuses_unlinked_step`, `declaration_prologue` and `decide_put` | measured: nostd +0 B, pdef -656 B, api -592 B, ship -496 B |
+| D8 | where the faces share a send lock, the one body that sends a put (`put_on_faces`) decides every put of an open session (S3-6-1j). One that goes to no peer takes no send lock; one that its caller names with options and no peer is sent takes the session once, where it took nothing | `decide_alone` in pdef and api; ship keeps it, nostd never had it | measured: nostd +0 B, pdef -140 B, api -156 B, ship +0 B |
+| D9 | whether a bare put may be dropped is asked once, for the kept put and for the take alike, and a kept put that finds the send lock held is left to the take, which asks who holds it (S3-6-1k) | the second question, and the answers to a held lock in `put_on_links` | measured: api -144 B; a put's instructions not counted yet |
+| D10 | a publisher's write has its options made and laid over in one place, whether its caller brought some or its publisher carries more than its row's facts (S3-6-1l) | the second laying, with the empty `SendParts` it started from, in `write_family` and the advanced publisher's send | measured: api -240 B; nostd -272 B with D9 |
+
+Looked at after D7 and not taken, the last two over D10:
+
+- The kept puts are forgotten at any declaration, not at one that meets the put's key. Narrowing it
+  is not measured: it would compare each kept put's key at every declaration received, and is of
+  worth only where declarations come often.
+- A send lock found held keeps its question of who holds it (`send_to_publish`, 154 B in api).
+  zenoh-pico drops at its failed try, but holds its transmit mutex for the write alone, where a
+  declaration here holds the send lock while it works the tables: dropping unasked would drop puts
+  zenoh-pico sends, under the same error value.
+- The window's door walks the links by the step's walk and, where a client's link is left owing,
+  by the session's. One walk for both made api 32 B larger (`batch_door` -741 B, the walk out of
+  line +760 B).
+- `decide_put` written in its one caller where the faces share a send lock made api 416 B larger
+  (`decide_put` -1,676 B, `put_on_faces` +2,090 B).
+- The decision answering what a put's record is made from, and the leg that sends it making the
+  record, made api 256 B larger.
 
 Each step lands as it is ready, measured in its row (`S3-6-1d`); the whole is judged as section 8
 says.

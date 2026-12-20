@@ -514,9 +514,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pending >= self.engine.config.accept_pending
     }
 
+    // A client that is no node places every remote north and takes one north link, its dial, so
+    // its ports take nothing (`zenoh/src/net/runtime/region.rs` @
+    // `(WhatAmI::Peer | WhatAmI::Client, WhatAmI::Router) | (WhatAmI::Client, WhatAmI::Peer) => {`).
+    // A client node takes what its south partition places south; its router refuses a second
+    // north link once the link is up (`Session::hold_in_router`), as upstream refuses it
+    // (`zenoh/src/net/runtime/mod.rs` @
+    // `bail!("Client runtimes only accept one north-bound transport");`).
     #[inline(never)]
     fn hold_ports_while_handshaking(&mut self) {
-        let held = self.engine.config.whatami == WhatAmI::Client
+        let held = (self.engine.config.whatami == WhatAmI::Client
+            && self.engine.config.node.is_none())
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
         self.engine.transport.links.hold_ports(held);
     }

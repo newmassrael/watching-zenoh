@@ -1658,14 +1658,14 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
-/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`
-/// is sent as a message of an operation's own is, waiting for its link's room, and one whose wait
-/// was spent before the operation's take asks as such a send (`RoomAsk::Spent`).
+/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`,
+/// and every one where each send ends in its call, is sent as a message of an operation's own is,
+/// waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
     /// The interest id the envelope of a declaration carries (`Replay::push_id`).
     push_id: PushId,
-    #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
+    #[cfg(not(any(wz_plans, wz_told_at_once)))]
     ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
@@ -1673,13 +1673,15 @@ struct OwedSend<'d, 't> {
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
+        #[cfg(not(any(wz_plans, wz_told_at_once)))]
         let ask = self.ask;
         // A change sent as it is made where the reader waits for no room asks once and waits for
         // it itself (`at_once::send`).
-        #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
+        #[cfg(all(any(wz_plans, wz_told_at_once), not(wz_in_place)))]
         let ask = Some(wz_session_core::session_actions::RoomAsk::Tries);
+        #[cfg(not(wz_in_place))]
         let before = actions.room_ask();
+        #[cfg(not(wz_in_place))]
         if let Some(ask) = ask {
             actions.set_room_ask(ask);
         }
@@ -1690,6 +1692,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         // link for it, by that end's order.
         let no_room = actions.take_room_refused()
             || (cfg!(wz_in_place) && actions.congestion_close_ordered());
+        #[cfg(not(wz_in_place))]
         actions.set_room_ask(before);
         self.no_room.set(no_room);
         self.ended.set(!took && !no_room && ended_stream(actions));
@@ -2154,9 +2157,13 @@ fn entity_reply(
 /// under its own key where an entity of that kind meets it, a client's write filter matching an
 /// aggregate's answer by its key: its subscribers by the id its kept row took
 /// (`LinkInterest::kept`), `0` where no row keeps it, as every other kind is. A key past the bound
-/// meets no entity. A send the link has no room for stops the answer there, nothing of it taken as
-/// told: whether the aggregated subscribers were declared by a kept row's id, which then holds them
-/// as told, and where the answer goes on once the link has room, `None` once it is written whole.
+/// meets no entity. A send the link refuses stops the answer there, nothing of it taken as told and
+/// its `DeclareFinal` not sent, as zenoh-pico ends one
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`): whether the aggregated
+/// subscribers were declared by a kept row's id, which then holds them as told, and where the
+/// answer goes on once the link has room, `None` once it is written whole or was refused for
+/// another cause than room, which the link's room does not mend.
 #[cfg(feature = "interest-answer")]
 pub(super) fn answer_link<
     S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
@@ -2173,10 +2180,11 @@ pub(super) fn answer_link<
         link,
         sink,
         met: progress.met,
-        stopped: false,
+        sent: Ok(()),
         told_kept: false,
     };
-    let from = answer_interest(tables, &mut answer, progress.from, progress.made_from);
+    let from = answer_interest(tables, &mut answer, progress.from, progress.made_from)
+        .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
     (
         answer.told_kept,
         from.map(|from| AnswerProgress {
@@ -2609,25 +2617,25 @@ impl OwedAnswer {
 
 /// A linked peer's Interest as [`answer_interest`] answers it: through its face's actions, and,
 /// for an AGGREGATE Interest, what it met of each kind it asks. Stopped at the first send its link
-/// had no room for.
+/// refused.
 #[cfg(feature = "interest-answer")]
 struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
     asked: &'a LinkInterest<'k>,
     link: FaceLink,
     sink: &'a S,
     met: AnswerMet,
-    stopped: bool,
+    /// What its last send came to.
+    sent: wz_session_core::response_sink::ReplySent,
     /// Whether the aggregated subscribers were declared by a kept row's id.
     told_kept: bool,
 }
 
 #[cfg(feature = "interest-answer")]
 impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_, '_, S> {
-    /// Whether the link took `sent`: one refused for want of room stops the answer. Any other
-    /// refusal is the link's going, which takes the answer with it, so it is passed over.
+    /// Whether the link took `sent`: one it refused stops the answer.
     fn took(&mut self, sent: wz_session_core::response_sink::ReplySent) -> bool {
-        self.stopped = sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom);
-        !self.stopped
+        self.sent = sent;
+        sent.is_ok()
     }
 }
 
@@ -2721,7 +2729,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
     }
 
     fn stopped(&self) -> bool {
-        self.stopped
+        self.sent.is_err()
     }
 }
 
@@ -4212,6 +4220,147 @@ mod tests {
                 (whole, 1, true),
                 "the aggregate answer stopped at its Final tells the Final alone after"
             );
+        });
+    }
+
+    /// A linked peer's answer one of whose declarations its link refuses for any cause but room ends
+    /// there: no later declaration leaves and no `DeclareFinal`, which would tell the peer it was
+    /// told every entity, and nothing is kept to go on with, as zenoh-pico ends one
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`); an AGGREGATE one is not
+    /// held as told by its kept row's id. The CONTROL is the same answers refused for want of room,
+    /// kept to go on. Turned red by a refusal passed over (`LinkAnswer::took`), or one kept as if
+    /// for room (`answer_link`).
+    #[cfg(all(feature = "interest-answer", not(wz_on_use)))]
+    #[test]
+    fn a_link_answer_refused_a_declaration_ends_without_its_final() {
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::cell::{Cell, RefCell};
+        use wz_capi_port::SubscriberSink;
+        use wz_session_core::response_sink::{DeclareReplySink, ReplySent};
+        use wz_session_core::send_wire_error::SendWireError;
+        use wz_session_core::session_tables::KeyForm;
+
+        /// A link that takes `first` messages, refuses the next with `why` and takes every one
+        /// after it, writing a line for each it takes.
+        struct Refusing {
+            first: Cell<usize>,
+            why: Cell<Option<SendWireError>>,
+            lines: RefCell<Vec<String>>,
+        }
+
+        impl Refusing {
+            fn take(&self, line: String) -> ReplySent {
+                if let Some(left) = self.first.get().checked_sub(1) {
+                    self.first.set(left);
+                } else if let Some(why) = self.why.take() {
+                    return Err(why);
+                }
+                self.lines.borrow_mut().push(line);
+                Ok(())
+            }
+        }
+
+        impl DeclareReplySink for Refusing {
+            #[cfg(feature = "liveliness")]
+            fn send_declare_token_reply(
+                &self,
+                token_id: u64,
+                keyexpr: &str,
+                interest_id: u64,
+            ) -> ReplySent {
+                self.take(alloc::format!("token {token_id} {keyexpr} {interest_id}"))
+            }
+
+            fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
+                self.take(alloc::format!("final {interest_id}"))
+            }
+
+            fn send_declare_subscriber_reply(
+                &self,
+                _subscriber_id: u64,
+                keyexpr: &str,
+                interest_id: u64,
+            ) -> ReplySent {
+                self.take(alloc::format!("subscriber {keyexpr} {interest_id}"))
+            }
+
+            fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
+                self.take(alloc::format!("undeclare {subscriber_id}"))
+            }
+        }
+
+        with_placed_tables(|tables| {
+            for key in ["demo/a", "demo/b", "demo/c"] {
+                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+                let sink =
+                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+                tables
+                    .declare_subscriber(
+                        key,
+                        wz_session_core::locality::Locality::Remote,
+                        KeyForm::default(),
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                            sink, false,
+                        ),
+                    )
+                    .map_err(|refused| refused.why)
+                    .expect("the subscriber is declared");
+            }
+            let plain = LinkInterest {
+                id: 5,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                aggregate: false,
+                key: LinkKey::Every,
+                kept: None,
+            };
+            let aggregate = LinkInterest {
+                aggregate: true,
+                key: LinkKey::Key("demo/**"),
+                kept: Some(9),
+                ..plain
+            };
+            // What an answer refused its message past the first `first` with `why` wrote, whether
+            // the kept row holds its aggregate as told, and whether it is kept to go on.
+            let answered = |asked: &LinkInterest<'_>, first, why| {
+                let link = Refusing {
+                    first: Cell::new(first),
+                    why: Cell::new(Some(why)),
+                    lines: RefCell::default(),
+                };
+                let start = AnswerProgress::start(tables);
+                let (told, left) = answer_link(tables, asked, start, FaceLink::UNNAMED, &link);
+                (link.lines.take(), told, left.is_some())
+            };
+            for (why, goes_on) in [
+                (SendWireError::NoRoom, true),
+                (
+                    SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
+                    false,
+                ),
+                (SendWireError::TransportUnavailable, false),
+                (SendWireError::ExceedsReassemblyCap, false),
+                (SendWireError::FragmentTxBudgetExhausted, false),
+                (SendWireError::Expired, false),
+            ] {
+                assert_eq!(
+                    answered(&plain, 1, why),
+                    (
+                        alloc::vec![String::from("subscriber demo/a 5")],
+                        false,
+                        goes_on
+                    ),
+                    "{why:?}"
+                );
+                assert_eq!(
+                    answered(&aggregate, 0, why),
+                    (Vec::new(), false, goes_on),
+                    "an aggregate: {why:?}"
+                );
+            }
         });
     }
 

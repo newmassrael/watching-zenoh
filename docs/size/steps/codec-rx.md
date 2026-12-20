@@ -129,6 +129,12 @@ which the walk's questions (`K`: `KnowsNone`, `KnowsRepeats`) could make; none d
 walks with one `K` only (every `lend_view` copy of the three cases is `LentRecords<DirectSink,
 KnowsNone>`), so the step that would have folded them (AX-12) is withdrawn.
 
+**Nor one out-of-line judge of every kind's read (withdrawn).** `c52b59bec1` kept each kind's read
+generic and moved the chain hook and the frame's read into one body, `read_judged`, handed the rest
+of the read as a `&mut dyn FnMut`. With it `declare-recv` read 3,657.6 Ir an operation
+(`388ad5b042`); with that commit alone undone, 3,522.9 (`d28ff669c8`): a call and an indirect call
+for each record. Undoing it gives back 524 B of api flash, 120 of nostd, 540 of pdef and 996 of ship.
+
 **(a) The bodies it deletes or shrinks**, by the line table of main `40e52bfc6e`:
 
 | what | api | client | peer |

@@ -92,7 +92,7 @@ use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 
 #[cfg(feature = "query")]
 use super::GetCall;
-use super::{OwnGetDelivery, SubscriberRow};
+use super::{DispatchDelivery, SubscriberRow};
 #[cfg(all(test, wz_face_spans))]
 use crate::arena::FacePeers;
 #[cfg(wz_group_senders)]
@@ -1554,29 +1554,55 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
     type LivelinessSubscriber =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::LivelinessSubscriber;
     type LivelinessSubscriberId = wz_session_core::session_tables::LivelinessSubscriberHandle;
-    type Delivery = OwnGetDelivery<Abi>;
+    type Delivery = DispatchDelivery<Abi>;
     type Tables<P: wz_session_core::bounded::Storage> =
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Queryable;
-    // The program's watches of what the peers declare are the only observers this engine installs
-    // (`decl_watch`), each held in its row of an observer list; a build without them holds none,
-    // so its observer lists are of a sink that cannot be made and hold nothing to drop or free.
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+    // The program's watches of what the peers declare (`decl_watch`) and, with `tracing-spans`,
+    // the spans of what a session that is no node registers (`routing_spans`) are the only
+    // observers this engine installs, each held in its row of an observer list; a build with
+    // neither holds none, so its observer lists are of a sink that cannot be made and hold nothing
+    // to drop or free.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        not(feature = "tracing-spans")
     ))]
     type Declared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        feature = "tracing-spans"
+    ))]
+    type Declared = super::routing_spans::Spans<
+        WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>,
+    >;
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
     type Undeclared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
-    #[cfg(not(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )))]
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        not(feature = "tracing-spans")
+    ))]
     type Declared = NoSink;
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        feature = "tracing-spans"
+    ))]
+    type Declared = super::routing_spans::Spans<NoSink>;
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -1688,7 +1714,7 @@ type DeclWatchesOf<Abi> =
 pub(super) struct ControlParts<'a, Abi: EngineCallbacks> {
     faces: &'a mut dyn FaceSets,
     app: &'a mut App<Abi>,
-    delivery: &'a mut OwnGetDelivery<Abi>,
+    delivery: &'a mut DispatchDelivery<Abi>,
     matching: &'a MatchingRead,
     decl_watches: &'a DeclWatchesOf<Abi>,
     #[cfg(feature = "liveliness")]
@@ -1710,7 +1736,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         written: bool,
         mut with: impl FnMut(
             &mut App<Abi>,
-            &mut OwnGetDelivery<Abi>,
+            &mut DispatchDelivery<Abi>,
             &mut FaceRow,
             &mut FaceAsks,
             &dyn OtherSets,
@@ -2241,7 +2267,7 @@ const READ_TAKES: TakenAhead = TakenAhead {
 };
 
 /// What the tests count of the dispatches of the faces' records and of the searches of what the
-/// peers declared: held by the session's delivery (`OwnGetDelivery::counts`), which every dispatch
+/// peers declared: held by the session's delivery (`DispatchDelivery::counts`), which every dispatch
 /// borrows, so each is counted where the work it counts is done.
 #[cfg(test)]
 #[derive(Default)]
@@ -2766,28 +2792,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             }
         };
         note(KeyInterest::Asks { id, key });
-    }
-
-    /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
-    /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive_own`), so none
-    /// writes a reply into `replies`. How many matched.
-    #[cfg(feature = "local-queryable")]
-    pub(super) fn ask_own_queryables(
-        &mut self,
-        target: Option<wz_session_core::query_mode::QueryTarget>,
-        reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
-        query: &wz_session_core::query_sink::QueryRef<'_>,
-        replies: &mut dyn wz_session_core::reply_stage::StagesReplies,
-    ) -> usize {
-        let (_, mut queryables) = self.state.app.tables.queries_mut();
-        wz_session_core::query::ask_local_queryables_lent(
-            &mut queryables,
-            &mut self.state.delivery,
-            target,
-            reply_keys,
-            query,
-            replies,
-        )
     }
 
     /// A Response or a ResponseFinal of face `face` lent where its frame lies
@@ -3435,7 +3439,7 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(
-        _: &OwnGetDelivery<wz_capi_port::PortCallbacks>,
+        _: &DispatchDelivery<wz_capi_port::PortCallbacks>,
     ) -> wz_session_core::placed::Placed<
         crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>,
     > {
@@ -3460,7 +3464,7 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(
-        _: &OwnGetDelivery<wz_capi_port::PortCallbacks>,
+        _: &DispatchDelivery<wz_capi_port::PortCallbacks>,
     ) -> crate::engine::NoDeclWatches {
         crate::engine::NoDeclWatches
     }
@@ -3489,11 +3493,8 @@ pub(super) mod test_faces {
             // one owner.
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
-        let delivery = OwnGetDelivery {
+        let delivery = DispatchDelivery {
             abi: core::marker::PhantomData,
-            // SAFETY: the plane's field is after the delivery's, so the delivery is dropped first.
-            #[cfg(feature = "local-queryable")]
-            plane: unsafe { plane.share() },
             counts: DispatchCounts::default(),
         };
         #[cfg(feature = "connectivity")]

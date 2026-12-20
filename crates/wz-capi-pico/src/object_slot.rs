@@ -79,12 +79,12 @@ pub(crate) enum Kind {
     // 22 was a link events listener's, whose handle is a transport events listener's.
     // 23 was a bytes writer's and a serializer's, which are the five words of the program's own
     // struct (`crate::serde::WriterState`).
-    // 24 to 26 are the pools of payload blocks.
+    // 24 is the payload arena's.
     /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
-    /// Its pool follows the pools of payload blocks, and no door's number names it: the pools of
-    /// its size class report it.
+    /// Its pool follows the payload arena's, and no door's number names it: the pools of its size
+    /// class report it.
     #[cfg(all(feature = "object-pool", feature = "query"))]
-    CancellationToken = 27,
+    CancellationToken = 25,
 }
 
 /// The place of one `T`, taken and not yet filled. Dropped unfilled, it is given back.
@@ -183,7 +183,14 @@ impl<T> Drop for Slot<T> {
         if self.lent {
             // SAFETY: a place lent for an `InSession<T>`, its lender written at the take and its
             // object never written, given back once.
-            unsafe { give_back_lent(self.place.cast(), InSession::<T>::LENDER_AT, None) };
+            unsafe {
+                give_back_lent(
+                    self.place.cast(),
+                    InSession::<T>::LENDER_AT,
+                    #[cfg(feature = "advanced")]
+                    None,
+                )
+            };
             return;
         }
         // SAFETY: an unfilled place this slot took, given back once.
@@ -277,7 +284,7 @@ impl<T> InSession<T> {
 }
 
 /// Give back the place at `place` to the session that lent it, its lender read `lender_at` bytes
-/// in, and the count of closures at `open` dropped first where the place was filled with one: what
+/// in, and the count of holds at `open` dropped first where the place was filled with one: what
 /// the place held let go of before, or never written. One body for every kind of entity and every
 /// way a lent place goes back: an unfilled slot's drop, the owner's release and the last hold or
 /// keep counted in it.
@@ -290,7 +297,7 @@ impl<T> InSession<T> {
 unsafe fn give_back_lent(
     place: NonNull<u8>,
     lender_at: usize,
-    open: Option<NonNull<crate::ffi::OpenClosures>>,
+    #[cfg(feature = "advanced")] open: Option<NonNull<crate::ffi::OpenClosures>>,
 ) {
     // SAFETY: the caller's: the lender was written there as the place was lent, and is read out
     // once, here.
@@ -299,6 +306,7 @@ unsafe fn give_back_lent(
     let lender = core::mem::ManuallyDrop::into_inner(unsafe {
         core::ptr::read(at.as_ptr().cast::<core::mem::ManuallyDrop<Lender>>())
     });
+    #[cfg(feature = "advanced")]
     if let Some(open) = open {
         // SAFETY: the caller's: the count is live and nothing reads it after.
         unsafe { core::ptr::drop_in_place(open.as_ptr()) };
@@ -606,26 +614,8 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
     unsafe { core::ptr::addr_of_mut!((*at).kept).cast::<K>() }
 }
 
-/// Count `closure` in the entity whose object is at `object`: the owner's release waits for its
-/// `drop(context)`, and the entity's place stands until it has run. No entity of the library counts
-/// its program's closures in its place any longer; the tests count theirs to read the place's
-/// count.
-///
-/// # Safety
-/// As [`keep_entity`].
-#[cfg(all(test, feature = "peer", feature = "advanced"))]
-pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
-    object: *const T,
-    closure: &mut crate::ffi::CClosure<C>,
-) {
-    // SAFETY: the caller's.
-    closure.count_in(unsafe { count_of::<T, K>(object) });
-}
-
-/// Hold the place of the entity whose object is at `object` open as a closure counted in it does:
-/// for what reaches the place apart from its owner (a write filter's list of its listeners), so
-/// the place stands until the hold is dropped, which gives it back if its owner and every closure
-/// went first.
+/// Hold the place of the entity whose object is at `object` open: the place stands until the hold
+/// is dropped, which gives it back if its owner and every other hold went first.
 ///
 /// # Safety
 /// As [`keep_entity`]. Taken by the tests.
@@ -1230,9 +1220,10 @@ mod tests {
         }
     }
 
-    /// An entity its owner lets go of while a closure counted in it is held has its object dropped
-    /// at once and its place left to that closure, whose drop gives it back; one let go of with no closure held gives its place back at once. Turned red by a
-    /// release that gives the place back under a closure still counted in it, or never.
+    /// An entity its owner lets go of while a hold counted in it stands, its count made where it
+    /// lies, has its object dropped at once and its place left to that hold, whose drop gives it
+    /// back; one let go of with nothing held gives its place back at once. Turned red by a release
+    /// that gives the place back under a hold still counted in it, or never.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
     #[cfg_attr(
@@ -1241,13 +1232,11 @@ mod tests {
                   sockets, which the interpreter does not have"
     )]
     #[cfg(feature = "link-tcp")]
-    fn an_entitys_place_goes_back_with_the_last_of_its_owner_and_closures() {
+    fn an_entitys_place_goes_back_with_the_last_of_its_owner_and_holds() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
-
-        unsafe extern "C" fn no_drop(_context: *mut core::ffi::c_void) {}
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -1269,23 +1258,14 @@ mod tests {
             .expect("an advanced publisher's place")
             .fill_answering(Counted(&drops), ())
             .cast::<Counted<'_>>();
-        let mut closure = crate::ffi::CClosure::<Option<unsafe extern "C" fn()>>::uncounted(
-            core::ptr::null_mut(),
-            None,
-            Some(no_drop),
-        );
         // SAFETY: `object` was filled for an `Answering` just above, and its owner holds it.
-        unsafe { count_in_entity::<_, (), _>(object, &mut closure) };
-        // SAFETY: as above; the owner lets go of `object` once, here, with the closure held.
+        let held = unsafe { hold_entity::<_, ()>(object) };
+        // SAFETY: as above; the owner lets go of `object` once, here, with the hold standing.
         unsafe { retire_entity::<_, ()>(object) };
         assert_eq!(drops.get(), 1, "the owner's release drops the object");
-        assert_eq!(
-            free(&engine),
-            places - 1,
-            "the closure still holds the place"
-        );
-        drop(closure);
-        assert_eq!(free(&engine), places, "the closure's drop gave it back");
+        assert_eq!(free(&engine), places - 1, "the hold keeps the place");
+        drop(held);
+        assert_eq!(free(&engine), places, "the hold's drop gave it back");
 
         let object = Slot::take_entity(&engine, Kind::AdvancedPublisher)
             .expect("an advanced publisher's place")

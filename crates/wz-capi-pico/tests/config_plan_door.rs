@@ -148,28 +148,28 @@ fn a_plan_states_what_its_open_takes_and_takes_nothing() {
         let endpoint = Streams::at(7447);
         let none = std::ptr::null_mut();
 
-        // The program's pools hold fewer payload blocks than a config holds that states nothing:
+        // The program's pools hold fewer payload bytes than a config holds that states nothing:
         // the plan sizes the session, and names the value.
         let counts = zext_object_pool_counts_t {
             sessions: 1,
             configs: 1,
-            small_payload_blocks: 4,
+            payload_bytes: 4096,
             ..Default::default()
         };
         assert!(
-            caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks,
+            caps::HELD_PAYLOAD_BYTES > counts.payload_bytes,
             "CONTROL: the build holds more than the program reserves"
         );
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
         let mut cfg = listening(&streams, &endpoint, none, 0);
         let short = planned(&cfg);
         let past = violations(&short);
-        let blocks = (
-            "HELD_SMALL_PAYLOAD_BLOCKS".to_owned(),
-            caps::HELD_SMALL_PAYLOAD_BLOCKS,
-            counts.small_payload_blocks,
+        let bytes = (
+            "HELD_PAYLOAD_BYTES".to_owned(),
+            caps::HELD_PAYLOAD_BYTES,
+            counts.payload_bytes,
         );
-        assert!(past.contains(&blocks), "{past:?}");
+        assert!(past.contains(&bytes), "{past:?}");
         assert!(short.session_bytes > 0);
         assert!(short.object_pool_bytes > 0);
         z_config_drop(z_config_move(&mut cfg));

@@ -341,20 +341,19 @@ const DEL_HEADER: u8 = 0x02;
 
 /// Whether a send of a publication from its borrowed parts (`write_publication`) may decline it
 /// and leave it to the owned message: a session that rewrites the keys it originates
-/// (`routing-namespace`), and the network counters, which classify a publication by its owned
-/// message (`transport-stats`). A build with neither sends every publication from its parts, so a
-/// sender that reads this links no owned form of one.
+/// (`routing-namespace`). A build without it sends every publication from its parts, so a sender
+/// that reads this links no owned form of one.
 pub const LENT_PUBLICATION_MAY_DECLINE: bool =
     <DeclinedPublications as crate::session_tables::Presence>::KEPT;
 
 /// [`LENT_PUBLICATION_MAY_DECLINE`] as a kind: what a sender keeps of a publication its link
 /// declined is a value of it (`crate::session_tables::Presence::Record`), so a build whose sends
 /// decline none has no such value, nothing to drop of one, and no arm that would send it.
-#[cfg(any(feature = "routing-namespace", feature = "transport-stats"))]
+#[cfg(feature = "routing-namespace")]
 pub type DeclinedPublications = crate::session_tables::Present;
 /// [`LENT_PUBLICATION_MAY_DECLINE`] as a kind, of which a build that declines no publication
 /// keeps none.
-#[cfg(not(any(feature = "routing-namespace", feature = "transport-stats")))]
+#[cfg(not(feature = "routing-namespace"))]
 pub type DeclinedPublications = crate::session_tables::Absent;
 
 /// The body fields of a publication the build writes, read from its metadata under the build's
@@ -735,41 +734,6 @@ impl PutHead {
     /// The QoS byte of the Put, the default one when it carries none.
     pub fn qos(&self) -> crate::sample::QosLevel {
         self.qos
-    }
-
-    /// The head as three words, for a holder that keeps it where no lock orders its reads
-    /// (`crate::filter_verdicts::PreparedPuts`): its bytes, then its length, its QoS byte and its
-    /// declaration in one word.
-    #[cfg(feature = "codec-push")]
-    pub(crate) fn to_words(self) -> [u32; 3] {
-        let [a, b, c, d, e, f, g, h] = self.bytes;
-        [
-            u32::from_le_bytes([a, b, c, d]),
-            u32::from_le_bytes([e, f, g, h]),
-            u32::from(self.len)
-                | u32::from(self.qos.raw).wrapping_shl(8)
-                | u32::from(self.id).wrapping_shl(16),
-        ]
-    }
-
-    /// The head [`Self::to_words`] wrote; `None` for words no head writes: a length past the
-    /// room, or the declaration `0`, the literal key, whose text a head does not hold.
-    #[cfg(feature = "codec-push")]
-    pub(crate) fn from_words(words: [u32; 3]) -> Option<Self> {
-        let [low, high, facts] = words;
-        let len = (facts & 0xFF) as u8;
-        let id = facts.wrapping_shr(16) as crate::wire_id::ExprId;
-        if usize::from(len) > PUT_HEAD_ROOM || id == 0 {
-            return None;
-        }
-        let [a, b, c, d] = low.to_le_bytes();
-        let [e, f, g, h] = high.to_le_bytes();
-        Some(Self {
-            bytes: [a, b, c, d, e, f, g, h],
-            len,
-            id,
-            qos: crate::sample::QosLevel::from_raw((facts.wrapping_shr(8) & 0xFF) as u8),
-        })
     }
 
     /// Whether this is the head of a Put on `key`: the head's declaration with nothing after it.
@@ -1571,6 +1535,8 @@ mod tests {
         ];
         let payloads: [&[u8]; 2] = [b"", &[9u8; 130]];
         let mut compared = 0usize;
+        #[cfg(feature = "transport-stats")]
+        let mut sizes = alloc::collections::BTreeSet::new();
         let (mut shortest, mut longest) = (usize::MAX, 0usize);
         for fields in 0u8..64 {
             let stamp = TimestampHint::new(0x1234_5678_9abc, &[7; 16]).unwrap();
@@ -1628,6 +1594,25 @@ mod tests {
                             "fields {fields:#08b} id {id} suffix {suffix:?} {kind:?} {} bytes",
                             payload.len()
                         );
+                        // The network counters class the parts as the owned Push of them.
+                        #[cfg(feature = "transport-stats")]
+                        {
+                            let class = crate::network_message::publication_stats_class(
+                                id,
+                                suffix,
+                                kind,
+                                payload.len(),
+                                &meta,
+                                |_| None,
+                            );
+                            assert_eq!(
+                                class,
+                                crate::network_message::push_stats_class(&owned, |_| None),
+                                "fields {fields:#08b} id {id} suffix {suffix:?} {kind:?} {} bytes",
+                                payload.len()
+                            );
+                            sizes.insert(class.payload.expect("a data message").pl_bytes);
+                        }
                         if id == 0 && put && payload.is_empty() {
                             shortest = shortest.min(got.len());
                             longest = longest.max(got.len());
@@ -1642,6 +1627,11 @@ mod tests {
         // is not two bare messages agreeing.
         #[cfg(feature = "pubsub-attachment")]
         assert!(longest >= shortest + 200, "{shortest} to {longest}");
+        // And the attachment is counted where the build writes it, and nowhere else.
+        #[cfg(all(feature = "transport-stats", feature = "pubsub-attachment"))]
+        assert!(sizes.into_iter().eq([0, 130, 200, 330]));
+        #[cfg(all(feature = "transport-stats", not(feature = "pubsub-attachment")))]
+        assert!(sizes.into_iter().eq([0, 130]));
         #[cfg(not(any(
             feature = "pubsub-timestamp",
             feature = "pubsub-encoding",
@@ -1791,12 +1781,12 @@ mod tests {
     }
 
     /// The flag a sender reads to keep its owned send is the build's: a build with no key
-    /// rewriting and no network counters declines no publication, a timestamp stack or not.
+    /// rewriting declines no publication, a timestamp stack or the network counters or not.
     #[test]
     fn a_publication_is_declined_only_where_the_build_reads_its_owned_form() {
         assert_eq!(
             LENT_PUBLICATION_MAY_DECLINE,
-            cfg!(feature = "routing-namespace") || cfg!(feature = "transport-stats")
+            cfg!(feature = "routing-namespace")
         );
     }
 

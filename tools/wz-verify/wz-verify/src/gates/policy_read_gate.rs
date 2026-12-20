@@ -148,6 +148,11 @@ pub const ALLOWED: &[Site] = &[
         "creator: the harness opens the engine it feeds over the build defaults, a fuzz target of the build",
     ),
     Site::new(
+        "crates/wz-fuzz/coop-engine/fuzz_targets/coop_read.rs",
+        "<module>",
+        "creator: the fuzz target's body assembles the engine it feeds with the build defaults' snapshot, the one its config opens under",
+    ),
+    Site::new(
         "crates/wz-fuzz/session-heap/fuzz_targets/session_unicast.rs",
         "params",
         "creator: the harness makes the session it feeds over the build defaults, a fuzz target of the build",

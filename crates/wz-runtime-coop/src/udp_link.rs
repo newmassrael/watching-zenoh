@@ -167,8 +167,8 @@ pub trait DatagramSocket: Sized {
     fn bind(net: &Self::Net, at: SocketAddr) -> Result<Self, Self::Error>;
 
     /// [`Self::bind`] out of the NIC named `iface`: a socket of `at`'s family bound to that NIC's
-    /// address of the family, at `at`'s port, which sends its multicast out of that NIC too, as
-    /// zenoh-pico's POSIX open binds a unicast UDP socket whose endpoint names an interface
+    /// address of the family, at `at`'s port, as zenoh-pico's POSIX open binds a unicast UDP
+    /// socket whose endpoint names an interface
     /// (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
     /// `static z_result_t _z_udp_posix_configure_interface(`). What a dial binds where its
     /// endpoint names one ([`dial_socket`]). `None` for a stack that binds no socket to a NIC,
@@ -697,16 +697,19 @@ pub fn dial_socket<S: DatagramSocket>(
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
     let at = dial_bind(local, peer);
-    let bound = match (endpoint_interface(endpoint), binding.in_build()) {
-        (None, _) => S::bind(net, at),
-        (Some(iface), UdpInterfaceBind::Device) => {
-            S::bind(net, at).and_then(|socket| socket.bind_to_device(iface).map(|()| socket))
+    let iface = endpoint_interface(endpoint);
+    let by_device = matches!(binding.in_build(), UdpInterfaceBind::Device);
+    let socket = match iface {
+        Some(iface) if !by_device && !S::PASSES_OVER_INTERFACE => {
+            S::bind_on_interface(net, at, iface)
+                .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?
         }
-        (Some(_), UdpInterfaceBind::Address) if S::PASSES_OVER_INTERFACE => S::bind(net, at),
-        (Some(iface), UdpInterfaceBind::Address) => S::bind_on_interface(net, at, iface)
-            .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
-    };
-    let socket = bound.map_err(bind_refused::<S>)?;
+        _ => S::bind(net, at),
+    }
+    .map_err(bind_refused::<S>)?;
+    if let (Some(iface), true) = (iface, by_device) {
+        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+    }
     if S::CONNECTS {
         socket.connect(peer).map_err(bind_refused::<S>)?;
     }
@@ -742,7 +745,10 @@ pub fn listen_socket<S: DatagramSocket>(
 /// link that does not where it admits it, so no link stands with an end its reports would refuse.
 /// A face's row holds an IP end as its address, so a build whose pair is of `String`s admits
 /// every IP link.
-pub fn ends_fit(proto: LinkProto, local: SocketAddr, peer: SocketAddr) -> bool {
+///
+/// `local` is asked for only where a shorter bound has the ends measured: what names it may be a
+/// call to the system.
+pub fn ends_fit(proto: LinkProto, local: impl FnOnce() -> SocketAddr, peer: SocketAddr) -> bool {
     ends_fit_within(
         wz_session_core::link::LinkEndpoints::BOUND,
         proto,
@@ -758,12 +764,12 @@ pub fn ends_fit(proto: LinkProto, local: SocketAddr, peer: SocketAddr) -> bool {
 fn ends_fit_within(
     bound: Option<usize>,
     proto: LinkProto,
-    local: SocketAddr,
+    local: impl FnOnce() -> SocketAddr,
     peer: SocketAddr,
 ) -> bool {
     bound.is_none_or(|bound| {
         bound >= LONGEST_IP_LOCATOR_LEN
-            || [local, peer]
+            || [local(), peer]
                 .into_iter()
                 .all(|at| IpLocator { proto, at }.text().demanded() <= bound)
     })
@@ -780,18 +786,22 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
     if S::LINK.kind != wz_session_core::link::LinkKind::Udp {
         return peer.is_none_or(|peer| kind_ends_fit(S::LINK.kind, socket.local(), peer));
     }
-    datagram_fits(S::IPV6, socket.local(), peer)
+    datagram_fits(S::IPV6, || socket.local(), peer)
 }
 
-/// [`datagram_ends_fit`] of a `udp/` socket bound to `local`, whose stack has IPv6 where `ipv6`
+/// [`datagram_ends_fit`] of a `udp/` socket bound to what `local` answers, whose stack has IPv6 where `ipv6`
 /// says so: what a link opened over a socket held as no type of its own asks.
-pub(crate) fn datagram_fits(ipv6: bool, local: SocketAddr, peer: Option<SocketAddr>) -> bool {
+pub(crate) fn datagram_fits(
+    ipv6: bool,
+    local: impl FnOnce() -> SocketAddr,
+    peer: Option<SocketAddr>,
+) -> bool {
     match peer {
         Some(peer) if !ipv6 => {
-            local.is_ipv4()
-                && peer.is_ipv4()
+            peer.is_ipv4()
                 && wz_session_core::link::LinkEndpoints::BOUND
                     .is_none_or(|bound| bound >= LONGEST_IPV4_LOCATOR_LEN)
+                && local().is_ipv4()
         }
         Some(peer) => ends_fit(LinkProto::Udp, local, peer),
         None => true,
@@ -3164,28 +3174,28 @@ mod tests {
             let v6 = Locator::ip(proto, widest_v6).text();
             assert_eq!(v6.finish().map(str::len), Ok(LONGEST_IP_LOCATOR_LEN));
             assert!(
-                ends_fit_within(None, proto, widest_v6, widest_v6),
+                ends_fit_within(None, proto, || widest_v6, widest_v6),
                 "no bound"
             );
             let short = Some(LONGEST_IP_LOCATOR_LEN - 1);
             assert!(
-                ends_fit_within(short, proto, widest_v4, widest_v4),
+                ends_fit_within(short, proto, || widest_v4, widest_v4),
                 "every IPv4 link"
             );
-            assert!(ends_fit_within(short, proto, short_v6, short_v6));
-            assert!(!ends_fit_within(short, proto, widest_v4, widest_v6));
-            assert!(!ends_fit_within(short, proto, widest_v6, widest_v4));
+            assert!(ends_fit_within(short, proto, || short_v6, short_v6));
+            assert!(!ends_fit_within(short, proto, || widest_v4, widest_v6));
+            assert!(!ends_fit_within(short, proto, || widest_v6, widest_v4));
             assert!(ends_fit_within(
                 Some(LONGEST_IP_LOCATOR_LEN),
                 proto,
-                widest_v6,
+                || unreachable!("a bound that holds every end measures none"),
                 widest_v6
             ));
             let fits = wz_session_core::link::LinkEndpoints::BOUND
                 .is_none_or(|bound| LONGEST_IP_LOCATOR_LEN <= bound);
-            assert!(ends_fit(proto, widest_v4, widest_v4), "every IPv4 link");
-            assert_eq!(ends_fit(proto, widest_v4, widest_v6), fits);
-            assert_eq!(ends_fit(proto, widest_v6, widest_v4), fits);
+            assert!(ends_fit(proto, || widest_v4, widest_v4), "every IPv4 link");
+            assert_eq!(ends_fit(proto, || widest_v4, widest_v6), fits);
+            assert_eq!(ends_fit(proto, || widest_v6, widest_v4), fits);
         }
     }
 

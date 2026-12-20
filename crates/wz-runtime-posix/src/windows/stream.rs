@@ -27,7 +27,7 @@
 //! holds, before it connects or binds, as the POSIX half's do.
 
 use core::ffi::c_int;
-use core::net::SocketAddr;
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::session_drive::LinkProto;
@@ -45,8 +45,8 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(test)]
 use super::close;
 use super::{
-    close_as, keep_from_children, last_error, name_of, open_socket, poll_readable, set_flag,
-    set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
+    bound_at, close_as, keep_from_children, last_error, name_of, open_socket, poll_readable,
+    set_flag, set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
 };
 
 /// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
@@ -366,37 +366,25 @@ impl StreamDial for WindowsTcpDial {
     }
 
     // The socket is sized as the endpoint states, over the kind's layer.
-    #[cfg(feature = "stream-socket-buffers")]
+    // Winsock's blocking connect waits out its SYN retries; the connect is begun without waiting
+    // and given up once the session's time for an endpoint is spent.
     fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
-    ) -> Result<WindowsTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        WindowsTcpSocket::connect_with(to, buffers, self.keepalive).map_err(open_refused)
-    }
-
-    #[cfg(feature = "stream-socket-buffers")]
-    fn dial_started_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-    ) -> Result<WindowsTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        WindowsTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
-    }
-
-    // Winsock's blocking connect waits out its SYN retries; the connect is begun without waiting
-    // and given up once the session's time for an endpoint is spent.
-    fn dial_within_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait_ms: u64,
+        wait: Option<u64>,
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
         let buffers = self.buffers_for(peer)?;
-        WindowsTcpSocket::connect_within(to, buffers, self.keepalive, wait_ms.saturating_mul(1_000))
-            .map_err(open_refused)
+        match wait {
+            Some(ms) => WindowsTcpSocket::connect_within(
+                to,
+                buffers,
+                self.keepalive,
+                ms.saturating_mul(1_000),
+            ),
+            None => WindowsTcpSocket::connect_started_with(to, buffers, self.keepalive),
+        }
+        .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -425,7 +413,6 @@ impl StreamDial for WindowsTcpDial {
 /// node restarted on its port is not kept off it by the connections of the one before.
 pub struct WindowsTcpListener {
     socket: ws::SOCKET,
-    local: SocketAddr,
     /// The `AcceptEx` the port keeps standing while a session's waits hold it.
     posted: super::Standing,
     /// Whether the port's socket and each connection it accepts are kept alive (`keep_alive`).
@@ -458,9 +445,8 @@ impl WindowsTcpListener {
     ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
-        let mut this = Self {
+        let this = Self {
             socket,
-            local: at,
             posted: super::Standing::listener(socket, at),
             keepalive,
         };
@@ -479,7 +465,6 @@ impl WindowsTcpListener {
         if unsafe { ws::listen(socket, Self::BACKLOG) } != 0 {
             return Err(WindowsNetError::Listen(last_error()));
         }
-        this.local = name_of(socket, ws::getsockname).map_err(WindowsNetError::SockName)?;
         Ok(this)
     }
 }
@@ -488,7 +473,7 @@ impl StreamListen for WindowsTcpListener {
     type Stream = WindowsTcpSocket;
 
     fn local(&self) -> SocketAddr {
-        self.local
+        bound_at(self.socket)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -542,10 +527,11 @@ impl WindowsTcpListener {
     fn taken(&self, socket: ws::SOCKET, into: &mut Option<WindowsTcpSocket>) -> Taken {
         // Owned by the caller's place from here, so a connection that gave up is closed by
         // emptying the place.
+        let unlearnt = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         let stream = into.insert(WindowsTcpSocket {
             socket,
-            local: self.local,
-            peer: self.local,
+            local: unlearnt,
+            peer: unlearnt,
             posted: super::Standing::stream(socket),
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to
@@ -1017,16 +1003,16 @@ mod tests {
         let to = port.local();
         let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
         let near = WindowsTcpDial::DEFAULT
-            .dial_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), Some(u64::MAX))
             .expect("a sized dial");
         assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
         assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
         let started = WindowsTcpDial::DEFAULT
-            .dial_started_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), None)
             .expect("a sized dial begun");
         assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
         let plain = WindowsTcpDial::DEFAULT
-            .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"))
+            .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"), Some(u64::MAX))
             .expect("CONTROL: a dial of an endpoint that states no buffer");
         assert_ne!(
             buffer_of(plain.socket, ws::SO_RCVBUF),
@@ -1035,7 +1021,11 @@ mod tests {
         );
         assert_eq!(
             WindowsTcpDial::DEFAULT
-                .dial_for(to, DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"))
+                .dial_for(
+                    to,
+                    DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"),
+                    Some(u64::MAX)
+                )
                 .err(),
             Some(LinkOpenError::Unsupported)
         );
@@ -1094,12 +1084,12 @@ mod tests {
         let started = layered.dial_started(to).expect("a dial of the layer begun");
         assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
         let unnamed = layered
-            .dial_for(to, DialPeer::NONE)
+            .dial_for(to, DialPeer::NONE, Some(u64::MAX))
             .expect("a dial no endpoint names");
         assert_eq!(buffer_of(unnamed.socket, ws::SO_RCVBUF), receive);
         let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
         let over = layered
-            .dial_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), Some(u64::MAX))
             .expect("a dial of the endpoint over the layer");
         assert_eq!(buffer_of(over.socket, ws::SO_SNDBUF), send, "the layer's");
         assert_eq!(
@@ -1108,7 +1098,7 @@ mod tests {
             "the endpoint's own"
         );
         let over = layered
-            .dial_started_for(to, DialPeer::of(&text))
+            .dial_for(to, DialPeer::of(&text), None)
             .expect("a dial of the endpoint over the layer begun");
         assert_eq!(buffer_of(over.socket, ws::SO_RCVBUF), endpoints);
         wz_runtime_coop::with_heap_link_seams! {

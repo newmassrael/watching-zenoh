@@ -51,7 +51,7 @@ use wz_session_core::sink::SampleRef;
 use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t,
 };
-use crate::bytes::{Block, ByteBuf, Flat, NoRoom};
+use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
@@ -67,11 +67,6 @@ use crate::result::{
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
-// The cooperative engine is its own type, so the operations it does not name itself are the
-// trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
-// read by the unstable API.
-#[cfg(any(feature = "advanced", feature = "unstable-api"))]
-use wz_capi_port::SessionApi as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
@@ -651,11 +646,24 @@ impl SampleMarshal {
     #[inline(never)]
     fn attachment_view(&self) -> *const z_loaned_bytes_t {
         let attachment = self.parts().attachment.unwrap_or_default();
-        // SAFETY: the attachment's bytes outlive this marshal, and the view written is its own.
+        // SAFETY: the attachment's bytes outlive this marshal.
+        unsafe { self.attachment_over(&ByteBuf::lent(attachment)) }
+    }
+
+    /// The loaned view of the sample's attachment, written over `attachment` unless it is
+    /// written: the one write of the view, over the sample's slice or over the pieces its lender
+    /// lends it in ([`Self::bind_lent`]).
+    ///
+    /// # Safety
+    /// `attachment` holds no block, and the bytes it lends outlive the marshal.
+    // Out of line where a marshal is bound over pieces: the accessor and that bind share it.
+    #[cfg_attr(any(feature = "query", feature = "advanced"), inline(never))]
+    unsafe fn attachment_over(&self, attachment: &ByteBuf) -> *const z_loaned_bytes_t {
+        // SAFETY: the caller's; the view written is its own.
         unsafe {
             let views = self.view(View::Attachment, |views| {
                 core::ptr::addr_of_mut!((*views).attachment)
-                    .write(z_loaned_bytes_t::borrowed(&ByteBuf::lent(attachment)));
+                    .write(z_loaned_bytes_t::borrowed(attachment));
             });
             core::ptr::addr_of!((*views).attachment)
         }
@@ -669,16 +677,56 @@ impl SampleMarshal {
         let Some((packed_id, schema)) = self.parts().encoding else {
             return crate::encoding::z_encoding_loan_default();
         };
-        // SAFETY: the schema's bytes outlive this marshal, and the views written are its own.
+        // SAFETY: the schema's bytes outlive this marshal.
+        unsafe { self.encoding_over(crate::encoding::EncodingState::lent(packed_id, schema)) }
+    }
+
+    /// The loaned view of the sample's encoding, written of `state` unless it is written: the one
+    /// write of the view, its schema the sample's slice or the pieces its lender lends it in
+    /// ([`Self::bind_lent`]).
+    ///
+    /// # Safety
+    /// The schema `state` lends outlives the marshal.
+    // Out of line where a marshal is bound over pieces: the accessor and that bind share it.
+    #[cfg_attr(any(feature = "query", feature = "advanced"), inline(never))]
+    unsafe fn encoding_over(
+        &self,
+        state: crate::encoding::EncodingState,
+    ) -> *const crate::encoding::z_loaned_encoding_t {
+        // SAFETY: the caller's; the views written are its own.
         unsafe {
             let views = self.view(View::Encoding, |views| {
-                let state = core::ptr::addr_of_mut!((*views).encoding);
-                state.write(crate::encoding::EncodingState::lent(packed_id, schema));
+                let at = core::ptr::addr_of_mut!((*views).encoding);
+                at.write(state);
                 let mut loaned = crate::encoding::z_loaned_encoding_t::unbound();
-                loaned.handle = state.cast::<c_void>();
+                loaned.handle = at.cast::<c_void>();
                 core::ptr::addr_of_mut!((*views).loaned_encoding).write(loaned);
             });
             core::ptr::addr_of!((*views).loaned_encoding)
+        }
+    }
+
+    /// Write the views of the sample's attachment and encoding over `attachment` and `schema` where
+    /// its lender lends them as the chain of the pieces they lie in (a held sample's, a reply its
+    /// own cache answers): the sample itself views a part only where it lies in one slice, and a
+    /// part in one is left to its accessor, which views it there. A reader walks the pieces, and one
+    /// that needs them in one slice copies them in its own call.
+    ///
+    /// # Safety
+    /// No reader has asked for either view; `attachment` and `schema` hold no block, and they and
+    /// the bytes they lend outlive the marshal.
+    #[cfg(any(feature = "query", feature = "advanced"))]
+    pub(crate) unsafe fn bind_lent(&self, attachment: &ByteBuf, schema: &ByteBuf) {
+        // SAFETY: the caller's.
+        unsafe {
+            if attachment.lent_flat().is_none() {
+                let _ = self.attachment_over(attachment);
+            }
+            // A schema in pieces is one the sample carries, which views it as no byte.
+            if let (None, Some((packed_id, _))) = (schema.lent_flat(), self.parts().encoding) {
+                let state = crate::encoding::EncodingState::lent_over(packed_id, Some(schema));
+                let _ = self.encoding_over(state);
+            }
         }
     }
 
@@ -776,23 +824,44 @@ impl SampleParts {
         let shared = sample.payload_cell.and_then(Block::share_of_cell);
         // The payload as the cell lends it, a lent chain among them, which is laid whole.
         let unlaid = ByteBuf::new();
-        let schema = sample
-            .encoding
-            .and_then(|(_, schema)| schema)
-            .unwrap_or_default();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
-        let [key, attachment, schema, zid] = [
+        let [key, zid] = [
             sample.keyexpr.as_bytes(),
-            sample.attachment.unwrap_or_default(),
-            schema,
             timestamp.map_or(&[][..], |(_, zid)| zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
+        // The attachment and the schema as the marshal's views lend them where a held sample or a
+        // cached reply can be bound over its pieces, each laid whole; the sample's slices where
+        // none can.
+        let own: [ByteBuf; 2];
+        let (attachment, schema) = if crate::bytes::LENDS_PIECES {
+            // SAFETY: views the marshal writes and holds, over bytes that outlive it.
+            unsafe {
+                (
+                    crate::bytes::bytes_ref(marshal.attachment_view()).unwrap_or(&unlaid),
+                    crate::encoding::encoding_held(marshal.encoding_view())
+                        .and_then(crate::encoding::HandleWord::schema)
+                        .unwrap_or(&unlaid),
+                )
+            }
+        } else {
+            // SAFETY: as the key's.
+            own = [
+                sample.attachment.unwrap_or_default(),
+                sample
+                    .encoding
+                    .and_then(|(_, schema)| schema)
+                    .unwrap_or_default(),
+            ]
+            .map(|bytes| unsafe { ByteBuf::lent(bytes) });
+            let [attachment, schema] = &own;
+            (attachment, schema)
+        };
         let lent = [
             &key,
             if shared.is_some() { &unlaid } else { payload },
-            &attachment,
-            &schema,
+            attachment,
+            schema,
             &zid,
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
@@ -819,10 +888,10 @@ impl SampleParts {
                 payload_cell: shared.as_ref().and(sample.payload_cell),
                 attachment: sample
                     .attachment
-                    .map(|attachment| at(attachment_at, attachment.len())),
-                encoding: sample
-                    .encoding
-                    .map(|(packed_id, schema)| (packed_id, schema.map(|s| at(schema_at, s.len())))),
+                    .map(|_| at(attachment_at, attachment.len())),
+                encoding: sample.encoding.map(|(packed_id, held)| {
+                    (packed_id, held.map(|_| at(schema_at, schema.len())))
+                }),
                 timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
@@ -1164,18 +1233,21 @@ pub(crate) fn hand_sample(closure: &CClosure, sample: &SampleRef<'_>) {
     }
 }
 
-/// [`hand_sample`] of a sample whose payload the marshal lends as `payload`: a chain of the pieces
-/// it lies in where it is not one piece (a held sample's under `held-payload-pieces`
-/// `fragments`), the sample's own slice otherwise.
+/// [`hand_sample`] of a held or recovered sample whose payload, attachment and schema its lender
+/// lends as `lent`, in that order, each the chain of the pieces it lies in where it lies in
+/// several: the marshal lends them so, and the sample views each only where it lies in one slice.
 #[cfg(feature = "advanced")]
-pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, payload: &ByteBuf) {
+pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, lent: [&ByteBuf; 3]) {
     let Some(call) = closure.call else {
         return;
     };
+    let [payload, attachment, schema] = lent;
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` and
-    // `payload` hold.
+    // `lent` hold.
     let marshal = unsafe { SampleMarshal::lent(sample, true) };
-    let mut cell = if payload.flat().is_none() {
+    // SAFETY: no reader has the marshal yet; the payloads are lent and outlive it.
+    unsafe { marshal.bind_lent(attachment, schema) };
+    let mut cell = if payload.lent_flat().is_none() {
         // SAFETY: `payload` outlives the cell.
         unsafe { marshal.cell_over(payload) }
     } else {
@@ -2306,7 +2378,6 @@ impl PlainPublisher {
         (levels, encoding): (QosLevels, Option<&OwnedEncoding>),
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
-        canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
         let encoding = encoding.map(OwnedEncoding::view);
         let bits = PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id))
@@ -2324,7 +2395,6 @@ impl PlainPublisher {
             links,
             node,
             bits.plain_levels(node.is_some()),
-            canon,
         )?;
         let publisher = Self {
             filter,
@@ -2443,7 +2513,7 @@ impl PlainPublisher {
         match session_stamp(
             crate::session::EngineHold::as_ref(engine),
             value.time(),
-            engine.zid(),
+            wz_capi_port::SessionApi::zid(&**engine),
             &mut ts,
         ) {
             // SAFETY: a live local.
@@ -2491,7 +2561,7 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
         payload: &[u8],
-        mut opts: Option<&mut PublishOptions<'a>>,
+        opts: Option<&mut PublishOptions<'a>>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // A put or a delete on a publisher whose session was closed, or whose close has begun,
@@ -2503,42 +2573,36 @@ impl PlainPublisher {
         if refused != Z_OK {
             return refused;
         }
+        // A bare write is the row's facts, which the engine reads how it rides by before it takes
+        // anything, and sends the general way by where it is not plain on the node. One whose
+        // publisher carries more than those facts (its record, the session's time) is sent with
+        // all of it, over what every put starts from.
+        let mut bare;
         // Held until the write is sent.
-        let _lending = match opts.as_deref_mut() {
-            Some(opts) => {
-                let lending = match self.apply(engine, opts) {
+        let _lending;
+        let write = match (opts, self.facts(engine)) {
+            (None, Some(facts))
+                if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() =>
+            {
+                FilteredWrite::Bare(facts)
+            }
+            (opts, _) => {
+                let opts = match opts {
+                    Some(opts) => opts,
+                    None => {
+                        bare = put_options();
+                        &mut bare
+                    }
+                };
+                _lending = match self.apply(engine, opts) {
                     Ok(lending) => lending,
                     Err(code) => return code,
                 };
                 if let Some(stated) = stated {
                     stated.apply(opts);
                 }
-                Some(lending)
+                FilteredWrite::Options(opts)
             }
-            None => None,
-        };
-        // A bare write is the row's facts, which the engine reads how it rides by before it takes
-        // anything, and sends the general way by where it is not plain on the node. One whose
-        // publisher carries more than those facts (its record, the session's time) is sent with
-        // all of it.
-        let general;
-        let _general_lending;
-        let write = match opts.as_deref() {
-            Some(opts) => FilteredWrite::Options(opts),
-            None => match self.facts(engine) {
-                Some(facts) if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() => {
-                    FilteredWrite::Bare(facts)
-                }
-                _ => {
-                    let mut bare = put_options();
-                    _general_lending = match self.apply(engine, &mut bare) {
-                        Ok(lending) => lending,
-                        Err(code) => return code,
-                    };
-                    general = bare;
-                    FilteredWrite::Options(&general)
-                }
-            },
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -3092,10 +3156,16 @@ impl PublisherOn<'_> {
         self.publisher.change_metadata(&self.engine, change)
     }
 
-    /// The `eid` half of the global id `z_publisher_id` reports, with the session's id.
+    /// What `z_publisher_id` reports: the `eid`, with the engine whose session's zid it is said of.
     #[cfg(feature = "unstable-api")]
-    pub(crate) fn global_id(&self) -> ([u8; 16], wz_session_core::wire_id::EntityId) {
-        (self.engine.zid(), self.publisher.entity_id(&self.engine))
+    pub(crate) fn global_id(
+        self,
+    ) -> (
+        crate::session::EngineHold,
+        wz_session_core::wire_id::EntityId,
+    ) {
+        let eid = self.publisher.entity_id(&self.engine);
+        (self.engine, eid)
     }
 
     /// The loan `z_publisher_keyexpr` hands back ([`PlainPublisher::lend`]).
@@ -3261,119 +3331,6 @@ impl_handle_ownership7!(
 
 // --- helpers ---------------------------------------------------------------
 
-/// Take a moved payload for a door that reads it for the call, nulling the source: `Ok(None)` for
-/// a null one. A borrow is read where its marshal holds it, which outlives the call, and a chain
-/// is joined in one piece ([`MovedBytes::joined_for_send`]), refused for want of room for the
-/// join (`Err`). Every arm nulls the source, so pico's consume-on-all-paths contract holds
-/// whatever the call answers.
-///
-/// # Safety
-/// As [`read_moved_bytes`].
-#[cfg(feature = "query")]
-// Out of line: a get takes its payload and its attachment by it, and the read and the join
-// inlined at each held a copy of both.
-#[inline(never)]
-pub(crate) unsafe fn take_moved_bytes(
-    payload: *mut z_moved_bytes_t,
-) -> Result<Option<SentBytes>, NoRoom> {
-    read_moved_bytes(payload)
-        .map(MovedBytes::joined_for_send)
-        .transpose()
-}
-
-/// A moved value as a call that only reads it holds it, for the length of that call: a borrow of
-/// a delivered sample's, read where its marshal holds it, or the caller's, taken out of its value.
-/// `B` is a payload as it was moved ([`MovedBytes`]) or one joined in one piece to be sent
-/// ([`SentBytes`]).
-pub(crate) enum Moved<B> {
-    /// A BORROW of a delivered sample's payload, whose marshal holds it past the call and lets it
-    /// go: never dropped here.
-    Lent(core::mem::ManuallyDrop<B>),
-    /// The caller's payload, consumed: its storage goes back when this is dropped.
-    Owned(core::mem::ManuallyDrop<B>),
-}
-
-/// A moved payload as it was moved: one piece or a chain.
-pub(crate) type MovedBytes = Moved<ByteBuf>;
-
-/// A moved payload in one piece, as a send reads it ([`MovedBytes::joined_for_send`]).
-pub(crate) type SentBytes = Moved<Flat>;
-
-impl<B> core::ops::Deref for Moved<B> {
-    type Target = B;
-    fn deref(&self) -> &B {
-        match self {
-            Self::Lent(buf) | Self::Owned(buf) => buf,
-        }
-    }
-}
-
-impl MovedBytes {
-    /// The payload as a send reads it, in one piece, as the session's send takes one slice: itself
-    /// where it is one, else its pieces joined into a block of their own and the moved one let go
-    /// of (a borrow's left to its marshal). Refused for want of room for the join, the moved one
-    /// let go of all the same.
-    #[inline(never)]
-    pub(crate) fn joined_for_send(self) -> Result<SentBytes, NoRoom> {
-        let moved = core::mem::ManuallyDrop::new(self);
-        match &*moved {
-            MovedBytes::Lent(buf) => match Flat::of_ref(buf) {
-                // SAFETY: the borrow's words, read once into a borrow that is never dropped, as
-                // `moved` is not.
-                Some(flat) => Ok(Moved::Lent(core::mem::ManuallyDrop::new(unsafe {
-                    core::ptr::read(flat)
-                }))),
-                None => Flat::copy_of(buf)
-                    .map(|joined| Moved::Owned(core::mem::ManuallyDrop::new(joined))),
-            },
-            // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
-            // once, by the join or by what it is joined into.
-            MovedBytes::Owned(buf) => Flat::of(unsafe { core::ptr::read(&**buf) })
-                .map(|flat| Moved::Owned(core::mem::ManuallyDrop::new(flat))),
-        }
-    }
-}
-
-impl<B> Drop for Moved<B> {
-    /// The caller's payload let go, its storage given back; a borrow is its marshal's. One body
-    /// out of line: every door that reads a moved payload or attachment drops one, and the
-    /// payload's drop inlined at each would hold its own copy of giving the storage back.
-    #[inline(never)]
-    fn drop(&mut self) {
-        if let Self::Owned(buf) = self {
-            // SAFETY: the payload is dropped here once, and nothing reads it after.
-            unsafe { core::mem::ManuallyDrop::drop(buf) };
-        }
-    }
-}
-
-/// Take a moved payload for a call that reads it and keeps nothing of it (a put), nulling the
-/// source: `None` for a null one. A BORROW is not cloned: the call reads the bytes where the
-/// marshal that lent them holds them, which it outlives, so a put of a delivered sample's payload
-/// copies nothing and cannot be refused for want of room.
-///
-/// Every arm nulls the source, so pico's consume-on-all-paths contract holds whatever the call
-/// answers.
-///
-/// # Safety
-/// `payload` must be null or a valid `z_moved_bytes_t` whose value is null, a payload a
-/// constructor of this crate placed, or a BORROW of a payload that outlives the call.
-#[inline(never)]
-pub(crate) unsafe fn read_moved_bytes(payload: *mut z_moved_bytes_t) -> Option<MovedBytes> {
-    if payload.is_null() || (*payload)._this.handle.is_null() {
-        return None;
-    }
-    let borrowed = crate::abi::HandleOwnership::handle_is_borrowed(&(*payload)._this);
-    let buf = core::mem::ManuallyDrop::new(crate::bytes::take_payload(core::ptr::addr_of_mut!(
-        (*payload)._this
-    )));
-    Some(if borrowed {
-        MovedBytes::Lent(buf)
-    } else {
-        MovedBytes::Owned(buf)
-    })
-}
-
 /// Where the options struct of a write or reply door holds what the door sends beside its payload
 /// ([`crate::option_fields::field_at`]), each field's offset or `None` where the struct has none:
 /// one row a door (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`, and
@@ -3447,9 +3404,9 @@ impl LevelFacts {
 /// when this is dropped. What the options state beside them, the stamps and the levels, is read
 /// where the struct holds it, once, by the door that sends it.
 pub(crate) struct SendParts {
-    /// The moved attachment, joined in one piece as it is sent ([`MovedBytes::joined_for_send`]),
-    /// or the refusal of its join.
-    attachment: core::mem::ManuallyDrop<Result<Option<SentBytes>, NoRoom>>,
+    /// The moved attachment in one piece, as it is sent ([`crate::bytes::take_moved_bytes`]), or
+    /// the refusal of its join.
+    attachment: core::mem::ManuallyDrop<Result<Option<ByteBuf>, NoRoom>>,
     encoding: core::mem::ManuallyDrop<Option<OwnedEncoding>>,
     /// The options struct the door was handed, null for none, which outlives these parts.
     options: *const c_void,
@@ -3479,9 +3436,8 @@ impl SendParts {
         };
         // SAFETY: the caller's: each pointer is null or a moved value of its kind.
         unsafe {
-            *parts.attachment = read_moved_bytes(parts.pointer(facts.attachment).cast())
-                .map(MovedBytes::joined_for_send)
-                .transpose();
+            *parts.attachment =
+                crate::bytes::take_moved_bytes(parts.pointer(facts.attachment).cast());
             *parts.encoding = crate::encoding::take_moved_encoding(parts.pointer(facts.encoding));
         }
         parts
@@ -3573,45 +3529,52 @@ impl SendParts {
     /// none. Refused for want of room for its join, the attachment let go of all the same.
     pub(crate) fn sent_attachment(&self) -> Result<Option<&[u8]>, NoRoom> {
         match &*self.attachment {
-            Ok(attachment) => Ok(attachment.as_deref().map(|flat| &**flat)),
+            Ok(attachment) => Ok(attachment
+                .as_ref()
+                .map(|bytes| bytes.flat().unwrap_or_default())),
             Err(no_room) => Err(*no_room),
         }
     }
 
-    /// Lay what the options carried over `opts`, each read once where it lies, and answer whether
-    /// they carried anything beside their levels: the moved attachment and encoding, sent from
-    /// where they lie for as long as these parts are, the stamps, and the levels where the row
-    /// reads them. One body for the four write doors, out of line so that no door holds a copy of
-    /// the setters.
+    /// Whether the options carried anything beside their levels: a moved attachment or encoding, or
+    /// a stamp. What a publisher's write is sent with its options for; one that carries nothing is
+    /// sent by the publisher's own facts, and no options are made for it ([`send_on_publisher`]).
+    #[inline(always)]
+    fn carry(&self) -> bool {
+        !self.options.is_null()
+            && (!matches!(&*self.attachment, Ok(None))
+                || self.encoding.is_some()
+                || self.timestamp().is_some()
+                || self.source_info().is_some())
+    }
+
+    /// The options a write of `kind` is sent with: what every put starts from ([`put_options`])
+    /// with what these parts carry over it, the moved attachment and encoding sent from where they
+    /// lie for as long as these parts are, the stamps, and the levels where the row reads them. One
+    /// body for the four write doors, out of line so that no door holds a copy of it.
     #[inline(never)]
-    fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
-        let attachment = self.sent_attachment().ok().flatten();
-        let encoding = self.encoding();
-        let timestamp = self.timestamp();
-        let source_info = self.source_info();
-        let carried = attachment.is_some()
-            || encoding.is_some()
-            || timestamp.is_some()
-            || source_info.is_some();
-        if let Some(attachment) = attachment {
+    fn options(&self, kind: SampleKind) -> PublishOptions<'_> {
+        let mut opts = put_options();
+        opts.kind = kind;
+        if let Some(attachment) = self.sent_attachment().ok().flatten() {
             opts.set_attachment(attachment);
         }
-        if let Some(encoding) = encoding {
+        if let Some(encoding) = self.encoding() {
             opts.set_encoding_ref(encoding);
         }
-        if let Some(ts) = timestamp {
+        if let Some(ts) = self.timestamp() {
             opts.set_timestamp(ts);
         }
         // A source info is read only where the option field exists, and the setter it reaches is
         // linked only there: without the unstable API the row names no such field.
         #[cfg(feature = "unstable-api")]
-        if let Some(si) = source_info {
+        if let Some(si) = self.source_info() {
             opts.set_source_info(si);
         }
         if let Some(levels) = self.levels() {
-            levels.apply(opts);
+            levels.apply(&mut opts);
         }
-        carried
+        opts
     }
 }
 
@@ -3659,9 +3622,6 @@ pub(crate) mod send_rows {
 /// switch it is `Any`, and the session's own subscribers are reached ONCE, through the
 /// registry's local plane (faces take the remote half, the plane the local one), inside
 /// the call and on the calling thread, which is where pico delivers them.
-///
-/// Out of line: five doors start from it, and each copy inlined wrote the whole options value.
-#[inline(never)]
 fn put_options() -> PublishOptions<'static> {
     let mut opts = PublishOptions::default()
         .with_reliability(Reliability::Reliable)
@@ -3672,6 +3632,8 @@ fn put_options() -> PublishOptions<'static> {
 
 #[cfg(test)]
 mod put_options_tests {
+    use wz_session_core::sample::SampleKind;
+
     use super::{
         put_options, z_delete_options_default, z_delete_options_t,
         z_publisher_delete_options_default, z_publisher_delete_options_t,
@@ -4241,11 +4203,9 @@ mod put_options_tests {
             del.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
             del.is_express = true;
             let put_parts = parts_of(&put, &PUT_SEND);
-            let mut stated_put = put_options();
-            put_parts.fold(&mut stated_put);
+            let stated_put = put_parts.options(SampleKind::Put);
             let del_parts = parts_of(&del, &DELETE_SEND);
-            let mut stated_del = put_options();
-            del_parts.fold(&mut stated_del);
+            let stated_del = del_parts.options(SampleKind::Put);
             assert!(stated_put.qos.is_some(), "the stated QoS is set");
             assert_eq!(stated_put.qos, stated_del.qos);
             assert_eq!(stated_put.reliability, stated_del.reliability);
@@ -4255,8 +4215,7 @@ mod put_options_tests {
             );
             del.priority = 6;
             let again = parts_of(&del, &DELETE_SEND);
-            let mut restated = put_options();
-            again.fold(&mut restated);
+            let restated = again.options(SampleKind::Put);
             assert_ne!(
                 restated.qos, stated_put.qos,
                 "the delete's own priority is read"
@@ -4579,9 +4538,8 @@ mod put_options_tests {
     /// taken out of its place, a null one is none, and each leaves the caller's slot spent.
     #[test]
     fn a_put_reads_its_moved_payload_where_it_lies() {
-        use super::{read_moved_bytes, MovedBytes};
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::ByteBuf;
+        use crate::bytes::{take_moved_bytes, ByteBuf};
         let lent_bytes = *b"lent";
         // SAFETY: `lent_bytes` outlives `held`, and every pointer handed over is null or points
         // at a live value of its type that outlives the call.
@@ -4590,40 +4548,37 @@ mod put_options_tests {
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            match read_moved_bytes(&mut lent).as_ref() {
-                Some(MovedBytes::Lent(buf)) => {
-                    assert_eq!(buf.as_slice().as_ptr(), lent_bytes.as_ptr(), "not copied");
-                }
-                _ => panic!("a borrow is read where its marshal holds it"),
-            }
+            let taken = take_moved_bytes(&mut lent).expect("nothing to join");
+            let taken = taken.expect("a borrow is read where its marshal holds it");
+            assert_eq!(taken.as_slice().as_ptr(), lent_bytes.as_ptr(), "not copied");
             assert!(lent._this.handle.is_null(), "the borrow is spent");
 
             let mut owned = z_owned_bytes_t::null_value();
             let copied = crate::bytes::z_bytes_copy_from_buf(&mut owned, b"own".as_ptr(), 3);
             assert_eq!(copied, crate::result::Z_OK);
             let mut moved = z_moved_bytes_t { _this: owned };
-            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
-            assert!(matches!(taken, MovedBytes::Owned(_)));
+            let taken = take_moved_bytes(&mut moved).expect("nothing to join");
+            let taken = taken.expect("an owned payload is taken");
             assert_eq!(taken.as_slice(), &b"own"[..]);
             assert!(moved._this.handle.is_null(), "the payload is spent");
 
-            assert!(read_moved_bytes(core::ptr::null_mut()).is_none());
+            assert!(matches!(take_moved_bytes(core::ptr::null_mut()), Ok(None)));
             let mut empty = z_moved_bytes_t {
                 _this: z_owned_bytes_t::null_value(),
             };
-            assert!(read_moved_bytes(&mut empty).is_none());
+            assert!(matches!(take_moved_bytes(&mut empty), Ok(None)));
         }
     }
 
     /// A moved payload is sent in one piece: a chain of the caller's is joined into a block of its
-    /// own, and a payload of one piece, the caller's or a borrow, is sent where it lies, not
-    /// copied. Turned red by a send of a chain's
-    /// first piece alone, or a copy of a payload that lies in one piece.
+    /// own, a borrowed chain too, which its marshal keeps as it was, and a payload of one piece,
+    /// the caller's or a borrow, is sent where it lies, not copied. Turned red by a send of a
+    /// chain's first piece alone, a copy of a payload that lies in one piece, or a borrowed chain
+    /// let go of by its join.
     #[test]
     fn a_chain_moved_to_a_send_is_joined_and_one_piece_is_not() {
-        use super::{read_moved_bytes, Moved};
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::ByteBuf;
+        use crate::bytes::{take_moved_bytes, ByteBuf};
         let chain = || {
             let mut chain = crate::bytes::ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
             chain
@@ -4640,20 +4595,63 @@ mod put_options_tests {
         // value of its type that outlives the call.
         unsafe {
             let mut moved = chain();
-            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
-            assert_eq!(taken.pieces(), 2);
-            let joined = taken.joined_for_send().expect("room for the join");
-            assert!(matches!(joined, Moved::Owned(_)));
-            assert_eq!((joined.as_buf().pieces(), &**joined), (1, &b"abcd"[..]));
+            let held = crate::bytes::bytes_ref(crate::bytes::z_bytes_loan(&moved._this));
+            let held = held.expect("a chain");
+            assert_eq!(held.pieces(), 2, "CONTROL: a chain");
+            let mut lent = z_moved_bytes_t {
+                _this: z_owned_bytes_t::borrowed(held),
+            };
+            let joined = take_moved_bytes(&mut lent).expect("room for the join");
+            let joined = joined.expect("a borrow is read");
+            assert_eq!((joined.pieces(), joined.as_slice()), (1, &b"abcd"[..]));
+            assert_eq!(held.pieces(), 2, "the marshal's chain is as it was");
+            let joined = take_moved_bytes(&mut moved).expect("room for the join");
+            let joined = joined.expect("an owned payload is taken");
+            assert_eq!((joined.pieces(), joined.as_slice()), (1, &b"abcd"[..]));
+            assert!(moved._this.handle.is_null(), "the payload is spent");
 
             let held = ByteBuf::lent(&lent_bytes);
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            let taken = read_moved_bytes(&mut lent).expect("a borrow is read");
-            let joined = taken.joined_for_send().expect("nothing to join");
-            assert!(matches!(joined, Moved::Lent(_)), "a borrow stays one");
-            assert_eq!(joined.as_ptr(), lent_bytes.as_ptr(), "not copied");
+            let sent = take_moved_bytes(&mut lent).expect("nothing to join");
+            let sent = sent.expect("a borrow is read");
+            assert_eq!(sent.as_slice().as_ptr(), lent_bytes.as_ptr(), "not copied");
+        }
+    }
+
+    /// A payload a writer was handed whole, in a table of one piece, is sent as that piece's bytes,
+    /// the caller's and a borrow alike. Turned red by a writer that hands on its table, which
+    /// starts at no bytes.
+    #[test]
+    fn a_table_of_one_piece_is_sent_as_its_piece() {
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+        use crate::bytes::{take_moved_bytes, ByteBuf, ChainWriter};
+        let table = || {
+            let mut writer = ChainWriter::new();
+            writer
+                .append(&ByteBuf::copy_of(b"whole").expect("room"))
+                .expect("room for its table");
+            writer.finish()
+        };
+        // SAFETY: every pointer handed over points at a live value of its type that outlives the
+        // call, and `held` outlives the borrow read of it.
+        unsafe {
+            let mut owned = z_owned_bytes_t::null_value();
+            let stored = crate::bytes::store_owned_bytes(&mut owned, Ok(table()));
+            assert_eq!(stored, crate::result::Z_OK);
+            let mut moved = z_moved_bytes_t { _this: owned };
+            let sent = take_moved_bytes(&mut moved).expect("nothing to join");
+            let sent = sent.expect("an owned payload is taken");
+            assert_eq!(sent.as_slice(), b"whole");
+
+            let held = table();
+            let mut lent = z_moved_bytes_t {
+                _this: z_owned_bytes_t::borrowed(&held),
+            };
+            let sent = take_moved_bytes(&mut lent).expect("nothing to join");
+            let sent = sent.expect("a borrow is read");
+            assert_eq!(sent.as_slice(), b"whole");
         }
     }
 
@@ -4663,9 +4661,8 @@ mod put_options_tests {
     /// that lets a borrowed one go.
     #[test]
     fn a_moved_payload_is_let_go_when_its_reader_is_dropped() {
-        use super::read_moved_bytes;
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::{ByteBuf, Release};
+        use crate::bytes::{take_moved_bytes, ByteBuf, Release};
         use core::ffi::c_void;
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4689,7 +4686,8 @@ mod put_options_tests {
             );
             assert_eq!(made, crate::result::Z_OK);
             let mut moved = z_moved_bytes_t { _this: owned };
-            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
+            let taken = take_moved_bytes(&mut moved).expect("nothing to join");
+            assert!(taken.is_some(), "an owned payload is taken");
             assert_eq!(released.load(Ordering::SeqCst), 0, "held while it is read");
             drop(taken);
             assert_eq!(
@@ -4707,7 +4705,9 @@ mod put_options_tests {
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            drop(read_moved_bytes(&mut lent).expect("a borrow is read"));
+            let taken = take_moved_bytes(&mut lent).expect("nothing to join");
+            assert!(taken.is_some(), "a borrow is read");
+            drop(taken);
             assert_eq!(
                 released.load(Ordering::SeqCst),
                 1,
@@ -4752,27 +4752,26 @@ mod put_options_tests {
         assert_eq!(other.reliability, Reliability::Reliable);
     }
 
-    /// A publisher's put whose options carry nothing folds nothing in, NULL ones and default ones
-    /// alike, and is sent from what its publisher was declared with; one whose options carry a
-    /// timestamp folds it in.
+    /// A publisher's put whose options carry nothing, NULL ones and default ones alike, is sent from
+    /// what its publisher was declared with, no options made for it; one whose options carry a
+    /// timestamp is sent with it. Turned red by a stamp `SendParts::carry` does not read, or by
+    /// one it reads where the options state none.
     #[test]
-    fn put_options_that_carry_nothing_fold_to_none() {
+    fn put_options_that_carry_nothing_are_not_sent() {
         // SAFETY: each pointer handed over is null or points at a live value of its type, which
         // outlives the call.
         unsafe {
             let parts = SendParts::of(core::ptr::null(), &PUBLISHER_PUT_SEND);
-            let mut sent = put_options();
-            assert!(!parts.fold(&mut sent), "NULL options carry nothing");
+            assert!(!parts.carry(), "NULL options carry nothing");
             let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
             z_publisher_put_options_default(&mut options);
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut sent = put_options();
-            assert!(!parts.fold(&mut sent), "default options carry nothing");
+            assert!(!parts.carry(), "default options carry nothing");
             let mut ts = stamp(42);
             options.timestamp = &mut ts;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut carried = put_options();
-            assert!(parts.fold(&mut carried), "a timestamp is carried");
+            assert!(parts.carry(), "a timestamp is carried");
+            let carried = parts.options(SampleKind::Put);
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
         }
     }
@@ -4793,8 +4792,7 @@ mod put_options_tests {
             put.timestamp = &mut ts;
             put.is_express = true;
             let parts = parts_of(&put, &PUT_SEND);
-            let mut carried = put_options();
-            parts.fold(&mut carried);
+            let carried = parts.options(SampleKind::Put);
             assert_eq!(carried.attachment, Some(&b"session"[..]));
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
             assert_eq!(
@@ -4809,8 +4807,8 @@ mod put_options_tests {
             z_publisher_put_options_default(&mut options);
             options.attachment = &mut attachment;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut carried = put_options();
-            assert!(parts.fold(&mut carried), "an attachment is carried");
+            assert!(parts.carry(), "an attachment is carried");
+            let carried = parts.options(SampleKind::Put);
             assert_eq!(carried.attachment, Some(&b"publisher"[..]));
             assert!(carried.timestamp.is_none());
             assert!(attachment._this.handle.is_null(), "the attachment is spent");
@@ -4849,8 +4847,8 @@ mod put_options_tests {
             z_publisher_put_options_default(&mut options);
             options.attachment = &mut attachment;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut opts = put_options();
-            assert!(parts.fold(&mut opts), "an attachment is carried");
+            assert!(parts.carry(), "an attachment is carried");
+            let opts = parts.options(SampleKind::Put);
             assert_eq!(opts.attachment, Some(&b"held"[..]));
             drop(opts);
             assert_eq!(
@@ -4889,19 +4887,15 @@ mod put_options_tests {
             z_publisher_put_options_default(&mut options);
             options.source_info = &mut info;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut carried = put_options();
-            assert!(parts.fold(&mut carried), "a source info is carried");
+            assert!(parts.carry(), "a source info is carried");
+            let carried = parts.options(SampleKind::Put);
             let source = carried.source_info.as_ref().expect("the source info");
             assert_eq!((source.eid, source.sn), (0x5150, 9001));
             assert_eq!(source.zid, [0xa1; 16]);
             let mut unset = z_source_info_t::empty();
             options.source_info = &mut unset;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
-            let mut sent = put_options();
-            assert!(
-                !parts.fold(&mut sent),
-                "pico's null source info is no source info"
-            );
+            assert!(!parts.carry(), "pico's null source info is no source info");
         }
     }
 
@@ -4916,18 +4910,15 @@ mod put_options_tests {
             let mut put = core::mem::zeroed::<z_put_options_t>();
             z_put_options_default(&mut put);
             let parts = parts_of(&put, &PUT_SEND);
-            let mut stated = put_options();
-            parts.fold(&mut stated);
+            let stated = parts.options(SampleKind::Put);
             assert!(stated.source_info.is_none());
             let parts = SendParts::of(core::ptr::null(), &PUT_SEND);
-            let mut stated = put_options();
-            parts.fold(&mut stated);
+            let stated = parts.options(SampleKind::Put);
             assert!(stated.source_info.is_none());
             let mut delete = core::mem::zeroed::<z_delete_options_t>();
             z_delete_options_default(&mut delete);
             let parts = parts_of(&delete, &DELETE_SEND);
-            let mut stated = put_options();
-            parts.fold(&mut stated);
+            let stated = parts.options(SampleKind::Put);
             assert!(stated.source_info.is_none());
         }
     }
@@ -4946,15 +4937,14 @@ mod put_options_tests {
             del.timestamp = &mut ts;
             del.is_express = true;
             let parts = parts_of(&del, &DELETE_SEND);
-            let mut sent = put_options();
-            parts.fold(&mut sent);
+            let sent = parts.options(SampleKind::Del);
+            assert_eq!(sent.kind, SampleKind::Del, "the options name the kind");
             assert_eq!(sent.timestamp.as_ref().map(|ts| ts.time), Some(42));
             assert_eq!(sent.qos.map(|qos| qos.is_express()), Some(true));
             assert!(sent.attachment.is_none());
             assert!(sent.encoding.is_none());
             let parts = SendParts::of(core::ptr::null(), &DELETE_SEND);
-            let mut bare = put_options();
-            parts.fold(&mut bare);
+            let bare = parts.options(SampleKind::Del);
             assert!(bare.timestamp.is_none());
         }
     }
@@ -4971,8 +4961,8 @@ mod put_options_tests {
             z_publisher_delete_options_default(&mut options);
             options.timestamp = &mut ts;
             let parts = parts_of(&options, &PUBLISHER_DELETE_SEND);
-            let mut sent = put_options();
-            assert!(parts.fold(&mut sent), "a timestamp is carried");
+            assert!(parts.carry(), "a timestamp is carried");
+            let sent = parts.options(SampleKind::Put);
             assert_eq!(sent.timestamp.as_ref().map(|ts| ts.time), Some(77));
             assert!(sent.attachment.is_none());
             assert!(sent.qos.is_none(), "the publisher lays its own");
@@ -5388,21 +5378,16 @@ pub(crate) unsafe fn write_family(
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
-        let mut opts = put_options();
-        opts.kind = write.kind;
-        let carried = parts.fold(&mut opts);
         let buf = if write.kind == SampleKind::Put {
-            let Some(buf) = read_moved_bytes(payload) else {
-                return Z_ERR_NULL;
-            };
-            match buf.joined_for_send() {
-                Ok(buf) => Some(buf),
+            match crate::bytes::take_moved_bytes(payload) {
+                Ok(Some(buf)) => Some(buf),
+                Ok(None) => return Z_ERR_NULL,
                 Err(no_room) => return no_room.code(),
             }
         } else {
             None
         };
-        let payload = buf.as_deref().map_or(&[][..], |flat| &**flat);
+        let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         let links = match source {
             WriteSource::Session { links, .. } => links,
             WriteSource::Publisher(_) => DoorLinks::NONE,
@@ -5413,10 +5398,6 @@ pub(crate) unsafe fn write_family(
             Ok(links) => links,
             Err(code) => return code,
         };
-        #[cfg(feature = "switch-doors")]
-        {
-            opts.links = links;
-        }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
         let retry = match retry.admitted() {
@@ -5424,23 +5405,25 @@ pub(crate) unsafe fn write_family(
             Err(code) => return code,
         };
         match source {
-            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
-                zs,
-                keyexpr,
-                payload,
-                &mut opts,
-                retry,
-                stated,
-                #[cfg(feature = "congestion-control-check")]
-                parts.congestion(),
-            ),
-            WriteSource::Publisher(publisher) => {
-                // A delete always sends its options, which name its kind; a put sends them when
-                // they carry something, or when the door states something beside them.
-                let carried = carried || write.kind == SampleKind::Del || stated.states_anything();
-                send_on_publisher(
-                    publisher, write.kind, payload, &mut opts, carried, retry, stated,
+            WriteSource::Session { zs, keyexpr, .. } => {
+                let mut opts = parts.options(write.kind);
+                #[cfg(feature = "switch-doors")]
+                {
+                    opts.links = links;
+                }
+                send_on_session(
+                    zs,
+                    keyexpr,
+                    payload,
+                    &mut opts,
+                    retry,
+                    stated,
+                    #[cfg(feature = "congestion-control-check")]
+                    parts.congestion(),
                 )
+            }
+            WriteSource::Publisher(publisher) => {
+                send_on_publisher(publisher, write.kind, payload, &parts, retry, stated)
             }
             // The block sends with the options it stamps, carrying what the parts moved in.
             #[cfg(feature = "advanced")]
@@ -5457,11 +5440,10 @@ pub(crate) unsafe fn write_family(
     })
 }
 
-/// Send a write on a session's key, [`write_family`]'s for a session. A key not in canon form,
-/// which only an unchecked view can hold, is refused as every door refuses it
-/// ([`written_key`](crate::keyexpr::written_key)) and nothing is sent, where the build has the
-/// outbound key gate; zenoh-pico sends whatever text the key holds, as a build without the gate
-/// does. The key is read where it lies and named as its declaration names it on this session
+/// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
+/// sent as it is held, as zenoh-pico sends it: a session that holds its keys to the outbound key
+/// gate refuses one not in canon form ([`written_key`](crate::keyexpr::written_key)), which only an
+/// unchecked view can hold, and nothing is sent. The key is read where it lies and named as its declaration names it on this session
 /// ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
 /// the same discriminant off its `_z_declared_keyexpr_t`. Each face resolves the literal from its
 /// own outbound mapping table, so this is right for a face that joined after the declaration and
@@ -5510,21 +5492,12 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     stated.apply(opts);
-    // A key made of a text not in canon form is sent in its canon form, which a router matches,
-    // and refused where it has none within the bound, which no router delivers
-    // (`crate::keyexpr::declared_form`): measured here, written by the engine on a cold frame of
-    // its own (`wz_capi_coop::Session::publish_in_form`).
     let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
     };
     if let Err(code) = crate::keyexpr::written_key(held, state.ext.key_gate()) {
         return code;
     }
-    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `held` was read above.
-    let canon = match unsafe { crate::keyexpr::declared_form(keyexpr, held) } {
-        Ok(canon) => canon,
-        Err(code) => return code,
-    };
     let engine = engine_ref(state);
     // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
     // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no
@@ -5549,43 +5522,29 @@ unsafe fn send_on_session<'a>(
             return Z_OK;
         }
     }
-    // A key sent in its canon form names no declaration: the one the key begins with covers the
-    // text as given, so it is named whole.
-    let wire = match canon {
-        // SAFETY: the caller's: a live loan.
-        None => unsafe { wire_key_of(keyexpr, engine) },
-        Some(_) => wz_capi_port::WireKey::literal(),
-    };
-    // A put on a message the session protects puts the frame that protects it, under the key in
-    // the form it is sent in.
+    // SAFETY: the caller's: a live loan.
+    let wire = unsafe { wire_key_of(keyexpr, engine) };
+    // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
     if opts.kind == SampleKind::Put {
         if let Some(judge) = engine.sample_judge() {
             let shared: &PublishOptions<'_> = opts;
-            let put = |ke: &str, wire: &wz_capi_port::WireKey| {
-                crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                    let sent = engine.publish_on_wire_all(ke, wire, frame, shared);
-                    stated.sent(&sent);
-                    publish_code(sent)
-                })
-            };
-            let Some(dialect) = canon else {
-                return put(held, &wire);
-            };
-            return wz_capi_port::in_canon_form(held, dialect, |form| {
-                put(form, &wz_capi_port::WireKey::literal())
-            })
-            .unwrap_or(Z_EINVAL);
+            return crate::config_e2e::put_protected(judge, held, payload, |frame| {
+                let sent = engine.publish_on_wire_all(held, &wire, frame, shared);
+                stated.sent(&sent);
+                publish_code(sent)
+            });
         }
     }
-    let sent = engine.publish_in_form(held, canon, &wire, payload, opts);
+    let sent = engine.publish_on_wire_all(held, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
 }
 
-/// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
-/// carry nothing (`carried` false) are not sent: the put goes the plain way the publisher's filter
-/// keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let a
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A put whose
+/// options carry nothing ([`SendParts::carry`]), where the door states nothing beside them, is made
+/// none: it goes the plain way the publisher's filter keeps ([`PlainPublisher::publish_stated`]). A
+/// delete always has its options made, which name its kind. A retry the publisher's session does not let a
 /// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
 /// then sends even where they carry nothing else. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
@@ -5598,8 +5557,7 @@ unsafe fn send_on_publisher<'a>(
     publisher: *const z_loaned_publisher_t,
     kind: SampleKind,
     payload: &[u8],
-    opts: &mut PublishOptions<'a>,
-    carried: bool,
+    parts: &'a SendParts,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
 ) -> ZResult {
@@ -5610,15 +5568,18 @@ unsafe fn send_on_publisher<'a>(
         return Z_ERR_SESSION_CLOSED;
     };
     #[cfg(feature = "publish-retry")]
-    if let Some(retry) = retry {
-        if !handle.publisher.admits_retry(&handle.engine) {
-            return crate::result::ZEXT_ERR_POLICY_OFF;
-        }
-        opts.admission_retry = Some(retry);
+    if retry.is_some() && !handle.publisher.admits_retry(&handle.engine) {
+        return crate::result::ZEXT_ERR_POLICY_OFF;
     }
-    let opts = (carried || retry.is_some()).then_some(opts);
+    let mut opts =
+        (kind == SampleKind::Del || retry.is_some() || stated.states_anything() || parts.carry())
+            .then(|| parts.options(kind));
+    #[cfg(feature = "publish-retry")]
+    if let Some(opts) = &mut opts {
+        opts.admission_retry = retry;
+    }
     // A publisher's write is admitted by no session's policy (`crate::publication`).
-    if let Err(code) = stated.admitted(opts.as_deref(), None) {
+    if let Err(code) = stated.admitted(opts.as_ref(), None) {
         return code;
     }
     // A set of nodes is admitted by what the publisher kept of its session's policy as it was
@@ -5638,15 +5599,13 @@ unsafe fn send_on_publisher<'a>(
             return crate::config_e2e::put_protected(judge, key, payload, |frame| {
                 handle
                     .publisher
-                    .publish_stated(&handle.engine, frame, opts, Some(stated))
+                    .publish_stated(&handle.engine, frame, opts.as_mut(), Some(stated))
             });
         }
     }
-    #[cfg(not(feature = "config-e2e"))]
-    let _ = kind;
     handle
         .publisher
-        .publish_stated(&handle.engine, payload, opts, Some(stated))
+        .publish_stated(&handle.engine, payload, opts.as_mut(), Some(stated))
 }
 
 /// Publish a payload on a session (pico `z_put`). Consumes the moved payload, and the options'
@@ -5855,19 +5814,13 @@ unsafe fn declare_publisher_into(
         &entity.handle.ext.policy,
     )?;
     let session = entity.session;
-    // A key made of a text not in canon form is declared and published in its canon form, kept
-    // where the session keeps its keys and named by no declaration of the caller's, and refused
-    // where it has none (`crate::keyexpr::declared_form`).
-    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, entity.key) }?;
     let publisher = PlainPublisher::declare(
         session,
         entity.key,
-        entity.existing.filter(|_| canon.is_none()),
+        entity.existing,
         (levels, encoding.as_ref()),
         entity.links,
         node,
-        canon,
     )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
@@ -6604,54 +6557,192 @@ mod tests {
     }
 
     /// What a C callback found of its sample's payload: its pieces and its bytes.
+    /// What a sample handed over pieces read: its payload's, attachment's and schema's pieces and
+    /// bytes, its schema read joined, and the payload, attachment and schema of a clone kept past
+    /// the call, each in one slice.
     #[cfg(feature = "advanced")]
-    type FoundPayload = (usize, Vec<u8>);
-
-    #[cfg(feature = "advanced")]
-    unsafe extern "C" fn note_payload(sample: *const z_loaned_sample_t, context: *mut c_void) {
-        let found = &mut *(context as *mut FoundPayload);
-        let payload = crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload");
-        *found = (
-            payload.pieces(),
-            payload.copied().expect("room").as_slice().to_vec(),
-        );
+    #[derive(Debug, Default, PartialEq)]
+    struct FoundParts {
+        payload: (usize, Vec<u8>),
+        attachment: (usize, Vec<u8>),
+        schema: (usize, Vec<u8>),
+        joined: Option<Vec<u8>>,
+        kept: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     }
 
-    /// A sample handed over a payload of several pieces lends the program that chain of pieces;
-    /// handed over a payload of one piece, the sample's own slice. Turned red by
-    /// `hand_sample_over` viewing the sample's slice for a chain, or a chain for one piece.
+    #[cfg(feature = "advanced")]
+    unsafe extern "C" fn note_parts(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let found = &mut *(context as *mut FoundParts);
+        let read = |bytes: &ByteBuf| {
+            (
+                bytes.pieces(),
+                bytes.copied().expect("room").as_slice().to_vec(),
+            )
+        };
+        let flat = |bytes: *const z_loaned_bytes_t| {
+            crate::bytes::bytes_ref(bytes)
+                .and_then(ByteBuf::flat)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default()
+        };
+        let encoding = z_sample_encoding(sample);
+        found.payload = read(crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload"));
+        found.attachment =
+            read(crate::bytes::bytes_ref(z_sample_attachment(sample)).expect("an attachment"));
+        found.schema = crate::encoding::encoding_held(encoding)
+            .and_then(crate::encoding::HandleWord::schema)
+            .map(read)
+            .unwrap_or_default();
+        let mut room = crate::encoding::SchemaRoom::uninit();
+        found.joined = crate::encoding::read_encoding(encoding, &mut room)
+            .and_then(|view| view.schema.map(<[u8]>::to_vec));
+        let mut copy = core::mem::zeroed::<z_owned_sample_t>();
+        if z_sample_clone(&mut copy, sample) == crate::result::Z_OK {
+            let kept = z_sample_loan(&copy);
+            found.kept = Some((
+                flat(z_sample_payload(kept)),
+                flat(z_sample_attachment(kept)),
+                crate::encoding::encoding_view(z_sample_encoding(kept))
+                    .and_then(|view| view.schema.map(<[u8]>::to_vec))
+                    .unwrap_or_default(),
+            ));
+            z_sample_drop(z_sample_move(&mut copy));
+        }
+    }
+
+    /// A marshal is bound over a part only where it lies in pieces: an attachment and a schema in
+    /// one slice are left to their accessors, which view the sample's own slices, and an
+    /// attachment in pieces is bound with no view written for the schema in one. Turned red by a
+    /// bind that writes a view over a part in one slice (`SampleMarshal::bind_lent`).
     #[cfg(feature = "advanced")]
     #[test]
-    fn a_sample_handed_over_a_chain_lends_its_pieces() {
+    fn a_marshal_is_bound_over_a_part_only_where_it_lies_in_pieces() {
         use wz_session_core::byte_run::laid_in_chunks;
         use wz_session_core::reliability::Reliability;
         use wz_session_core::sample::SampleKind;
         let mut span = [0u8; 128];
-        let chain = laid_in_chunks(&mut span, 4, b"PAYLOAD").expect("a chain");
+        let chain = laid_in_chunks(&mut span, 4, b"ATTACHED").expect("a chain");
         let run = chain.run();
-        // SAFETY: the run outlives the payload lent over it.
-        let lent = unsafe { ByteBuf::lent_run(&run) };
-        assert_eq!(lent.pieces(), 2, "CONTROL: the payload lies in two chunks");
-        let mut found: FoundPayload = (0, Vec::new());
+        // SAFETY: the run and the statics outlive the payloads lent over them.
+        let (pieces, att, s) = unsafe {
+            (
+                ByteBuf::lent_run(&run),
+                ByteBuf::lent(b"att"),
+                ByteBuf::lent(b"s"),
+            )
+        };
+        assert!(
+            pieces.pieces() > 1,
+            "CONTROL: the attachment lies in several chunks"
+        );
+        let mut sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
+        sample.attachment = Some(b"att");
+        sample.encoding = Some((0x0B, Some(b"s")));
+        // SAFETY: each marshal is let go before the sample and the payloads.
+        let (flat, chained) = unsafe {
+            let flat = SampleMarshal::lent(&sample, true);
+            flat.bind_lent(&att, &s);
+            let chained = SampleMarshal::lent(&sample, true);
+            chained.bind_lent(&pieces, &s);
+            (flat, chained)
+        };
+        assert_eq!(flat.written(), 0, "no view written");
+        assert_eq!(
+            chained.written(),
+            View::Attachment as u8,
+            "the attachment's view alone"
+        );
+        // SAFETY: the views read are the marshals', over bytes that outlive them.
+        unsafe {
+            let read = |marshal: &SampleMarshal| {
+                crate::bytes::bytes_ref(marshal.attachment_view())
+                    .expect("an attachment")
+                    .copied()
+                    .expect("room")
+                    .as_slice()
+                    .to_vec()
+            };
+            assert_eq!(read(&flat), b"att");
+            assert_eq!(read(&chained), b"ATTACHED");
+        }
+    }
+
+    /// A held sample handed over a payload, an attachment and a schema of several pieces lends the
+    /// program each as that chain of pieces, the schema read joined, and a clone kept past the call
+    /// holds each whole; handed over parts of one piece, the sample's own slices. Turned red by
+    /// `hand_sample_over` viewing the sample's slice for a chain, a marshal that leaves a part's
+    /// pieces unbound (`SampleMarshal::bind_lent`), or a kept copy that reads the sample's slice
+    /// (`SampleParts::write_kept`).
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_sample_handed_over_chains_lends_its_pieces() {
+        use wz_session_core::byte_run::laid_in_chunks;
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::SampleKind;
+        let (mut payload, mut attachment, mut schema) = ([0u8; 128], [0u8; 128], [0u8; 128]);
+        let payload = laid_in_chunks(&mut payload, 4, b"PAYLOAD").expect("a chain");
+        let attachment = laid_in_chunks(&mut attachment, 4, b"ATTACHED").expect("a chain");
+        let schema = laid_in_chunks(&mut schema, 4, b"utf8;x").expect("a chain");
+        let runs = [payload.run(), attachment.run(), schema.run()];
+        // SAFETY: the runs outlive the payloads lent over them.
+        let [payload, attachment, schema] =
+            [&runs[0], &runs[1], &runs[2]].map(|run| unsafe { ByteBuf::lent_run(run) });
+        assert!(
+            [&payload, &attachment, &schema]
+                .iter()
+                .all(|lent| lent.pieces() > 1),
+            "CONTROL: each lies in several chunks"
+        );
+        let mut found = FoundParts::default();
         let closure = CClosure::uncounted(
-            (&mut found as *mut FoundPayload).cast::<c_void>(),
-            Some(note_payload),
+            (&mut found as *mut FoundParts).cast::<c_void>(),
+            Some(note_parts),
             None,
         );
-        let sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
-        hand_sample_over(&closure, &sample, &lent);
-        let one = ByteBuf::copy_of(b"slice").expect("room");
-        let flat = SampleRef::new(
+        let mut sample = SampleRef::new("demo/held", b"", SampleKind::Put, Reliability::Reliable);
+        sample.attachment = Some(b"");
+        sample.encoding = Some((0x0B, Some(b"")));
+        hand_sample_over(&closure, &sample, [&payload, &attachment, &schema]);
+        let chained = core::mem::take(&mut found);
+        // SAFETY: the bytes are the test's statics.
+        let one = unsafe { ByteBuf::lent(b"slice") };
+        let mut flat = SampleRef::new(
             "demo/held",
             b"slice",
             SampleKind::Put,
             Reliability::Reliable,
         );
-        let chained = core::mem::take(&mut found);
-        hand_sample_over(&closure, &flat, &one);
+        flat.attachment = Some(b"att");
+        flat.encoding = Some((0x0B, Some(b"s")));
+        // SAFETY: the bytes are the test's statics.
+        let [att, s] = [&b"att"[..], &b"s"[..]].map(|bytes| unsafe { ByteBuf::lent(bytes) });
+        hand_sample_over(&closure, &flat, [&one, &att, &s]);
         drop(closure);
-        assert_eq!(chained, (2, b"PAYLOAD".to_vec()));
-        assert_eq!(found, (1, b"slice".to_vec()));
+        let pieces = |lent: &ByteBuf| lent.pieces();
+        assert_eq!(
+            chained,
+            FoundParts {
+                payload: (pieces(&payload), b"PAYLOAD".to_vec()),
+                attachment: (pieces(&attachment), b"ATTACHED".to_vec()),
+                schema: (pieces(&schema), b"utf8;x".to_vec()),
+                joined: Some(b"utf8;x".to_vec()),
+                kept: Some((
+                    b"PAYLOAD".to_vec(),
+                    b"ATTACHED".to_vec(),
+                    b"utf8;x".to_vec()
+                )),
+            }
+        );
+        assert_eq!(
+            found,
+            FoundParts {
+                payload: (1, b"slice".to_vec()),
+                attachment: (1, b"att".to_vec()),
+                schema: (1, b"s".to_vec()),
+                joined: Some(b"s".to_vec()),
+                kept: Some((b"slice".to_vec(), b"att".to_vec(), b"s".to_vec())),
+            }
+        );
     }
 
     /// How often the C callback of the row tests below was called, and its drop run.

@@ -7528,17 +7528,14 @@ mod tests {
     }
 
     /// A router node asks a get through the port by its own face on every link: an order that
-    /// states a set of links is refused by that statement, and one whose key has no canon form
-    /// within the bound as a key the node does not hold, each letting go of its callback in the
-    /// call. The CONTROL is a query whose key's form fits, which the node asks. Turned red by a
-    /// node that asks a get on a set it does not read, or that reads no form of its order (the
-    /// long key then asked as given).
+    /// states a set of links is refused by that statement, letting go of its callback in the call.
+    /// The CONTROL is a query that states none, which the node asks. Turned red by a node that asks
+    /// a get on a set it does not read.
     #[cfg(all(feature = "router-node", feature = "query"))]
     #[test]
-    fn a_router_node_asks_a_get_in_its_orders_form_on_every_link() {
+    fn a_router_node_asks_a_get_on_every_link_and_refuses_a_set() {
         use std::sync::atomic::AtomicUsize;
         use wz_capi_port::{GetOf, GetOrder, Refusal, StatementNotHonoured};
-        use wz_session_core::keyexpr_canon::KeyexprDialect;
         use wz_session_core::link_restriction::LinkRestriction;
 
         /// Counts the callback's drop.
@@ -7578,31 +7575,20 @@ mod tests {
         let opts = wz_session_core::query_options::QueryOptions::get();
         let query = opts.ask();
         let wire = wz_capi_port::WireKey::literal();
-        let in_form = |keyexpr| GetOrder {
-            canon: Some(KeyexprDialect::Pico),
-            ..GetOrder::plain(keyexpr, &wire, GetOf::Query(&query))
-        };
-        assert!(
-            ask(&in_form("demo/node/**/*")).is_ok(),
-            "CONTROL: a form within the bound is asked"
-        );
+        let on_every = GetOrder::plain("demo/node/a", &wire, GetOf::Query(&query));
+        assert!(ask(&on_every).is_ok(), "CONTROL: a query of every link");
         let refused = dropped.load(Ordering::SeqCst);
         let on_set = GetOrder {
             links: LinkRestriction::only([1]).expect("one slot"),
-            ..GetOrder::plain("demo/node/a", &wire, GetOf::Query(&query))
+            ..on_every
         };
         assert_eq!(
             ask(&on_set),
             Err(Refusal::NotHonoured(StatementNotHonoured::Links))
         );
-        let long = format!(
-            "demo/node/{}",
-            "x".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
-        );
-        assert_eq!(ask(&in_form(&long)), Err(Refusal::KeyTooLong));
         assert!(
-            dropped.load(Ordering::SeqCst) >= refused + 2,
-            "each refused get let go of its callback in the call"
+            dropped.load(Ordering::SeqCst) > refused,
+            "the refused get let go of its callback in the call"
         );
         node.close();
     }

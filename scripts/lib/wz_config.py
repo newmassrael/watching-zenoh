@@ -698,6 +698,8 @@ def decl_shape(data: dict) -> dict:
         "order": [c["id"] for c in data["capability"]],
         "limits": list(data["limit"]),
         "policies": list(data.get("policy", [])),
+        "retired_policies": list(data.get("retired_policy", [])),
+        "retired_limits": list(data.get("retired_limit", [])),
         "profiles": list(data.get("profile", [])),
         "facts": list(data.get("protocol_fact", [])),
         "policy_images": list(data.get("policy_image", [])),
@@ -743,6 +745,8 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limits(data["limit"])
     policy_problems = validate_policies(data.get("policy", []), data["catalog_version"])
     out += policy_problems
+    out += validate_retired_policies(data)
+    out += validate_retired_limits(data)
     out += validate_profiles(data.get("profile", []), data.get("policy", []))
     out += validate_facts(data.get("protocol_fact", []))
     out += validate_images(data)
@@ -1006,6 +1010,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
         if not own_problems and pol.get("kind") in POLICY_KINDS:
             out += note_original_value_problems(pid, pol)
         out += brought_by_problems(pid, pol, data)
+        out += held_on_by_problems(pid, pol, data)
     carrying = {pol.get("id") for pol in data.get("policy", []) if "capability" in pol}
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
@@ -3413,7 +3418,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", PACKAGE_ITEM_KEY}
+               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3521,6 +3526,38 @@ def original_policy_default(pol: dict, original: str) -> str:
     """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
     policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
+
+
+def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
+    """What keeps a policy's `held_on_by` from naming the capabilities whose behaviour, in a session
+    that runs it, holds the policy on whatever is selected (the open's rule, as the cooperative
+    engine's `gossip_admits`): it is a list, of a carried bool, and each capability it names is
+    declared and implies the policy's own capability, so a build that runs the behaviour carries the
+    code the policy turns on."""
+    if "held_on_by" not in pol:
+        return []
+    held = pol["held_on_by"]
+    if not isinstance(held, list) or not held:
+        return [f"policy `{pid}`: `held_on_by` is a non-empty array of capabilities"]
+    cid = pol.get("capability")
+    if cid is None or pol.get("kind") != "bool":
+        return [f"policy `{pid}`: only a bool policy that turns on a capability's code is held on by another"]
+    implies = {c.get("id"): c.get("implies", []) for c in data.get("capability", [])}
+    out: list[str] = []
+    for by in held:
+        if by not in implies:
+            out.append(f"policy `{pid}`: `held_on_by` names {by!r}, which is no declared capability")
+            continue
+        reach, todo = set(), [by]
+        while todo:
+            here = todo.pop()
+            if here not in reach:
+                reach.add(here)
+                todo += implies.get(here, [])
+        if cid not in reach:
+            out.append(f"policy `{pid}`: {by!r} does not imply {cid!r}, so a session that runs it may "
+                       "lack the code the policy turns on")
+    return out
 
 
 def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
@@ -3660,6 +3697,89 @@ def validate_facts(facts: list[dict]) -> list[str]:
                 out.append(f"protocol fact `{fid}`: {entry!r} is not `<file of this tree> @ <text>`")
         if not isinstance(fact.get("help"), str) or not fact.get("help", "").strip():
             out.append(f"protocol fact `{fid}`: has no help")
+    return out
+
+
+RETIRED_POLICY_KEYS = {"id", "kconfig", "reason"}
+
+
+def validate_retired_policies(data: dict) -> list[str]:
+    """The policies a build no longer takes (`[[retired_policy]]`), each by the id and the symbol
+    it had and the reason a build that still states it is told. A build that states one is refused
+    by name where it states it: a fragment's assignment (`retired_assignments`) and the build's
+    environment (`rust_retired_refusals`), where without the row the statement would be dropped
+    and the build go on as though it held. A live policy takes no retired id; the reason is a
+    Rust string's text."""
+    out: list[str] = []
+    live = {p.get("id") for p in data.get("policy", [])}
+    seen: set[str] = set()
+    for row in data.get("retired_policy", []):
+        pid = row.get("id", "?")
+        where = f"retired policy `{pid}`"
+        keys = set(row)
+        if keys != RETIRED_POLICY_KEYS:
+            out.append(f"{where}: its keys are {sorted(keys)}, not {sorted(RETIRED_POLICY_KEYS)}")
+            continue
+        if not POLICY_ID_RE.fullmatch(str(pid)):
+            out.append(f"{where}: an id is lowercase words joined by `-`")
+            continue
+        if pid in live or pid in seen:
+            out.append(f"{where}: declared again, as a policy or a second retired row")
+        seen.add(pid)
+        if row["kconfig"] != f"WZ_POLICY_{snake(pid).upper()}":
+            out.append(f"{where}: its Kconfig symbol is `{row['kconfig']}`, not "
+                       f"WZ_POLICY_{snake(pid).upper()}")
+        reason = row["reason"]
+        if not isinstance(reason, str) or not reason.strip() or any(c in reason for c in '"\\\n'):
+            out.append(f"{where}: its reason is one line of text with no `\"` or `\\`")
+    return out
+
+
+RETIRED_LIMIT_KEYS = {"id", "kconfig", "reason"}
+
+
+def validate_retired_limits(data: dict) -> list[str]:
+    """The limits a build no longer takes (`[[retired_limit]]`), each by the id and the symbol it
+    had and the reason a build that still states it is told, refused by name where a build states
+    it as a retired policy is (`retired_assignments`, `rust_retired_limit_refusals`). A live
+    limit takes no retired id; the reason is a Rust string's text."""
+    out: list[str] = []
+    live = {lim.get("id") for lim in data.get("limit", [])}
+    seen: set[str] = set()
+    for row in data.get("retired_limit", []):
+        lid = row.get("id", "?")
+        where = f"retired limit `{lid}`"
+        keys = set(row)
+        if keys != RETIRED_LIMIT_KEYS:
+            out.append(f"{where}: its keys are {sorted(keys)}, not {sorted(RETIRED_LIMIT_KEYS)}")
+            continue
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(lid)):
+            out.append(f"{where}: an id is a Rust constant name, SCREAMING_SNAKE_CASE")
+            continue
+        if lid in live or lid in seen:
+            out.append(f"{where}: declared again, as a limit or a second retired row")
+        seen.add(lid)
+        if row["kconfig"] != f"WZ_LIMIT_{lid}":
+            out.append(f"{where}: its Kconfig symbol is `{row['kconfig']}`, not WZ_LIMIT_{lid}")
+        reason = row["reason"]
+        if not isinstance(reason, str) or not reason.strip() or any(c in reason for c in '"\\\n'):
+            out.append(f"{where}: its reason is one line of text with no `\"` or `\\`")
+    return out
+
+
+def retired_assignments(decl: dict, name: str, text: str) -> list[str]:
+    """Each assignment of fragment `name` to a retired policy's symbol or one of its values' or
+    allowances' (`CONFIG_<SYMBOL>` or `CONFIG_<SYMBOL>_<WORD>`, set or `is not set`), or to a
+    retired limit's symbol, refused by the row's name and its reason before Kconfig reads it as a
+    symbol it does not have."""
+    out: list[str] = []
+    rows = [("policy", row, rf"CONFIG_{row['kconfig']}(?:_[A-Z0-9_]+)?")
+            for row in decl.get("retired_policies", [])]
+    rows += [("limit", row, rf"CONFIG_{row['kconfig']}") for row in decl.get("retired_limits", [])]
+    for what, row, symbol in rows:
+        stated = re.compile(rf"^\s*(?:#\s*)?{symbol}(?:=|\s+is not set)", re.MULTILINE)
+        if stated.search(text):
+            out.append(f"{name}: states the retired {what} `{row['id']}`: {row['reason']}")
     return out
 
 
@@ -5558,25 +5678,33 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
         ImageForm("pico-api-coop-nostd", pico,
                   "The library of the Windows package's like-for-like profile.",
                   profile=pico_windows_package.LIKE_PROFILE, image=capi_library_build.WINDOWS_IMAGE),
-        ImageForm("pico-ship-dll", pico, "The DLL a release of the pico C ABI ships, of its package's profile.",
-                  profile=PACKAGE_PICO_PROFILE.stem, image=capi_library_build.WINDOWS_IMAGE),
+        ImageForm("pico-ship-dll", pico, "The DLL of the pico C ABI, of zenoh-pico's features.",
+                  profile=pico_windows_package.LIKE_PROFILE, image=capi_library_build.WINDOWS_IMAGE),
         ImageForm("zenoh-default", "zenoh", "The family's zenoh of its default features."),
         ImageForm("zenoh-coop", "zenoh", "The family's zenoh on the cooperative engine with TCP and UDP.",
                   features=("engine-coop", "transport_tcp", "transport_udp")),
     )
 
 
-def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict]) -> tuple[str, ...] | None:
+def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict], *,
+                        interpreter: bool | None = None,
+                        required: bool | None = None) -> tuple[str, ...] | None:
     """The features `form` is built with, None for its package's default. A profile's are resolved
     by the pinned Kconfig interpreter; where none is provisioned and no job requires one
     (`KCONFIG_REQUIRED`), they are the ones `standing`, the rows of `IMAGE_FORMS` as it stands,
     gives the form under the same profile, so the rest of the file is still derived and held.
+    `interpreter` and `required` stand for whether this machine has the interpreter and whether
+    the job requires it, read from the machine and the environment when None.
     Raises `PresetError` when neither is there or the profile does not resolve."""
     if form.profile is None:
         return form.features
-    if kconfiglib_module() is None:
+    if interpreter is None:
+        interpreter = kconfiglib_module() is not None
+    if required is None:
+        required = KCONFIG_REQUIRED
+    if not interpreter:
         row = standing.get(form.name, {})
-        if KCONFIG_REQUIRED or row.get("profile") != form.profile or "features" not in row:
+        if required or row.get("profile") != form.profile or "features" not in row:
             raise PresetError(f"image form {form.name}: kconfiglib is absent, so profile {form.profile} "
                               "cannot be resolved (scripts/provision-kconfiglib.sh)")
         return tuple(row["features"])
@@ -6241,7 +6369,7 @@ def emit_rust_limits(decl: dict) -> str:
         "",
         "use super::limit;",
         "",
-    ]
+    ] + rust_retired_limit_refusals(decl)
     bare = no_os_defaults(decl["limits"])
     presets = limit_presets(decl["limits"])
     # The helper each limit's default is made with: a zenoh preset's value first, then the one for
@@ -7753,6 +7881,7 @@ def emit_rust_policies(decl: dict) -> str:
     out += ["use crate::profile_table::{",
             "    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,",
             "};", ""]
+    out += rust_retired_refusals(decl)
     if pols:
         # A word the build states and a policy does not take is `None`; the constant assertion
         # refuses the build, and the value it would have had is never read.
@@ -8543,6 +8672,28 @@ STATED_REFUSALS = {
     "bool": "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`",
     "choice": "a WZ_POLICY_* value is not one of its policy's choices",
 }
+
+
+def rust_retired_refusals(decl: dict) -> list[str]:
+    """The constant of each retired policy (`[[retired_policy]]`) that refuses a build whose
+    environment still states it, by its name and its reason: nothing reads the variable any more,
+    and a build that set it would otherwise go on without what it asked for."""
+    out: list[str] = []
+    for row in decl.get("retired_policies", []):
+        out += rust_refusal(f'option_env!("{row["kconfig"]}").is_none()',
+                            f"{row['id']} is retired: {row['reason']}") + [""]
+    return out
+
+
+def rust_retired_limit_refusals(decl: dict) -> list[str]:
+    """The constant of each retired limit (`[[retired_limit]]`) that refuses a build whose
+    environment still states it, by its name and its reason: nothing reads the variable any more,
+    and a build that set it would otherwise go on with the memory it no longer sizes."""
+    out: list[str] = []
+    for row in decl.get("retired_limits", []):
+        out += rust_refusal(f'option_env!("{row["kconfig"]}").is_none()',
+                            f"{row['id']} is retired: {row['reason']}") + [""]
+    return out
 
 
 def rust_stated_assert(pol: dict) -> list[str]:
@@ -9939,6 +10090,7 @@ def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None
     for frag in fragments:
         text = frag.read_text(encoding="utf-8")
         problems += check_preset_header(decl, frag.name, text)
+        problems += retired_assignments(decl, frag.name, text)
         bases.add(preset_header(text).get("base"))
     if len(bases) > 1:
         problems.append(f"the presets name {sorted(map(str, bases))} as their base; one build has "
@@ -11026,8 +11178,12 @@ def cmd_check() -> int:
         print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
         return 1
     if kconfiglib_module() is None:
-        print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
-              "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
+        if KCONFIG_REQUIRED:
+            findings.append(f"kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
+                            f"so the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} cannot be resolved")
+        else:
+            print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
+                  "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
         if not path.is_file():
@@ -11506,10 +11662,11 @@ def cmd_selftest() -> int:
                '{"dictionary": [], "links": []}',
                '[]')))
     # The capability graph and its derivations.
-    expect("the peer role stands without scouting, as zenoh-pico's two switches do",
+    expect("the peer role stands without scouting, as zenoh-pico's two switches do, and the gossip "
+           "carries the admission of the links its dials make",
            closure(caps, {"peer"}) == {"peer"}
            and closure(caps, {"scout"}) == {"scout", "link-udp"}
-           and closure(caps, {"gossip"}) == {"gossip", "peer"})
+           and closure(caps, {"gossip"}) == {"gossip", "peer", "link-admission"})
     expect("a peer found by scouting is the role and the scout, which zenoh-pico's is not",
            closure(caps, {"peer-scouting"}) == {"peer-scouting", "peer", "scout", "link-udp"}
            and original_values(decl, "zenoh-c")["peer-scouting"] is True
@@ -13307,7 +13464,7 @@ Close early.
     expect("a limit's `pico` has its bound and a reason, and cites the line where it is zenoh-pico's",
            limit_pico_problems("L", {"pico": none_said}) == []
            and limit_pico_problems("L", {}) == []
-           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/a.h` @ `#define A 1`"}}) == []
+           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `ztu->_common._transmitted = false;`"}}) == []
            and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
                "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
                {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
@@ -13466,6 +13623,16 @@ Close early.
            and len(brought_by_problems("k", {**brought, "brought_by": ["none"]}, brought_data)) == 1
            and len(brought_by_problems("k", {**brought, "brought_by": []}, brought_data)) == 1
            and len(brought_by_problems("k", {**brought, "capability": None}, brought_data)) == 1)
+    held = {**kbool, "held_on_by": ["l"]}
+    expect("a carried bool is held on by a declared capability that implies its own, and by nothing else",
+           held_on_by_problems("k", held, brought_data) == []
+           and held_on_by_problems("k", {**kbool}, brought_data) == []
+           and held_on_by_problems("k", {**held, "held_on_by": ["m"]}, brought_data) == []
+           and len(held_on_by_problems("k", {**held, "held_on_by": ["x"]}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "held_on_by": ["none"]}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "held_on_by": []}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "capability": None}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "kind": "choice"}, brought_data)) == 1)
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
            validate_decl(read_decl_toml(carried_text)) == []
@@ -16743,6 +16910,16 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a mode prints what its function gives",
            mode("--build-cargo-args", "coop", "app-transport")
            == (0, build_cargo_args("coop", ["app-transport"], pico_table) + "\n"))
+    # Red if a run ends its lines as the host's python does: the run is given a stdout that writes
+    # CRLF, as a Windows one does, before this file is its program.
+    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
+                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--build-cargo-args", "coop", "app-transport"],
+                          capture_output=True, check=False)
+    expect("a mode ends its lines with LF where the host's python writes CRLF",
+           (done.returncode, done.stdout)
+           == (0, (build_cargo_args("coop", ["app-transport"], pico_table) + "\n").encode("utf-8")))
     try:
         coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
                                              dict(os.environ)))
@@ -16781,26 +16958,18 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            and written[like.name]["default_features"] is False and bool(written[like.name]["features"]))
     # The arm without the interpreter is read under both requirements, whatever the run's own
     # WZ_KCONFIG_REQUIRE says: a job that provisions the interpreter arms the requirement.
-    held_interpreter, held_required = globals()["kconfiglib_module"], globals()["KCONFIG_REQUIRED"]
-    globals()["kconfiglib_module"] = lambda: None
-    try:
-        globals()["KCONFIG_REQUIRED"] = False
-        taken = image_form_features(decl, like, image_form_rows(standing))
-        refused = []
-        for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
-            try:
-                image_form_features(decl, like, rows)
-            except PresetError:
-                refused.append(rows)
-        globals()["KCONFIG_REQUIRED"] = True
+    taken = image_form_features(decl, like, image_form_rows(standing), interpreter=False, required=False)
+    refused = []
+    for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
         try:
-            image_form_features(decl, like, image_form_rows(standing))
-            required_refused = False
+            image_form_features(decl, like, rows, interpreter=False, required=False)
         except PresetError:
-            required_refused = True
-    finally:
-        globals()["kconfiglib_module"] = held_interpreter
-        globals()["KCONFIG_REQUIRED"] = held_required
+            refused.append(rows)
+    try:
+        image_form_features(decl, like, image_form_rows(standing), interpreter=False, required=True)
+        required_refused = False
+    except PresetError:
+        required_refused = True
     expect("without the interpreter a profile's form keeps the features the file stands with under "
            "the same profile, and is refused with no row or a row of another profile",
            taken == ("os-host",) and len(refused) == 2)
@@ -16821,6 +16990,56 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    for f in package_fixture_findings(decl, corpus)))
         write_package_fixtures(decl, corpus)
         expect("the write makes a drifted corpus current again", package_fixture_findings(decl, corpus) == [])
+    # A retired policy is refused by name wherever a build states it, and its row is held to the
+    # shape that refusal needs.
+    retired = {"id": "old-way", "kconfig": "WZ_POLICY_OLD_WAY", "reason": "gone for good"}
+    live = {"policy": [{"id": "new-way"}]}
+    expect("a retired policy's row of its three keys is no finding",
+           validate_retired_policies({**live, "retired_policy": [retired]}) == [])
+    expect("a retired row that names a live policy, another symbol, a quote or another key is refused",
+           all(validate_retired_policies({**live, "retired_policy": [row]}) for row in (
+               {**retired, "id": "new-way", "kconfig": "WZ_POLICY_NEW_WAY"},
+               {**retired, "kconfig": "WZ_POLICY_OTHER"},
+               {**retired, "reason": 'a "quoted" word'},
+               {**retired, "since": 2})))
+    expect("a retired row stated twice is refused",
+           validate_retired_policies({"retired_policy": [retired, retired]}) != [])
+    shaped = {"retired_policies": [retired]}
+    expect("a fragment's assignment to a retired symbol, a value or an allowance of it is refused by name",
+           all(retired_assignments(shaped, "p.conf", text) == ["p.conf: states the retired policy "
+                                                               "`old-way`: gone for good"]
+               for text in ("CONFIG_WZ_POLICY_OLD_WAY=\"x\"\n", "CONFIG_WZ_POLICY_OLD_WAY_FRAGMENTS=y\n",
+                            "# CONFIG_WZ_POLICY_OLD_WAY_ALLOWS_WHOLE is not set\n")))
+    expect("a symbol the retired one is only the start of, or a comment naming it, is no finding",
+           retired_assignments(shaped, "p.conf", "CONFIG_WZ_POLICY_OLD_WAYS=y\n# CONFIG_WZ_POLICY_OLD_WAY\n")
+           == [])
+    expect("the environment's statement of each retired policy is refused in the generated module",
+           all(f'option_env!("{row["kconfig"]}").is_none()' in emit_rust_policies(decl)
+               and f"{row['id']} is retired: " in emit_rust_policies(decl)
+               for row in decl["retired_policies"]))
+    # A retired limit is held as a retired policy is: its row to its three keys and its own symbol,
+    # its statement refused by name in a fragment and in the environment.
+    gone = {"id": "OLD_BLOCKS", "kconfig": "WZ_LIMIT_OLD_BLOCKS", "reason": "stated as NEW_BYTES"}
+    alive = {"limit": [{"id": "NEW_BYTES"}]}
+    expect("a retired limit's row of its three keys is no finding",
+           validate_retired_limits({**alive, "retired_limit": [gone]}) == [])
+    expect("a retired limit row that names a live limit, another symbol, a quote or another key is refused",
+           all(validate_retired_limits({**alive, "retired_limit": [row]}) for row in (
+               {**gone, "id": "NEW_BYTES", "kconfig": "WZ_LIMIT_NEW_BYTES"},
+               {**gone, "kconfig": "WZ_LIMIT_OTHER"},
+               {**gone, "reason": 'a "quoted" word'},
+               {**gone, "since": 2})))
+    expect("a retired limit row stated twice is refused",
+           validate_retired_limits({"retired_limit": [gone, gone]}) != [])
+    limited = {"retired_limits": [gone]}
+    expect("a fragment's assignment to a retired limit is refused by name, one it only starts not",
+           retired_assignments(limited, "p.conf", "CONFIG_WZ_LIMIT_OLD_BLOCKS=4\n")
+           == ["p.conf: states the retired limit `OLD_BLOCKS`: stated as NEW_BYTES"]
+           and retired_assignments(limited, "p.conf", "CONFIG_WZ_LIMIT_OLD_BLOCKS_MORE=4\n") == [])
+    expect("the environment's statement of each retired limit is refused in the generated module",
+           all(f'option_env!("{row["kconfig"]}").is_none()' in emit_rust_limits(decl)
+               and f"{row['id']} is retired: " in emit_rust_limits(decl)
+               for row in decl["retired_limits"]))
     print(f"  wz-config selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -17226,8 +17445,15 @@ def main() -> int:
         return 0
 
 
+def end_lines_with_lf() -> None:
+    """Print LF line ends on every host. A shell reads a mode's answer by lines, and python ends them
+    with CRLF on Windows, where the CR stays on the value the reader takes."""
+    sys.stdout.reconfigure(newline="\n")
+
+
 if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
+    end_lines_with_lf()
     sys.exit(main())
