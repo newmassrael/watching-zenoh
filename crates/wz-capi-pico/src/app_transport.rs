@@ -267,9 +267,10 @@ pub unsafe extern "C" fn zext_transport_new(
         };
         // A session the application drives binds the transport to its drive thread, which the
         // transport names by the calling thread's word: the cooperative engine's sessions alone.
-        #[cfg(feature = "multi-thread")]
+        // The single-threaded arm binds it only where a session may be driven so.
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         let thread: Option<fn() -> usize> = Some(wz_platform::os::current_word);
-        #[cfg(not(feature = "multi-thread"))]
+        #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
         let thread = None;
         let transport = Arc::new(program_port::transport(calls, facts, thread));
         *this_ = zext_owned_transport_t {

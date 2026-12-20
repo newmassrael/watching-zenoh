@@ -3259,6 +3259,10 @@ pub struct SharedSession {
     /// spent.
     #[cfg(feature = "advanced")]
     next_ticker_id: std::sync::atomic::AtomicU64,
+    /// The time base the clock reads ([`SessionResources::time_base`]), the last field, so it goes
+    /// after every one that holds a copy of the clock.
+    #[cfg(feature = "time-base")]
+    _time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
 }
 
 /// R3065 -- the shared-memory reader a session is opened over: a client storage of the node's,
@@ -3390,6 +3394,11 @@ pub struct SessionResources {
     /// The most gets of each kind the node holds pending at once, as the calling ABI states them
     /// (`OpenStance::pending_gets`): a get past it is refused before it is asked.
     pub pending_gets: crate::pending_gets::PendingGetBounds,
+    /// The time base the node's clock reads, held by the node's registry for as long as the
+    /// registry is: a thread reads the clock through the registry or in a task the session's close
+    /// joins while its state holds the registry. None for a node on the system's clock.
+    #[cfg(feature = "time-base")]
+    pub time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
 }
 
 /// The key ids a node holds and the key-wire form of each of its faces (`shared-key-ids`): the
@@ -3525,6 +3534,8 @@ impl SessionResources {
             #[cfg(feature = "shared-key-ids")]
             key_ids: KeyIdPlan::none(session_policy.key_wire_form()),
             pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
+            #[cfg(feature = "time-base")]
+            time_base: None,
         }
     }
 }
@@ -3681,6 +3692,8 @@ impl SharedSession {
             // A build that asks no get holds none pending.
             #[cfg(not(any(feature = "query", feature = "liveliness-get")))]
                 pending_gets: _,
+            #[cfg(feature = "time-base")]
+            time_base,
         } = resources;
         // Built over the node's own wire zid, before `zid` is moved into the plane's params.
         // A zid the graph cannot hold (empty or all zero) leaves the node not gossiping rather
@@ -3853,6 +3866,8 @@ impl SharedSession {
             tickers: StdMutex::new(BTreeMap::new()),
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
+            #[cfg(feature = "time-base")]
+            _time_base: time_base,
         })
     }
 

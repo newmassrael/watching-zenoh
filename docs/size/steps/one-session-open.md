@@ -1,8 +1,8 @@
 # One session's making, opening and config (replacement ONE, the session's steps 5 to 8)
 
-Status: design, 2026-12-20, branch `one-session-5-1220`. Kind: **structural replacement ONE**, the
-row `ONE-session`; steps 1 to 4 are its rows `ONE-session-1` to `-4`, step 5 is written
-(`ONE-session-5`), steps 6 to 8 are not. Cell: `open-close` of `pico-api-coop-nostd`,
+Status: closed, 2026-12-20. Kind: **structural replacement ONE**, the row `ONE-session`. Steps 1 to
+5 and 7 are its rows `ONE-session-1` to `-5` and `-7`; step 6 is not done and step 8 is left to the
+row `cfg-L1`. What it took, what is left and what it missed is section 6. Cell: `open-close` of `pico-api-coop-nostd`,
 `pico-client-coop-nostd` and `pico-peer-coop`. The parent note is `one-owner.md`, sections 6.2 and
 6.3; this one holds the readings by line, the probes that lost with the ones that won, the steps and
 what an open still refuses.
@@ -79,9 +79,17 @@ None of these branches is sent or landed. A probe that lost is here so it is not
 | `engine_of` folded into `assemble`, `EngineParts` gone (`d634419f59`) | api **+7**, nostd **-25** | |
 | eighteen values of the config made constants (`3b7a94c235`) | api **+8** | other bodies are unrolled further |
 | the engine trusts the region the door names and counts no shape (`7a0cecce00`) | api **-720**, nostd **-472** | step 5 |
-| every session of one shape, its region a constant of the build (`1e1ff3c4cb`, over the one before) | api **-3,712** more, 2,464 of it rodata; nostd **-1,120** more | step 6, not in this form: section 4 |
+| every session of one shape, its region a constant of the build (`1e1ff3c4cb`, over the one before) | api **-3,712** more, 2,464 of it rodata; nostd **-1,120** more | not taken: it reserves 179,904 B for every session (section 4, step 6) |
+| probe A, the same one shape over step 5 as written | nostd **-240**, pdef **-240**, api **-3,328** more | not taken, for the same reservation |
+| probe B, one chunk for each face (`42547a93b4`) | nostd **-240**, api **-1,416** more | under half of what step 6 was to take; section 4 |
+| `OpenReading` folded into the open's body, over step 7 (`4a4e76b427`) | nostd **+384**, pdef **+368**, api **+48** | the struct holds the values once; without it each is held over the calls between |
 
 So taking the three values out of the middle is no win: the cost is not the move.
+
+Do not measure these again: the last three lost by their own figures. Probe B is a measure of
+bytes alone and its image is not to be run: its reservation is summed without the strides and the
+chunks its offsets read, so its offsets pass its block. pdef does not compile in it, ship was not
+built, and what a session would reserve in that form was not measured.
 
 ## 3. What an open refuses that zenoh-pico does not
 
@@ -117,9 +125,9 @@ its config's links.
 
 Measured: the register's row `ONE-session-5`.
 
-### Step 6: one shape
+### Step 6: one shape (not done)
 
-Deletes `RegionKind`, `REGION_KINDS`, `KIND_PLACES`, `region_kind`, `region_place`, the six shapes
+It was to delete `RegionKind`, `REGION_KINDS`, `KIND_PLACES`, `region_kind`, `region_place`, the six shapes
 of the kinds, `preset_layouts`, `PRESET_REGIONS` and `TransportRows::laid`.
 
 What a session reserves today, by its kind: a client 61,488 B, one that looks its node up 64,784,
@@ -132,25 +140,78 @@ reserves 179,904. Two forms were read:
   alone, every offset is a constant and the reservation stays as it is. It changes the order of every
   table, and its size was not measured.
 
-So it begins with a probe of the second form, of its bytes and of its reservation. Under half of
--3,712 the step stops and is read again. A face's row is also the link's and the drive's lanes', so
-no shape of the row is committed before the coordinating session orders the three.
+The second form was probed first (section 2, probe B) and takes 1,416 B of api, under half of the
+3,712 the step was to take, so the step is not done. The face's row keeps its shape, and the link's
+and the drive's lanes change it as they need.
 
 ### Step 7: one reading of the endpoints
 
 A group is a listen text like another, so its `Vec`, `String` and `GroupJoin` go (402 B, and two
 blocks of the heap at each open). An address is judged and counted once, as it is written into its
-row (about half of 398 + 302 + 51). `OpenReading` goes (409). Estimate: about 1,200 B of api. The
-group's locator is step 5 of `group-by-the-links-bodies.md` as well: what that lane has deleted
-leaves this step.
+row (about half of 398 + 302 + 51). `OpenReading` goes (409). Estimate: about 1,200 B of api.
 
-### Step 8: the engine's fields read off the config
+Done: the group's text is lent from the config to the one body that reads it into its row, and the
+door judges, views and counts each address it dials in one pass. Kept: `OpenReading` (section 2),
+and the judgement of every text before the open takes its block. One pass that read, judged and
+wrote each text was built and taken back: it refused a text that has no row with the block already
+taken, and an open's refusal takes nothing. Measured: the register's row `ONE-session-7`.
 
-The copies `engine_of` writes are read where the session keeps its config. Estimate: under 500 B of
-api.
+### Step 8: the engine's fields read off the config (left to `cfg-L1`)
+
+The copies `engine_of` writes would be read where the session keeps its config. They are 500 B of
+api; what their readers would take in place of them was not read, so that is no estimate of a gain.
+The row `cfg-L1` holds the same work, one session config the runtime holds.
 
 ## 5. What is left after them
 
 The api does not reach zenoh-pico's open by these steps. The bodies that make a handle for each
 table (1,166 + 567) and the writes of the fields stay: they are the third cause, and no structure
 here removes it.
+
+## 6. The replacement closed
+
+Bytes of flash by `scripts/size-verdict.sh`, each step's as its register row states them. RAM is +0
+in every one. The `ship` image's profile stated its limits at run time when step 4 was measured.
+
+| step | what went | nostd | pdef | api | ship |
+|---|---|---:|---:|---:|---:|
+| 1 | `SessionTail`, `give_back_session_place`, `let_go_session_hold`, `session_let_go`, `session_count`, `count_at`, `HeldPlace::write_beside`, `CClosure::count_in`, `CClosure.released` | -264 | -248 | -824 | -1,508 |
+| 2 | `DirectFace::let_go_owned`, `DirectFace::let_go_receive` | -128 | -532 | -176 | +52 |
+| 3 | `WireZid`, `WireZid::trimmed`, `SessionZid::as_field`, `ConfiguredZid::wire_zid` | -480 | -640 | -528 | -740 |
+| 4 | `GetTables`, `EntityRows::NONE`, the `tables` of `ArenaRegion`, `OpenRegion` and `ArenaPlan`, `SessionRows::kind_rows`, the `runtime_bytes` of `ShapeRegion` and `OpenFrom` | -272 | -1,696 | -1,424 | +508 |
+| 5 | `SessionPlan`, `plan_session`, `lay_region_plan`, `admit_shape`, `admit_limits`, `admit_region`, `ArenaRegion::lay_out_on`, `OpenRegion`, `RegionSet::admitted`, `LimitsDifferFromBuild` | -1,224 | -1,104 | -976 | -1,136 |
+| 6 | nothing: not done | | | | |
+| 7 | the group's `Vec` and `String` in `CoopConfig` (two blocks of the heap at each open), `TransportState::plan_group`, both `plan_group` of the engine, `stated_dials`, `opens`, the second judgement of each connect address | -236 | -528 | -384 | -144 |
+| **sum** | | **-2,604** | **-4,748** | **-4,312** | **-2,968** |
+
+The sum adds steps measured on different mains: it is not one verdict.
+
+| | first target (`one-owner.md` 5.2) | taken | short |
+|---|---:|---:|---:|
+| `pico-api-coop-nostd` (api) | 10,857 | 4,312 | 6,545 |
+| `pico-client-coop-nostd` (nostd) | 3,636 | 2,604 | 1,032 |
+| `pico-peer-coop` | 2,371 | not measured by the verdict | unknown |
+
+Why it fell short:
+
+- The target and the steps' estimates were the bytes of the bodies to delete. They did not take off
+  the bodies that stand in for them. Step 7 shows it: `settle_groups` lost 457 B and the rows' maker
+  gained 339 for the same reading.
+- Step 6's 3,712 B were measured in a form that reserves more for every session; the form that
+  does not takes 1,416.
+- The third cause of section 1.4, a handle made for each table, is not touched by any step.
+
+A target is written from here on as the bytes of the bodies deleted less those of the bodies that
+stand in for them, both named.
+
+What stands of the old path:
+
+| what | why it stands |
+|---|---|
+| `place_session`, `Session::assemble`, `Session::close`, `PicoSessionHandle`, the engine's `Session` fields | the first list of deletes named them; they are the one body of their work now, and hold less, but none is gone |
+| `RegionKind`, `REGION_KINDS`, `KIND_PLACES`, `preset_layouts`, `PRESET_REGIONS` (1,968 B of rodata in api), `TransportRows::laid` | step 6, not done |
+| the config's fields copied by `engine_of` | the row `cfg-L1` |
+| `OpenReading` | its folding grows the image (section 2) |
+| the other holders of a session's state | `fact_owner_gate --entities` reads the session RED: 24 holders, its owner one of them, and the same 24 before step 7 |
+| the refusals 3, 5 and 7 of section 3, asked at run time | ruled to move into the build; not written |
+| the open's large values made in a frame and moved | the rows `OP-S1` to `OP-S3`, stack steps, not written |

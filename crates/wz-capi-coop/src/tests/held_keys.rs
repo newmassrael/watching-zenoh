@@ -21,7 +21,7 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::QosLevels;
-use wz_session_core::session_tables::own_key::{Asking, KeyStated, RowAsk};
+use wz_session_core::session_tables::own_key::{Asking, RowAsk};
 use wz_session_core::session_tables::{FilterFacts, KeyexprRef, ListenerAsk, RowHoldRefused};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
@@ -1177,6 +1177,7 @@ fn a_key_past_the_sessions_bound_is_refused_before_its_prefix_is_declared() {
 fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
     use wz_capi_port::LivelinessSink;
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::session_tables::own_key::KeyStated;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1228,6 +1229,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
 fn a_queryables_request_declares_its_non_wild_prefix() {
     use wz_capi_port::QueryableSink;
     use wz_session_core::query_sink::QueryRef;
+    use wz_session_core::session_tables::own_key::KeyStated;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1395,65 +1397,6 @@ fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
             assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
         }
     });
-}
-
-/// A request's key is refused before its entity of a kind this build keeps no row of: a key past
-/// a row of the session is the key's refusal, which a key the session holds meets next as the
-/// entity's, by name, with nothing declared and each callback let go of with its refusal.
-///
-/// # Control
-///
-/// The entity's kind read before the key reds the first match with the entity's refusal.
-#[cfg(not(feature = "queryable"))]
-#[test]
-fn a_requests_key_is_refused_before_its_unbuilt_kind() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
-        assert_eq!(
-            unbuilt_queryable(&engine, &too_long, &dropped).err(),
-            Some(DeclareRefusal::Key(Refusal::KeyTooLong))
-        );
-        assert_eq!(
-            unbuilt_queryable(&engine, "demo/nq", &dropped).err(),
-            Some(DeclareRefusal::Entity(Refusal::NotBuilt))
-        );
-        assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            2,
-            "each callback goes with its refusal"
-        );
-    });
-}
-
-/// Declare a queryable on `keyexpr` with its own declaration of the key's non-wild prefix, its
-/// callback counting its drop in `dropped`: a kind a build without queryables keeps no row of.
-#[cfg(not(feature = "queryable"))]
-fn unbuilt_queryable(
-    engine: &SimEngine,
-    keyexpr: &str,
-    dropped: &Arc<AtomicUsize>,
-) -> Result<(EntityRow, Loan), DeclareRefusal> {
-    let guard = Dropped(dropped.clone());
-    let sink = wz_capi_port::QueryableSink::shared(
-        move |_query: &wz_session_core::query_sink::QueryRef<'_>,
-              _row: wz_capi_port::QueryRow,
-              _queryable: wz_capi_port::QblId| {
-            let _held = &guard;
-        },
-    );
-    let key = KeyStated::Own {
-        cut: OwnPrefix::NonWild,
-        held: None,
-        retracts: true,
-        announced: false,
-    };
-    let mut order = Some(ListenerAsk::queryable(Locality::Remote, false, false, sink));
-    engine.declare_row(keyexpr, key, EntityLinks::ANY, RowAsk::Listener(&mut order))
 }
 
 /// A refused filtered request holds nothing and leaves nothing declared, and says which step

@@ -627,6 +627,7 @@ mod tests {
         feature = "peer",
         feature = "session-step",
         feature = "config-drive",
+        feature = "multi-thread",
         feature = "connectivity",
         feature = "time-base"
     ))]

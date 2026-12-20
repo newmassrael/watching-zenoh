@@ -149,14 +149,21 @@ type SessionClock = wz_capi_coop::time_base::TimeBaseClock<host::Clock>;
 type SessionClock = host::Clock;
 
 /// The clock of a session opened with `config` ([`SessionClock`]).
+///
+/// # Safety
+///
+/// As `TimeBaseClock::of`, for the time base `config` names.
 #[cfg(feature = "time-base")]
-fn session_clock(config: &Config) -> SessionClock {
-    SessionClock::of(
-        config
-            .time_base()
-            .map(crate::api::time_base::TimeBase::hold),
-        host::clock(),
-    )
+unsafe fn session_clock(config: &Config) -> SessionClock {
+    // SAFETY: the caller's.
+    unsafe {
+        SessionClock::of(
+            config
+                .time_base()
+                .map(crate::api::time_base::TimeBase::hold),
+            host::clock(),
+        )
+    }
 }
 #[cfg(not(feature = "time-base"))]
 fn session_clock(_: &Config) -> SessionClock {
@@ -437,6 +444,12 @@ impl CoopSession {
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
         let scouting = ScoutedPlan::of(&plan);
+        // SAFETY: the clock and its copies go to this session's engine alone, opened with the word
+        // of the same time base (`clock_moves`, below), which keeps the contract
+        // (`TimeBaseClock::of`); the open reads it before that under `config`'s hold.
+        #[cfg(feature = "time-base")]
+        let clock = unsafe { session_clock(config) };
+        #[cfg(not(feature = "time-base"))]
         let clock = session_clock(config);
         // The program's word that its time moved on, which ends a wait of the session's reads
         // beside its links; none for a session on the host's clock, which moves by itself. Its
@@ -497,6 +510,7 @@ impl CoopSession {
         // The texts the open is handed views of, made of the plan before its factory takes it.
         let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
         let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
+        let groups = plan.groups.clone();
         let PlannedOpen {
             config,
             policy,
@@ -548,11 +562,16 @@ impl CoopSession {
         // The open reads the endpoints' texts as views of the plan's, which outlive it.
         let dial_views: Vec<&str> = dial_texts.iter().map(String::as_str).collect();
         let listen_views: Vec<&str> = listen_texts.iter().map(String::as_str).collect();
+        let group_views: Vec<_> = groups
+            .iter()
+            .map(|join| join.with_endpoint(String::as_str))
+            .collect();
         let engine = Session::assemble(
             session_links,
             clock,
             host::entropy(),
-            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views),
+            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+                .joining(&group_views),
             policy,
             key_ids,
             wz_capi_coop::arena::OpenStorage {

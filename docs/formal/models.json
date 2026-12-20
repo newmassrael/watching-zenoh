@@ -702,6 +702,67 @@
       "decision": "docs/c-abi-architecture.md, P11 and section 8.5; docs/c-abi-migration/sce-seam.md, section 4.6",
       "runs": [],
       "abstract": true
+    },
+    {
+      "module": "TimeBaseHolds",
+      "decision": "crates/wz-node-time/src/time_base.rs, TimeBaseHold::time and TimeBase::now_ns; crates/wz-capi-coop/src/engine/open.rs, let_go_state",
+      "parts": {
+        "LastHoldOrder": "TRUE",
+        "EngineHold": "TRUE",
+        "EpochCheck": "TRUE",
+        "MarkReset": "TRUE",
+        "Mark": "TRUE"
+      },
+      "runs": [
+        {
+          "config": "TimeBaseHolds.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "TimeBaseHolds_without_last_hold_order.cfg",
+          "expect": "violates",
+          "invariant": "NoReleasedCall",
+          "without": "LastHoldOrder",
+          "promise": "broken"
+        },
+        {
+          "config": "TimeBaseHolds_without_engine_hold.cfg",
+          "expect": "violates",
+          "invariant": "NoReleasedCall",
+          "without": "EngineHold",
+          "promise": "broken"
+        },
+        {
+          "config": "TimeBaseHolds_without_epoch_check.cfg",
+          "expect": "violates",
+          "invariant": "EndedReadsTop",
+          "without": "EpochCheck",
+          "promise": "broken"
+        },
+        {
+          "config": "TimeBaseHolds_without_mark_reset.cfg",
+          "expect": "violates",
+          "invariant": "NewLeaseFromZero",
+          "without": "MarkReset",
+          "promise": "broken"
+        },
+        {
+          "config": "TimeBaseHolds_without_mark.cfg",
+          "expect": "violates",
+          "invariant": "NeverBack",
+          "without": "Mark",
+          "promise": "broken"
+        }
+      ],
+      "promise": "Refines",
+      "refines": "TimeBaseService",
+      "no_progress": "a reading ends in the steps of its own thread and a lease with the drops of its holds, each its holder's to make; the promise is what each reading gives, and the time base owes nothing that waits"
+    },
+    {
+      "module": "TimeBaseService",
+      "decision": "crates/wz-node-time/src/time_base.rs, TimeBaseHold::time and TimeBase::now_ns",
+      "runs": [],
+      "abstract": true
     }
   ]
 }

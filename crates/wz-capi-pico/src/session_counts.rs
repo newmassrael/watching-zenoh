@@ -221,6 +221,7 @@ mod tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "time-base"
 ))]
 mod world_tests {

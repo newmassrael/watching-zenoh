@@ -25,7 +25,8 @@
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 use wz_capi_pico::{

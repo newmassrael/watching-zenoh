@@ -143,6 +143,7 @@ use wz_platform::os::{JoinHandle, ThreadId};
 use wz_session_core::callbacks::MatchingCallback;
 use wz_session_core::qos::QosLevels;
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
+use wz_capi_port::group::GroupJoin;
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
@@ -879,8 +880,10 @@ pub struct CoopConfig {
     /// ABI's (`wz_capi_port::group`). A session that dials nothing and joins a group is open once
     /// the group is joined (`group`; a build without it refuses a group with
     /// [`OpenError::Group`]). One group and no endpoint to dial or listen on, unless the build
-    /// holds groups beside its links (`multicast-beside-unicast`): the open refuses any other.
-    pub groups: Vec<wz_capi_port::group::GroupJoin>,
+    /// holds groups beside its links (`multicast-beside-unicast`): the open refuses any other. How
+    /// many there are, as [`Self::endpoints`] counts its list: each is handed to the open beside
+    /// this ([`crate::open_source::OpenEndpoints::groups`]), which keeps it in the group's row.
+    pub groups: usize,
     /// What tells a read that the session's clock moved on, for a clock the program moves (a time
     /// base it supplies): the open has it wake a wake of the links' stack, which a read waits on
     /// beside its links and in place of a sleep to its next dial, so the program's word ends the
@@ -2049,7 +2052,7 @@ pub(crate) fn group_policy_notice(
     policy: &SessionPolicy,
 ) -> Option<&'static str> {
     wz_router_core::interceptor::group_policy_notice(
-        !config.groups.is_empty(),
+        config.groups > 0,
         config
             .link_traffic_policy()
             .is_some_and(|stated| !stated.is_inert()),
@@ -2063,15 +2066,11 @@ pub(crate) fn group_policy_notice(
 #[cfg(feature = "link-settings")]
 fn outer_layer_of(
     config: &CoopConfig,
+    groups: &[GroupJoin<&str>],
     endpoint: Option<&str>,
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
-    match endpoint.and_then(|endpoint| {
-        config
-            .groups
-            .iter()
-            .find(|group| group.endpoint == endpoint)
-    }) {
+    match endpoint.and_then(|endpoint| groups.iter().find(|group| group.endpoint == endpoint)) {
         Some(group) => OuterLayer {
             sn_resolution: group.profile.seq_num_res,
             batch_size: group.profile.batch_size,
@@ -2327,9 +2326,9 @@ mod path_task_admission {
 /// Whether a session may run the widths of sequence numbers `config` states, its own and each
 /// group's: each is held to the build's `sn-resolution` domain
 /// (`wz_session_core::sn::sn_resolution_admitted`), the first one refused is the open's refusal.
-fn admit_sn_widths(config: &CoopConfig) -> Result<(), OpenError> {
+fn admit_sn_widths(config: &CoopConfig, groups: &[GroupJoin<&str>]) -> Result<(), OpenError> {
     sn_resolution_admitted(config.sn_resolution).map_err(OpenError::SnResolution)?;
-    config.groups.iter().try_for_each(|group| {
+    groups.iter().try_for_each(|group| {
         sn_resolution_admitted(group.profile.seq_num_res).map_err(OpenError::SnResolution)
     })
 }
@@ -2394,10 +2393,10 @@ fn session_offer(config: &CoopConfig) -> SessionOffer {
 #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
 fn admit_carrier(config: &CoopConfig) -> Result<(), OpenError> {
     let refused = |row, why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why));
-    if config.groups.len() > 1 {
+    if config.groups > 1 {
         return Err(refused(1, Refusal::SecondGroup));
     }
-    if !config.groups.is_empty() && (config.endpoints.count > 0 || config.listen.count > 0) {
+    if config.groups > 0 && (config.endpoints.count > 0 || config.listen.count > 0) {
         return Err(refused(0, Refusal::GroupBesideLinks));
     }
     Ok(())
@@ -2413,7 +2412,7 @@ fn admit_carrier(config: &CoopConfig) -> Result<(), OpenError> {
     feature = "multicast-beside-unicast"
 ))]
 fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
-    if config.node.is_some() && config.groups.len() > 1 {
+    if config.node.is_some() && config.groups > 1 {
         return Err(OpenError::Group(EndpointRefusal::new(
             EndpointAt::Group(1),
             Refusal::SecondGroup,
@@ -2429,26 +2428,27 @@ fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
 #[inline(always)]
 pub(crate) fn admit_config(
     config: &CoopConfig,
+    groups: &[GroupJoin<&str>],
     #[cfg(feature = "link-settings")] policy: &SessionPolicy,
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))] key_ids: &OpenKeyIds,
     #[cfg(feature = "link-settings")]
     link_settings: &wz_session_core::link_settings::LinkStatements,
 ) -> Result<(), OpenError> {
-    admit_sn_widths(config)?;
+    admit_sn_widths(config, groups)?;
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     admit_transport_mode(config.transport_mode)?;
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
-    if config.compression.is_some() || config.groups.iter().any(|group| group.profile.compression) {
+    if config.compression.is_some() || groups.iter().any(|group| group.profile.compression) {
         return Err(OpenError::CompressionLendOnly);
     }
     #[cfg(feature = "link-settings")]
     link_settings
-        .admit_under(|endpoint| outer_layer_of(config, endpoint))
+        .admit_under(|endpoint| outer_layer_of(config, groups, endpoint))
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
     #[cfg(feature = "routing-namespace")]
-    if config.namespace.is_some() && !config.groups.is_empty() {
+    if config.namespace.is_some() && config.groups > 0 {
         return Err(OpenError::GroupNamespace);
     }
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
@@ -11271,18 +11271,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         self.clock_reads.set(self.clock_reads.get() + 1);
         self.clock.now_us()
     }
-
-    /// The shared memory of the session where the group of the config's row `at` is one of shared
-    /// memory: the group's join says the session's transports on it are (`GroupJoin::is_shm`) and
-    /// the session holds shared memory to read and send through. `None` for any other group.
-    #[cfg(all(feature = "group", feature = "transport-shm"))]
-    fn group_shm(&self, at: usize) -> Option<&crate::SessionShm> {
-        self.config
-            .groups
-            .get(at)
-            .filter(|group| group.is_shm)
-            .and(self.config.shared_memory.as_ref())
-    }
 }
 
 /// Where the lives of the session's faces lie: in each place's row of its table of faces
@@ -11558,7 +11546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rows = self.engine.transport.endpoints.listens();
             // What the open opens past its ports: the dial role's walk, over the endpoints the
             // config lists or those of the node it looks up, and the groups.
-            let opens_else = self.dial_walks() || !self.engine.config.groups.is_empty();
+            let opens_else = self.dial_walks() || self.engine.config.groups > 0;
             for row in 0..rows {
                 let listened = if behind {
                     self.engine.transport.listen_row(row)
@@ -11877,16 +11865,6 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
-    /// Read the endpoint of the config's group `at` into the plan each of its joins is opened from,
-    /// kept in the group's row of the table of groups (`TransportState::plan_group`), where the
-    /// open admits the group: the plan holds the endpoint as written, so the config's copy of the
-    /// text is let go of and the row's is the session's one. [`OpenError::Group`] naming the row
-    /// for an endpoint that names no group this build joins, the config's text left as it was.
-    #[cfg(feature = "group")]
-    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
-    where
-        C: Clone;
-
     /// Judge the group of the config's row `at`, which no join is opened from for `refused`, as
     /// the open judges a port it could not listen on: an endpoint no group is joined by is passed
     /// over where the session goes on without the group (`Self::goes_on_without`), what the open
@@ -12036,11 +12014,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     {
         #[cfg(not(feature = "multicast-beside-unicast"))]
         {
-            usize::from(!self.engine.config.groups.is_empty())
+            usize::from(self.engine.config.groups > 0)
         }
         #[cfg(feature = "multicast-beside-unicast")]
         {
-            self.engine.config.groups.len()
+            self.engine.config.groups
         }
     }
 
@@ -12074,34 +12052,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        if !self.engine.config.groups.is_empty() {
+        if self.engine.config.groups > 0 {
             return Err(OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(0),
                 Refusal::GroupsNotBuilt,
             )));
         }
-        Ok(())
-    }
-
-    #[cfg(feature = "group")]
-    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
-    where
-        C: Clone,
-    {
-        let EngineHalf {
-            config, transport, ..
-        } = &mut self.engine;
-        let Some(join) = config.groups.get_mut(at) else {
-            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-        };
-        let options = wz_runtime_coop::group_transport::GroupOptions {
-            loopback: join.loopback,
-        };
-        let plan = transport
-            .plan_group(&join.endpoint, options)
-            .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
-        join.endpoint = String::new();
-        groups_of_mut(&mut self.faces).set_plan(at, plan);
         Ok(())
     }
 
@@ -12112,7 +12068,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     {
         // The dial role's walk is ahead of a group whatever it walks: the endpoints the config
         // lists, or those of the node it looks up, which the open has written none of yet.
-        let ahead = self.dial_walks() || at.saturating_add(1) < self.engine.config.groups.len();
+        let ahead = self.dial_walks() || at.saturating_add(1) < self.engine.config.groups;
         if matches!(refused, OpenError::Group(_))
             && self.goes_on_without(Without::Listen(None), ahead)
         {
@@ -13773,7 +13729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
             #[cfg(feature = "group")]
             TablesOf::Group(at) => {
-                let reader = self.engine.group_shm(at).map(SessionShm::reader);
+                let reader = self.group_shm(at).map(SessionShm::reader);
                 let stamp = reader.is_some().then_some(registry::ShmStamp::UNHANDED);
                 (reader, stamp)
             }
@@ -13789,11 +13745,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "multicast-declarations")]
         let members_keyexprs = match of {
             TablesOf::Link { .. } => false,
-            TablesOf::Group(at) => self
-                .engine
-                .config
-                .groups
-                .get(at)
+            TablesOf::Group(at) => groups_of(&self.faces)
+                .join(at)
                 .is_some_and(|join| join.declarations.keeps_members_keyexprs()),
         };
         if let Some(set) = self.faces.set_mut(face) {
@@ -14537,6 +14490,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn by_region<'r>(
         region: &'r ShapeRegion,
         config: &CoopConfig,
+        groups: &[GroupJoin<&str>],
         #[cfg(not(wz_on_use))] links: &L,
     ) -> Result<OpenFrom<'r>, ArenaRefused> {
         #[cfg(not(wz_on_use))]
@@ -14545,7 +14499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             region.cells_for(link_cells(links), !links.links_take_cells())
         );
         debug_assert!(
-            crate::arena::PlanShape::of(config)
+            crate::arena::PlanShape::of(config, groups)
                 .handles()
                 .is_some_and(|asked| asked <= region.handles()),
             "the build names a region that holds the config's links"
@@ -14789,6 +14743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
             &config,
+            endpoints.groups,
             #[cfg(feature = "link-settings")]
             &policy,
             #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
@@ -14862,6 +14817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let from = Self::by_region(
                     region,
                     &config,
+                    endpoints.groups,
                     #[cfg(not(wz_on_use))]
                     &links,
                 )?;
@@ -14871,7 +14827,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // of datagrams alone opens no stream its config names.
             #[cfg(any(feature = "runtime-plan", test))]
             PlanFrom::Config => {
-                let shape = crate::arena::PlanShape::of(&config)
+                let shape = crate::arena::PlanShape::of(&config, endpoints.groups)
                     .under_held_publish_drop(policy.held_publish_drop())
                     .over::<L>();
                 let handles = shape.handles().ok_or(ArenaRefused::TooLarge)?;
@@ -15019,7 +14975,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "reassembly-router")]
                 policy: &policy,
                 #[cfg(feature = "group")]
-                groups: (crate::arena::group_rows(config.groups.len()), member_keys),
+                member_keys,
+                #[cfg(all(feature = "group", feature = "link-settings"))]
+                statements: &link_settings,
                 tables,
                 clock: &clock,
                 #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -15809,7 +15767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(feature = "group")]
-        let joins_groups = !core.engine.config.groups.is_empty();
+        let joins_groups = core.engine.config.groups > 0;
         #[cfg(wz_blocking_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(not(wz_on_use))]
@@ -17275,9 +17233,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.group_places_made
     }
 
-    /// The text of the endpoint of each group the config lists, as the session's config holds it
-    /// and as the plan in the group's row holds it: what a test of where the session keeps a
-    /// group's one copy of its text reads.
+    /// The text of the endpoint of each group the session joins, as the plan in the group's row
+    /// holds it: the one copy of it the session keeps, whose config counts the groups and names
+    /// none.
     #[cfg(all(
         test,
         feature = "std",
@@ -17285,16 +17243,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "app-transport",
         feature = "threads"
     ))]
-    pub(crate) fn group_endpoint_copies(&self) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn group_endpoints(&self) -> Vec<String> {
         let core = self.lock();
         let engine = &core.0.engine;
-        let config = engine
-            .config
-            .groups
-            .iter()
-            .map(|group| group.endpoint.clone())
-            .collect();
-        let plans = (0..engine.config.groups.len())
+        (0..engine.config.groups)
             .map(|row| {
                 String::from(
                     groups_of(&core.0.faces)
@@ -17302,8 +17254,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .map_or("", |plan| plan.locator().endpoint()),
                 )
             })
-            .collect();
-        (config, plans)
+            .collect()
     }
 
     /// How many samples the session handed to its subscribers' callbacks since the open, each
@@ -17857,7 +17808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && legs.take_held_own().is_empty()
                     && (0..self.direct.len())
                         .filter_map(|at| self.direct.get(at))
-                        .all(|face| !face.owes_told()),
+                        .all(|face| !direct::DirectRow::owes_told(face)),
                 "a face is owed what its mark does not name, or its word says it owes"
             );
             return false;
@@ -18584,7 +18535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 #[cfg(feature = "queryable")]
-                let owed_first = || face.owes_answers();
+                let owed_first = || direct::DirectRow::owes_answers(face);
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
                 if asks_room
@@ -23159,7 +23110,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let copies = copies.chain([(
             "joins_groups",
-            self.joins_groups == !state.config.groups.is_empty(),
+            self.joins_groups == (state.config.groups > 0),
         )]);
         #[cfg(wz_blocking_waits)]
         let copies = copies.chain([(
@@ -26075,7 +26026,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A walk that looks its node up names the rows its look writes, which no row holds yet.
         let dials = dial_rows(&core.0.engine.config);
         let ports = core.0.engine.config.listen.count;
-        let groups = core.0.engine.config.groups.len();
+        let groups = core.0.engine.config.groups;
         judge_peer_slots(rows, |slot| {
             link_sets::numbered_by_session(slot, dials, ports, groups)
         })?;
