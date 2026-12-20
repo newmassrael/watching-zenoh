@@ -749,13 +749,13 @@ mod resident {
 fn a_shape_over_links_of_datagrams_alone_opens_no_stream() {
     use crate::arena::{links_open_streams, PlanShape};
 
-    type Datagrams = wz_runtime_coop::ip_stack::IpLinks<
+    type Datagrams = <wz_runtime_coop::ip_stack::IpLinks<
         host::UdpSocket,
         wz_runtime_coop::stream_link::NoDial,
         wz_runtime_coop::stream_link::NoDial,
         wz_runtime_coop::group_transport::NoGroups,
         crate::LinkCount,
-    >;
+    > as crate::ComposedLinks>::Drawing<host::Entropy>;
     assert!(
         links_open_streams::<HostLinks>(),
         "CONTROL: the host's links dial tcp/"

@@ -1167,10 +1167,10 @@ impl z_get_options_t {
 }
 
 /// A payload or an attachment a get's options moved in, read for the call as a put reads it
-/// (`crate::pubsub::take_moved_bytes`): where it lies, a borrow of a callback's sample
+/// (`crate::bytes::take_moved_bytes`): where it lies, a borrow of a callback's sample
 /// included, as the get is asked within the call; a chain joined in one piece, and with no room
 /// for the join refused once the get's closure is adopted ([`adopted`]).
-type MovedBytes = Result<Option<crate::pubsub::SentBytes>, crate::bytes::NoRoom>;
+type MovedBytes = Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>;
 
 /// Write into `query` what a get's options holding these pico values state of it: its target,
 /// the consolidation it names (`None` for AUTO, which [`write_query`] resolves on the get's
@@ -1328,7 +1328,7 @@ fn lend_value<'a>(
     source_info: &'a Option<wz_session_core::sample::SourceInfo>,
 ) {
     let lent = |slot: &'a MovedBytes| match slot {
-        Ok(Some(bytes)) => &***bytes,
+        Ok(Some(bytes)) => bytes.flat().unwrap_or_default(),
         _ => &[],
     };
     let encoding = encoding
@@ -1474,11 +1474,10 @@ macro_rules! or_answer {
 /// Where the get is asked from is read next, once. A get of the session has its node and its set
 /// of links admitted before the session is read, as the zenoh-c ABI's statement doors answer
 /// theirs; a closed session issues no get; a query's congestion is admitted by the session's
-/// policy; a key the session's gate refuses, or with no canon form within the bound, is refused up
-/// front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
+/// policy; a key the session's gate refuses is refused up front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
 /// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
 /// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
-/// liveliness snapshot, and a key asked in its canon form, name it whole. The session is held last,
+/// liveliness snapshot names it whole. The session is held last,
 /// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
 /// callback, so the session's close waits for the closure to finish and be dropped. A querier's
 /// get is asked under the querier's key, query and encoding, as the owner the querier's release
@@ -1544,8 +1543,8 @@ pub(crate) unsafe fn order_get(
     // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
     let (payload, attachment, encoding) = unsafe {
         (
-            crate::pubsub::take_moved_bytes(at.payload),
-            crate::pubsub::take_moved_bytes(at.attachment),
+            crate::bytes::take_moved_bytes(at.payload),
+            crate::bytes::take_moved_bytes(at.attachment),
             crate::encoding::take_moved_encoding(at.encoding),
         )
     };
@@ -1586,7 +1585,6 @@ pub(crate) unsafe fn order_get(
     let held;
     let engine: &EngineHold;
     let keyexpr: &str;
-    let canon;
     let wire;
     let then;
     let mut owner = None;
@@ -1609,14 +1607,12 @@ pub(crate) unsafe fn order_get(
                     &handle.ext.policy
                 ));
             }
-            // SAFETY: the caller's: a live loan or null, whose text the gate reads first.
-            keyexpr = or_answer!(unsafe {
-                crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())
-            });
-            // SAFETY: as above; `keyexpr` is its text.
-            canon = or_answer!(unsafe { crate::keyexpr::declared_form(on.keyexpr, keyexpr) });
+            // SAFETY: the caller's: a live loan or null.
+            keyexpr =
+                or_answer!(unsafe { crate::keyexpr::keyexpr_str(on.keyexpr) }
+                    .ok_or(crate::result::Z_EINVAL));
             engine = crate::session::engine_held(handle);
-            wire = if canon.is_none() && !tokens {
+            wire = if !tokens {
                 // SAFETY: the caller's: a live loan.
                 unsafe { wire_key_of(on.keyexpr, EngineHold::as_ref(engine)) }
             } else {
@@ -1630,8 +1626,6 @@ pub(crate) unsafe fn order_get(
             held = or_answer!(handle.asked());
             engine = &held;
             keyexpr = handle.keyexpr();
-            // The querier's key was declared in its canon form.
-            canon = None;
             // SAFETY: the querier stands for the call, on the session `engine` holds.
             wire = unsafe { handle.wire(engine) };
             // The engine's row of the get holds the closure, whatever the querier does.
@@ -1710,7 +1704,6 @@ pub(crate) unsafe fn order_get(
     let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
     let order = wz_capi_port::GetOrder {
         keyexpr,
-        canon,
         wire: &wire,
         of,
         links: order_links,
@@ -2995,15 +2988,8 @@ mod tests {
             schema: Some(&schema),
         };
         let params_in = b"a=1".as_slice();
-        let owned = |bytes: &[u8]| -> MovedBytes {
-            crate::bytes::ByteBuf::copy_of(bytes)
-                .and_then(crate::bytes::Flat::of)
-                .map(|flat| {
-                    Some(crate::pubsub::Moved::Owned(core::mem::ManuallyDrop::new(
-                        flat,
-                    )))
-                })
-        };
+        let owned =
+            |bytes: &[u8]| -> MovedBytes { crate::bytes::ByteBuf::copy_of(bytes).map(Some) };
         let held = owned(b"value");
         let attachment = owned(b"attached");
         let own = Some(crate::encoding::hold(encoding).expect("room for the encoding"));
@@ -3013,7 +2999,7 @@ mod tests {
         let parts = query.parts;
         let (carried, payload) = parts.value.expect("a get states its value");
         let bytes_of = |slot: &MovedBytes| match slot {
-            Ok(Some(bytes)) => bytes.as_ptr(),
+            Ok(Some(bytes)) => bytes.as_slice().as_ptr(),
             _ => core::ptr::null(),
         };
         assert_eq!(payload, b"value");
@@ -3729,14 +3715,20 @@ mod tests {
         // As the get's body takes a moved payload or attachment.
         let take = |moved: *mut crate::abi::z_moved_bytes_t| {
             // SAFETY: `moved` is null or a moved value this test made.
-            unsafe { crate::pubsub::take_moved_bytes(moved) }
+            unsafe { crate::bytes::take_moved_bytes(moved) }
         };
         // SAFETY: each pointer is null or a moved value this test made, taken as the get's body
         // takes it.
         let read = |at: MovedAt| unsafe {
             (
-                take(at.payload).ok().flatten().map(|b| b.to_vec()),
-                take(at.attachment).ok().flatten().map(|b| b.to_vec()),
+                take(at.payload)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.as_slice().to_vec()),
+                take(at.attachment)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.as_slice().to_vec()),
                 crate::encoding::take_moved_encoding(at.encoding).is_some(),
             )
         };
@@ -3756,7 +3748,7 @@ mod tests {
             .expect("a borrow asks no room")
             .expect("a borrow is read");
         assert_eq!(
-            borrowed.as_ptr(),
+            borrowed.as_slice().as_ptr(),
             lent_bytes.as_ptr(),
             "a borrow is not copied"
         );

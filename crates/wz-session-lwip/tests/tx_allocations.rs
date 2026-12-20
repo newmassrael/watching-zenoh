@@ -23,7 +23,10 @@
 //! profile every shipped image and the AP run today) each must cost it
 //! something, and that half is the instrument's own control: a count that read
 //! zero on the path that is known to build a vector would prove nothing about
-//! the path that is meant not to.
+//! the path that is meant not to. A KeepAlive and a Close cost the heap nothing
+//! on either profile: the one is a constant byte, and the other is written on
+//! the stack and copied in behind what the link holds
+//! (`SessionLinkActions::send_close_bytes`).
 //!
 //! Either way the bytes that reach the peer are the bytes the heap encoder
 //! writes for the same message (`encode_init_with_role`, `encode_open_with_role`,
@@ -215,7 +218,6 @@ fn params(zid: u8) -> SessionInitParams {
             .expect("key")
             .into(),
         region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -488,16 +490,16 @@ fn every_handshake_message_is_encoded_without_the_heap() {
 /// The Close is sent by both of its senders: the public one a host calls to end
 /// a session, and the FSM's own `Closing` action, which on this link that reached
 /// no session writes one only where `establishment-failure` is
-/// `close-with-reason`. A KeepAlive is a one-byte constant array and costs the
-/// heap nothing in either profile, which this pins as a control of its own: the
-/// lend-only profile did not have to change it.
+/// `close-with-reason`. A KeepAlive is a one-byte constant array, and a Close is
+/// written on the stack and copied in behind what the link holds
+/// (`SessionLinkActions::send_close_bytes`): neither costs the heap anything on
+/// either profile. Turned red by a Close that builds its frame on the heap.
 #[test]
 fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let (acceptor, initiator) = bound_pair(&link, 7612);
     let m = Measurement::new();
-    let mut costs = Costs::default();
 
     // The acceptor's link is bound to the initiator, so it has a peer to
     // answer. A KeepAlive from the initiator first, which is the control.
@@ -514,7 +516,10 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
             .actions
             .send_close_with_reason(CloseReason::Generic)
     });
-    costs.check("Close (host)", n);
+    assert_eq!(
+        n, 0,
+        "a Close is written on the stack and costs no allocation"
+    );
     // The S flag is DERIVED: a session that has not reached Established closes
     // its LINK only (S clear), which is what these two sessions are.
     assert_eq!(
@@ -531,7 +536,10 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
     // allocates nothing on either profile.
     match acceptor.actions.params.policy.establishment_failure() {
         EstablishmentFailure::CloseWithReason => {
-            costs.check("Close (FSM Closing action)", n);
+            assert_eq!(
+                n, 0,
+                "the Closing action's Close is written on the stack and costs no allocation"
+            );
             assert_eq!(
                 initiator.one(),
                 encode_close(staged, false).to_vec(),
@@ -549,7 +557,6 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
             );
         }
     }
-    costs.finish();
 }
 
 const KEY: &str = "tx/put";
@@ -685,7 +692,7 @@ fn a_get_with_its_qos_is_sent_without_the_heap() {
     let parts = GetParts {
         rid: 9,
         key: WireKey::literal(KEY).expect("a literal key"),
-        query: QueryParts {
+        query: &QueryParts {
             qos: QOS_DECLARE,
             ..QueryParts::PLAIN
         },
@@ -812,7 +819,9 @@ mod refusal {
     }
 
     /// With every slot out, a Put, an InitSyn and a Close are each refused, and
-    /// counted; with them given back the next Put leaves.
+    /// counted; with them given back the next Put leaves, and every slot can be
+    /// taken again. The Close comes last: it closes the link's send gate as it is
+    /// handed over, whether or not a slot took it, so nothing leaves behind it.
     #[test]
     fn a_send_for_which_no_slot_is_lent_is_refused_counted_and_loses_no_slot() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -834,20 +843,13 @@ mod refusal {
         let ((), n) = m.count(|| initiator.fsm().send_init_syn());
         assert_eq!(n, 0, "a refused InitSyn allocates nothing");
 
-        let ((), n) = m.count(|| {
-            initiator
-                .actions
-                .send_close_with_reason(CloseReason::Generic)
-        });
-        assert_eq!(n, 0, "a refused Close allocates nothing");
-
         assert_eq!(
             initiator.actions.tx_refusals(),
             TxRefusalCounts {
-                no_slot: 3,
+                no_slot: 2,
                 oversize: 0
             },
-            "the three refusals are counted, by cause"
+            "the two refusals are counted, by cause"
         );
         assert!(
             acceptor.received().is_empty(),
@@ -864,8 +866,41 @@ mod refusal {
         assert_eq!((key.as_str(), got.as_slice()), (KEY, &b"leaves"[..]));
         assert_eq!(
             initiator.actions.tx_refusals().no_slot,
-            3,
+            2,
             "a send that found a slot is not counted as a refusal"
+        );
+
+        // Every slot comes back: the refusals and the Put that left lost none.
+        let held = hold_every_slot(&initiator);
+        let ((), n) = m.count(|| {
+            initiator
+                .actions
+                .send_close_with_reason(CloseReason::Generic)
+        });
+        assert_eq!(n, 0, "a refused Close allocates nothing");
+        assert_eq!(
+            initiator.actions.tx_refusals().no_slot,
+            3,
+            "the refused Close is counted with the others"
+        );
+        assert!(
+            acceptor.received().is_empty(),
+            "a refused Close puts nothing on the wire"
+        );
+        for lent in held {
+            initiator.sink().tx_slot_abort(lent.grant.slot);
+        }
+        assert_eq!(
+            initiator.actions.send_push_literal(KEY, b"behind", true),
+            Err(SendWireError::TransportUnavailable),
+            "the Close closed the send gate, so no Put leaves behind it"
+        );
+        // A Close is tried once, as zenoh-pico's is (`_z_unicast_send_close` hands its one
+        // flush's error back, and the lease's close drops it and clears the transport): one
+        // refused is not sent again once the slots come back.
+        assert!(
+            acceptor.received().is_empty(),
+            "a refused Close is not sent again later"
         );
     }
 

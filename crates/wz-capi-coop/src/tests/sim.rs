@@ -328,6 +328,8 @@ impl EntropySource for SeededEntropy {
     }
 }
 
+impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
+
 /// One datagram waiting at an end: who sent it and what it carries.
 struct Datagram {
     from: SocketAddr,
@@ -1451,14 +1453,32 @@ impl SessionDatagramLink for SimEnd {
     }
 }
 
-/// The links of the session under test, on the simulated network.
-#[derive(Clone)]
-pub(super) struct SimLinks {
+/// The links of the session under test, on the simulated network, whose sessions draw from a
+/// source of `E`: the seed's, or one a test makes of its own.
+pub(super) struct SimLinks<E = SeededEntropy> {
     net: Net,
     host: IpAddr,
+    drawing: core::marker::PhantomData<fn() -> E>,
 }
 
-impl SessionLinks<crate::LinkCount> for SimLinks {
+// Not derived: a derive would ask `E: Clone` of a source no link holds.
+impl<E> Clone for SimLinks<E> {
+    fn clone(&self) -> Self {
+        Self {
+            net: self.net.clone(),
+            host: self.host,
+            drawing: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<E: wz_session_core::entropy::EntropyHolding + Send + 'static> crate::LinksEntropy
+    for SimLinks<E>
+{
+    type Source = E;
+}
+
+impl<E> SessionLinks<crate::LinkCount> for SimLinks<E> {
     type Body = SimBody;
 
     type Pump = SimPump;
@@ -2057,29 +2077,55 @@ pub(super) enum DialPlan {
 /// The plan the dials of [`DialLinks`] meet and how many met it, shared by the test and the
 /// links of its session.
 #[derive(Clone)]
-pub(super) struct Dials(Arc<Mutex<(DialPlan, usize)>>);
+pub(super) struct Dials(Arc<Mutex<DialBook>>);
+
+/// What [`Dials`] shares.
+struct DialBook {
+    plan: DialPlan,
+    /// The one end whose dials meet the plan, every other made as the plain network makes it;
+    /// without one every dial meets it.
+    only: Option<Locator>,
+    met: usize,
+}
 
 impl Dials {
     /// Dials made as the plain network makes them, none counted yet.
     pub(super) fn new() -> Self {
-        Self(Arc::new(Mutex::new((DialPlan::Made, 0))))
+        Self(Arc::new(Mutex::new(DialBook {
+            plan: DialPlan::Made,
+            only: None,
+            met: 0,
+        })))
     }
 
     /// Meet every dial from now on with `plan`, counting from none.
     pub(super) fn plan(&self, plan: DialPlan) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (plan, 0);
+        self.book(plan, None);
+    }
+
+    /// Meet every dial of `to` from now on with `plan`, counting those alone from none.
+    #[cfg(feature = "listen")]
+    pub(super) fn plan_to(&self, to: Locator, plan: DialPlan) {
+        self.book(plan, Some(to));
+    }
+
+    fn book(&self, plan: DialPlan, only: Option<Locator>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = DialBook { plan, only, met: 0 };
     }
 
     /// The dials begun or made since the plan was last set.
     pub(super) fn count(&self) -> usize {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).1
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).met
     }
 
-    /// The plan a dial made now meets, the dial counted.
-    fn met(&self) -> DialPlan {
+    /// The plan a dial of `to` made now meets, the dial counted where the plan is its.
+    fn met(&self, to: Locator) -> DialPlan {
         let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        book.1 += 1;
-        book.0
+        if book.only.is_some_and(|only| only != to) {
+            return DialPlan::Made;
+        }
+        book.met += 1;
+        book.plan
     }
 }
 
@@ -2205,6 +2251,10 @@ pub(super) fn answer_told_dials() {
     }
 }
 
+impl crate::LinksEntropy for DialLinks {
+    type Source = SeededEntropy;
+}
+
 impl SessionLinks<crate::LinkCount> for DialLinks {
     type Body = SimBody;
 
@@ -2238,7 +2288,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         to: Locator,
         place: &mut dyn BodyPlace<SimBody>,
     ) -> Result<(), LinkOpenError> {
-        match self.dials.met() {
+        match self.dials.met(to) {
             DialPlan::Made | DialPlan::MadeWhenTold => self.links.open_initiator_in(to, place),
             DialPlan::HeldThenRefused(ms) | DialPlan::RefusedAfter(ms) => {
                 self.clock.advance_ms(ms);
@@ -2259,7 +2309,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         to: Locator,
         place: &mut dyn BodyPlace<SimBody>,
     ) -> Result<DialBegun<PlannedDial>, LinkOpenError> {
-        let under_way = match self.dials.met() {
+        let under_way = match self.dials.met(to) {
             DialPlan::Made => {
                 return self
                     .links
@@ -2568,7 +2618,13 @@ impl Drop for SimStream {
 /// session's sink as the engine's form holds a link, read as the one type the engine composes of
 /// them (`ComposedLinks::Closed`) and waited on by their owner as the host's links the engine
 /// opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
+pub(super) type SimIpLinks<E = SeededEntropy> = <<IpLinks<
+    SimUdpSocket,
+    SimTcpDial,
+    NoDial,
+    NoGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<E>;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
@@ -3288,11 +3344,15 @@ impl Sim {
 
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
     /// owner, as [`Self::open_ip`] opens a session over.
-    pub(super) fn ip_links(&self, host: IpAddr) -> SimIpLinks {
+    pub(super) fn ip_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+        &self,
+        host: IpAddr,
+    ) -> SimIpLinks<E> {
         IpLinks::new(host, SimTcpDial::on(host))
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed()
+            .drawing()
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
@@ -3310,10 +3370,11 @@ impl Sim {
     }
 
     /// The links of a session on the simulated network.
-    pub(super) fn links(&self) -> SimLinks {
+    pub(super) fn links<E>(&self) -> SimLinks<E> {
         SimLinks {
             net: self.net.clone(),
             host: SESSION_HOST,
+            drawing: core::marker::PhantomData,
         }
     }
 
@@ -3347,13 +3408,16 @@ impl Sim {
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
     /// to its refusal as well as to what it reserves.
-    pub(super) fn try_open_made_in<S: crate::arena::RegionSet + ?Sized>(
+    pub(super) fn try_open_made_in<S: crate::arena::RegionSet + ?Sized, E>(
         &self,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: E,
         source: impl crate::open_source::OpenSource,
         policy: wz_session_core::policy::SessionPolicy,
         storage: crate::arena::OpenStorage<S>,
-    ) -> Result<EngineHold<SimEngine>, crate::OpenError> {
+    ) -> Result<EngineHold<Session<SimLinks<E>, SetClock>>, crate::OpenError>
+    where
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+    {
         Session::open_made_in(
             self.links(),
             self.clock(),
@@ -4994,6 +5058,15 @@ impl StandIn {
         }
     }
 
+    /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
+    /// is at its peer's end before any session reads again, whatever the schedule of the world's
+    /// next turn draws.
+    #[cfg(all(feature = "connectivity", feature = "push", feature = "listen"))]
+    pub(super) fn turn_alone(&self) {
+        self.inner.turn();
+        WORLD.with(World::moved);
+    }
+
     /// Push `value` on `key` to the session; it leaves when the world next turns.
     #[cfg(feature = "push")]
     pub(super) fn push(&self, key: &'static str, value: &'static [u8]) {
@@ -5836,8 +5909,8 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// is the one dial. Turned red by a wait that leaves the dial's answer out
 /// (`LinkSupervisor::put_session_waits`), whose reads find the answer only at the dial's paced look, a
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never. So
-/// does a wait with nothing of the session held (`Session::own_wait`) taken while the dial is under
-/// way, which names no dial's answer: the face's missing entry sends the wait to the lock.
+/// does a wait that keeps the last one's entries (`ReaderOwn::kept_ms`) while the dial is under way:
+/// the dial's answer is put anew at each.
 #[cfg(feature = "dial-in-flight")]
 #[test]
 fn a_session_dials_again_over_a_dial_answered_while_it_reads() {

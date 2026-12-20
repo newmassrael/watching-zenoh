@@ -28,7 +28,9 @@ use wz_session_core::scouting_host::hello_table::HelloTable;
 #[cfg(feature = "scout-datagram")]
 use wz_session_core::scouting_host::window::IDLE_WAIT_MS;
 use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
-use wz_session_core::scouting_host::{ScoutParams, SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
+use wz_session_core::scouting_host::ScoutParams;
+#[cfg(feature = "scout-survey")]
+use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
 
 /// What a scout's ask sockets are opened with beyond its ask, as zenoh's scout reads them from
@@ -276,23 +278,22 @@ impl Drop for PortPlace {
 /// the scout asks again within its budget, a Scout at the start of each window and each window
 /// twice the last, as zenoh's scout does (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `if delay * SCOUT_PERIOD_INCREASE_FACTOR <= SCOUT_MAX_PERIOD {`); otherwise one window of the
-/// whole budget, as zenoh-pico's.
+/// whole budget, as zenoh-pico's, which is the one scout of a build without `scout-survey`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Windows {
     pub(crate) exit_on_first: bool,
     pub(crate) again: bool,
 }
 
-/// A scout under way: its window, when its budget ends and when its window does, the length of
-/// that window, which the next one doubles where it asks again, and whether the windows read
-/// their verdicts.
+/// A scout under way: its window, and for one that may ask again whether it does and when its
+/// budget ends. A scout of one window ends with it, and a window holds its own end and its length,
+/// which the next one doubles.
 pub(crate) struct Scouting {
     window: ScoutWindow,
-    verdicts: bool,
+    #[cfg(feature = "scout-survey")]
     again: bool,
+    #[cfg(feature = "scout-survey")]
     until_ms: u64,
-    window_end_ms: u64,
-    period_ms: u64,
 }
 
 impl Scouting {
@@ -316,12 +317,18 @@ impl Scouting {
         }
         // Read rounded up, as a window reads its start, so the budget is the least time it runs.
         let now_ms = now_us.div_ceil(1000);
-        let budget_ms = ask.budget_ms;
+        #[cfg(feature = "scout-survey")]
         let period_ms = if windows.again {
-            SCOUT_INITIAL_PERIOD_MS.min(budget_ms)
+            SCOUT_INITIAL_PERIOD_MS.min(ask.budget_ms)
         } else {
-            budget_ms
+            ask.budget_ms
         };
+        #[cfg(not(feature = "scout-survey"))]
+        let period_ms = ask.budget_ms;
+        debug_assert!(
+            cfg!(feature = "scout-survey") || !windows.again,
+            "a build without scout-survey asks once"
+        );
         let params = ScoutParams {
             what: ask.what,
             zid: asker,
@@ -330,16 +337,15 @@ impl Scouting {
         };
         Some(Self {
             window: Self::window(at, params, ask.rx_verdicts, now_ms),
-            verdicts: ask.rx_verdicts,
+            #[cfg(feature = "scout-survey")]
             again: windows.again,
-            until_ms: now_ms.saturating_add(budget_ms),
-            window_end_ms: now_ms.saturating_add(period_ms),
-            period_ms,
+            #[cfg(feature = "scout-survey")]
+            until_ms: now_ms.saturating_add(ask.budget_ms),
         })
     }
 
     /// A window of `params` from `now_ms`, its Scout sent from the sockets at `at`.
-    #[inline(never)]
+    #[cfg_attr(feature = "scout-survey", inline(never))]
     fn window(at: &PortPlace, params: ScoutParams, verdicts: bool, now_ms: u64) -> ScoutWindow {
         let mut window = ScoutWindow::new(params);
         window.read_verdicts(verdicts);
@@ -352,6 +358,8 @@ impl Scouting {
     /// keeps there ([`HelloRecord::read_from`]) and each Hello the window takes into `takes`, and
     /// the clock at `now_us`: whether the scout goes on. It ends when its budget has passed, its
     /// sockets are gone, or a window that ends at the first Hello took one.
+    // Out of line: the lookup's walk and the scout's own loop each call it.
+    #[inline(never)]
     pub(crate) fn step(
         &mut self,
         at: &PortPlace,
@@ -369,41 +377,77 @@ impl Scouting {
                 read: false,
             };
             at.drain(room, &mut taker);
-            if !taker.read || answered(&self.window) {
+            if !taker.read || self.answered() {
                 break;
             }
         }
-        let window = &mut self.window;
         let now_ms = now_us / 1000;
-        window.tick(now_ms);
-        let gone = at.gone();
-        if !gone && !window.resolved() {
+        self.window.tick(now_ms);
+        if at.gone() {
+            return false;
+        }
+        if !self.window.resolved() {
             return true;
         }
-        if gone || answered(window) || !self.again || now_ms >= self.until_ms {
+        #[cfg(feature = "scout-survey")]
+        {
+            self.asks_again(at, now_ms)
+        }
+        #[cfg(not(feature = "scout-survey"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the window took the Hello it ends at. A scout that asks again reads on past a window
+    /// over for another cause, so that what arrived before its next Scout is no answer to it; a
+    /// scout of one window ends with it, whatever ended it.
+    fn answered(&self) -> bool {
+        #[cfg(feature = "scout-survey")]
+        {
+            self.window.params().exit_on_first && self.window.trace().record_hello != 0
+        }
+        #[cfg(not(feature = "scout-survey"))]
+        {
+            self.window.resolved()
+        }
+    }
+
+    /// Open the next window of a scout that asks again, its last one over at `now_ms`: whether the
+    /// scout goes on, which one that took the Hello it ends at, asks once or is past its budget does
+    /// not.
+    #[cfg(feature = "scout-survey")]
+    fn asks_again(&mut self, at: &PortPlace, now_ms: u64) -> bool {
+        if self.answered() || !self.again || now_ms >= self.until_ms {
             return false;
         }
         // A window ends early only where its Scout could not be sent; the next Scout still waits
         // for the end of its period, as zenoh's does after a failed send.
-        if now_ms < self.window_end_ms {
+        if now_ms < self.window.ends_ms() {
             return true;
         }
-        let period_ms = self.period_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
-        let window_ms = period_ms.min(self.until_ms.saturating_sub(now_ms));
+        // The last window alone is shorter than its period, and no window follows it.
+        let last = self.window.params();
+        let period_ms = last.timeout_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
         let params = ScoutParams {
-            timeout_ms: window_ms,
-            ..self.window.params().clone()
+            timeout_ms: period_ms.min(self.until_ms.saturating_sub(now_ms)),
+            ..last.clone()
         };
-        self.window = Self::window(at, params, self.verdicts, now_ms);
-        self.period_ms = period_ms;
-        self.window_end_ms = now_ms.saturating_add(window_ms);
+        self.window = Self::window(at, params, self.window.reads_verdicts(), now_ms);
         true
     }
 
     /// When the scout's budget ends, on the clock it is stepped by, in milliseconds.
     #[cfg(feature = "lookup-walk")]
     pub(crate) fn until_ms(&self) -> u64 {
-        self.until_ms
+        #[cfg(feature = "scout-survey")]
+        {
+            self.until_ms
+        }
+        #[cfg(not(feature = "scout-survey"))]
+        {
+            self.window.ends_ms()
+        }
     }
 }
 
@@ -432,11 +476,6 @@ impl Taker<'_> {
         }
         false
     }
-}
-
-/// Whether `window` ends at the first Hello it takes and took one.
-fn answered(window: &ScoutWindow) -> bool {
-    window.params().exit_on_first && window.trace().record_hello != 0
 }
 
 /// One window of `ask`'s whole budget over sockets of `T` held on this call's frame, as

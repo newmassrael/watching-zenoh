@@ -110,10 +110,9 @@ pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, 
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link, and read as the one type the engine composes of them
-/// (`ComposedLinks::Closed`).
-pub(crate) type HostLinks =
-    <wz_runtime_posix::host::Links<crate::LinkCount> as crate::ComposedLinks>::Closed;
+/// form holds a link, read as the one type the engine composes of them
+/// (`ComposedLinks::Closed`), and drawing from the host's source.
+pub(crate) type HostLinks = <<wz_runtime_posix::host::Links<crate::LinkCount> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<host::Entropy>;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
@@ -121,6 +120,7 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
     wz_runtime_posix::host::Links::new(local, dial)
         .counted_by::<crate::LinkCount>()
         .closed()
+        .drawing()
 }
 
 /// The common name of the subject of the server certificate of [`tls_material`].
@@ -205,14 +205,20 @@ pub(crate) fn tls_material_ending(
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
 /// held as its form holds them. Used by the group's tests and the listener's over the program's
 /// transport, so built only with one of them.
+/// They draw from a source of `E`: the host's, or the seed's of a simulation.
 #[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
-pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
+pub(crate) type AppLinks<E = host::Entropy> =
+    crate::app_link::AppLinks<crate::LinkCount, crate::app_link::AppSockets, E>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
-/// its form holds them.
+/// its form holds them, drawing from a source of `E`.
 #[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
-pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
-    crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
+pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+    transport: wz_session_core::app_transport::SessionTransport,
+) -> AppLinks<E> {
+    crate::app_link::AppLinks::new(transport)
+        .counted_by::<crate::LinkCount>()
+        .drawing::<E>()
 }
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -333,7 +339,6 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
         region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -550,6 +555,17 @@ enum Command {
     /// Final after it, as a node whose Final is still to come.
     #[cfg(feature = "query")]
     TellTimeout(wz_session_core::wire_id::RequestId),
+    /// [`Command::TellTimeout`] of request `.0` and then of `.1` in one batch window, so that one
+    /// frame carries both.
+    #[cfg(feature = "query")]
+    TellTimeouts(
+        wz_session_core::wire_id::RequestId,
+        wz_session_core::wire_id::RequestId,
+    ),
+    /// Reply `.2` times to request `.0` on the key `.1` in one batch window, so that one frame
+    /// carries the replies, with no Final after them.
+    #[cfg(feature = "query")]
+    ReplyBatch(wz_session_core::wire_id::RequestId, &'static str, u8),
     /// End the replies to request `.0`, asked or not.
     #[cfg(feature = "query")]
     EndReplies(wz_session_core::wire_id::RequestId),
@@ -2218,7 +2234,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 qos,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2233,7 +2249,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 anyke: true,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2249,7 +2265,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 parameters: &parameters,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2357,6 +2373,31 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::EndReplies(rid) => self
                 .actions
                 .send_response_final(rid, wz_session_core::sample::QosLevel::DEFAULT),
+            #[cfg(feature = "query")]
+            Command::TellTimeouts(first, second) => {
+                let _ = self.actions.batch_start();
+                self.apply(Command::TellTimeout(first));
+                self.apply(Command::TellTimeout(second));
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(feature = "query")]
+            Command::ReplyBatch(rid, key, count) => {
+                let _ = self.actions.batch_start();
+                for _ in 0..count {
+                    let reply = wz_session_core::response_build::build_response_reply(
+                        rid,
+                        wz_session_core::wire_key::WireKey::literal(key).expect("a literal key"),
+                        b"v",
+                    )
+                    .expect("a reply of a few bytes");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Response(Box::new(reply)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "query")]
             Command::TellTimeout(rid) => {
                 let err =
@@ -2571,6 +2612,30 @@ fn bare() -> wz_capi_port::FilteredWrite<'static> {
     wz_capi_port::FilteredWrite::Bare(facts_of(
         wz_session_core::publish_options::QosLevels::of_plain(&params),
     ))
+}
+
+/// A put of the entity write filter `filter` is for, made as its door makes one that brings nothing
+/// of its own: the plain way its row keeps, and with `opts`, the options it was declared with,
+/// where the session answers that it is not plain. What it came to, and whether it was sent with
+/// them.
+#[cfg(feature = "push")]
+pub(crate) fn put_by_door(
+    session: &(impl wz_capi_port::SessionApi + ?Sized),
+    filter: wz_capi_port::FilterId,
+    payload: &[u8],
+    opts: &PublishOptions<'_>,
+) -> (FilteredPut, bool) {
+    use wz_capi_port::FilteredWrite;
+    let facts = facts_of(wz_session_core::publish_options::QosLevels::of_options(
+        opts,
+    ));
+    match session.publish_filtered(filter, payload, FilteredWrite::Bare(facts)) {
+        FilteredPut::NotPlain => (
+            session.publish_filtered(filter, payload, FilteredWrite::Options(opts)),
+            true,
+        ),
+        put => (put, false),
+    }
 }
 
 /// The facts of a test's entity that writes with `levels`, its word as a door's declaration
@@ -3136,7 +3201,7 @@ fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
 /// under `redeclared-key-announce` `again`, zenoh-pico's own value: the router hears the key once
 /// under `once`, upstream's, and twice under `again`, each before the subscriber declared after
 /// the second hold. Turned red by a key held once more whose declaration is sent under `once`,
-/// or not sent under `again` (`Replays::announce_key`).
+/// or not sent under `again` (`Replays::announce_again`).
 #[test]
 fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
     use wz_session_core::policy::RedeclaredKeyAnnounce;
@@ -4461,17 +4526,16 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 
 /// A read step on a session with nothing due reads the session's clock once, before its tasks ran,
 /// and wakes their timers, moves every face, sweeps the gets and looks for a due job by that one
-/// reading, none for its tasks apart from it; its wait, with no deadline to work out, reads it not
-/// at all. The read steps its one link itself and keeps that link's deadlines (its keep-alive, its
-/// lease) with the session's: its wait has that deadline to work out, and reads the clock once for
-/// it. The session's lock is
-/// taken twice: for the wait and for the step. The counts are otherwise the same in every build,
+/// reading, none for its tasks apart from it. The read steps its one link itself and keeps that
+/// link's deadlines (its keep-alive, its lease) with the session's: its wait has that deadline to
+/// work out, and reads the clock once for it, a reading the step after the wait cannot use, as time
+/// passes while the read waits. The session's lock is taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
 /// and the look for a due job share the step's reading and its take. Where a read steps a face with
-/// no look (a build with threads that takes faces), the step reads the clock with nothing of the
-/// session held and the session's clock once, for the wait, and the second take hands the wait's
-/// buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
-/// the next read and takes the session once. A build whose read looks at its faces (one with no
+/// no look (a build with threads that takes faces), the wait and the step each read the clock with
+/// nothing of the session held (`SessionDue::now_us`), and the second take hands the wait's buffer
+/// back at the pass's end; where the session has one reader, the read keeps that buffer for the
+/// next read and takes the session once. A build whose read looks at its faces (one with no
 /// threads that takes faces) serves the session's entry at the reading of the last look, under a
 /// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
 /// session as the face-lock form does: its links' due words and its own due are the target's
@@ -4494,15 +4558,9 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         engine.takes.core.load(Ordering::SeqCst),
     );
     let _ = SessionDrive::read(&*engine, false);
-    // A read that steps a face with no look reads the clock for its step with nothing of the
-    // session held, and looks at no life whose entry did not come.
-    let step_reads = usize::from(!cfg!(all(
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    )));
     assert_eq!(
         engine.clock_reads() - reads,
-        step_reads + 1,
+        2,
         "one reading for the step, and one for a wait bounded by the link's own deadlines"
     );
     // A read whose pass stepped its face with no look keeps the buffer of waits for the next
@@ -5304,9 +5362,9 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 
 /// The one entry a declared entity's write goes through (`publish_filtered`) holds a write back
 /// while its filter says nothing matches, and once a subscriber opens the filter sends one with
-/// options the general way and one with none the plain way its row keeps, or the general way by
-/// its facts when the row keeps none. Turned red by a bare write answered `NotPlain` for its
-/// caller to send again (`Session::put_as_kept` not taken).
+/// options the general way and one with none the plain way its row keeps. One with none where the
+/// row keeps no plain way is answered `NotPlain` with nothing sent, and its door sends it with
+/// options. Turned red by a bare write the engine sends another way than its row's.
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
@@ -5361,12 +5419,17 @@ fn a_filtered_publish_is_held_back_then_sent() {
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", bare()),
+        FilteredPut::NotPlain,
+        "a row that keeps no plain way"
+    );
     assert!(
         matches!(
-            engine.publish_filtered(filter, b"v", bare()),
-            FilteredPut::Sent(Ok(_))
+            put_by_door(&*engine, filter, b"v", &opts),
+            (FilteredPut::Sent(Ok(_)), true)
         ),
-        "a row that keeps no plain form is sent the general way by its facts"
+        "its door sends it with options, once"
     );
     until(&engine, "the router to receive the general put", || {
         router.seen(|s| s.pushes) == 2
@@ -6193,20 +6256,21 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     }
 
     /// The host's links over the watched datagram socket, as the engine reads them.
-    type WatchedLinks = <IpLinks<
+    type WatchedLinks = <<IpLinks<
         WatchedUdp,
         host::TcpDial,
         wz_runtime_coop::stream_link::NoDial,
         wz_runtime_coop::group_transport::NoGroups,
         crate::LinkCount,
-    > as crate::ComposedLinks>::Closed;
+    > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<host::Entropy>;
 
     let router = Router::start(CatchAll::None);
     let engine = Session::<WatchedLinks, _>::open_stated(
         IpLinks::<WatchedUdp, host::TcpDial>::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
-            .closed(),
+            .closed()
+            .drawing(),
         StoppedClock,
         host::Entropy,
         config(&router).with(|config| CoopConfig {
@@ -7304,9 +7368,13 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     let router = Router::start(CatchAll::None);
-    let refused = Engine::open_stated(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+    let refused = Session::<_, host::Clock>::open_stated(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .drawing::<Dry>(),
         host::Clock,
         Dry,
         config(&router),
@@ -7336,9 +7404,13 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     let router = Router::start(CatchAll::None);
-    let opened = Engine::open_stated(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+    let opened = Session::<_, host::Clock>::open_stated(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .drawing::<Dry>(),
         host::Clock,
         Dry,
         config(&router),
@@ -8787,7 +8859,7 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
 /// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
 /// its faces share one send place (the send-lock form) or each keep one, a read team's build and one
 /// whose faces join a second link among them, where the session core's walk hands the records it
-/// knows by their bytes (`wz_walk_repeats`): a core that counts each record on its way
+/// knows by their bytes (`wz_core_walk_repeats`): a core that counts each record on its way
 /// (`transport-stats`, `rx-shared-bytes`) hands none. Turned red by a script that asks for each
 /// face's own send place, that leaves either of those out, that keeps the runs in a build without
 /// the switch, or that keeps them where the core's walk hands none.
@@ -8799,7 +8871,7 @@ fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_th
         cfg!(all(
             feature = "push",
             feature = "push-runs",
-            wz_walk_repeats
+            wz_core_walk_repeats
         )) && steps_beside
     );
 }

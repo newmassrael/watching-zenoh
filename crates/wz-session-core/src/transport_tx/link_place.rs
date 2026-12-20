@@ -78,6 +78,8 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
 }
 
 impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
+    const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
+
     /// Handed to the link the conduit routes to: a datagram the link did not write is lost and
     /// counted there, and one whose writer went closes the link's send gate. Where the link
     /// cannot begin it now ([`crate::link::BoxedLinkDriver::tx_offer_copied`]) it is

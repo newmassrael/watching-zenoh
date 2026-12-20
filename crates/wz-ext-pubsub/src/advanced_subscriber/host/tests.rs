@@ -523,14 +523,6 @@ impl wz_capi_port::SessionApi for Script {
         None
     }
 
-    fn filter_facts(
-        &self,
-        _id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        None
-    }
-
     fn filter_schema(&self, _id: FilterId) -> Option<wz_capi_port::BytesView> {
         None
     }
@@ -5376,7 +5368,6 @@ fn a_filtered_entity_whose_record_keeps_no_key_is_refused() {
         links: wz_session_core::link_restriction::EntityLinks::ANY,
         node: None,
         plain: None,
-        canon: None,
     });
     assert_eq!(
         refused.err(),

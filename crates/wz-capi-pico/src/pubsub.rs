@@ -51,7 +51,7 @@ use wz_session_core::sink::SampleRef;
 use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t,
 };
-use crate::bytes::{Block, ByteBuf, Flat, NoRoom};
+use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
@@ -67,11 +67,6 @@ use crate::result::{
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
-// The cooperative engine is its own type, so the operations it does not name itself are the
-// trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
-// read by the unstable API.
-#[cfg(any(feature = "advanced", feature = "unstable-api"))]
-use wz_capi_port::SessionApi as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
@@ -2383,7 +2378,6 @@ impl PlainPublisher {
         (levels, encoding): (QosLevels, Option<&OwnedEncoding>),
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
-        canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
         let encoding = encoding.map(OwnedEncoding::view);
         let bits = PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id))
@@ -2401,7 +2395,6 @@ impl PlainPublisher {
             links,
             node,
             bits.plain_levels(node.is_some()),
-            canon,
         )?;
         let publisher = Self {
             filter,
@@ -2520,7 +2513,7 @@ impl PlainPublisher {
         match session_stamp(
             crate::session::EngineHold::as_ref(engine),
             value.time(),
-            engine.zid(),
+            wz_capi_port::SessionApi::zid(&**engine),
             &mut ts,
         ) {
             // SAFETY: a live local.
@@ -2568,7 +2561,7 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
         payload: &[u8],
-        mut opts: Option<&mut PublishOptions<'a>>,
+        opts: Option<&mut PublishOptions<'a>>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // A put or a delete on a publisher whose session was closed, or whose close has begun,
@@ -2580,45 +2573,36 @@ impl PlainPublisher {
         if refused != Z_OK {
             return refused;
         }
-        // Held until the write is sent.
-        let _lending = match opts.as_deref_mut() {
-            Some(opts) => {
-                let lending = match self.apply(engine, opts) {
-                    Ok(lending) => lending,
-                    Err(code) => return code,
-                };
-                if let Some(stated) = stated {
-                    stated.apply(opts);
+        let put = 'put: {
+            // A bare write is the row's facts, which the engine reads how it rides by before it
+            // takes anything. One that is not plain on the node, or whose publisher carries more
+            // than those facts (its record, the session's time), is sent with all of it, over what
+            // every put starts from.
+            let mut bare;
+            let opts = match opts {
+                Some(opts) => opts,
+                None => {
+                    if let Some(facts) = self.facts(engine).filter(|facts| {
+                        !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more()
+                    }) {
+                        let put = filter.publish(engine, payload, FilteredWrite::Bare(facts));
+                        if put != FilteredPut::NotPlain {
+                            break 'put put;
+                        }
+                    }
+                    bare = put_options();
+                    &mut bare
                 }
-                Some(lending)
+            };
+            // Held until the write is sent.
+            let _lending = match self.apply(engine, opts) {
+                Ok(lending) => lending,
+                Err(code) => return code,
+            };
+            if let Some(stated) = stated {
+                stated.apply(opts);
             }
-            None => None,
-        };
-        // A bare write is the row's facts, which the engine reads how it rides by before it takes
-        // anything, and sends the general way by where it is not plain on the node. One whose
-        // publisher carries more than those facts (its record, the session's time) is sent with
-        // all of it.
-        let none;
-        let general;
-        let _general_lending;
-        let write = match opts.as_deref() {
-            Some(opts) => FilteredWrite::Options(opts),
-            None => match self.facts(engine) {
-                Some(facts) if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() => {
-                    FilteredWrite::Bare(facts)
-                }
-                _ => {
-                    // SAFETY: null options, which hold nothing.
-                    none = unsafe { SendParts::of(core::ptr::null(), &PUBLISHER_PUT_SEND) };
-                    let mut bare = none.options(SampleKind::Put);
-                    _general_lending = match self.apply(engine, &mut bare) {
-                        Ok(lending) => lending,
-                        Err(code) => return code,
-                    };
-                    general = bare;
-                    FilteredWrite::Options(&general)
-                }
-            },
+            filter.publish(engine, payload, FilteredWrite::Options(opts))
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -2632,9 +2616,9 @@ impl PlainPublisher {
             }
             Z_OK
         };
-        match filter.publish(engine, payload, write) {
+        match put {
             FilteredPut::Sent(result) => sent(result),
-            // A write of a filter's entity is never answered `NotPlain`.
+            // A write with options is never answered `NotPlain`.
             FilteredPut::Suppressed | FilteredPut::NotPlain => held_back(),
         }
     }
@@ -3172,10 +3156,16 @@ impl PublisherOn<'_> {
         self.publisher.change_metadata(&self.engine, change)
     }
 
-    /// The `eid` half of the global id `z_publisher_id` reports, with the session's id.
+    /// What `z_publisher_id` reports: the `eid`, with the engine whose session's zid it is said of.
     #[cfg(feature = "unstable-api")]
-    pub(crate) fn global_id(&self) -> ([u8; 16], wz_session_core::wire_id::EntityId) {
-        (self.engine.zid(), self.publisher.entity_id(&self.engine))
+    pub(crate) fn global_id(
+        self,
+    ) -> (
+        crate::session::EngineHold,
+        wz_session_core::wire_id::EntityId,
+    ) {
+        let eid = self.publisher.entity_id(&self.engine);
+        (self.engine, eid)
     }
 
     /// The loan `z_publisher_keyexpr` hands back ([`PlainPublisher::lend`]).
@@ -3341,119 +3331,6 @@ impl_handle_ownership7!(
 
 // --- helpers ---------------------------------------------------------------
 
-/// Take a moved payload for a door that reads it for the call, nulling the source: `Ok(None)` for
-/// a null one. A borrow is read where its marshal holds it, which outlives the call, and a chain
-/// is joined in one piece ([`MovedBytes::joined_for_send`]), refused for want of room for the
-/// join (`Err`). Every arm nulls the source, so pico's consume-on-all-paths contract holds
-/// whatever the call answers.
-///
-/// # Safety
-/// As [`read_moved_bytes`].
-#[cfg(feature = "query")]
-// Out of line: a get takes its payload and its attachment by it, and the read and the join
-// inlined at each held a copy of both.
-#[inline(never)]
-pub(crate) unsafe fn take_moved_bytes(
-    payload: *mut z_moved_bytes_t,
-) -> Result<Option<SentBytes>, NoRoom> {
-    read_moved_bytes(payload)
-        .map(MovedBytes::joined_for_send)
-        .transpose()
-}
-
-/// A moved value as a call that only reads it holds it, for the length of that call: a borrow of
-/// a delivered sample's, read where its marshal holds it, or the caller's, taken out of its value.
-/// `B` is a payload as it was moved ([`MovedBytes`]) or one joined in one piece to be sent
-/// ([`SentBytes`]).
-pub(crate) enum Moved<B> {
-    /// A BORROW of a delivered sample's payload, whose marshal holds it past the call and lets it
-    /// go: never dropped here.
-    Lent(core::mem::ManuallyDrop<B>),
-    /// The caller's payload, consumed: its storage goes back when this is dropped.
-    Owned(core::mem::ManuallyDrop<B>),
-}
-
-/// A moved payload as it was moved: one piece or a chain.
-pub(crate) type MovedBytes = Moved<ByteBuf>;
-
-/// A moved payload in one piece, as a send reads it ([`MovedBytes::joined_for_send`]).
-pub(crate) type SentBytes = Moved<Flat>;
-
-impl<B> core::ops::Deref for Moved<B> {
-    type Target = B;
-    fn deref(&self) -> &B {
-        match self {
-            Self::Lent(buf) | Self::Owned(buf) => buf,
-        }
-    }
-}
-
-impl MovedBytes {
-    /// The payload as a send reads it, in one piece, as the session's send takes one slice: itself
-    /// where it is one, else its pieces joined into a block of their own and the moved one let go
-    /// of (a borrow's left to its marshal). Refused for want of room for the join, the moved one
-    /// let go of all the same.
-    #[inline(never)]
-    pub(crate) fn joined_for_send(self) -> Result<SentBytes, NoRoom> {
-        let moved = core::mem::ManuallyDrop::new(self);
-        match &*moved {
-            MovedBytes::Lent(buf) => match Flat::of_ref(buf) {
-                // SAFETY: the borrow's words, read once into a borrow that is never dropped, as
-                // `moved` is not.
-                Some(flat) => Ok(Moved::Lent(core::mem::ManuallyDrop::new(unsafe {
-                    core::ptr::read(flat)
-                }))),
-                None => Flat::copy_of(buf)
-                    .map(|joined| Moved::Owned(core::mem::ManuallyDrop::new(joined))),
-            },
-            // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
-            // once, by the join or by what it is joined into.
-            MovedBytes::Owned(buf) => Flat::of(unsafe { core::ptr::read(&**buf) })
-                .map(|flat| Moved::Owned(core::mem::ManuallyDrop::new(flat))),
-        }
-    }
-}
-
-impl<B> Drop for Moved<B> {
-    /// The caller's payload let go, its storage given back; a borrow is its marshal's. One body
-    /// out of line: every door that reads a moved payload or attachment drops one, and the
-    /// payload's drop inlined at each would hold its own copy of giving the storage back.
-    #[inline(never)]
-    fn drop(&mut self) {
-        if let Self::Owned(buf) = self {
-            // SAFETY: the payload is dropped here once, and nothing reads it after.
-            unsafe { core::mem::ManuallyDrop::drop(buf) };
-        }
-    }
-}
-
-/// Take a moved payload for a call that reads it and keeps nothing of it (a put), nulling the
-/// source: `None` for a null one. A BORROW is not cloned: the call reads the bytes where the
-/// marshal that lent them holds them, which it outlives, so a put of a delivered sample's payload
-/// copies nothing and cannot be refused for want of room.
-///
-/// Every arm nulls the source, so pico's consume-on-all-paths contract holds whatever the call
-/// answers.
-///
-/// # Safety
-/// `payload` must be null or a valid `z_moved_bytes_t` whose value is null, a payload a
-/// constructor of this crate placed, or a BORROW of a payload that outlives the call.
-#[inline(never)]
-pub(crate) unsafe fn read_moved_bytes(payload: *mut z_moved_bytes_t) -> Option<MovedBytes> {
-    if payload.is_null() || (*payload)._this.handle.is_null() {
-        return None;
-    }
-    let borrowed = crate::abi::HandleOwnership::handle_is_borrowed(&(*payload)._this);
-    let buf = core::mem::ManuallyDrop::new(crate::bytes::take_payload(core::ptr::addr_of_mut!(
-        (*payload)._this
-    )));
-    Some(if borrowed {
-        MovedBytes::Lent(buf)
-    } else {
-        MovedBytes::Owned(buf)
-    })
-}
-
 /// Where the options struct of a write or reply door holds what the door sends beside its payload
 /// ([`crate::option_fields::field_at`]), each field's offset or `None` where the struct has none:
 /// one row a door (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`, and
@@ -3527,9 +3404,9 @@ impl LevelFacts {
 /// when this is dropped. What the options state beside them, the stamps and the levels, is read
 /// where the struct holds it, once, by the door that sends it.
 pub(crate) struct SendParts {
-    /// The moved attachment, joined in one piece as it is sent ([`MovedBytes::joined_for_send`]),
-    /// or the refusal of its join.
-    attachment: core::mem::ManuallyDrop<Result<Option<SentBytes>, NoRoom>>,
+    /// The moved attachment in one piece, as it is sent ([`crate::bytes::take_moved_bytes`]), or
+    /// the refusal of its join.
+    attachment: core::mem::ManuallyDrop<Result<Option<ByteBuf>, NoRoom>>,
     encoding: core::mem::ManuallyDrop<Option<OwnedEncoding>>,
     /// The options struct the door was handed, null for none, which outlives these parts.
     options: *const c_void,
@@ -3559,9 +3436,8 @@ impl SendParts {
         };
         // SAFETY: the caller's: each pointer is null or a moved value of its kind.
         unsafe {
-            *parts.attachment = read_moved_bytes(parts.pointer(facts.attachment).cast())
-                .map(MovedBytes::joined_for_send)
-                .transpose();
+            *parts.attachment =
+                crate::bytes::take_moved_bytes(parts.pointer(facts.attachment).cast());
             *parts.encoding = crate::encoding::take_moved_encoding(parts.pointer(facts.encoding));
         }
         parts
@@ -3653,7 +3529,9 @@ impl SendParts {
     /// none. Refused for want of room for its join, the attachment let go of all the same.
     pub(crate) fn sent_attachment(&self) -> Result<Option<&[u8]>, NoRoom> {
         match &*self.attachment {
-            Ok(attachment) => Ok(attachment.as_deref().map(|flat| &**flat)),
+            Ok(attachment) => Ok(attachment
+                .as_ref()
+                .map(|bytes| bytes.flat().unwrap_or_default())),
             Err(no_room) => Err(*no_room),
         }
     }
@@ -4655,9 +4533,8 @@ mod put_options_tests {
     /// taken out of its place, a null one is none, and each leaves the caller's slot spent.
     #[test]
     fn a_put_reads_its_moved_payload_where_it_lies() {
-        use super::{read_moved_bytes, MovedBytes};
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::ByteBuf;
+        use crate::bytes::{take_moved_bytes, ByteBuf};
         let lent_bytes = *b"lent";
         // SAFETY: `lent_bytes` outlives `held`, and every pointer handed over is null or points
         // at a live value of its type that outlives the call.
@@ -4666,40 +4543,37 @@ mod put_options_tests {
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            match read_moved_bytes(&mut lent).as_ref() {
-                Some(MovedBytes::Lent(buf)) => {
-                    assert_eq!(buf.as_slice().as_ptr(), lent_bytes.as_ptr(), "not copied");
-                }
-                _ => panic!("a borrow is read where its marshal holds it"),
-            }
+            let taken = take_moved_bytes(&mut lent).expect("nothing to join");
+            let taken = taken.expect("a borrow is read where its marshal holds it");
+            assert_eq!(taken.as_slice().as_ptr(), lent_bytes.as_ptr(), "not copied");
             assert!(lent._this.handle.is_null(), "the borrow is spent");
 
             let mut owned = z_owned_bytes_t::null_value();
             let copied = crate::bytes::z_bytes_copy_from_buf(&mut owned, b"own".as_ptr(), 3);
             assert_eq!(copied, crate::result::Z_OK);
             let mut moved = z_moved_bytes_t { _this: owned };
-            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
-            assert!(matches!(taken, MovedBytes::Owned(_)));
+            let taken = take_moved_bytes(&mut moved).expect("nothing to join");
+            let taken = taken.expect("an owned payload is taken");
             assert_eq!(taken.as_slice(), &b"own"[..]);
             assert!(moved._this.handle.is_null(), "the payload is spent");
 
-            assert!(read_moved_bytes(core::ptr::null_mut()).is_none());
+            assert!(matches!(take_moved_bytes(core::ptr::null_mut()), Ok(None)));
             let mut empty = z_moved_bytes_t {
                 _this: z_owned_bytes_t::null_value(),
             };
-            assert!(read_moved_bytes(&mut empty).is_none());
+            assert!(matches!(take_moved_bytes(&mut empty), Ok(None)));
         }
     }
 
     /// A moved payload is sent in one piece: a chain of the caller's is joined into a block of its
-    /// own, and a payload of one piece, the caller's or a borrow, is sent where it lies, not
-    /// copied. Turned red by a send of a chain's
-    /// first piece alone, or a copy of a payload that lies in one piece.
+    /// own, a borrowed chain too, which its marshal keeps as it was, and a payload of one piece,
+    /// the caller's or a borrow, is sent where it lies, not copied. Turned red by a send of a
+    /// chain's first piece alone, a copy of a payload that lies in one piece, or a borrowed chain
+    /// let go of by its join.
     #[test]
     fn a_chain_moved_to_a_send_is_joined_and_one_piece_is_not() {
-        use super::{read_moved_bytes, Moved};
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::ByteBuf;
+        use crate::bytes::{take_moved_bytes, ByteBuf};
         let chain = || {
             let mut chain = crate::bytes::ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
             chain
@@ -4716,31 +4590,38 @@ mod put_options_tests {
         // value of its type that outlives the call.
         unsafe {
             let mut moved = chain();
-            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
-            assert_eq!(taken.pieces(), 2);
-            let joined = taken.joined_for_send().expect("room for the join");
-            assert!(matches!(joined, Moved::Owned(_)));
-            assert_eq!((joined.as_buf().pieces(), &**joined), (1, &b"abcd"[..]));
+            let held = crate::bytes::bytes_ref(crate::bytes::z_bytes_loan(&moved._this));
+            let held = held.expect("a chain");
+            assert_eq!(held.pieces(), 2, "CONTROL: a chain");
+            let mut lent = z_moved_bytes_t {
+                _this: z_owned_bytes_t::borrowed(held),
+            };
+            let joined = take_moved_bytes(&mut lent).expect("room for the join");
+            let joined = joined.expect("a borrow is read");
+            assert_eq!((joined.pieces(), joined.as_slice()), (1, &b"abcd"[..]));
+            assert_eq!(held.pieces(), 2, "the marshal's chain is as it was");
+            let joined = take_moved_bytes(&mut moved).expect("room for the join");
+            let joined = joined.expect("an owned payload is taken");
+            assert_eq!((joined.pieces(), joined.as_slice()), (1, &b"abcd"[..]));
+            assert!(moved._this.handle.is_null(), "the payload is spent");
 
             let held = ByteBuf::lent(&lent_bytes);
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            let taken = read_moved_bytes(&mut lent).expect("a borrow is read");
-            let joined = taken.joined_for_send().expect("nothing to join");
-            assert!(matches!(joined, Moved::Lent(_)), "a borrow stays one");
-            assert_eq!(joined.as_ptr(), lent_bytes.as_ptr(), "not copied");
+            let sent = take_moved_bytes(&mut lent).expect("nothing to join");
+            let sent = sent.expect("a borrow is read");
+            assert_eq!(sent.as_slice().as_ptr(), lent_bytes.as_ptr(), "not copied");
         }
     }
 
-    /// A payload a writer was handed whole, its table of one piece, is sent as that piece's bytes,
-    /// the caller's and a borrow alike. Turned red by a send that reads a table as a piece: a
-    /// table starts at no bytes.
+    /// A payload a writer was handed whole, in a table of one piece, is sent as that piece's bytes,
+    /// the caller's and a borrow alike. Turned red by a writer that hands on its table, which
+    /// starts at no bytes.
     #[test]
     fn a_table_of_one_piece_is_sent_as_its_piece() {
-        use super::read_moved_bytes;
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::{ByteBuf, ChainWriter};
+        use crate::bytes::{take_moved_bytes, ByteBuf, ChainWriter};
         let table = || {
             let mut writer = ChainWriter::new();
             writer
@@ -4755,21 +4636,17 @@ mod put_options_tests {
             let stored = crate::bytes::store_owned_bytes(&mut owned, Ok(table()));
             assert_eq!(stored, crate::result::Z_OK);
             let mut moved = z_moved_bytes_t { _this: owned };
-            let sent = read_moved_bytes(&mut moved)
-                .expect("an owned payload is taken")
-                .joined_for_send()
-                .expect("room");
-            assert_eq!(sent.to_vec(), b"whole");
+            let sent = take_moved_bytes(&mut moved).expect("nothing to join");
+            let sent = sent.expect("an owned payload is taken");
+            assert_eq!(sent.as_slice(), b"whole");
 
             let held = table();
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            let sent = read_moved_bytes(&mut lent)
-                .expect("a borrow is read")
-                .joined_for_send()
-                .expect("room");
-            assert_eq!(sent.to_vec(), b"whole");
+            let sent = take_moved_bytes(&mut lent).expect("nothing to join");
+            let sent = sent.expect("a borrow is read");
+            assert_eq!(sent.as_slice(), b"whole");
         }
     }
 
@@ -4779,9 +4656,8 @@ mod put_options_tests {
     /// that lets a borrowed one go.
     #[test]
     fn a_moved_payload_is_let_go_when_its_reader_is_dropped() {
-        use super::read_moved_bytes;
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-        use crate::bytes::{ByteBuf, Release};
+        use crate::bytes::{take_moved_bytes, ByteBuf, Release};
         use core::ffi::c_void;
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4805,7 +4681,8 @@ mod put_options_tests {
             );
             assert_eq!(made, crate::result::Z_OK);
             let mut moved = z_moved_bytes_t { _this: owned };
-            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
+            let taken = take_moved_bytes(&mut moved).expect("nothing to join");
+            assert!(taken.is_some(), "an owned payload is taken");
             assert_eq!(released.load(Ordering::SeqCst), 0, "held while it is read");
             drop(taken);
             assert_eq!(
@@ -4823,7 +4700,9 @@ mod put_options_tests {
             let mut lent = z_moved_bytes_t {
                 _this: z_owned_bytes_t::borrowed(&held),
             };
-            drop(read_moved_bytes(&mut lent).expect("a borrow is read"));
+            let taken = take_moved_bytes(&mut lent).expect("nothing to join");
+            assert!(taken.is_some(), "a borrow is read");
+            drop(taken);
             assert_eq!(
                 released.load(Ordering::SeqCst),
                 1,
@@ -5495,17 +5374,15 @@ pub(crate) unsafe fn write_family(
             return no_room.code();
         }
         let buf = if write.kind == SampleKind::Put {
-            let Some(buf) = read_moved_bytes(payload) else {
-                return Z_ERR_NULL;
-            };
-            match buf.joined_for_send() {
-                Ok(buf) => Some(buf),
+            match crate::bytes::take_moved_bytes(payload) {
+                Ok(Some(buf)) => Some(buf),
+                Ok(None) => return Z_ERR_NULL,
                 Err(no_room) => return no_room.code(),
             }
         } else {
             None
         };
-        let payload = buf.as_deref().map_or(&[][..], |flat| &**flat);
+        let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         let links = match source {
             WriteSource::Session { links, .. } => links,
             WriteSource::Publisher(_) => DoorLinks::NONE,
@@ -5558,12 +5435,10 @@ pub(crate) unsafe fn write_family(
     })
 }
 
-/// Send a write on a session's key, [`write_family`]'s for a session. A key not in canon form,
-/// which only an unchecked view can hold, is refused as every door refuses it
-/// ([`written_key`](crate::keyexpr::written_key)) and nothing is sent, where the build has the
-/// outbound key gate; zenoh-pico sends whatever text the key holds, as a build without the gate
-/// does. The key is read where it lies and named as its declaration names it on this session
-/// ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
+/// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
+/// sent as it is held, as zenoh-pico sends it: its form was judged where the key was made, and is
+/// the caller's to answer for in an unchecked view. The key is read where it lies and named as its
+/// declaration names it on this session ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
 /// the same discriminant off its `_z_declared_keyexpr_t`. Each face resolves the literal from its
 /// own outbound mapping table, so this is right for a face that joined after the declaration and
 /// got it by replay.
@@ -5611,20 +5486,8 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     stated.apply(opts);
-    // A key made of a text not in canon form is sent in its canon form, which a router matches,
-    // and refused where it has none within the bound, which no router delivers
-    // (`crate::keyexpr::declared_form`): measured here, written by the engine on a cold frame of
-    // its own (`wz_capi_coop::Session::publish_in_form`).
     let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
-    };
-    if let Err(code) = crate::keyexpr::written_key(held, state.ext.key_gate()) {
-        return code;
-    }
-    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `held` was read above.
-    let canon = match unsafe { crate::keyexpr::declared_form(keyexpr, held) } {
-        Ok(canon) => canon,
-        Err(code) => return code,
     };
     let engine = engine_ref(state);
     // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
@@ -5650,36 +5513,21 @@ unsafe fn send_on_session<'a>(
             return Z_OK;
         }
     }
-    // A key sent in its canon form names no declaration: the one the key begins with covers the
-    // text as given, so it is named whole.
-    let wire = match canon {
-        // SAFETY: the caller's: a live loan.
-        None => unsafe { wire_key_of(keyexpr, engine) },
-        Some(_) => wz_capi_port::WireKey::literal(),
-    };
-    // A put on a message the session protects puts the frame that protects it, under the key in
-    // the form it is sent in.
+    // SAFETY: the caller's: a live loan.
+    let wire = unsafe { wire_key_of(keyexpr, engine) };
+    // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
     if opts.kind == SampleKind::Put {
         if let Some(judge) = engine.sample_judge() {
             let shared: &PublishOptions<'_> = opts;
-            let put = |ke: &str, wire: &wz_capi_port::WireKey| {
-                crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                    let sent = engine.publish_on_wire_all(ke, wire, frame, shared);
-                    stated.sent(&sent);
-                    publish_code(sent)
-                })
-            };
-            let Some(dialect) = canon else {
-                return put(held, &wire);
-            };
-            return wz_capi_port::in_canon_form(held, dialect, |form| {
-                put(form, &wz_capi_port::WireKey::literal())
-            })
-            .unwrap_or(Z_EINVAL);
+            return crate::config_e2e::put_protected(judge, held, payload, |frame| {
+                let sent = engine.publish_on_wire_all(held, &wire, frame, shared);
+                stated.sent(&sent);
+                publish_code(sent)
+            });
         }
     }
-    let sent = engine.publish_in_form(held, canon, &wire, payload, opts);
+    let sent = engine.publish_on_wire_all(held, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
 }
@@ -5957,19 +5805,13 @@ unsafe fn declare_publisher_into(
         &entity.handle.ext.policy,
     )?;
     let session = entity.session;
-    // A key made of a text not in canon form is declared and published in its canon form, kept
-    // where the session keeps its keys and named by no declaration of the caller's, and refused
-    // where it has none (`crate::keyexpr::declared_form`).
-    // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, entity.key) }?;
     let publisher = PlainPublisher::declare(
         session,
         entity.key,
-        entity.existing.filter(|_| canon.is_none()),
+        entity.existing,
         (levels, encoding.as_ref()),
         entity.links,
         node,
-        canon,
     )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]

@@ -465,114 +465,6 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
     });
 }
 
-/// A get whose door read its key out of canon form is asked under the key's canon form, named
-/// whole; one the door read in canon form is asked as the door wrote it. The CONTROL is the second.
-/// Turned red by `Session::issue_get` asking an order's key as given where the order states a form
-/// (`in_canon_form` passed over), or by a rewritten key named by the order's wire. A build without
-/// the outbound key gate reads no form (`carried_form`).
-#[test]
-#[cfg(feature = "outbound-key-canon")]
-fn an_order_is_asked_in_the_form_its_door_read() {
-    use wz_session_core::keyexpr_canon::KeyexprDialect;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let opts = remote_get();
-        let query = opts.ask();
-        for (keyexpr, canon) in [
-            ("demo/g/a", None),
-            ("demo/g/**/*", Some(KeyexprDialect::Pico)),
-        ] {
-            let leg = Arc::new(Mutex::new(Leg::default()));
-            let ends = Ends::mint(&leg);
-            let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
-                ends.0.lock().unwrap().replies.push((
-                    view.kind,
-                    view.keyexpr.to_owned(),
-                    view.payload.to_vec(),
-                ));
-            });
-            let order = wz_capi_port::GetOrder {
-                keyexpr,
-                canon,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&query),
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
-                filter: None,
-            };
-            assert_eq!(engine.issue_get(&order, None, callback), Ok(1), "{keyexpr}");
-            sim.reads_until(&engine, "the get to end", || ended(&leg));
-        }
-        assert_eq!(
-            router.seen(|s| s.request_wire.clone()),
-            vec![
-                (0, Some("demo/g/a".to_owned())),
-                (0, Some("demo/g/*/**".to_owned()))
-            ],
-            "the CONTROL as the door wrote it, the other under its canon form"
-        );
-    });
-}
-
-/// A get whose door asks a key in a canon form the build's bound has no room for is refused as a key
-/// no row holds, and its callback let go once within the call, nothing asked. The CONTROL is a key
-/// whose form fits, asked in it and ended. Turned red by an issue that answers such a key as asked,
-/// or that keeps or lets go twice the callback of a get it refused.
-#[test]
-#[cfg(feature = "outbound-key-canon")]
-fn an_order_with_no_form_within_the_bound_is_refused_and_let_go() {
-    use wz_session_core::keyexpr_canon::KeyexprDialect;
-    /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
-    struct Dropped(Arc<AtomicUsize>);
-    impl Drop for Dropped {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    each_seed(|seed| {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let callback = || {
-            let dropped = Dropped(Arc::clone(&drops));
-            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                let _ = &dropped;
-            })
-        };
-        let sim = Sim::new(seed);
-        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let opts = remote_get();
-        let query = opts.ask();
-        let long = format!("demo/g/{}", "x".repeat(64 * 1024));
-        let wire = WireKey::literal();
-        let order = |keyexpr| wz_capi_port::GetOrder {
-            keyexpr,
-            canon: Some(KeyexprDialect::Pico),
-            wire: &wire,
-            of: wz_capi_port::GetOf::Query(&query),
-            links: wz_session_core::link_restriction::LinkRestriction::Any,
-            filter: None,
-        };
-        assert_eq!(
-            engine.issue_get(&order("demo/g/**/*"), None, callback()),
-            Ok(1),
-            "CONTROL: seed {seed:#x}: a form within the bound is asked"
-        );
-        sim.reads_until(&engine, "the get to end", || {
-            drops.load(Ordering::SeqCst) == 1
-        });
-        assert_eq!(
-            engine.issue_get(&order(&long), None, callback()),
-            Err(Refusal::KeyTooLong),
-            "seed {seed:#x}: no canon form within the bound"
-        );
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            2,
-            "let go once, within the call"
-        );
-        SessionDrive::close(&*engine);
-    });
-}
-
 /// The engine's issue of a get reads its session's life first: a session held for its start
 /// refuses it as not started and one whose close has begun as closed, and a query on a session its
 /// program drives with no link up yet asks nobody and is counted, over at once. Each lets the get's
@@ -601,7 +493,6 @@ fn an_order_is_refused_by_the_life_of_its_session() {
         let query = opts.ask();
         let order = wz_capi_port::GetOrder {
             keyexpr: "demo/g/a",
-            canon: None,
             wire: &WireKey::literal(),
             of: wz_capi_port::GetOf::Query(&query),
             links: wz_session_core::link_restriction::LinkRestriction::Any,
@@ -1011,6 +902,104 @@ fn a_get_tells_one_timeout_where_a_node_tells_its_own_at_the_deadline() {
         assert_eq!(replies.len(), 1, "one timeout: {replies:?}");
         assert_eq!(replies[0].0, ReplyKind::Err);
         assert_eq!(replies[0].2, b"Timeout");
+    });
+}
+
+/// The get of [`a_get_tells_one_timeout_where_a_node_tells_its_own_at_the_deadline`] where its
+/// deadline passes after the step that reads the telling read the clock: one frame carries the
+/// tellings of two queries, and the callback of the first moves the clock to the second's deadline.
+/// The CONTROL is the second get a microsecond before that instant, open and handed nothing, and
+/// the first's one reply, from whose callback the clock moved. Turned red by an error admitted by
+/// the step's own reading of the clock (`DirectSink::end_due_gets`): the get takes the node's
+/// timeout as a reply, then tells its own.
+#[test]
+fn a_get_tells_one_timeout_where_its_deadline_passes_within_the_step_that_reads_the_nodes() {
+    const TIMEOUT_MS: u32 = 300;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 60_000;
+        let inside: Inside = {
+            let clock = sim.clock();
+            Arc::new(move || {
+                clock.0.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let (issued, first) = ask_running(&engine, "demo/g/first", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        opts.timeout_ms = TIMEOUT_MS;
+        let asked = sim.clock().now_us();
+        let (issued, second) = ask(&engine, "demo/g/second", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let held = router.seen(|s| s.request_ids.clone());
+        let [.., one, two] = held[..] else {
+            panic!("the stand-in holds both queries: {held:?}");
+        };
+        sim.advance_us(asked + u64::from(TIMEOUT_MS) * 1_000 - 1 - sim.clock().now_us());
+        sim.rest(&engine);
+        assert!(
+            !ended(&second) && second.lock().unwrap().replies.is_empty(),
+            "CONTROL: open and handed nothing a microsecond before its deadline"
+        );
+        router.send(Command::TellTimeouts(one, two));
+        sim.rest(&engine);
+        sim.advance_ms(10);
+        sim.rest(&engine);
+        assert_eq!(
+            first.lock().unwrap().replies.len(),
+            1,
+            "CONTROL: the first get heard its node"
+        );
+        assert!(ended(&second), "the get outlived its deadline");
+        let replies = second.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "one timeout: {replies:?}");
+        assert_eq!(replies[0].0, ReplyKind::Err);
+        assert_eq!(replies[0].2, b"Timeout");
+    });
+}
+
+/// A burst of replies read in one frame reads the session's clock only as the reads that hand it
+/// out do: the deadline each reply is admitted by is read off the step's own reading. Turned red
+/// by a reply that reads the clock for itself (`DirectSink::end_due_gets`). The CONTROLs: every
+/// reply of the burst is handed out, and the burst holds more of them than its reads may read the
+/// clock.
+#[test]
+fn a_reply_reads_no_clock() {
+    const BURST: u8 = 32;
+    // A read's wait, its quiet pass and its look at the face's life.
+    const READINGS_A_READ: usize = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (issued, leg) = ask(&engine, "demo/g/burst", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        let clock_before = engine.clock_reads();
+        router.send(Command::ReplyBatch(rid, "demo/g/burst", BURST));
+        let reads = sim.reads_until(&engine, "the burst", || {
+            leg.lock().unwrap().replies.len() >= usize::from(BURST)
+        });
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            usize::from(BURST),
+            "CONTROL: every reply of the burst was handed out once"
+        );
+        assert!(
+            reads * READINGS_A_READ < usize::from(BURST),
+            "CONTROL: {reads} reads for a burst of {BURST} replies"
+        );
+        let clocks = engine.clock_reads() - clock_before;
+        assert!(
+            clocks <= reads * READINGS_A_READ,
+            "{clocks} readings of the session's clock for {reads} reads of {BURST} replies"
+        );
     });
 }
 

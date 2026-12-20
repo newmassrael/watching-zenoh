@@ -49,11 +49,12 @@ mod host {
     /// The host's datagram socket a scout asks and listens on.
     #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::host::UdpSocket;
-    /// [`Made`], counted as the engine's sessions count the parts of a link.
+    /// [`Made`], counted as the engine's sessions count the parts of a link, and drawing from the
+    /// host's source.
     #[cfg(feature = "link-udp")]
-    pub(super) type Counted = wz_runtime_posix::host::Links<wz_capi_coop::LinkCount>;
+    pub(super) type Counted = <wz_runtime_posix::host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Drawing<Entropy>;
     #[cfg(not(feature = "link-udp"))]
-    pub(super) type Counted = wz_runtime_posix::host::StreamLinks<wz_capi_coop::LinkCount>;
+    pub(super) type Counted = <wz_runtime_posix::host::StreamLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Drawing<Entropy>;
     /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too.
     pub(super) type TcpDial = wz_runtime_posix::host::TcpDial;
     /// [`Counted`], joining the UDP multicast groups a session listens on where the build joins
@@ -94,7 +95,8 @@ mod host {
     ) -> Joined {
         let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy, layer))
             .binding_interfaces(policy.udp_interface_bind())
-            .counted_by::<wz_capi_coop::LinkCount>();
+            .counted_by::<wz_capi_coop::LinkCount>()
+            .drawing::<Entropy>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
             .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
@@ -391,7 +393,7 @@ type HostLinks = PipeLinks;
 /// The program's transport as a session's links (`wz_capi_c_config_transport`), counted as the
 /// engine's sessions count a link's parts.
 #[cfg(feature = "app-transport")]
-type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, Place>;
+type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, Place, host::Entropy>;
 
 /// The links a session of this ABI reads: the host's, or with `app-transport` whichever of the
 /// host's and the program's transport the config chose. One type either way, so the engine over
@@ -1448,6 +1450,7 @@ fn open_planned(
             )
             .counted_by::<wz_capi_coop::LinkCount>()
             .placed_in::<Place>()
+            .drawing::<host::Entropy>()
             .waited_by_owner();
             #[cfg(feature = "time-base")]
             let app = match wz_capi_coop::time_base::link_clock(time_base.as_ref())
@@ -3426,10 +3429,11 @@ mod tests {
     /// A publisher's put that brings nothing of its own goes the plain way its filter's row keeps,
     /// whatever its key is named by and whether or not a subscriber was declared: zenoh's
     /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants is
-    /// sent the general way by the session and reaches it, and a publisher that writes to its own
+    /// sent with the publisher's options and reaches it, and a publisher that writes to its own
     /// session alone keeps no plain way. Turned red by a publisher that states no plain way or
     /// leaves its filter holding (`publisher::declare_publisher_stated`), or by a bare put sent
-    /// the plain way past the session's own subscriber (`Session::publish_as_kept` not taken).
+    /// the plain way past the session's own subscriber, or left unsent where it is not plain
+    /// (`PublisherState::put_bare`).
     #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
@@ -3490,7 +3494,7 @@ mod tests {
                             std::ptr::null_mut(),
                         )
                     }),
-                    "the session sends its bare put the general way to its own subscriber"
+                    "its bare put reaches the session's own subscriber"
                 );
                 assert_eq!(
                     crate::sub::z_undeclare_subscriber(

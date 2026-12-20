@@ -1,0 +1,13 @@
+title = "a get's legs are owed and planned from one set of places"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-issue-merge-1220"
+change = "I9d147a4ac5a27845004fb91300490029a3059ef0"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# The planned column is the set the row is owed by, read before the own places join it, so no leg
+# is owed and then taken back. Measured at 8fae3c2d9f: api -16 against the step before it, static
+# RAM 0. The branch against main 00ab254105: api -2731, static RAM 0.
+estimate = [0, 100]

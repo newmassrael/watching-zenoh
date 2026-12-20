@@ -1266,22 +1266,6 @@ pub enum KeyInterest<'k> {
     Ends(crate::wire_id::InterestId),
 }
 
-/// Whether a node that announced itself as `own` stands north of a peer that announced itself as
-/// `peer`, as zenoh splits the two ends of a link into regions
-/// (`zenoh/src/net/runtime/region.rs` @
-/// `(WhatAmI::Router, WhatAmI::Peer | WhatAmI::Client) | (WhatAmI::Peer, WhatAmI::Client) => {`): a
-/// router stands north of a peer and a client, a peer north of a client. A peer that announced
-/// nothing is read as no node south of this one.
-#[cfg(feature = "keyexpr-declare-on-interest")]
-pub fn stands_north_of(own: crate::WhatAmI, peer: Option<crate::WhatAmI>) -> bool {
-    use crate::WhatAmI;
-    matches!(
-        (own, peer),
-        (WhatAmI::Router, Some(WhatAmI::Peer | WhatAmI::Client))
-            | (WhatAmI::Peer, Some(WhatAmI::Client))
-    )
-}
-
 impl LinkKeys {
     /// A link that names keys as `form` says and holds no dictionary: what a link is installed
     /// with in a build without one, where `shared` was refused at the open.
@@ -1367,7 +1351,8 @@ impl LinkKeys {
     }
 
     /// Whether a key expression this node declared as `declared` may be told to the link, to a
-    /// peer this node stands north of where `peer_is_south` says ([`stands_north_of`]): a link
+    /// peer this node stands north of where `peer_is_south` says
+    /// ([`crate::extbound::LinkEnds::stands_north`]): a link
     /// that keeps no Interest of its peer's, and one to a node north of this one or beside it,
     /// always, as zenoh tells a face of the north region; one to a node south of this one only
     /// where an Interest its peer holds asks for every key or for one that intersects it.
@@ -3306,28 +3291,6 @@ mod forms_tests {
         let declared = LinkKeys::of_form(KeyWireForm::Declared);
         assert!(!declared.declares_on_use(), "CONTROL: every-link");
         assert!(declared.asked_for("lab/rig", true));
-    }
-
-    /// A router stands north of a peer and a client, a peer north of a client, and no node of a
-    /// node of its own kind, of one above it, or of one that announced nothing. Turned red by a
-    /// region read the other way, which gates the links that are told every key.
-    #[cfg(feature = "keyexpr-declare-on-interest")]
-    #[test]
-    fn a_router_stands_north_of_peers_and_clients_and_a_peer_of_clients() {
-        use crate::WhatAmI::{Client, Peer, Router};
-        for (own, peer, north) in [
-            (Router, Some(Peer), true),
-            (Router, Some(Client), true),
-            (Peer, Some(Client), true),
-            (Router, Some(Router), false),
-            (Peer, Some(Peer), false),
-            (Peer, Some(Router), false),
-            (Client, Some(Router), false),
-            (Client, Some(Peer), false),
-            (Router, None, false),
-        ] {
-            assert_eq!(stands_north_of(own, peer), north, "{own:?} of {peer:?}");
-        }
     }
 
     /// A build that carries `on-use` opens under it, for the session and for an endpoint, with or

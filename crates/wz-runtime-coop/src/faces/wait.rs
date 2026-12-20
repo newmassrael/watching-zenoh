@@ -23,8 +23,8 @@ use super::*;
 /// the session's life and clears them after each wait, so the next finds them empty.
 pub struct WaitRows {
     at: core::ptr::NonNull<LinkWait>,
-    len: usize,
-    room: usize,
+    len: u32,
+    room: u32,
 }
 
 // SAFETY: the rows are the one reader's, handed to a wait and back with it, and their entries are
@@ -40,6 +40,12 @@ impl WaitRows {
     /// `at` is aligned for a `LinkWait` and valid for reads and writes of `room` of them for as
     /// long as these rows, or a wait gathered in them, are read, and nothing else reaches them.
     pub const unsafe fn over(at: core::ptr::NonNull<LinkWait>, room: usize) -> Self {
+        // No more rows are used than are counted.
+        let room = if room > u32::MAX as usize {
+            u32::MAX
+        } else {
+            room as u32
+        };
         Self { at, len: 0, room }
     }
 
@@ -57,7 +63,7 @@ impl WaitRows {
 
     /// How many entries the rows hold at most.
     pub fn room(&self) -> usize {
-        self.room
+        self.room as usize
     }
 
     /// Write `wait` after the last entry, or say the rows are full.
@@ -66,7 +72,7 @@ impl WaitRows {
             return false;
         }
         // SAFETY: `len` is below `room`, so the place is one of the rows (`Self::over`).
-        unsafe { self.at.as_ptr().add(self.len).write(wait) };
+        unsafe { self.at.as_ptr().add(self.len()).write(wait) };
         // Below `room`, checked above.
         self.len = self.len.saturating_add(1);
         true
@@ -77,9 +83,27 @@ impl WaitRows {
         self.len = 0;
     }
 
+    /// The entries that name a face's row let go, the others kept: what a read's next wait puts
+    /// anew and what it finds as it left it, in whatever order the wait between them left both.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub fn keep_beside_faces(&mut self) {
+        let mut kept = 0usize;
+        for at in 0..self.len() {
+            let Some(entry) = self.get(at).copied().filter(|entry| entry.face == 0) else {
+                continue;
+            };
+            if let Some(place) = self.get_mut(kept) {
+                *place = entry;
+                // At most `at`, below `room`.
+                kept = kept.saturating_add(1);
+            }
+        }
+        self.truncate(kept);
+    }
+
     /// The first `len` entries kept, the rest let go.
     pub fn truncate(&mut self, len: usize) {
-        self.len = self.len.min(len);
+        self.len = u32::try_from(len).map_or(self.len, |len| self.len.min(len));
     }
 }
 
@@ -88,14 +112,14 @@ impl core::ops::Deref for WaitRows {
 
     fn deref(&self) -> &[LinkWait] {
         // SAFETY: the first `len` rows are written, within the place `Self::over` was handed.
-        unsafe { core::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts(self.at.as_ptr(), self.len as usize) }
     }
 }
 
 impl core::ops::DerefMut for WaitRows {
     fn deref_mut(&mut self) -> &mut [LinkWait] {
         // SAFETY: as `Deref`, and the rows are reached through this borrow alone.
-        unsafe { core::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.at.as_ptr(), self.len as usize) }
     }
 }
 
@@ -123,11 +147,13 @@ impl From<Vec<LinkWait>> for WaitRows {
     fn from(list: Vec<LinkWait>) -> Self {
         let mut list = core::mem::ManuallyDrop::new(list);
         let (len, room) = (list.len(), list.capacity());
-        Self {
-            at: core::ptr::NonNull::from(list.as_mut_slice()).cast(),
-            len,
-            room,
-        }
+        let at = core::ptr::NonNull::from(list.as_mut_slice()).cast();
+        // SAFETY: the list's block holds `room` rows, is never given back, and is reached by these
+        // rows alone.
+        let mut rows = unsafe { Self::over(at, room) };
+        rows.len = rows.room;
+        rows.truncate(len);
+        rows
     }
 }
 
@@ -343,7 +369,8 @@ impl FaceEntry {
 }
 
 /// Put the entries `faces` give a read's wait in `rows`, after what they hold already: `None`
-/// where a face holds input already, the rows then cleared, as such a read waits for nothing.
+/// where a face holds input already, the entries put for the faces before it let go, as such a
+/// read waits for nothing.
 /// Otherwise whether the wait is bounded at a look (a link in its own loop, or an entry left out
 /// for want of room: the read looks again rather than grow the rows the open reserved), and the
 /// earliest time left on a timer a link's stack keeps of its own, in microseconds, `u64::MAX`
@@ -352,6 +379,7 @@ pub fn put_face_entries(
     rows: &mut WaitRows,
     faces: impl IntoIterator<Item = FaceEntry>,
 ) -> Option<(bool, u64)> {
+    let held = rows.len();
     let (mut look, mut stack_us) = (false, u64::MAX);
     for entry in faces {
         stack_us = entry
@@ -359,7 +387,7 @@ pub fn put_face_entries(
             .map_or(stack_us, |left| stack_us.min(left));
         match entry {
             FaceEntry::Holds => {
-                rows.clear();
+                rows.truncate(held);
                 return None;
             }
             // A link that waits for a buffer gives the wait no entry.
@@ -671,6 +699,42 @@ mod tests {
         rows.clear();
         assert!(rows.is_empty());
         assert_eq!(rows.room(), 2, "the rows are kept");
+    }
+
+    /// Where the entries of a session are kept from one wait to the next, those of its faces go,
+    /// whichever order the wait left them in, and the next wait's faces are put after the kept ones;
+    /// a face that holds input lets go of the faces' alone. CONTROL: rows of faces' entries keep
+    /// none. Turned red by a keep that leaves a face's entry or drops a port's or the wake's, or by
+    /// held input that clears the kept ones too.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn the_sessions_entries_are_kept_beside_the_faces_put_anew() {
+        let face = |row| LinkWait::input(WaitOn::Socket(row)).of_face(row);
+        let port = LinkWait::port(WaitOn::Socket(9), 0, false);
+        let wake = LinkWait::input(WaitOn::Wake(1));
+        let mut rows = WaitRows::reserved(4).expect("the test's heap");
+        for entry in [face(1), port, face(2), wake] {
+            assert!(rows.put(entry));
+        }
+        rows.keep_beside_faces();
+        assert_eq!(rows, [port, wake]);
+        let entry = |on| FaceEntry::Wait {
+            on,
+            #[cfg(wz_link_steps)]
+            left_ms: None,
+        };
+        assert_eq!(
+            put_face_entries(&mut rows, [entry(face(1)), FaceEntry::Holds]),
+            None,
+            "held input: no wait"
+        );
+        assert_eq!(rows, [port, wake], "what was kept stays");
+        assert!(put_face_entries(&mut rows, [entry(face(2))]).is_some());
+        assert_eq!(rows, [port, wake, face(2)]);
+        rows.clear();
+        assert!(rows.put(face(1)));
+        rows.keep_beside_faces();
+        assert!(rows.is_empty(), "CONTROL: no entry beside the faces'");
     }
 
     /// Rows over a place are that place's: written and cleared there, with nothing of the heap

@@ -100,7 +100,7 @@ fn a_subscribers_callback_is_dropped_once_on_undeclare() {
 /// An entity's word names its row at the whole generation it was taken at: a word whose generation
 /// differs from the row's above the 16 bits a handle names is answered unknown and lets the row
 /// and its callback be, and the row's own word retracts it (the CONTROL). Turned red by
-/// `Session::undeclare_entity_as` reading the word's low half alone, past `Session::standing`.
+/// `Session::undeclare_row_as` taking the row its word's low half names alone.
 #[test]
 fn an_undeclaration_names_the_row_by_its_whole_generation() {
     each_seed(|seed| {
@@ -164,10 +164,13 @@ fn an_entitys_undeclaration_lets_a_write_filters_row_be() {
             engine.undeclare_entity(word),
             wz_capi_port::Retraction::Unknown
         );
-        assert!(engine.filter_facts(filter).is_some(), "the filter stands");
+        assert!(
+            engine.filter_key_loan(filter).is_some(),
+            "the filter stands"
+        );
         engine.undeclare_write_filter(filter);
         assert!(
-            engine.filter_facts(filter).is_none(),
+            engine.filter_key_loan(filter).is_none(),
             "CONTROL: its own undeclaration takes it"
         );
     });
@@ -1022,7 +1025,7 @@ mod searches {
                 );
             });
             assert!(
-                engine.filter_facts(filter).is_none(),
+                engine.filter_key_loan(filter).is_none(),
                 "the filter itself went"
             );
         });

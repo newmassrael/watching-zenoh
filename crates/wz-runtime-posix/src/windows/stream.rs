@@ -27,7 +27,7 @@
 //! holds, before it connects or binds, as the POSIX half's do.
 
 use core::ffi::c_int;
-use core::net::SocketAddr;
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::session_drive::LinkProto;
@@ -45,8 +45,8 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(test)]
 use super::close;
 use super::{
-    close_as, keep_from_children, last_error, name_of, open_socket, poll_readable, set_flag,
-    set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
+    bound_at, close_as, keep_from_children, last_error, name_of, open_socket, poll_readable,
+    set_flag, set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
 };
 
 /// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
@@ -413,7 +413,6 @@ impl StreamDial for WindowsTcpDial {
 /// node restarted on its port is not kept off it by the connections of the one before.
 pub struct WindowsTcpListener {
     socket: ws::SOCKET,
-    local: SocketAddr,
     /// The `AcceptEx` the port keeps standing while a session's waits hold it.
     posted: super::Standing,
     /// Whether the port's socket and each connection it accepts are kept alive (`keep_alive`).
@@ -446,9 +445,8 @@ impl WindowsTcpListener {
     ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
-        let mut this = Self {
+        let this = Self {
             socket,
-            local: at,
             posted: super::Standing::listener(socket, at),
             keepalive,
         };
@@ -467,7 +465,6 @@ impl WindowsTcpListener {
         if unsafe { ws::listen(socket, Self::BACKLOG) } != 0 {
             return Err(WindowsNetError::Listen(last_error()));
         }
-        this.local = name_of(socket, ws::getsockname).map_err(WindowsNetError::SockName)?;
         Ok(this)
     }
 }
@@ -476,7 +473,7 @@ impl StreamListen for WindowsTcpListener {
     type Stream = WindowsTcpSocket;
 
     fn local(&self) -> SocketAddr {
-        self.local
+        bound_at(self.socket)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -530,10 +527,11 @@ impl WindowsTcpListener {
     fn taken(&self, socket: ws::SOCKET, into: &mut Option<WindowsTcpSocket>) -> Taken {
         // Owned by the caller's place from here, so a connection that gave up is closed by
         // emptying the place.
+        let unlearnt = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         let stream = into.insert(WindowsTcpSocket {
             socket,
-            local: self.local,
-            peer: self.local,
+            local: unlearnt,
+            peer: unlearnt,
             posted: super::Standing::stream(socket),
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to

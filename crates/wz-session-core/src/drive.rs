@@ -12,7 +12,7 @@
 //! pool where its datagram lies and walks a completed chain where it is staged;
 //! generic over the pool dims + runtime so the AP (32/65536) and MCU (4/4096)
 //! profiles share one ingest path. The peer ZID (the §2.3 chain key) is copied
-//! out of the session's facts (`inbound_peer_zid`) before the pool is driven,
+//! out of the session's facts (`remote_peer_zid`) before the pool is driven,
 //! so the pool's machine never runs under the facts' lock.
 
 use wz_runtime_core::TimeSource;
@@ -301,7 +301,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     {
         if !read_for
             .actions
-            .init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size))
+            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
         {
             return refuse_awaited(
                 E::FramingError,
@@ -1234,7 +1234,8 @@ pub enum DatagramPath {
 pub use crate::unit_walk::Refused;
 
 /// What the reader of a link's datagrams keeps from one datagram to the next
-/// ([`dispatch_datagram`]): where the dispatch of a datagram its link keeps ([`crate::driver_loop::EventSink::holds_datagram`]) stopped, for the
+/// ([`dispatch_datagram`]): where the dispatch of a datagram its link keeps
+/// ([`LentDatagram::kept`]) stopped, for the
 /// step that is lent the same bytes again to read on from there instead of from the start.
 ///
 /// The receive of one link reads its datagrams one at a time and owns its reader, so noting where
@@ -1412,13 +1413,15 @@ pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
 #[cfg(not(feature = "rx-shared-bytes"))]
 pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
-/// A datagram a link lends the receive: its bytes, and the frame they lie in ([`UnitFrame`]).
+/// A datagram a link lends the receive: its bytes, the frame they lie in ([`UnitFrame`]), and
+/// whether the link keeps it where it lies.
 /// The face's walk carries one in every build of the session (`face_read`); what reads it is the
 /// dispatch of a build that decodes frames, through [`LentDatagram::parts`].
 #[derive(Clone, Copy)]
 pub struct LentDatagram<'u> {
     bytes: &'u [u8],
     frame: UnitFrame<'u>,
+    kept: bool,
 }
 
 impl<'u> LentDatagram<'u> {
@@ -1427,6 +1430,7 @@ impl<'u> LentDatagram<'u> {
         Self {
             bytes,
             frame: UnitFrame::default(),
+            kept: false,
         }
     }
 
@@ -1436,7 +1440,21 @@ impl<'u> LentDatagram<'u> {
         Self {
             bytes: frame.as_slice(),
             frame: Some(frame),
+            kept: false,
         }
+    }
+
+    /// The same datagram, staying where its link holds it when its dispatch stops before its end
+    /// and lent again whole on a later step, where `kept`; a link that lends it once has it read to
+    /// its end. The receive's to say, read once for the datagram, since only the receive knows
+    /// whether it lends the same bytes again.
+    pub fn kept_by_link(self, kept: bool) -> Self {
+        Self { kept, ..self }
+    }
+
+    /// Whether its link keeps the datagram ([`Self::kept_by_link`]).
+    pub fn kept(&self) -> bool {
+        self.kept
     }
 
     /// The datagram's bytes and the frame they lie in.
@@ -1468,13 +1486,13 @@ pub fn dispatch_datagram_in<
     now_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
-    let (unit, frame) = datagram.parts();
     // A link that keeps its datagram is read where it lies and stopped where the host has no
     // room, to go on from there when the link lends it again; with no allocator, none keeps it.
     #[cfg(feature = "alloc")]
-    let kept = on_event.holds_datagram();
+    let kept = datagram.kept();
     #[cfg(not(feature = "alloc"))]
     let kept = false;
+    let (unit, frame) = datagram.parts();
     account_datagram(unit, kept, reader, read_for.actions);
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     let inflated = match batch_of(unit, kept, reader, read_for.actions, engine, on_event) {
@@ -1598,7 +1616,7 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 /// message at a time, as upstream's batch walk does: nothing of it is copied to wait for a later
 /// turn.
 ///
-/// A datagram its link keeps (`kept`, [`crate::driver_loop::EventSink::holds_datagram`]) is
+/// A datagram its link keeps (`kept`, [`LentDatagram::kept`]) is
 /// read from where the last step stopped (`resume`, taken), and before each message after the
 /// first, and inside a `Frame` before each record after the first, the host is asked whether it
 /// takes another; where it does not, the dispatch notes where it stopped in `resume`
@@ -1984,7 +2002,7 @@ where
 {
     let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
     let peer_len = if P::LINK_KEYED {
-        actions.fact_inbound_peer_zid(|zid| {
+        actions.fact_remote_peer_zid(|zid| {
             let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
             for (to, from) in peer.iter_mut().zip(zid) {
                 *to = *from;
@@ -2133,11 +2151,6 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     // R2825 — one transport message read off the front of the unit.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(read_for.actions);
-    let used = if used > 0 {
-        used.min(unit.len())
-    } else {
-        unit.len()
-    };
     // Read for its length alone. One whose extension chain must be refused ended the read above,
     // and with it the session, as any message's does.
     if passed_over {
@@ -3646,7 +3659,8 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 /// the state's (`handshake_deadline_for`), and a unit of input taken with no bookkeeping after it
 /// (`UnicastTransport::input_at`) would otherwise leave the due the state before held, as an
 /// InitAck refused leaves the Opening's bound in place of the Closing's.
-#[inline]
+// Out of line: each of the messages and ends that step a session inlined it whole.
+#[inline(never)]
 pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
@@ -3802,7 +3816,7 @@ pub(crate) fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize,
     // The zid is copied out: the abort drives the slot's machine, which does not run under the
     // facts' lock. A Router that keys a link's chains by no peer takes no hold of the facts for it.
     let peer = if P::LINK_KEYED {
-        actions.fact_inbound_peer_zid(|zid_slot| *zid_slot)
+        actions.fact_remote_peer_zid(|zid_slot| *zid_slot)
     } else {
         None
     };

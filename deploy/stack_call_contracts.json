@@ -160,25 +160,25 @@
       "id": "canon-read",
       "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.read()"},
       "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
-      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The read of the text's next byte (`FormOut::read`, the pass's loop) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a room, over the text it holds or of a text apart, `IntoRoom`; into a sink, `IntoSink`), so the pass is one body for every one of them. The read of the text's next byte (`FormOut::read`, the pass's loop) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
     },
     {
       "id": "canon-keep",
       "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.keep()"},
       "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
-      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The write of the byte read last (`FormOut::keep`, `Pass::keep`) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a room, over the text it holds or of a text apart, `IntoRoom`; into a sink, `IntoSink`), so the pass is one body for every one of them. The write of the byte read last (`FormOut::keep`, `Pass::keep`) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
     },
     {
       "id": "canon-spell",
       "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.spell(spelling)"},
       "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
-      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The write of a spelling the text need not hold (`FormOut::spell`, `Pass::spell`) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a room, over the text it holds or of a text apart, `IntoRoom`; into a sink, `IntoSink`), so the pass is one body for every one of them. The write of a spelling the text need not hold (`FormOut::spell`, `Pass::spell`) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
     },
     {
       "id": "canon-settle",
       "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.settle("},
       "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
-      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The end of a chunk (`Pass::end_chunk`) or of the form (`canon_pass`), each a `FormOut::settle`, the trait's default or a writer's own is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a room, over the text it holds or of a text apart, `IntoRoom`; into a sink, `IntoSink`), so the pass is one body for every one of them. The end of a chunk (`Pass::end_chunk`) or of the form (`canon_pass`), each a `FormOut::settle`, the trait's default or a writer's own is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
     },
     {
       "id": "exec-poll",
@@ -335,8 +335,8 @@
     {
       "id": "sink",
       "where": {"file": "drive.rs"},
-      "callees": "driver_loop::EventSink>::(event|record|takes_another|holds_datagram)$",
-      "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram and whether its link keeps the datagram"
+      "callees": "driver_loop::EventSink>::(event|record|takes_another)$",
+      "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram"
     },
     {
       "id": "own-mapping",

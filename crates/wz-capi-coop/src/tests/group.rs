@@ -2805,8 +2805,11 @@ mod asked {
 
     /// [`ask_with`], what the get's legs see kept in `seen`, which the test may hand on before
     /// the call.
-    fn ask_into<C: ClockSource + Clone + 'static>(
-        engine: &Session<AppLinks, C>,
+    fn ask_into<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
@@ -3337,8 +3340,8 @@ mod asked {
     /// standing: the call answers the legs issued (none), the get's callback is let go of before it
     /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
     /// which the member answers. Turned red by an issue that asks the group after the cancel (the
-    /// member counts a query), or that reads the ended row as a want of room (`LegSettle::Whole` in
-    /// `Session::ask_legs`'s groups; the call answers `TableFull`).
+    /// member counts a query), or that reads the ended row as a want of room (the settle of
+    /// `Session::ask_legs`'s groups; the call answers `GroupsPastBound`).
     #[cfg(all(feature = "std", feature = "local-queryable"))]
     #[test]
     fn a_get_cancelled_between_its_links_and_its_groups_asks_no_group() {
@@ -4152,6 +4155,49 @@ mod watched {
         SessionDrive::close(&*first);
     }
 
+    /// A cursor counts the rows that stand as they are asked for, and no other: a member that went
+    /// while a history is read is no row of those that stand, so the member after it is the first
+    /// of them and the last, while the history reads both as they were announced, in their order,
+    /// until it ends and the departure is told. Turned red by a walk that counts a row that does
+    /// not stand as it is asked for, or that reads a history's row as it stands
+    /// (`Telling::read_row`).
+    #[test]
+    fn a_cursor_counts_the_members_that_stand_as_they_are_asked_for() {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        told.wait_for(FaceEventKind::Up, 3, 1);
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        told.wait_for(FaceEventKind::Up, 2, 1);
+
+        let standing = || {
+            (0..)
+                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
+                .map(|(row, _)| row.zid[0])
+                .collect::<Vec<u8>>()
+        };
+        let announced = || {
+            (0..)
+                .map_while(|at| first.announced_face_link_at(at))
+                .map(|told| told.row.zid[0])
+                .collect::<Vec<u8>>()
+        };
+        let _ = first.begin_face_history();
+        SessionDrive::close(&*third);
+        eventually("the third to go", || standing() == [2]);
+        assert_eq!(announced(), [3, 2], "the history's faces, as announced");
+        first.end_face_history();
+        told.wait_for(FaceEventKind::Down, 3, 1);
+        assert_eq!(announced(), [2], "the departure told, the second alone");
+
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
@@ -4655,7 +4701,7 @@ mod mapped {
     /// Final by the id the row held, with no list of what asked the group kept beside the session's
     /// tables. No read task runs, so each datagram is written on this thread before the call
     /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
-    /// nothing on the groups (the filter's spent id left out of `Replays::end_interest`'s change, or
+    /// nothing on the groups (the filter's spent id left out of `Declarations::tell_gone`'s change, or
     /// the `InterestEnds` arm of `GroupFace::tell`).
     #[test]
     fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {
@@ -6029,8 +6075,8 @@ mod woken {
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
-    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
-    /// way by its facts (`Session::put_as_kept`). Turned red by a put on the groups that
+    /// in the session's tables. CONTROL: a put whose filter's row keeps no plain way is answered
+    /// `NotPlain`. Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]
@@ -6056,12 +6102,10 @@ mod woken {
                 .id
         };
         let bare = declare();
-        assert!(
-            matches!(
-                member.publish_filtered(bare, b"general", crate::tests::bare()),
-                wz_capi_port::FilteredPut::Sent(Ok(_))
-            ),
-            "CONTROL: a row that keeps no plain way is sent the general way"
+        assert_eq!(
+            member.publish_filtered(bare, b"general", crate::tests::bare()),
+            wz_capi_port::FilteredPut::NotPlain,
+            "CONTROL: a row that keeps no plain way"
         );
         let filter = declare();
         let params = PublishOptions::put()

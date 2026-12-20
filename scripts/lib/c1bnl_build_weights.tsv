@@ -775,6 +775,8 @@ wz-link-lwip:577108e0 2
 wz-link-lwip:7b96a3e0 2
 wz-link-lwip:7faccb4e 2
 wz-link-lwip:9ec5e62e 2
+wz-link-lwip:stream:::42a50629 16 wz-session-lwip:433011dd
+wz-link-lwip:stream:::44a009a4 2 wz-session-lwip:70a0343c
 wz-link-lwip:tcp:::0d3a9126 10 wz-link-lwip:577108e0
 wz-link-lwip:tcp:::48b42565 10 wz-link-lwip:9ec5e62e
 wz-mcu-multicast-e2e:*:0022f6e7 20 wz-mcu-multicast-e2e:3fb1e3fb
@@ -1050,8 +1052,7 @@ wz-session-core:send_place::tests:::4b852d7b 70 wz-session-core:44373f13
 wz-session-core:send_place::tests:::55e26e6b 38 wz-session-core:a2ea482d
 wz-session-core:serde_codec:::1940528c 41 wz-session-core:af6082ea
 wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 53 wz-session-core:6776ef11
-wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:b308d85b 51 wz-session-core:b010f770
-wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a 51 wz-session-core:996edf12
+wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 51 wz-session-core:996edf12
 wz-session-core:session_actions::bundle_tests::action_trace:::1b29a388 32 wz-session-core:e5391a5b
 wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 53 wz-session-core:c06cda99
 wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb 47 wz-session-core:c0585dff
@@ -1104,8 +1105,6 @@ wz-session-lwip:ae70b418 10
 wz-session-lwip:d4e066bc 9
 wz-session-lwip:dbebe758 8
 wz-session-lwip:f3ce0319 9
-wz-session-lwip:stream:::7c44ebf4 2 wz-session-lwip:70a0343c
-wz-session-lwip:stream:::e8fcf5ca 16 wz-session-lwip:433011dd
 wz-session-mcu:*:45f6a7c7 25 wz-session-mcu:99937c0c
 wz-session-mcu:*:4bd92058 23 wz-session-mcu:a146ec73
 wz-session-mcu:*:5e6a1d26 24 wz-session-mcu:2f4c37b8

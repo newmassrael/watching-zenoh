@@ -210,7 +210,7 @@ It was proposed as three steps. Reading the code again before any spike closed t
 | step | crate | estimate (client) | verdict |
 |---|---|---:|---|
 | K1: the named interface bound from its entry | `wz-runtime-posix` | -500 to -800 | closed by reading (section 7.4) |
-| K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | closed by reading, about 100 to 200 B left (section 7.5) |
+| K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | closed by reading at about 100 to 200 B, then measured at 208 in api and built (section 7.5) |
 | K3: edge-PX1 | `wz-runtime-coop`, `wz-runtime-posix` | -300 to -450 | the replacement of this lane (section 7) |
 
 The excess also lies outside this scope:
@@ -307,12 +307,14 @@ bytes, within the noise of one image, so it is not opened. The walk's one body
 (`interfaces_in`) stays: it was made one body on purpose for the scout's, the unpinned link's
 and the named question.
 
-### 7.5 K2 closed by reading
+### 7.5 K2 closed by reading, then measured
 
 The link is already written field by field in its place (`StreamFlow::kind_in`,
 `link_body::write_tagged`), and `ip_link::open_link` asks for the place before the socket is
-made. What is left is moving a closure's captures, about 100 to 200 B in the client, which is
-within the noise of one image. It is not opened.
+made. What was left, the flow's state, was read as a closure's captures moved, about 100 to 200 B in
+the client and within the noise of one image, and was not opened. A build of it alone reads api 208 B
+smaller with its RAM the same: the state was made as a value in the open's frame and copied into the
+link. `kind_in` now hands its maker the field's place, and each opener writes the state there.
 
 ### 7.6 Targets and what it deletes
 
@@ -343,3 +345,66 @@ Steps, each with its tests:
    datagram instead. As landed: nostd -352, pdef -304, api -384, RAM 0; ship and the peer case
    not read, as in the spike. This completes the replacement.
 2. K3c (`drv-K1`), the named bind from its entry, is closed by reading (section 7.4).
+
+## 8. One body for the dial, one reading for the receive
+
+Read from main at `31acbd12b3`. Neither step makes a type: each leaves one existing body and deletes
+the others beside it.
+
+### 8.1 The dial (`drv-dial`)
+
+A stream dial was three calls of its stack (wait for it, wait at most so long, leave it under way),
+a host's addresses were walked by a step machine beside the loop that does the same, and every open
+claimed its buffers before it had a socket. One call now takes the wait, one loop walks, and one
+place claims the buffers, after the socket is opened as zenoh-pico's open does. A host socket's own
+address is read from the kernel where a report or a bound asks for it, not kept. A dial refused for
+want of buffers has a connection to let go, which
+`every_dial_claims_its_buffers_at_one_site_after_its_protocol_is_checked` holds.
+
+### 8.2 The receive (`drv-rx`)
+
+A link kept, between two receives, how many bytes the part of a batch it held still needed, and
+asked three times whether its buffer was a pool's. The bytes held say the need again, so the
+receive reads their front once more and keeps only whether what lies ahead is unread, a part or
+whole. A wait for room stays in the link's service: in a one-context lwIP image it is the poll of
+the stack (`a_stack_polled_for_its_room_is_polled_by_a_service_that_reads_nothing`).
+
+### 8.3 Instructions
+
+Instructions an operation, of one operation each:
+
+| build | declare-recv | put | get, asking | get, answering |
+|---|---:|---:|---:|---:|
+| `d28ff669c8`, the sockets and the dial's one call | 3,522.9 | 2,393.9 | 13,648.3 | 11,490.4 |
+| `38dfc42af7`, with the receive and the dial's claim | 3,496.7 | 2,393.1 | 13,640.6 | 11,497.4 |
+
+Reading the front again costs a received declaration nothing that shows: the second build reads
+26.2 fewer. The answering side reads 7.0 more.
+
+### 8.4 What a link holds beside its flow
+
+Read by `size_of` on a 64-bit host, and held by every link of a build that names the feature. Neither
+is in an image of the zenoh-pico preset, and neither is taken up here.
+
+| feature | held by | bytes a link | what |
+|---|---|---:|---|
+| `ws` | every link over streams, a `tcp/` one too | 368 | `WsFraming` in `StreamFraming`: mask keys, control frame, opening key |
+| `link-interfaces` | every link | 504 | `LinkSubject`: the names of its interfaces, as many as the build's limit says |
+| `transport-qos` | every link | 168 | ten records of 24 B in its ring's book for three |
+
+A link given a spare word and a second framing turns the three tests of these sizes red: 376 B
+against its parts' 368, a stream's state of 808 against 440, and 1,136 against a bound of 816.
+
+### 8.5 The one interface of a link (`drv-ask`)
+
+The interface an endpoint names and the one an unpinned group link takes were each asked by a copy
+of `first_interface_in`: a buffer of one place, the walk, and the answer copied out of it. One body
+asks for both, as a link opens: api 128 B smaller, its RAM the same. A build that joins no group
+has the first question alone and keeps the body in its caller, where a call of it cost 160 B.
+
+Not this: one body to read an `int` socket option, as `set_option_bytes` sets one. With it the
+connect's error and the MSS read by one call, api is 16 B larger.
+
+Nor, for now, the address a stack binds its sockets at (`IpLinks::local`). Every product gives the
+unspecified one, and without it api was 192 B smaller in a build of its own; but `IpLinks::new`
+takes it, so some hundred calls in the tests of other lanes' files change with it.

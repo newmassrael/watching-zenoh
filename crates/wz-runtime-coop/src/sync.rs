@@ -122,6 +122,10 @@ pub trait LockKind: 'static {
     /// says nothing of its engine's threads.
     const LINKS_WAIT_FOR_ROOM: bool = false;
 
+    /// Whether every send of a session of this kind ends in the call that makes it
+    /// (`SessionRuntime::SENDS_END_IN_CALL`).
+    const SENDS_END_IN_CALL: bool = false;
+
     /// The form a value of `T` is lent in.
     type Mutex<T>: Send + Sync + 'static
     where
@@ -173,6 +177,22 @@ pub trait LockKind: 'static {
     fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
         source: S,
     ) -> Result<EntropyCell<Self::SharedCount>, usize>;
+
+    /// What a source of `S` is held in behind the handles of [`Self::SharedCount`]: the value
+    /// whose cell [`Self::place_entropy`] makes, of a size the plan of a session reads.
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static>;
+
+    /// [`Self::hold_entropy`], its cell made at `at` ([`crate::link_cells::CellRc::in_place`]),
+    /// a cell of a [`Self::EntropyHeld`] of `S` counted as [`Self::SharedCount`] counts.
+    ///
+    /// # Safety
+    /// As `CellRc::in_place`'s, for that cell.
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount>;
 
     /// How the actions of a link of a session of this kind hold its two halves, the link's state
     /// and the session's kernel (`SessionRuntime::Shared`): beside them in their own cell,
@@ -263,6 +283,26 @@ pub trait Holders: 'static {
         source: S,
     ) -> Result<EntropyCell<Self::SharedCount>, usize>;
 
+    /// [`LockKind::EntropyHeld`] of a [`Confined`] kind whose owner is `O`.
+    #[cfg(not(feature = "session-slot"))]
+    type EntropyHeld<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    >;
+
+    /// [`LockKind::place_entropy`] of a [`Confined`] kind whose owner is `O`.
+    ///
+    /// # Safety
+    /// As [`LockKind::place_entropy`]'s.
+    #[cfg(not(feature = "session-slot"))]
+    unsafe fn place_entropy<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    >(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount>;
+
     /// [`LockKind::Flag`].
     type Flag: wz_session_core::byte_cells::CellFlag + Send;
 
@@ -344,6 +384,25 @@ impl<W: wz_session_core::runtime_cell::WordCell + Send + 'static> Holders for He
         source: S,
     ) -> Result<EntropyCell<Self::SharedCount>, usize> {
         crate::session_runtime::try_held_by_one_task(source)
+    }
+
+    #[cfg(not(feature = "session-slot"))]
+    type EntropyHeld<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    > = core::cell::RefCell<S>;
+
+    #[cfg(not(feature = "session-slot"))]
+    #[inline]
+    unsafe fn place_entropy<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    >(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { crate::session_runtime::placed_by_one_task(source, at) }
     }
 
     type Flag = core::cell::Cell<bool>;
@@ -434,6 +493,25 @@ impl Holders for HeldByThreads {
         source: S,
     ) -> Result<EntropyCell<Self::SharedCount>, usize> {
         crate::session_runtime::try_held_across_threads(OwnerHeld::<S, O>::new(source))
+    }
+
+    #[cfg(not(feature = "session-slot"))]
+    type EntropyHeld<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    > = OwnerHeld<S, O>;
+
+    #[cfg(not(feature = "session-slot"))]
+    #[inline]
+    unsafe fn place_entropy<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    >(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { crate::session_runtime::placed_across_threads(OwnerHeld::<S, O>::new(source), at) }
     }
 
     type Flag = crate::atomic::AtomicBool;
@@ -671,6 +749,20 @@ impl LockKind for Shared {
         crate::session_runtime::try_held_by_one_task(source)
     }
 
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static> =
+        core::cell::RefCell<S>;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { crate::session_runtime::placed_by_one_task(source, at) }
+    }
+
     // A value of a lock of its own is held as the profile holds every value it lends: the
     // profile's lock, which a try finds held on a host while another thread has it.
     #[cfg(feature = "session-unicast")]
@@ -727,6 +819,10 @@ pub unsafe trait ConfinedOwner: 'static {
     /// ([`LockKind::LINKS_WAIT_FOR_ROOM`]): an owner whose one thread runs one link says so.
     const LINKS_WAIT_FOR_ROOM: bool = false;
 
+    /// Whether every send of the owner's sessions ends in the call that makes it
+    /// ([`LockKind::SENDS_END_IN_CALL`]).
+    const SENDS_END_IN_CALL: bool = false;
+
     /// The lock of a face's place in a runtime of this owner ([`LockKind::PlaceLock`]): a flag
     /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
     /// send on a face is made beside that lock.
@@ -753,6 +849,7 @@ pub struct Confined<O: ConfinedOwner>(PhantomData<fn() -> O>);
 #[cfg(feature = "runtime")]
 impl<O: ConfinedOwner> LockKind for Confined<O> {
     const LINKS_WAIT_FOR_ROOM: bool = O::LINKS_WAIT_FOR_ROOM;
+    const SENDS_END_IN_CALL: bool = O::SENDS_END_IN_CALL;
 
     type Mutex<T>
         = OwnerHeld<T, O>
@@ -790,6 +887,20 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
         source: S,
     ) -> Result<EntropyCell<Self::SharedCount>, usize> {
         <O::Holders as Holders>::hold_entropy::<S, O>(source)
+    }
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static> =
+        <O::Holders as Holders>::EntropyHeld<S, O>;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { <O::Holders as Holders>::place_entropy::<S, O>(source, at) }
     }
 
     // A value of a lock of its own is held as the owner's holders hold such values
@@ -847,6 +958,7 @@ pub struct LinksOnHeap<K: LockKind>(PhantomData<fn() -> K>);
 ))]
 impl<K: LockKind> LockKind for LinksOnHeap<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+    const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 
     type Mutex<T>
         = K::Mutex<T>
@@ -905,6 +1017,20 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
     ) -> Result<EntropyCell<Self::SharedCount>, usize> {
         K::hold_entropy(source)
     }
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static> =
+        K::EntropyHeld<S>;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { K::place_entropy(source, at) }
+    }
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
@@ -946,6 +1072,7 @@ pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
 ))]
 impl<K: LockKind> LockKind for LinksLent<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+    const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 
     type Mutex<T>
         = K::Mutex<T>
@@ -1004,6 +1131,20 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     ) -> Result<EntropyCell<Self::SharedCount>, usize> {
         K::hold_entropy(source)
     }
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static> =
+        K::EntropyHeld<S>;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { K::place_entropy(source, at) }
+    }
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
@@ -1045,6 +1186,7 @@ pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
 ))]
 impl<K: LockKind> LockKind for LinksPiped<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+    const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
 
     type Mutex<T>
         = K::Mutex<T>
@@ -1102,6 +1244,20 @@ impl<K: LockKind> LockKind for LinksPiped<K> {
         source: S,
     ) -> Result<EntropyCell<Self::SharedCount>, usize> {
         K::hold_entropy(source)
+    }
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static> =
+        K::EntropyHeld<S>;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> EntropyCell<Self::SharedCount> {
+        // SAFETY: the caller's.
+        unsafe { K::place_entropy(source, at) }
     }
     type Halves = K::Halves;
     type Flag = K::Flag;

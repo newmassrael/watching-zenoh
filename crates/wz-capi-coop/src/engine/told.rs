@@ -80,11 +80,10 @@ pub(super) struct ReadRow {
     /// Where the row lies, for what is read of its link beside it.
     #[cfg(feature = "link-facts")]
     at: RowAt,
-    /// The change the row tells of the face; an arrival for a row read as it stands.
-    pub(super) kind: FaceEventKind,
-    /// The row with the texts it names, numbered by none: the hand-out numbers a change it takes
-    /// out (`FacePlane::take_next`).
-    pub(super) told: NumberedRow,
+    /// The change the row tells of the face, an arrival for a row read as it stands, and the row
+    /// with the texts it names, numbered by none: the hand-out numbers a change it takes out
+    /// (`FacePlane::take_next`).
+    pub(super) change: (FaceEventKind, NumberedRow),
 }
 
 /// The cells of the faces the session holds changes untold in, each [`SEATS_PER_CELL`] changes at
@@ -175,56 +174,18 @@ impl RowAt {
     }
 }
 
-/// The choice of the row asked for by its cursor among those a walk offers it.
-struct Pick {
-    /// What is asked for, its cursor counted down by each row passed.
-    asked: AskedRow,
-    /// The row chosen.
-    found: Option<RowAt>,
-}
-
-impl Pick {
-    /// Offer the row at `at`, which `stands` as the reader asks. Whether the walk ends on it. A
-    /// change untold is asked of the plane's queue, never of a walk, so none is chosen for it.
-    /// The rows are walked in more than one walk (the faces', then the groups' members), so a
-    /// pick that found its row ends every walk after it, which leaves the row chosen.
-    fn offer(&mut self, at: RowAt, stands: bool) -> bool {
-        if self.found.is_some() {
-            return true;
-        }
-        let (AskedRow::Standing(left) | AskedRow::Announced(left)) = &mut self.asked else {
-            return false;
-        };
-        if !stands {
-            return false;
-        }
-        match left.checked_sub(1) {
-            Some(rest) => {
-                *left = rest;
-                false
-            }
-            None => {
-                self.found = Some(at);
-                true
-            }
-        }
-    }
-}
-
-/// The row of the face whose row is `face`, as `asked` reads it: `None` for a face that does
-/// not stand so, and for one asked for its change, whose row the change names.
+/// The row of the face whose row is `face`, as it was `announced` or as it stands: `None` for a
+/// face that does not stand so.
 fn face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
-    asked: AskedRow,
+    announced: bool,
 ) -> Option<&FaceLinkRow> {
-    match asked {
-        AskedRow::Untold => return None,
-        AskedRow::Standing(_) => {}
-        AskedRow::Announced(_) => match face.told.untold.announced() {
+    if announced {
+        match face.told.untold.announced() {
             Announced::Absent => return None,
             Announced::As(row) => return Some(row),
             Announced::AsItStands => {}
-        },
+        }
     }
     FaceRec::facts(face)?.standing_row()
 }
@@ -371,171 +332,140 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A change told by no row (an arrival whose row went with its facts before it was told, a
         // watch having come between, or a cell that holds no change for its seat) is told nothing:
         // the next one is looked for.
-        loop {
+        'next: loop {
+            // The names of the ends of a row that is of a joined link, not its face's own.
             #[cfg(wz_face_joins)]
-            let mut joined: Option<FaceLinkRow> = None;
-            #[cfg(wz_face_joins)]
-            let mut joined_names = EndNames::default();
-            let at = if let AskedRow::Untold = asked {
-                RowAt::of_seat(self.watchers.next_seat()?)
-            } else {
-                let mut pick = Pick { asked, found: None };
+            let mut joined_names: Option<EndNames> = None;
+            let (at, kind, row, said) = 'found: {
+                let (mut left, announced) = match asked {
+                    AskedRow::Standing(at) => (at, false),
+                    AskedRow::Announced(at) => (at, true),
+                    AskedRow::Untold => {
+                        let at = RowAt::of_seat(self.watchers.next_seat()?);
+                        match at {
+                            RowAt::Face(place) => {
+                                let Some(place) = self.faces.face_mut(place) else {
+                                    continue 'next;
+                                };
+                                let (kind, row) = match place.told.untold.take_first() {
+                                    Some(UntoldChange::Came(went)) => {
+                                        (FaceEventKind::Up, went.or_else(|| place.facts.get()?.row))
+                                    }
+                                    Some(UntoldChange::Went(row)) => {
+                                        (FaceEventKind::Down, Some(row))
+                                    }
+                                    None => continue 'next,
+                                };
+                                break 'found (at, kind, row, said_at(&place.told));
+                            }
+                            // A link that joined is told by the row it joined as, or by the row it
+                            // went as when its departure is untold too; the face's own link, lost
+                            // while joined links carry the face, by the row the face came up with.
+                            // Read through the names kept as the link changed, not the place's,
+                            // which may name another link by now.
+                            #[cfg(wz_face_joins)]
+                            RowAt::Link(place) => {
+                                let Some(place) = self.faces.face_mut(place) else {
+                                    continue 'next;
+                                };
+                                let (kind, told) = match place.told.links.take_first() {
+                                    Some(UntoldChange::Came(went)) => (
+                                        FaceEventKind::LinkUp,
+                                        went.or_else(|| place.told.joined.clone()),
+                                    ),
+                                    Some(UntoldChange::Went(told)) => {
+                                        (FaceEventKind::LinkDown, Some(told))
+                                    }
+                                    None => continue 'next,
+                                };
+                                let (row, names) = told.unzip();
+                                joined_names = names;
+                                break 'found (at, kind, row, Said::default());
+                            }
+                            #[cfg(feature = "group")]
+                            RowAt::Member(place, row) => {
+                                let Some(group) = group_at(&self.faces, place) else {
+                                    continue 'next;
+                                };
+                                let Some((change, facts)) =
+                                    group.changes(row).and_then(|changes| changes.take_first())
+                                else {
+                                    continue 'next;
+                                };
+                                let kind = match change {
+                                    UntoldChange::Came(_) => FaceEventKind::Up,
+                                    UntoldChange::Went(()) => FaceEventKind::Down,
+                                };
+                                let row = self.member_row(group.row(), &facts);
+                                break 'found (at, kind, Some(row), Said::default());
+                            }
+                        }
+                    }
+                };
+                // Each row that stands so is read once, as the walk meets it, and counts the
+                // cursor down; the one met with none left to pass is the row asked for.
                 for (at, place) in self.faces.placed() {
-                    let stands = face_row(place, asked).is_some();
+                    let Some(row) = face_row(place, announced) else {
+                        continue;
+                    };
                     // A face that holds joined links stands by a row for each of them.
                     #[cfg(wz_face_joins)]
-                    if let (true, AskedRow::Standing(left)) = (stands, &mut pick.asked) {
-                        match joined_row_at(direct, at, *left, &mut joined_names) {
+                    if !announced {
+                        let mut names = EndNames::default();
+                        match joined_row_at(direct, at, left, &mut names) {
                             Some(Ok(row)) => {
-                                joined = Some(row);
-                                pick.found = Some(RowAt::Face(at));
-                                break;
+                                joined_names = Some(names);
+                                let at = RowAt::Face(at);
+                                break 'found (at, FaceEventKind::Up, Some(row), Said::default());
                             }
                             Some(Err(links)) => {
-                                *left = left.saturating_sub(links);
+                                left = left.saturating_sub(links);
                                 continue;
                             }
                             None => {}
                         }
                     }
-                    if pick.offer(RowAt::Face(at), stands) {
-                        break;
-                    }
+                    let Some(rest) = left.checked_sub(1) else {
+                        let at = RowAt::Face(at);
+                        break 'found (at, FaceEventKind::Up, Some(*row), Said::default());
+                    };
+                    left = rest;
                 }
                 #[cfg(feature = "group")]
-                'groups: for (at, group) in groups_of(&self.faces).placed() {
+                for (at, group) in groups_of(&self.faces).placed() {
                     for row in 0..group.member_rows() {
-                        let stands = match asked {
-                            AskedRow::Standing(_) => group.member(row).is_some(),
-                            AskedRow::Announced(_) | AskedRow::Untold => group
-                                .changes(row)
-                                .is_some_and(|changes| changes.announced().is_some()),
-                        };
-                        if pick.offer(RowAt::Member(at, row), stands) {
-                            break 'groups;
-                        }
-                    }
-                }
-                pick.found?
-            };
-            let read = 'read: {
-                match at {
-                    RowAt::Face(at) => {
-                        // The change is taken with the table borrowed unique, and the names read
-                        // after with it shared: the texts read the groups' endpoints from the same
-                        // table (`FaceTable::group_store`).
-                        let mut untold = None;
-                        if let AskedRow::Untold = asked {
-                            let Some(place) = self.faces.face_mut(at) else {
-                                break 'read None;
-                            };
-                            untold = Some(match place.told.untold.take_first() {
-                                Some(UntoldChange::Came(went)) => {
-                                    (FaceEventKind::Up, went.or_else(|| place.facts.get()?.row))
-                                }
-                                Some(UntoldChange::Went(row)) => (FaceEventKind::Down, Some(row)),
-                                None => break 'read None,
-                            });
-                        }
-                        let Some(place) = self.faces.face(at) else {
-                            break 'read None;
-                        };
-                        let names = &place.up.names;
-                        if let Some((kind, row)) = untold {
-                            Some((kind, row, Some(names), said_at(&place.told)))
+                        let member = if announced {
+                            group.changes(row).and_then(|changes| changes.announced())
                         } else {
-                            #[cfg(wz_face_joins)]
-                            let (row, names) = match joined {
-                                Some(row) => (row, &joined_names),
-                                None => match face_row(place, asked) {
-                                    Some(row) => (*row, names),
-                                    None => break 'read None,
-                                },
-                            };
-                            #[cfg(not(wz_face_joins))]
-                            let Some(&row) = face_row(place, asked) else {
-                                break 'read None;
-                            };
-                            Some((FaceEventKind::Up, Some(row), Some(names), Said::default()))
-                        }
+                            group.member(row)
+                        };
+                        let Some(facts) = member else {
+                            continue;
+                        };
+                        let Some(rest) = left.checked_sub(1) else {
+                            let at = RowAt::Member(at, row);
+                            let row = self.member_row(group.row(), &facts);
+                            break 'found (at, FaceEventKind::Up, Some(row), Said::default());
+                        };
+                        left = rest;
                     }
-                    // A link that joined is told by the row it joined as, or by the row it went as
-                    // when its departure is untold too; the face's own link, lost while joined
-                    // links carry the face, by the row the face came up with. Read through the
-                    // names kept as the link changed, not the place's, which may name another link
-                    // by now.
-                    #[cfg(wz_face_joins)]
-                    RowAt::Link(place_at) => {
-                        let Some(place) = self.faces.face_mut(place_at) else {
-                            break 'read None;
-                        };
-                        let (kind, told) = match place.told.links.take_first() {
-                            Some(UntoldChange::Came(went)) => (
-                                FaceEventKind::LinkUp,
-                                went.or_else(|| place.told.joined.clone()),
-                            ),
-                            Some(UntoldChange::Went(told)) => (FaceEventKind::LinkDown, Some(told)),
-                            None => break 'read None,
-                        };
-                        self.let_go_if_spent(place_at);
-                        let Some((row, names)) = told else {
-                            break 'read None;
-                        };
-                        let (row, texts) = LinkTexts::read(&row, &names);
-                        return Some(ReadRow {
-                            #[cfg(feature = "link-facts")]
-                            at,
-                            kind,
-                            told: NumberedRow::new(0, row, texts),
-                        });
-                    }
-                    #[cfg(feature = "group")]
-                    RowAt::Member(at, row) => {
-                        let Some(group) = group_at(&self.faces, at) else {
-                            break 'read None;
-                        };
-                        let found = match asked {
-                            AskedRow::Standing(_) => {
-                                group.member(row).map(|facts| (FaceEventKind::Up, facts))
-                            }
-                            AskedRow::Announced(_) => group
-                                .changes(row)
-                                .and_then(|changes| changes.announced())
-                                .map(|facts| (FaceEventKind::Up, facts)),
-                            AskedRow::Untold => group
-                                .changes(row)
-                                .and_then(|changes| changes.take_first())
-                                .map(|(change, facts)| {
-                                    let kind = match change {
-                                        UntoldChange::Came(_) => FaceEventKind::Up,
-                                        UntoldChange::Went(()) => FaceEventKind::Down,
-                                    };
-                                    (kind, facts)
-                                }),
-                        };
-                        let Some((kind, facts)) = found else {
-                            break 'read None;
-                        };
-                        let row = self.member_row(group.row(), &facts);
-                        Some((kind, Some(row), None, Said::default()))
-                    }
-                }
-            };
-            // A change untold whose cell held none is passed for the next; a row asked for by its
-            // cursor that is not there is none.
-            let Some((kind, row, names, said)) = read else {
-                if let AskedRow::Untold = asked {
-                    continue;
                 }
                 return None;
             };
-            #[cfg(feature = "group")]
-            let groups: &dyn group::GroupEndpoints = self.faces.group_store();
             let told = row.map(|row| {
+                let names = match at {
+                    RowAt::Face(at) => self.faces.face(at).map(|place| &place.up.names),
+                    #[cfg(wz_face_joins)]
+                    RowAt::Link(_) => None,
+                    #[cfg(feature = "group")]
+                    RowAt::Member(..) => None,
+                };
+                #[cfg(wz_face_joins)]
+                let names = joined_names.as_ref().or(names);
                 let texts = FaceTexts {
                     names,
                     #[cfg(feature = "group")]
-                    groups,
+                    groups: self.faces.group_store(),
                 };
                 LinkTexts::read(&row, &texts)
             });
@@ -544,12 +474,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let (RowAt::Face(at), AskedRow::Untold) = (at, asked) {
                 self.let_go_if_spent(at);
             }
+            #[cfg(wz_face_joins)]
+            if let RowAt::Link(at) = at {
+                self.let_go_if_spent(at);
+            }
             if let Some((row, texts)) = told {
                 return Some(ReadRow {
                     #[cfg(feature = "link-facts")]
                     at,
-                    kind,
-                    told: numbered(row, texts, said),
+                    change: (kind, numbered(row, texts, said)),
                 });
             }
         }
@@ -561,7 +494,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)> {
-        let ReadRow { at, told, .. } = self.read_row(AskedRow::Standing(at), direct)?;
+        let ReadRow {
+            at,
+            change: (_, told),
+        } = self.read_row(AskedRow::Standing(at), direct)?;
         let (said, side) = match at {
             RowAt::Face(at) => {
                 let place = self.faces.face(at)?;
@@ -760,15 +696,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         for (_, filter) in app.kept_write_filters().into_iter().flat_map(|f| f.iter()) {
-            let Some(interest) = filter.interest().filter(|_| filter.is_entitys()) else {
+            if !filter.asks_peers() || !filter.is_entitys() {
                 continue;
-            };
-            match interest.kind {
-                wz_session_core::session_tables::InterestKind::Subscribers => {
-                    own.publishers.push(interest.key)
+            }
+            match filter.plane() {
+                wz_session_core::session_tables::Plane::Subscribers => {
+                    own.publishers.push(filter.key())
                 }
-                wz_session_core::session_tables::InterestKind::Queryables => {
-                    own.queriers.push(interest.key)
+                wz_session_core::session_tables::Plane::Queryables { .. } => {
+                    own.queriers.push(filter.key())
                 }
             }
         }
@@ -1052,19 +988,8 @@ mod snapshot_tests {
 }
 
 #[cfg(test)]
-mod pick_tests {
+mod seat_tests {
     use super::*;
-
-    /// The place of the row `pick` chose.
-    fn found(pick: &Pick) -> Option<usize> {
-        match pick.found? {
-            RowAt::Face(at) => Some(at),
-            #[cfg(wz_face_joins)]
-            RowAt::Link(_) => None,
-            #[cfg(feature = "group")]
-            RowAt::Member(..) => None,
-        }
-    }
 
     /// The row whose cell a seat is, as `RowAt::of_seat` reads it.
     fn place_of(seat: Seat) -> (u8, usize, usize) {
@@ -1113,78 +1038,6 @@ mod pick_tests {
                 RowAt::Member(at, row) => (2, at, row),
             };
             assert_eq!(back, cell, "{seat:?} names its cell back");
-        }
-    }
-
-    /// A row once chosen stays chosen: every row offered after it, in the faces' walk or the
-    /// members' walk that follows it, ends the walk and replaces nothing, whether the row was
-    /// chosen by its cursor or beside it (a face's joined link, chosen with the cursor left).
-    /// Turned red by an `offer` that counts on past a row found.
-    #[test]
-    fn a_row_found_ends_every_walk_after_it() {
-        #[cfg(feature = "group")]
-        let after = [RowAt::Face(2), RowAt::Member(0, 0), RowAt::Member(0, 1)];
-        #[cfg(not(feature = "group"))]
-        let after = [RowAt::Face(2), RowAt::Face(3)];
-        for asked in [AskedRow::Standing, AskedRow::Announced] {
-            let mut pick = Pick {
-                asked: asked(0),
-                found: None,
-            };
-            assert!(pick.offer(RowAt::Face(1), true), "the walk ends on its row");
-            for at in after {
-                assert!(pick.offer(at, true), "a walk after it ends at once");
-                assert_eq!(found(&pick), Some(1), "the row chosen stays");
-            }
-            let mut beside = Pick {
-                asked: asked(2),
-                found: Some(RowAt::Face(4)),
-            };
-            for at in after {
-                assert!(beside.offer(at, true), "a walk after it ends at once");
-                assert_eq!(
-                    found(&beside),
-                    Some(4),
-                    "the row chosen beside the cursor stays"
-                );
-            }
-        }
-    }
-
-    /// A change untold is asked of the plane's queue: a walk offered rows for one chooses none
-    /// and is never ended by one. Turned red by a walk that picks a change untold itself.
-    #[test]
-    fn a_walk_chooses_no_change_untold() {
-        let mut pick = Pick {
-            asked: AskedRow::Untold,
-            found: None,
-        };
-        for at in 0..3 {
-            assert!(!pick.offer(RowAt::Face(at), true), "the walk ended");
-        }
-        assert_eq!(found(&pick), None);
-    }
-
-    /// The row asked for by its cursor is the one that many rows that stand come before; the walk
-    /// ends on it, and a cursor past the last finds none. Turned red by a cursor that counts a row
-    /// that does not stand.
-    #[test]
-    fn a_cursor_counts_the_rows_that_stand_alone() {
-        for asked in [AskedRow::Standing, AskedRow::Announced] {
-            let rows = [(0, false), (1, true), (2, false), (3, true)];
-            let walk = |cursor| {
-                let mut pick = Pick {
-                    asked: asked(cursor),
-                    found: None,
-                };
-                let ended = rows
-                    .iter()
-                    .position(|&(at, stands)| pick.offer(RowAt::Face(at), stands));
-                (ended, found(&pick))
-            };
-            assert_eq!(walk(0), (Some(1), Some(1)), "the first that stands");
-            assert_eq!(walk(1), (Some(3), Some(3)), "the second");
-            assert_eq!(walk(2), (None, None), "past the last");
         }
     }
 }

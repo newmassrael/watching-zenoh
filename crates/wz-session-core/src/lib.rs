@@ -172,12 +172,7 @@ pub mod dropped;
 // canon core (`canonize_keyexpr` +
 // the per-chunk state machine) now backs its two output buffers onto
 // `bounded::BoundedString` / `bounded::BoundedVec`, so registry
-// pattern canonicalization exists on the MCU no-heap profile. The
-// outbound zenoh-pico-safety gate
-// (`check_outbound_keyexpr_pico_safe`
-// + `OutboundKeyexprError`)
-// stays `alloc`-gated: it guards the outbound DECLARE *wire emit*
-// path, which is AP-retention per the Track 2 borrow boundary.
+// pattern canonicalization exists on the MCU no-heap profile.
 pub mod keyexpr_canon;
 
 // The keyexpr wildcard matcher (`keyexpr_matches`, `keyexpr_intersects`, `keyexpr_includes`),
@@ -423,10 +418,6 @@ pub mod key_allowance;
 
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
-
-// What a session holds a key it declares to before a face is told it. Unconditional: the tables'
-// own declaration step reads it in every build. Documented from inside.
-pub mod outbound_key_gate;
 
 // How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
@@ -1305,8 +1296,7 @@ pub mod wire_dialect;
 #[cfg(feature = "alloc")]
 pub mod metadata;
 
-// Typed reject for the outbound DECLARE-side gate (R300). Uses
-// OutboundKeyexprError (alloc-bound) so the module is alloc-gated.
+// Why a declaration was not sent.
 #[cfg(feature = "storage-profile")]
 pub mod send_declare_error;
 
@@ -1489,7 +1479,7 @@ pub mod wire;
 pub mod driver_loop;
 
 // R311y784 / R311y787 — the multicast departure observer surface
-// (`MulticastPeerId` / `MulticastPeerLost` / `MulticastPeerLostReason`).
+// (`MulticastPeerLost` / `MulticastPeerLostReason`).
 // Authored inside [`driver_loop`] and moved out of it: the types are
 // allocation-free, but their PRODUCER is `multicast_dispatch`, which
 // compiles on the no-alloc MCU profile where the alloc-gated `driver_loop`
@@ -1500,17 +1490,6 @@ pub mod driver_loop;
 // `session-multicast`-gated and absent from the default-feature rustdoc run
 // Layer C1bz measures.)
 pub mod multicast_peer_lost;
-
-// R2728 (§5.21 `router-multicast-faces`) — the multicast ARRIVAL observer
-// surface (`MulticastPeerArrived`), the admitting twin of
-// [`multicast_peer_lost`]. Ungated and allocation-free for the same reason
-// that one is: its producer is the multicast Router, which compiles on the
-// no-alloc MCU profile where `driver_loop` does not exist.
-//
-// (`multicast_dispatch` is a code span, not an intra-doc link: it is
-// `session-multicast`-gated and absent from the default-feature rustdoc run
-// Layer C1bz measures.)
-pub mod multicast_peer_arrived;
 
 // Inbound transport-frame decode SSOT (`parse_inbound` + `InboundFrame`
 // + `decode_ext_chain`) and the FSM-event projection

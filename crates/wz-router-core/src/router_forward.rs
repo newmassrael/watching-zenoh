@@ -357,14 +357,12 @@ use wz_routing_graph::{
 };
 use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
-#[cfg(feature = "router-multicast-faces")]
-use wz_session_core::driver_loop::MulticastPeerId;
 use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
-use wz_session_core::keyexpr_canon::{into_canon_form, is_canon, KeyexprDialect};
+use wz_session_core::keyexpr_canon::{into_canon_form, is_canon};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::lent_control::{LentDeclaration, LiteralKeyexpr};
 use wz_session_core::linkstate_oam::{
@@ -380,6 +378,8 @@ use wz_session_core::push_routing_context::read_push_source;
 use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
 use wz_session_core::send_wire_error::SendWireError;
+#[cfg(feature = "router-multicast-faces")]
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::peer_key;
 use wz_session_core::wire_id::EntityId;
 #[cfg(test)]
@@ -448,6 +448,7 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use crate::routing_spans;
 use crate::tick::{RouterClock, Tick};
 #[cfg(test)]
 use test_engine::SessionFaces;
@@ -514,7 +515,6 @@ mod peer_differential_tests;
 mod peer_network_tests;
 #[cfg(test)]
 mod policy_tests;
-mod routing_spans;
 mod shed;
 #[cfg(test)]
 mod shed_tests;
@@ -2316,7 +2316,7 @@ struct GroupMember {
 impl GroupMember {
     /// Name the member the multicast RX dispatch reported, if it is a valid zid.
     #[cfg(feature = "router-multicast-faces")]
-    fn from_wire(from: Option<&MulticastPeerId>) -> Self {
+    fn from_wire(from: Option<&SessionZid>) -> Self {
         Self {
             zid: from.and_then(|id| Zid::try_from(id.as_slice()).ok()),
         }
@@ -2564,7 +2564,7 @@ fn push_in_canon_form(push: RoutedPush<'_, '_>, text: &str) -> Option<(String, P
 fn held_declared_key(form: RouterDeclaredKey, text: String) -> Option<String> {
     match wz_session_core::policy_binding::in_build(form) {
         RouterDeclaredKey::Canon => into_canon_form(text),
-        RouterDeclaredKey::AsGiven if is_canon(&text, KeyexprDialect::Pico) => Some(text),
+        RouterDeclaredKey::AsGiven if is_canon(&text) => Some(text),
         RouterDeclaredKey::AsGiven => into_canon_form(text.clone()).map(|_| text),
     }
 }
@@ -9062,7 +9062,7 @@ impl<
         let form = self.declare_form();
         // Upstream's `register_subscriber` of a hat is an instrumented function, and a test of
         // upstream counts the events it makes (`routing_spans`).
-        let span = routing_spans::register_subscriber(&region, declared.keyexpr());
+        let span = routing_spans::register_subscriber(region, declared.keyexpr());
         let registered = match declared {
             Declared::Sourced(sourced) => self.commit_register(
                 inbound,
@@ -9249,7 +9249,7 @@ impl<
     {
         let form = self.declare_form();
         // The queryable twin of the span `register_subscriber` opens.
-        let span = routing_spans::register_queryable(&region, declared.keyexpr());
+        let span = routing_spans::register_queryable(region, declared.keyexpr());
         let registered = self.moving_queryables(|this| match declared {
             Declared::Sourced(sourced) => this.commit_register(
                 inbound,
@@ -10557,7 +10557,7 @@ impl<
         // the one key it is routed by. The face's alias names the text as declared, so its legs
         // are not the form's.
         let canonized;
-        let (push, keyexpr, alias) = if is_canon(&keyexpr, KeyexprDialect::Pico) {
+        let (push, keyexpr, alias) = if is_canon(&keyexpr) {
             (push, keyexpr, alias)
         } else {
             let Some((form, held)) = push_in_canon_form(push, &keyexpr) else {
@@ -17218,7 +17218,7 @@ impl<
         priority: Priority,
         reliable: bool,
         push: &PushOwned,
-        from: Option<&MulticastPeerId>,
+        from: Option<&SessionZid>,
     ) {
         // R311y227 — a multicast-received Push re-injects at the priority its frame
         // carried (the decoded ext_qos band surfaced by `multicast_rx`; DEFAULT on
@@ -17281,7 +17281,7 @@ impl<
         &self,
         reliable: bool,
         request: &RequestOwned,
-        from: Option<&MulticastPeerId>,
+        from: Option<&SessionZid>,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) {
         // As the Push twin above: the group's chain, by the group's link, before anything counts
@@ -17758,7 +17758,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         priority: Priority,
         reliable: bool,
         push: &PushOwned,
-        from: Option<&MulticastPeerId>,
+        from: Option<&SessionZid>,
     ) {
         // The subscribers of the node's own session are handed what the group brought once the
         // tables are let go, as a face's frame does: a callback may declare. Declared before
@@ -17779,7 +17779,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         &self,
         reliable: bool,
         request: &RequestOwned,
-        from: Option<&MulticastPeerId>,
+        from: Option<&SessionZid>,
     ) {
         // The queryables of the node's own session are called once the tables are let go, as
         // for a face's frame. Declared before the tables are taken, so that it ends after.
@@ -24985,7 +24985,7 @@ mod tests {
 
         let push =
             wz_session_core::push_build::build_push_literal("demo/data", b"z").expect("push");
-        let sender = MulticastPeerId::from_wire(zid(0x03).as_slice());
+        let sender = SessionZid::new(zid(0x03).as_slice()).expect("a zid");
         fwd.route_mcast_ingress(Priority::DEFAULT, true, &push, Some(&sender));
 
         assert_eq!(
@@ -25011,7 +25011,7 @@ mod tests {
     #[test]
     fn a_group_member_that_is_a_node_is_carried_north_only_by_its_largest_gateway() {
         let (fwd, _sink_p, sink_r) = mcast_ingress_mesh_with_larger_gateway(zid(0x01));
-        let member = MulticastPeerId::from_wire(zid(0xAA).as_slice());
+        let member = SessionZid::new(zid(0xAA).as_slice()).expect("a zid");
         let push =
             wz_session_core::push_build::build_push_literal("demo/data", b"z").expect("push");
         fwd.route_mcast_ingress(Priority::DEFAULT, true, &push, Some(&member));
@@ -25030,7 +25030,7 @@ mod tests {
     #[test]
     fn a_group_member_that_is_no_node_is_carried_north() {
         let (fwd, _sink_p, sink_r) = mcast_ingress_mesh_with_larger_gateway(zid(0x01));
-        let member = MulticastPeerId::from_wire(zid(0xEE).as_slice());
+        let member = SessionZid::new(zid(0xEE).as_slice()).expect("a zid");
         let push =
             wz_session_core::push_build::build_push_literal("demo/data", b"z").expect("push");
         fwd.route_mcast_ingress(Priority::DEFAULT, true, &push, Some(&member));

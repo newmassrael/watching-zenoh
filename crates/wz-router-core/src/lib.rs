@@ -30,6 +30,10 @@ extern crate alloc;
 
 pub mod face;
 
+// The spans of upstream's routing, which the router opens round what it registers and a session
+// that is no node round what its link declares, on either engine; empty without `tracing-spans`.
+pub mod routing_spans;
+
 // The regions a node serves and the hat of each, and which messages cross between them: the
 // structure every routing table is keyed by.
 #[cfg(feature = "routing-regions")]

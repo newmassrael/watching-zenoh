@@ -328,10 +328,6 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.end_records();
     }
 
-    fn holds_datagram(&self) -> bool {
-        self.0.holds_datagram()
-    }
-
     fn reads_on(&self) -> bool {
         self.0.reads_on()
     }

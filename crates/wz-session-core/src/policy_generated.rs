@@ -3434,8 +3434,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("held-replies-at-deadline", Original::Zenoh, "deliver"),
     ("consolidation-tie", Original::ZenohC, "last"),
     ("consolidation-tie", Original::Zenoh, "last"),
-    ("keyexpr-canonical-only", Original::ZenohC, "on"),
-    ("keyexpr-canonical-only", Original::Zenoh, "on"),
     ("redeclared-key-announce", Original::ZenohC, "once"),
     ("redeclared-key-announce", Original::Zenoh, "once"),
     ("reply-err-key", Original::ZenohC, "query-key"),
@@ -3941,11 +3939,6 @@ pub struct SessionPolicy {
     /// mandatory, as every other zenoh body's reader does, and refuses the Reply only for a
     /// mandatory one.
     reply_ext_chain: ReplyExtChainBound,
-    /// `outbound-key-canon`. Upstream: zenoh-pico sends the text its key holds
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and
-    /// checks canon form only where its view of a key is made.
-    outbound_key_canon: OutboundKeyCanonBound,
     /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
     /// link: a listener's as it is added, failing the open where the listener must be added
     /// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
@@ -4228,7 +4221,6 @@ impl SessionPolicy {
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
             reply_ext_chain: Bound::build_default(),
-            outbound_key_canon: Bound::build_default(),
             tls_material_at_link: Bound::build_default(),
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
@@ -4325,7 +4317,6 @@ impl SessionPolicy {
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             consolidation_tie: Bound::inside(ConsolidationTie::of_original(original)),
-            keyexpr_canonical_only: Bound::inside(KeyexprCanonicalOnly::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
@@ -4483,11 +4474,6 @@ impl SessionPolicy {
             self,
             Self::select_consolidation_tie,
             ConsolidationTie::STATED,
-        )?;
-        pick.select(
-            self,
-            Self::select_keyexpr_canonical_only,
-            KeyexprCanonicalOnly::STATED,
         )?;
         pick.select(
             self,
@@ -5792,20 +5778,6 @@ impl SessionPolicy {
         value: ReplyExtChain,
     ) -> Result<(), OutsideDomain<ReplyExtChain>> {
         self.reply_ext_chain = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `outbound-key-canon` as this snapshot holds it: `true` for `on`.
-    pub const fn outbound_key_canon(&self) -> bool {
-        self.outbound_key_canon.get().is_on()
-    }
-
-    /// Selects `outbound-key-canon`, when the build's domain holds `value`.
-    pub fn select_outbound_key_canon(
-        &mut self,
-        value: OutboundKeyCanon,
-    ) -> Result<(), OutsideDomain<OutboundKeyCanon>> {
-        self.outbound_key_canon = Bound::select(value)?;
         Ok(())
     }
 
@@ -16132,131 +16104,6 @@ impl PolicyField for ReplyExtChain {
     }
 }
 
-/// `outbound-key-canon` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutboundKeyCanon {
-    /// `off`.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl OutboundKeyCanon {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_OUTBOUND_KEY_CANON");
-        policy_bool(stated, false)
-    }
-}
-
-impl From<bool> for OutboundKeyCanon {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<OutboundKeyCanon> for bool {
-    fn from(value: OutboundKeyCanon) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for OutboundKeyCanon {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `outbound-key-canon` is held: in no byte when its domain is one value.
-type OutboundKeyCanonBound = Bound<OutboundKeyCanon, { OutboundKeyCanon::HELD }>;
-
-impl PolicyValue for OutboundKeyCanon {
-    const POLICY: &'static str = "outbound-key-canon";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "outbound-key-canon\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-outbound-key-canon"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::Visible;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl OutboundKeyCanon {
-    /// The domain the build states of `outbound-key-canon`, read as though it carried
-    /// `carries-outbound-key-canon`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, which runs none of that code, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-const _: () = assert!(
-    OutboundKeyCanon::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<OutboundKeyCanon>(OutboundKeyCanon::DEFAULT as usize),
-    "the default of outbound-key-canon is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-#[cfg(feature = "carries-outbound-key-canon")]
-impl PolicyField for OutboundKeyCanon {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::OutboundKeyCanon);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_outbound_key_canon(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.outbound_key_canon.get()
-    }
-}
-
 /// `tls-material-at-link` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsMaterialAtLink {
@@ -16964,7 +16811,7 @@ impl KeyexprCanonicalOnly {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY");
-        policy_bool(stated, false)
+        policy_bool(stated, true)
     }
 }
 
@@ -17002,21 +16849,10 @@ impl PolicyValue for KeyexprCanonicalOnly {
         ],
         Self::DEFAULT as usize,
         BUILD_DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Runtime;
     const BINDING: Binding = Binding::Build;
@@ -17026,59 +16862,6 @@ impl PolicyValue for KeyexprCanonicalOnly {
 
     fn index(self) -> usize {
         self as usize
-    }
-}
-
-impl KeyexprCanonicalOnly {
-    /// Whether the build's environment states `keyexpr-canonical-only` (`WZ_POLICY_KEYEXPR_CANONICAL_ONLY`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else the declared default.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::Off;
-        };
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::Off,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::Off
-        } else {
-            own
-        }
     }
 }
 
@@ -19884,7 +19667,7 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 57] = [
+const CARRIED: [bool; 56] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19929,7 +19712,6 @@ const CARRIED: [bool; 57] = [
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
-    cfg!(feature = "carries-outbound-key-canon"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -20095,8 +19877,6 @@ pub enum SnapshotField {
     ExtBodyRules,
     #[cfg(feature = "carries-zenoh-session-rules")]
     ReplyExtChain,
-    #[cfg(feature = "carries-outbound-key-canon")]
-    OutboundKeyCanon,
     #[cfg(feature = "carries-tls-material-at-link")]
     TlsMaterialAtLink,
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20282,8 +20062,6 @@ impl SnapshotField {
             Self::ExtBodyRules => ExtBodyRules::NAMES,
             #[cfg(feature = "carries-zenoh-session-rules")]
             Self::ReplyExtChain => ReplyExtChain::NAMES,
-            #[cfg(feature = "carries-outbound-key-canon")]
-            Self::OutboundKeyCanon => OutboundKeyCanon::NAMES,
             #[cfg(feature = "carries-tls-material-at-link")]
             Self::TlsMaterialAtLink => TlsMaterialAtLink::NAMES,
             #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20477,8 +20255,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(ExtBodyRules, ext_body_rules),
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(ReplyExtChain, reply_ext_chain),
-    #[cfg(feature = "carries-outbound-key-canon")]
-    field_held!(OutboundKeyCanon, outbound_key_canon),
     #[cfg(feature = "carries-tls-material-at-link")]
     field_held!(TlsMaterialAtLink, tls_material_at_link),
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20667,8 +20443,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ExtBodyRules>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ReplyExtChain>(),
-    #[cfg(feature = "carries-outbound-key-canon")]
-    PolicyEntry::of::<OutboundKeyCanon>(),
     #[cfg(feature = "carries-tls-material-at-link")]
     PolicyEntry::of::<TlsMaterialAtLink>(),
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20721,7 +20495,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 118] = [
+pub const STATABLE_POLICY_NAMES: [&str; 117] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20811,7 +20585,6 @@ pub const STATABLE_POLICY_NAMES: [&str; 118] = [
     HandshakeRegions::NAMES,
     ExtBodyRules::NAMES,
     ReplyExtChain::NAMES,
-    OutboundKeyCanon::NAMES,
     TlsMaterialAtLink::NAMES,
     TlsEmptyRootsRefused::NAMES,
     DeclareQosExt::NAMES,
@@ -20982,8 +20755,6 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-ext-chain", "refuse"),
-        #[cfg(feature = "carries-outbound-key-canon")]
-        Statement::new("outbound-key-canon", "off"),
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -21169,8 +20940,6 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-ext-chain", "refuse"),
-        #[cfg(feature = "carries-outbound-key-canon")]
-        Statement::new("outbound-key-canon", "on"),
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -21222,7 +20991,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 124] = [
+const OWN_ZENOH_PICO: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21665,11 +21434,6 @@ const OWN_ZENOH_PICO: [OwnValue; 124] = [
         <ReplyExtChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "outbound-key-canon",
-        "off",
-        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "tls-material-at-link",
         "off",
         <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
@@ -21696,7 +21460,7 @@ const OWN_ZENOH_PICO: [OwnValue; 124] = [
     ),
     OwnValue::new(
         "keyexpr-canonical-only",
-        "off",
+        "on",
         <KeyexprCanonicalOnly as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21935,7 +21699,6 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("reply-ext-chain", "refuse"),
-        Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "off"),
         Statement::new("tls-empty-roots-refused", "on"),
         Statement::new("declare-qos-ext", "implied"),
@@ -21969,7 +21732,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 124] = [
+const OWN_ZENOH_C: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22410,11 +22173,6 @@ const OWN_ZENOH_C: [OwnValue; 124] = [
         "reply-ext-chain",
         "read-past",
         <ReplyExtChain as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "outbound-key-canon",
-        "off",
-        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tls-material-at-link",
@@ -22682,7 +22440,6 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("reply-ext-chain", "read-past"),
-        Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "on"),
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
@@ -22716,7 +22473,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 124] = [
+const OWN_ZENOH: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -23159,11 +22916,6 @@ const OWN_ZENOH: [OwnValue; 124] = [
         <ReplyExtChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "outbound-key-canon",
-        "off",
-        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "tls-material-at-link",
         "on",
         <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
@@ -23429,7 +23181,6 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("reply-ext-chain", "read-past"),
-        Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "on"),
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),

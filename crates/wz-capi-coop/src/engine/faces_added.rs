@@ -27,14 +27,14 @@ pub(super) enum Besides {
     /// The endpoints besides the one the dial role's face settles on are owed their faces once it
     /// is up or held.
     Owed,
-    /// The dial role's face is up or held: the endpoints besides the one it settled on are owed
-    /// their faces now, dialled by the look that found it so (`Session::look`).
-    Due,
-    /// They were dialled, every endpoint but the one in row `settled`, of whose faces those whose
-    /// rows `up` holds came up.
+    /// They are dialled, every endpoint but the one in row `settled` given a face in the order of
+    /// the rows as the session has a place for one, of whose faces those whose rows `up` holds
+    /// came up.
     Dialled {
         /// The row of the endpoint the dial role's face settled on, the one it dials from then on.
-        settled: u16,
+        settled: u8,
+        /// The first row not given its face yet: the rows below it were, the settled one apart.
+        next: u8,
         /// The rows whose faces came up, a bit each: a face that comes up again after its link
         /// was lost is the row it was, so it is counted once.
         up: RowsUp,
@@ -57,11 +57,10 @@ impl Besides {
     pub(super) fn dial_role_dials(self, row: usize) -> bool {
         match self {
             Self::Dialled { settled, .. } => usize::from(settled) == row,
-            Self::Unowed | Self::Owed | Self::Due => true,
+            Self::Unowed | Self::Owed => true,
         }
     }
 
-    /// Where a session that dials `dials` endpoints, held as `set` says, stands at its open.
     /// Note that the face dialled besides the dial role's to the endpoint in `row` came up, once
     /// they were dialled; a row past the rows a session dials is none of theirs.
     pub(super) fn came_up(&mut self, row: u16) {
@@ -77,7 +76,7 @@ impl Besides {
     /// dialled: each row below `dials` but the settled one whose face came up counts once, and
     /// no other row, so a face counted twice or a row of no endpoint can not stand for one missed.
     pub(super) fn short_of(self, dials: usize) -> bool {
-        let Self::Dialled { settled, up } = self else {
+        let Self::Dialled { settled, up, .. } = self else {
             return false;
         };
         // A byte of rows at a time: the rows below `dials` but the settled one are owed a face, and
@@ -95,6 +94,34 @@ impl Besides {
             })
     }
 
+    /// Whether the endpoints besides the dial role's are owed their faces now, that face's life at
+    /// `phase`: it stands up or held, and they were not dialled yet.
+    fn owes_at(self, phase: LinkPhase) -> bool {
+        matches!(self, Self::Owed) && matches!(phase, LinkPhase::Up | LinkPhase::Held)
+    }
+
+    /// The row of the next endpoint to be given its face, of the `dials` the session dials, the
+    /// settled one passed over. `None` once each was given one, and before they are dialled.
+    fn next_row(self, dials: usize) -> Option<u8> {
+        let Self::Dialled { settled, next, .. } = self else {
+            return None;
+        };
+        let row = if next == settled {
+            next.saturating_add(1)
+        } else {
+            next
+        };
+        (usize::from(row) < dials).then_some(row)
+    }
+
+    /// Note that the endpoint in `row`, the next one ([`Self::next_row`]), was given its face.
+    fn seated(&mut self, row: u8) {
+        if let Self::Dialled { next, .. } = self {
+            *next = row.saturating_add(1);
+        }
+    }
+
+    /// Where a session that dials `dials` endpoints, held as `set` says, stands at its open.
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
         if set == DialSet::Every && dials > 1 {
             Self::Owed
@@ -102,42 +129,6 @@ impl Besides {
             Self::Unowed
         }
     }
-
-    /// What a look at the dial role's face, its life at `phase`, makes of the endpoints besides it
-    /// before they are dialled: owed their faces now while that face is up or held, and owed once
-    /// it is again where it is neither. The look is the one place the dial role's life moves, so
-    /// nothing else reads that life for them.
-    pub(super) fn look_at(&mut self, phase: LinkPhase) {
-        if matches!(self, Self::Owed | Self::Due) {
-            *self = if matches!(phase, LinkPhase::Up | LinkPhase::Held) {
-                Self::Due
-            } else {
-                Self::Owed
-            };
-        }
-    }
-}
-
-/// What a face dialled beside the dial role's dials ([`AddedFaces::dial_face`]).
-pub(super) enum Beside<'a> {
-    /// The session's own endpoint in `row`, its life dialling it again while `retry` lasts
-    /// (`LinkRole::Added`): a dial the network refuses at once is the face's first try where the
-    /// retry lasts, and refuses the face otherwise.
-    Row {
-        /// The endpoint's row among those the session dials.
-        row: usize,
-        /// What is left of the dial role's retry.
-        retry: OpenRetry,
-    },
-    /// An endpoint named apart from the config (`Session::attach_face`, the gossip), for the node
-    /// `node` names where it names one: its life dials it once, and a dial the network refuses at
-    /// once refuses the face.
-    Named {
-        /// The endpoint's text, copied into the face's dial.
-        named: &'a LocatorText,
-        /// The node the link must reach, where one is named.
-        node: Option<NodeZid>,
-    },
 }
 
 /// Why a link taken off a port was given no face ([`AddedFaces::take_face`]).
@@ -185,43 +176,29 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// Read once nothing is pending (`Self::besides_pending`).
     fn besides_short(&self) -> bool;
 
-    /// Mark the endpoints besides the one the dial role's face settled on as dialled, once they are
-    /// owed their faces now ([`Besides::Due`]): the row of the settled one and what is left of the
-    /// dial role's retry, which each of the others is dialled again while it lasts, as
-    /// zenoh-pico's peer adds every connect locator still pending with what its first walk left of
-    /// its timeout (`vendor/zenoh-pico/src/net/session.c` @
-    /// `pending_peers._timeout_ms = remaining_timeout_ms;`). `None` where they are not owed now.
-    fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)>;
+    /// The row of the next endpoint besides the one the dial role's face settled on to be given a
+    /// face, and what is left of the dial role's retry, which it is dialled again while it lasts,
+    /// as zenoh-pico's peer adds every connect locator still pending with what its first walk left
+    /// of its timeout (`vendor/zenoh-pico/src/net/session.c` @
+    /// `pending_peers._timeout_ms = remaining_timeout_ms;`). They are dialled from the first call
+    /// that finds them owed their faces (`Besides::owes_at`). `None` where they are not owed now,
+    /// and once each was given its face.
+    fn next_beside(&mut self) -> Option<(u8, OpenRetry)>;
 
-    /// Dial `dial` as a face of its own beside the dial role's, and return the id it is known by:
-    /// the dial begun here and asked at each step, as the dial role's is, the face's life dialling
-    /// its endpoint at its open. `row` makes the read's row of the place the face is given before
-    /// anything is dialled, and answers what it is (`Session::row_for`), the link written in its
-    /// place for a link; `hold` has
-    /// the read turn the face from its next turn on. Refused when the session holds as many faces
-    /// as `max_faces` admits, the row is not made, the face is not placed, or the dial is refused
-    /// at once where [`Beside`] says that refuses the face.
-    fn dial_face(
+    /// Dial the endpoint `named`, named apart from the config (`Session::attach_face`, the gossip),
+    /// as a face of its own beside the dial role's at the free place `given` names, its link made in
+    /// the row's place for it, for the node `node` names where it names one. The dial is
+    /// begun here and asked at each step, as the dial role's is; the face's life dials it once.
+    /// Refused, the place left free, when the dial is refused at once or the face is not placed.
+    fn dial_named(
         &mut self,
-        dial: Beside<'_>,
-        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
-        hold: impl FnOnce(usize),
-    ) -> Result<FaceId, Refusal>;
-
-    /// The free place a link taken off a port would be given a face at, and its row's place for
-    /// the link, which the link is taken into (`Session::accept_links`): chosen before the link is
-    /// taken, and given the face by [`Self::take_face`] once it is. Refused with
-    /// [`Untaken::Full`] when the session holds as many faces as `max_faces` admits, or no free
-    /// place or row is left, and with [`Untaken::Handshaking`] while as many handshakes are under
-    /// way as `accept_pending` admits (`Self::hold_ports_while_handshaking`). `row` makes the
-    /// read's row of each free place and answers what it is (`Session::row_for`).
-    fn room_for_taken(
-        &mut self,
-        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
-    ) -> Result<(HeldFace, BodyRoom<L>), Untaken>;
+        given: (HeldFace, BodyRoom<L>),
+        named: &LocatorText,
+        node: Option<NodeZid>,
+    ) -> Result<(), Refusal>;
 
     /// Give a link taken off a port into the row of the place `held` names
-    /// ([`Self::room_for_taken`]) a face of its own whose link the read that took it makes in the
+    /// (`Session::free_place`) a face of its own whose link the read that took it makes in the
     /// face's place itself (`Session::accept_links`): the face's tables and its record, with no
     /// link yet, whose place is handed back. Refused with [`Untaken::Full`] where no set of
     /// tables is left. The face is numbered by `port`, the row of the port that took the link in
@@ -253,9 +230,9 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
     /// the face is refused, and counted apart when the departures untold alone fill the table
     /// (`told`). Each call that answers `true` is one refusal.
-    fn faces_full(&mut self) -> bool;
+    fn faces_full(&self) -> bool;
 
-    /// The key of the face numbered `id` were it taken beside the dial role's now, with its row's
+    /// The key of the next face were it taken beside the dial role's now, with its row's
     /// place for a link: at the first place of the face table no face holds whose row `row`
     /// answers free ([`RowFor`]). A place whose row still holds its last link's parts is passed
     /// over, so a face never waits for a send: it is given the place it would have been given had
@@ -263,7 +240,6 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// face's kept for what it still owes among them) or passed over, or a row is not made.
     fn place_for(
         &self,
-        id: FaceId,
         row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
     ) -> Option<(HeldFace, BodyRoom<L>)>;
 
@@ -271,7 +247,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// once made. It is told the session's declarations at the session's pace, as every face is,
     /// those of an entity limited to a set when `slot` is of the set. Its life is `life`: the
     /// times it is counted in, its role beside the dial role's and how many endpoints it walks,
-    /// not opened yet; its tables are built in its record. Whether the face was placed: a place
+    /// not opened yet; its tables are built in its record. Its number is taken. Whether the face was placed: a place
     /// the table has no room at, which the callers refuse before they make the face, is not.
     fn push_face(
         &mut self,
@@ -314,7 +290,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.faces.placed().any(|(_, place)| {
                 place.id != DIAL_FACE
                     && match place.life.phase() {
-                        LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. } => true,
+                        // Idle until its first look opens it (`Session::seat_besides`).
+                        LinkPhase::Idle
+                        | LinkPhase::Dialing { .. }
+                        | LinkPhase::Handshaking { .. } => true,
                         LinkPhase::Backoff { .. } => required,
                         _ => false,
                     }
@@ -329,152 +308,75 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .short_of(self.engine.transport.endpoints.dials())
     }
 
-    fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)> {
-        if !matches!(self.engine.besides, Besides::Due) {
-            return None;
-        }
-        let now_us = self.now_us();
+    fn next_beside(&mut self) -> Option<(u8, OpenRetry)> {
         let life = &self.faces.get(0)?.life;
-        let (settled, retry) = (life.endpoint_row(), life.retry_left(now_us));
-        // A row is below MAX_STATIC_CONNECT, far below the bound.
-        let row = u16::try_from(settled).unwrap_or(u16::MAX);
-        self.engine.besides = Besides::Dialled {
-            settled: row,
-            up: [0; core::mem::size_of::<RowsUp>()],
-        };
-        Some((settled, retry))
+        if self.engine.besides.owes_at(life.phase()) {
+            self.engine.besides = Besides::Dialled {
+                // A row is below MAX_STATIC_CONNECT, which the 64 link slots bound
+                // (`link_restriction::DIAL_SLOTS`).
+                settled: u8::try_from(life.endpoint_row()).unwrap_or(u8::MAX),
+                next: 0,
+                up: [0; core::mem::size_of::<RowsUp>()],
+            };
+        }
+        let row = self
+            .engine
+            .besides
+            .next_row(self.engine.transport.endpoints.dials())?;
+        Some((row, life.retry_left(self.now_us())))
     }
 
-    fn dial_face(
+    fn dial_named(
         &mut self,
-        dial: Beside<'_>,
-        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
-        hold: impl FnOnce(usize),
-    ) -> Result<FaceId, Refusal> {
-        // An endpoint of the session's own is named in its life's role by its row, in a word.
-        let endpoint = match &dial {
-            Beside::Row { row, .. } => u16::try_from(*row).map_err(|_| Refusal::FacesFull)?,
-            Beside::Named { .. } => 0,
-        };
-        // A face past `max_faces` would have no buffers: the arena holds the links of as many
-        // faces as the config admits, and an accepted link past them is closed unread.
-        if self.faces_full() {
-            return Err(Refusal::FacesFull);
-        }
-        let id = self.engine.transport.links.next_face_id();
-        // The read's row of the place is made before the place takes the face, and before anything
-        // is dialled: where the tables take their memory on use, one the allocator has no room for
-        // is refused as a face past `max_faces` is.
-        let Some((held, room)) = self.place_for(id, row) else {
-            return Err(Refusal::FacesFull);
-        };
+        (held, room): (HeldFace, BodyRoom<L>),
+        named: &LocatorText,
+        node: Option<NodeZid>,
+    ) -> Result<(), Refusal> {
         // SAFETY: the row's place for a link is free (`RowFor::Free`) and lies in the row, which
         // is kept while the session is; the session's lock, held here, lets nothing else write it.
         let mut place = unsafe { InPlace::new(room) };
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = match &dial {
-            Beside::Row { row, .. } => {
-                let peer = DialPeer::in_row(self.engine.transport.endpoints.dial_text(*row), *row);
-                self.engine.transport.begin_dial(peer, &mut place)
-            }
-            Beside::Named { named, .. } => self
-                .engine
-                .transport
-                .begin_dial(DialPeer::of(named.as_str()), &mut place),
-        };
-        let begun = match (begun, &dial) {
-            (Ok(begun), _) => Some(begun),
-            // A refusal of an endpoint of the session's own is its face's first try where the
-            // retry lasts.
-            (Err(_), Beside::Row { retry, .. }) if !matches!(retry, OpenRetry::Once) => None,
-            (Err(why), _) => return Err(why),
-        };
-        self.engine.transport.links.advance_face_id();
+        let begun = self
+            .engine
+            .transport
+            .begin_dial(DialPeer::of(named.as_str()), &mut place)?;
         let at = held.at();
-        // What its first dial's endpoint states of the link's life; the walk's later dials are given
-        // theirs by the look (`FaceIo::life_times`).
+        // What its dial's endpoint states of the link's life.
         #[cfg(feature = "link-settings")]
-        let times = {
-            let transport = &self.engine.transport;
-            match &dial {
-                Beside::Row { row, .. } => transport.life_times(
-                    transport.endpoints.dial_text(*row),
-                    dialled_for(Some(&DialEndpoint::Listed(*row)), self.engine.found_node())
-                        .as_ref(),
-                ),
-                Beside::Named { named, node } => {
-                    transport.life_times(named.as_str(), node.as_ref())
-                }
-            }
-        };
-        // Its life walks the session's endpoints from its row while the retry lasts, or the one
-        // endpoint named apart once.
-        let life = match &dial {
-            Beside::Row { retry, .. } => (
-                LinkTimes {
-                    open_retry: *retry,
-                    ..self.link_times()
-                },
-                LinkRole::Added { row: endpoint },
-                self.engine.transport.endpoints.dials(),
-            ),
-            Beside::Named { .. } => (self.link_times(), LinkRole::Taken, 1),
-        };
+        let times = self
+            .engine
+            .transport
+            .life_times(named.as_str(), node.as_ref());
+        // Its life walks the one endpoint named apart, once.
+        let life = (self.link_times(), LinkRole::Taken, 1);
         if !self.push_face(held, life, super::link_sets::attached()) {
             return Err(Refusal::FacesFull);
         }
-        let answer = match begun {
-            Some(begun) => {
-                // An endpoint of the session's own is the one in the life's row, so the dial names
-                // none apart. A dial that wakes the session itself is looked at then, not at a
-                // dial's pace (`LinkSupervisor::under_way`).
-                let named = match dial {
-                    Beside::Row { .. } => DialNamed::default(),
-                    Beside::Named { named, node } => match node {
-                        Some(node) => DialNamed::for_node(named.clone(), node),
-                        None => DialNamed::apart(named.clone()),
-                    },
-                };
-                self.engine
-                    .transport
-                    .links
-                    .put_begun(&mut self.faces, at, named, begun)
-            }
-            None => LinkInput::DialRefused,
+        // A dial that wakes the session itself is looked at then, not at a dial's pace
+        // (`LinkSupervisor::under_way`).
+        let named = match node {
+            Some(node) => DialNamed::for_node(named.clone(), node),
+            None => DialNamed::apart(named.clone()),
         };
-        hold(at);
+        let answer = self
+            .engine
+            .transport
+            .links
+            .put_begun(&mut self.faces, at, named, begun);
         let now_us = self.now_us();
         if let Some(place) = self.faces.get_mut(at) {
-            // The life dials its endpoint at its open, the dial begun above; a refusal waits at
-            // the retry's pace, the read looking at the life once it is due.
+            // The life dials its endpoint at its open, the dial begun above.
             let lives = &mut self.engine.lives;
             let _ = place.life.input(LinkInput::Open, now_us, lives);
             #[cfg(feature = "link-settings")]
             place.life.bound_dial(times);
             let _ = place.life.input(answer, now_us, lives);
         }
-        Ok(id)
-    }
-
-    fn room_for_taken(
-        &mut self,
-        row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
-    ) -> Result<(HeldFace, BodyRoom<L>), Untaken> {
-        if self.handshakes_full() {
-            return Err(Untaken::Handshaking);
-        }
-        if self.faces_full() {
-            return Err(Untaken::Full);
-        }
-        let id = self.engine.transport.links.next_face_id();
-        // The read's row of the place is made before the place takes a face: one the allocator has
-        // no room for refuses the link.
-        self.place_for(id, row).ok_or(Untaken::Full)
+        Ok(())
     }
 
     fn take_face(&mut self, held: HeldFace, port: usize) -> Result<usize, Untaken> {
-        self.engine.transport.links.advance_face_id();
         let at = held.at();
         let times = self.link_times();
         // A link taken on a port whose endpoint states its own handshake bound is held to it.
@@ -514,22 +416,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pending >= self.engine.config.accept_pending
     }
 
+    // A client that is no node places every remote north and takes one north link, its dial, so
+    // its ports take nothing (`zenoh/src/net/runtime/region.rs` @
+    // `(WhatAmI::Peer | WhatAmI::Client, WhatAmI::Router) | (WhatAmI::Client, WhatAmI::Peer) => {`).
+    // A client node takes what its south partition places south; its router refuses a second
+    // north link once the link is up (`Session::hold_in_router`), as upstream refuses it
+    // (`zenoh/src/net/runtime/mod.rs` @
+    // `bail!("Client runtimes only accept one north-bound transport");`).
     #[inline(never)]
     fn hold_ports_while_handshaking(&mut self) {
-        let held = self.engine.config.whatami == WhatAmI::Client
+        let held = (self.engine.config.whatami == WhatAmI::Client
+            && self.engine.config.node.is_none())
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
         self.engine.transport.links.hold_ports(held);
     }
 
     // A place whose face went keeps it, its departure untold, until the watchers are told: no
     // place is kept for those beside `max_faces`, so a slow watcher of the faces turns faces away.
-    fn faces_full(&mut self) -> bool {
+    fn faces_full(&self) -> bool {
         self.faces.faces().count() > self.engine.config.max_faces
     }
 
     fn place_for(
         &self,
-        id: FaceId,
         mut row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
     ) -> Option<(HeldFace, BodyRoom<L>)> {
         let mut rows = (1..self.faces.places())
@@ -541,7 +450,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_place_waits))]
         let found = rows.next();
         match found? {
-            (at, RowFor::Free(room)) => Some((HeldFace::new(at, id), room)),
+            (at, RowFor::Free(room)) => {
+                let id = self.engine.transport.links.next_face_id();
+                Some((HeldFace::new(at, id), room))
+            }
             _ => None,
         }
     }
@@ -552,6 +464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         life: (LinkTimes, LinkRole, usize),
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
+        self.engine.transport.links.advance_face_id();
         // The face's row first, its life and its tables where they lie in the session's table of
         // faces, no link in it, then the face, held in the row where it lies.
         if !self.take_row(held, FaceKind::Taken, life, slot) {
@@ -673,36 +586,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Ok(named) = LocatorText::try_from(endpoint) else {
             return Err(refused(Refusal::TextTooLong));
         };
-        self.dial_face(
-            &mut guard.0,
-            Beside::Named {
-                named: &named,
-                node,
-            },
-        )
-        .map_err(refused)
+        self.dial_named(&mut guard.0, &named, node).map_err(refused)
     }
 
-    /// [`AddedFaces::dial_face`] with the read's row of the face's place made and the face held by
-    /// the read, which steps each face itself: the one caller of that body, so every face dialled
-    /// beside the dial role's is dialled by one copy of it.
-    pub(super) fn dial_face(
+    /// [`AddedFaces::dial_named`] at the place the face is given, the face held by the read, which
+    /// steps each face itself: the id it is known by.
+    pub(super) fn dial_named(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        dial: Beside<'_>,
+        named: &LocatorText,
+        node: Option<NodeZid>,
     ) -> Result<FaceId, Refusal> {
-        core.dial_face(
-            dial,
-            |core, at| self.row_for(core, at),
-            |at| self.hold_dialled(at),
-        )
+        let given = self.free_place(core).ok_or(Refusal::FacesFull)?;
+        let (at, id) = (given.0.at(), given.0.id());
+        core.dial_named(given, named, node)?;
+        self.hold_dialled(at);
+        Ok(id)
     }
 
-    /// Have the read turn the face at `at`, whose dial was just begun under the session's lock,
-    /// from its next turn on, its life looked at once: the dial holds the session's lock and not
+    /// Give each of the session's endpoints besides the dial role's that has no face yet a face of
+    /// its own, in the order of their rows while the session has a place for one
+    /// (`Self::free_place`), its life dialling it again while the retry lasts (`LinkRole::Added`):
+    /// an endpoint past the places waits for one, which the face of an endpoint that refused its
+    /// dial leaves it. The face's first look opens that life (`Self::look_input`), which dials the
+    /// endpoint as the dial role's dials its own.
+    pub(super) fn seat_besides(&self, core: &mut EngineState<L, C, Abi>) {
+        while let Some((row, retry)) = core.next_beside() {
+            let Some((held, _)) = self.free_place(core) else {
+                return;
+            };
+            core.engine.besides.seated(row);
+            let at = held.at();
+            let life = (
+                LinkTimes {
+                    open_retry: retry,
+                    ..core.link_times()
+                },
+                LinkRole::Added {
+                    row: u16::from(row),
+                },
+                core.engine.transport.endpoints.dials(),
+            );
+            if core.push_face(held, life, super::link_sets::attached()) {
+                self.hold_dialled(at);
+            }
+        }
+    }
+
+    /// The free place a face added now would take, and its row's place for a link, the read's row
+    /// made first: where the tables take their memory on use, one the allocator has no room for
+    /// is refused as a face past `max_faces` is. `None` when the session holds as many faces as
+    /// `max_faces` admits, or no free place or row is left.
+    // Out of line: an endpoint's face, a link taken off a port and an attach each ask it.
+    #[inline(never)]
+    pub(super) fn free_place(
+        &self,
+        core: &EngineState<L, C, Abi>,
+    ) -> Option<(HeldFace, BodyRoom<L>)> {
+        // A face past `max_faces` would have no buffers: the arena holds the links of as many
+        // faces as the config admits.
+        if core.faces_full() {
+            return None;
+        }
+        core.place_for(|core, at| self.row_for(core, at))
+    }
+
+    /// Have the read turn the face at `at`, whose dial was just begun or is its life's to begin, or
+    /// whose link was taken off a port and waits to be placed, from its next turn on, its life looked at once: what placed it holds the session's lock and not
     /// the face's read slot, so only a look notes when the dial is next asked and given up, and
     /// a look comes only when the life's entry is armed (`Self::arm_life`).
-    fn hold_dialled(&self, at: usize) {
+    pub(super) fn hold_dialled(&self, at: usize) {
         self.direct.hold_face(at, true);
         if let Some(face) = self.direct.get(at) {
             self.arm_life(face, 0);
@@ -734,7 +687,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     ))]
     pub(crate) fn faces_full_now(&self) -> bool {
-        self.live().is_some_and(|mut core| core.0.faces_full())
+        self.live().is_some_and(|core| core.0.faces_full())
     }
 
     /// Whether the endpoints besides the one the dial role's face settled on were dialled
@@ -762,9 +715,10 @@ mod tests {
     /// `short_of`).
     #[test]
     fn an_open_is_short_until_each_endpoint_besides_came_up_once() {
-        assert!(!Besides::Due.short_of(3), "nothing dialled yet");
+        assert!(!Besides::Owed.short_of(3), "nothing dialled yet");
         let mut besides = Besides::Dialled {
             settled: 1,
+            next: 0,
             up: NONE_UP,
         };
         assert!(besides.short_of(3), "none came up");
@@ -781,6 +735,7 @@ mod tests {
         assert!(!besides.short_of(3), "both came up");
         let mut alone = Besides::Dialled {
             settled: 0,
+            next: 0,
             up: NONE_UP,
         };
         assert!(!alone.short_of(1), "one endpoint, none besides");
@@ -789,48 +744,66 @@ mod tests {
             alone,
             Besides::Dialled {
                 settled: 0,
+                next: 0,
                 up: NONE_UP
             },
             "a row past the bits"
         );
     }
 
-    /// The endpoints besides the dial role's are owed their faces now exactly while the look left
-    /// that face up or held, and owed again once it is neither before they were dialled; once
-    /// dialled, or where none is owed, no look moves them. Turned red by a look that leaves `Due`
-    /// where the face fell back (the `Self::Owed` branch of `look_at`), or one that moves a
-    /// session whose endpoints were dialled (its `matches!` guard).
+    /// The endpoints besides the dial role's are owed their faces exactly while that face stands up
+    /// or held and they were not dialled yet, a session that owes none of them included. Turned
+    /// red by a phase left out of `owes_at`, or by one read for a session whose endpoints were
+    /// dialled or that owes none (its `Self::Owed` guard).
     #[test]
-    fn the_look_owes_the_besides_their_faces_while_the_dial_role_is_settled() {
-        let mut besides = Besides::Owed;
-        besides.look_at(LinkPhase::Dialing { row: 0 });
-        assert_eq!(besides, Besides::Owed, "a dial under way settles nothing");
-        besides.look_at(LinkPhase::Up);
-        assert_eq!(besides, Besides::Due, "a face up owes the others now");
-        besides.look_at(LinkPhase::Backoff { until_us: 5 });
-        assert_eq!(
-            besides,
-            Besides::Owed,
-            "a face that fell back owes nothing yet"
-        );
-        besides.look_at(LinkPhase::Held);
-        assert_eq!(besides, Besides::Due, "a face held stands settled");
-
-        let mut dialled = Besides::Dialled {
-            settled: 1,
-            up: NONE_UP,
-        };
-        dialled.look_at(LinkPhase::Up);
-        assert_eq!(
-            dialled,
-            Besides::Dialled {
+    fn the_besides_are_owed_their_faces_while_the_dial_role_is_settled() {
+        for settled in [LinkPhase::Up, LinkPhase::Held] {
+            assert!(Besides::Owed.owes_at(settled), "{settled:?}");
+            assert!(!Besides::Unowed.owes_at(settled), "{settled:?}");
+            let dialled = Besides::Dialled {
                 settled: 1,
-                up: NONE_UP
+                next: 0,
+                up: NONE_UP,
+            };
+            assert!(!dialled.owes_at(settled), "{settled:?}");
+        }
+        for under_way in [
+            LinkPhase::Idle,
+            LinkPhase::Dialing { row: 0 },
+            LinkPhase::Backoff { until_us: 5 },
+            LinkPhase::Closed,
+        ] {
+            assert!(!Besides::Owed.owes_at(under_way), "{under_way:?}");
+        }
+    }
+
+    /// The endpoints besides the settled one are given their faces in the order of their rows, each
+    /// once and the settled one never, wherever it lies, and none before they are dialled. Turned
+    /// red by a walk that gives the settled row a face (`next_row`'s step past it), that stays on
+    /// a row seated (`seated`), or that goes past the last row dialled.
+    #[test]
+    fn each_endpoint_besides_the_settled_one_is_seated_once_in_order() {
+        for (settled, rows) in [(0, [1, 2]), (1, [0, 2]), (2, [0, 1])] {
+            let mut besides = Besides::Dialled {
+                settled,
+                next: 0,
+                up: NONE_UP,
+            };
+            for row in rows {
+                assert_eq!(besides.next_row(3), Some(row), "settled {settled}");
+                assert_eq!(
+                    besides.next_row(3),
+                    Some(row),
+                    "a row not seated stays next"
+                );
+                besides.seated(row);
             }
-        );
-        let mut unowed = Besides::Unowed;
-        unowed.look_at(LinkPhase::Up);
-        assert_eq!(unowed, Besides::Unowed);
+            assert_eq!(besides.next_row(3), None, "settled {settled}");
+        }
+        let mut owed = Besides::Owed;
+        owed.seated(0);
+        assert_eq!((owed, owed.next_row(3)), (Besides::Owed, None));
+        assert_eq!(Besides::Unowed.next_row(3), None);
     }
 
     /// The dial role's face dials any of the session's endpoints until the endpoints besides the
@@ -839,7 +812,7 @@ mod tests {
     /// `dial_role_dials`), or one refused an endpoint before they were dialled (its other arm).
     #[test]
     fn the_dial_role_dials_only_its_settled_endpoint_once_the_besides_were_dialled() {
-        for besides in [Besides::Unowed, Besides::Owed, Besides::Due] {
+        for besides in [Besides::Unowed, Besides::Owed] {
             assert!(
                 (0..3).all(|row| besides.dial_role_dials(row)),
                 "{besides:?} dials every endpoint"
@@ -847,6 +820,7 @@ mod tests {
         }
         let dialled = Besides::Dialled {
             settled: 1,
+            next: 0,
             up: NONE_UP,
         };
         assert!(

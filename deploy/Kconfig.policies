@@ -3517,7 +3517,9 @@ config WZ_POLICY_LINK_ADMISSION
 	  MAX_LINKS or the link's end alone: of two links that went the same way the
 	  first up is kept, and of two nodes that dialled each other
 	  the link the link-tie-order policy names is kept at both ends. A build without
-	  the link-admission capability has only off.
+	  the link-admission capability has only off. A session that gossips runs it on
+	  whatever is selected here, since its gossip dials the nodes it is told of
+	  whether or not a link to them is under way.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
 	  `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial
@@ -3710,38 +3712,6 @@ config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `read-past` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_OUTBOUND_KEY_CANON
-	bool "outbound-key-canon"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_OUTBOUND_KEY_CANON
-	help
-	  Whether a key a session declares, asks or sends is held to canon form before it
-	  leaves. Off, as zenoh-pico, every key is declared and sent as the program holds
-	  it. On, a key not in canon form is refused, as zenoh refuses one where a key is
-	  made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
-	  is declared. A build without the outbound-key-canon capability has only off.
-	  Upstream: zenoh-pico sends the text its key holds
-	  (`vendor/zenoh-pico/src/net/primitives.c` @
-	  `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`)
-	  and checks canon form only where its view of a key is made.
-
-config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF
-	bool "outbound-key-canon allows off" if WZ_POLICY_OUTBOUND_KEY_CANON
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
-	bool "outbound-key-canon allows on" if !WZ_POLICY_OUTBOUND_KEY_CANON
-	default y
-	depends on WZ_CAP_OUTBOUND_KEY_CANON
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -3941,17 +3911,15 @@ config WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST
 
 config WZ_POLICY_KEYEXPR_CANONICAL_ONLY
 	bool "keyexpr-canonical-only"
-	default n
+	default y
 	help
 	  Whether the functions that make a key of a text taken as it is (the owned
 	  constructors that do not canonize, and the concatenation) refuse a text not in
 	  canon form. On, such a text is refused with Z_EINVAL where the key is made, as
-	  zenoh and zenoh-c refuse it. Off, as zenoh-pico, the key is made of the text as
-	  given: a declaration of it sends that text, and a put or a get of it is sent in
-	  its canon form, or refused with Z_EINVAL where the text has none, which no
-	  router delivers, where the library carries the outbound key gate, and as given
-	  where it does not, as zenoh-pico sends it. The library is built with one value,
-	  which no session or document chooses.
+	  zenoh and zenoh-c refuse it; a program whose text needs rewriting asks a function
+	  that canonizes it. A library that serves the zenoh-pico ABI is built with it on
+	  alone: a configuration that states it off is refused when the library is built,
+	  as no function sends a text after judging it. No session or document chooses it.
 	  Upstream: zenoh makes a key of text only where the text is in canon form,
 	  refusing any other where the key is made
 	  (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @

@@ -18,12 +18,13 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 125
+#define ZEXT_ABI_REVISION 127
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
  *   79  tx-probe, revision 18
  *   83  tx-stream-owed, revision 18
+ *   98  outbound-key-canon, revision 127
  *   155  window-joins, revision 122
  *   159  rest-puts, revision 122 */
 
@@ -123,7 +124,6 @@
 #define ZEXT_CAP_FACE_SEND_PLACES ((zext_capability_t)95)
 #define ZEXT_CAP_HANDSHAKE_REGIONS ((zext_capability_t)96)
 #define ZEXT_CAP_EXT_BODY_RULES ((zext_capability_t)97)
-#define ZEXT_CAP_OUTBOUND_KEY_CANON ((zext_capability_t)98)
 #define ZEXT_CAP_SCOUTING_EXT_READ_PAST ((zext_capability_t)99)
 #define ZEXT_CAP_ADVANCED_NUMBER_AFTER_TIME ((zext_capability_t)100)
 #define ZEXT_CAP_ADVANCED_PERIODIC_AT_DECLARE ((zext_capability_t)101)
@@ -211,5 +211,6 @@
 #define ZEXT_CAP_SOURCED_TOKENS ((zext_capability_t)185)
 #define ZEXT_CAP_UNKNOWN_RETRACTION_COUNT ((zext_capability_t)186)
 #define ZEXT_CAP_GROUP_JOIN_RETRY ((zext_capability_t)187)
+#define ZEXT_CAP_GROUP_ANSWER_RESUME ((zext_capability_t)188)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

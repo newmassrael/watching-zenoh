@@ -420,15 +420,6 @@ impl wz_capi_port::SessionApi for SharedSession {
         SharedSession::filter_key_loan(self, id)
     }
 
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        SharedSession::filter_facts(self, id)
-    }
-
     // The entry's boxed bytes stay where they are while the entries move.
     fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
         SharedSession::filter_schema(self, id)
@@ -614,29 +605,15 @@ impl wz_capi_port::SessionApi for SharedSession {
         write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // A bare write rides as the plain way the session's filter entry keeps, which its send
-        // reads where it decides how it waits; where it is not plain here, the general way by the
-        // facts its entity was declared with.
+        // reads where it decides how it waits.
         match write {
-            FilteredWrite::Bare(facts) => {
-                // A link that names keys its own way is sent a bare write the general way.
+            FilteredWrite::Bare(_) => {
+                // A link that names keys its own way is sent no bare write the plain way.
                 #[cfg(feature = "shared-key-ids")]
-                let plain = !SharedSession::names_keys_by_link(self);
-                #[cfg(not(feature = "shared-key-ids"))]
-                let plain = true;
-                let put = if plain {
-                    SharedSession::put_kept_plain(self, filter, payload)
-                } else {
-                    FilteredPut::NotPlain
-                };
-                if put != FilteredPut::NotPlain {
-                    return put;
+                if SharedSession::names_keys_by_link(self) {
+                    return FilteredPut::NotPlain;
                 }
-                let opts = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
-                    // SAFETY: the entry keeps the schema while the filter stands, which it does
-                    // while its entity writes through it, as this write does.
-                    SharedSession::filter_schema(self, filter).map(|view| unsafe { view.bytes() })
-                });
-                SharedSession::publish_through_filter(self, filter, payload, &opts)
+                SharedSession::put_kept_plain(self, filter, payload)
             }
             // On the key the filter's entry keeps, named as it names it, to the links the session's
             // `write-filter-scope` sends it to.
@@ -663,8 +640,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     // gone, as a get of the session is; the liveliness tokens by one leg per connected face of the
     // order's set, as the snapshot get always fanned. Each leg names the key as its face's link
     // names it in the order's `wire` form. A query states its links in its options, so one whose
-    // order states a set is refused as the provided answer refuses it. A key the door read must be
-    // asked in its canon form is written first, and asked named whole.
+    // order states a set is refused as the provided answer refuses it.
     #[cfg(feature = "query")]
     fn issue_get(
         &self,
@@ -672,17 +648,6 @@ impl wz_capi_port::SessionApi for SharedSession {
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        if let Some(dialect) = order.canon {
-            return wz_capi_port::in_canon_form(order.keyexpr, dialect, |form| {
-                wz_capi_port::SessionApi::issue_get(
-                    self,
-                    &order.in_form(form, &WireKey::literal()),
-                    token,
-                    callback,
-                )
-            })
-            .unwrap_or(Err(Refusal::KeyTooLong));
-        }
         let query = match order.of {
             wz_capi_port::GetOf::Query(query) => query,
             #[cfg(feature = "liveliness-get")]

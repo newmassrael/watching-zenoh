@@ -104,13 +104,8 @@ No step changes what a release library holds. S1's reads are constant evaluation
 extension layer's, which the preset's cases do not carry. The zenoh-pico preset cases and the
 receive instructions of the pico-compare subprofile are expected unchanged.
 
-## 5. Open
+## 5. Closed
 
-The doors' library built apart (`wz-capi-pico-ext`, `scripts/pico-additional-forms.sh`) links a
-session core of its own, which no feature of that crate builds with `outbound-key-canon`. Its
-replay doors read the gate off there, whatever the core they run over was built with: a key a
-zenoh-pico peer aborts on is refused by the core's declare with the same `Z_EINVAL`, later;
-a key not in canon form by the core's view constructor with `Z_EINVAL`, where the doors built
-into the core answer `Z_EINVAL`. Whether that crate forwards the switch, as it forwards
-`unstable-api` and `query`, and in which of its builds, is a decision this lane leaves here; the
-forms script hands it the features of the core's list that it declares.
+The doors' library built apart (`wz-capi-pico-ext`, `scripts/pico-additional-forms.sh`) and the core
+it runs over cannot differ on a key any more: no door judges one, and a key is refused by the core's
+view constructor, which both call (`docs/size/steps/key-form.md`).

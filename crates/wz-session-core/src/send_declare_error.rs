@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Typed reject surface for the outbound DECLARE-side gate
+//! Typed reject surface of the outbound declarations
 //! (`SessionLinkActions::send_declare_keyexpr` /
 //! `_subscriber` / `_queryable` / `_token`).
-//!
-//! R300 — guards against (a) malformed keyexprs (structural canon
-//! violations) and (b) zenoh-pico bug #3 SIGABRT patterns (R299
-//! fixture). The gate runs BEFORE any wire bytes are produced or any
-//! outbound-mapping-table side effect — every variant is a no-emit
-//! reject (the session-link state is unchanged on Err).
 //!
 //! Lives in wz-session-core because both the SessionLinkActions
 //! method signatures (in wz-runtime-tokio session_glue.rs) and the
@@ -20,17 +14,10 @@ use core::fmt;
 
 use sce_forge_runtime::codec::CodecError;
 
-use crate::keyexpr_canon::OutboundKeyexprError;
-
-/// R300 — typed reject from the outbound DECLARE-side gate that
-/// guards against (a) malformed keyexprs and (b) zenoh-pico bug #3
-/// SIGABRT patterns.
+/// Why a declaration was not sent. The form of its key is not among the
+/// reasons: a key is judged where it is made, and sent as it is held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendDeclareError {
-    /// The reconstructed keyexpr (resolved from `(mapping_id,
-    /// suffix)` via the outbound mapping table) failed the
-    /// pico-safety check.
-    Keyexpr(OutboundKeyexprError),
     /// `send_declare_keyexpr(mapping_id = 0, ..)` — the keyexpr
     /// mapping id space reserves `0` for "literal" indication on
     /// the subscriber / queryable / token side, so registering a
@@ -142,7 +129,6 @@ pub enum SendDeclareError {
 impl fmt::Display for SendDeclareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Keyexpr(e) => write!(f, "send_declare: {e}"),
             Self::ReservedMappingIdZero => f.write_str(
                 "send_declare_keyexpr: mapping_id 0 is reserved \
                  (cannot register a new keyexpr mapping at id 0)",
@@ -211,20 +197,7 @@ impl fmt::Display for SendDeclareError {
     }
 }
 
-impl core::error::Error for SendDeclareError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::Keyexpr(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl From<OutboundKeyexprError> for SendDeclareError {
-    fn from(e: OutboundKeyexprError) -> Self {
-        Self::Keyexpr(e)
-    }
-}
+impl core::error::Error for SendDeclareError {}
 
 impl From<CodecError> for SendDeclareError {
     fn from(e: CodecError) -> Self {

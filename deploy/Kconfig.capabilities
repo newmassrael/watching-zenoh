@@ -298,8 +298,9 @@ config WZ_CAP_GOSSIP
 	bool "gossip"
 	default n
 	select WZ_CAP_PEER
+	select WZ_CAP_LINK_ADMISSION
 	help
-	  A session told of a node by one it holds a link to dials it.
+	  A session told of a node by one it holds a link to dials it, its links admitted as link-admission says, so two nodes told of each other at once keep one link between them.
 	  Exported by: pico, c.
 
 config WZ_CAP_ROUTER_NODE
@@ -1599,13 +1600,6 @@ config WZ_CAP_EXT_BODY_RULES
 	default n
 	help
 	  The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not.
-	  Exported by: pico.
-
-config WZ_CAP_OUTBOUND_KEY_CANON
-	bool "outbound-key-canon"
-	default n
-	help
-	  The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it.
 	  Exported by: pico.
 
 config WZ_CAP_SCOUTING_EXT_READ_PAST

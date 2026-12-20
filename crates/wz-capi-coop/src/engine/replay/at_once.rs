@@ -21,7 +21,6 @@
 //! them again: a change is kept nowhere but in the tables.
 
 use core::cell::Cell;
-use core::ops::Range;
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
@@ -33,7 +32,6 @@ use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_in_place))]
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::link_restriction::RowLinks;
-use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::session_tables::told::Telling;
 use wz_session_core::session_tables::DeclaredRow;
 
@@ -55,7 +53,7 @@ enum Sent {
     SendsEnded,
 }
 
-/// How a walk of the rows that stand ended ([`tell_rows`]).
+/// How a walk of the rows that stand ended ([`walk_rows`]).
 enum Walked {
     /// Every row of it was told.
     Whole,
@@ -108,10 +106,9 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// Send `change` to the link of the face at `at` through `legs`, which waits for the link's room
 /// in the send as a message that may not be dropped does. An operation waited for it before its
 /// take (`Session::wait_links_room`), so this one waits for a frame past the operation's first,
-/// and for a replay's, and asks a link that wait was spent on once, as a send whose wait was
-/// spent, which settles it by the session's expiry policy where it still finds no room. A link
-/// that took no change ends whatever that policy, for its peer was not told what stands: the next
-/// link is told it.
+/// and for a replay's, and sends nothing to a link that wait was spent on. A link that took no
+/// change ends whatever the session's expiry policy, for its peer was not told what stands: the
+/// next link is told it.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
@@ -129,18 +126,14 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     else {
         return Sent::Took;
     };
-    // A link whose wait was spent before the take is settled by its send, once.
     #[cfg(all(feature = "push", wz_send_lock))]
-    let ask = legs
-        .spent
-        .has(at)
-        .then_some(wz_session_core::session_actions::RoomAsk::Spent);
-    #[cfg(not(all(feature = "push", wz_send_lock)))]
-    let ask = None;
+    if legs.spent.has(at) {
+        core.engine.transport.links.abort_link(&core.faces, at);
+        return Sent::Refused;
+    }
     let asked = OwedSend {
         delta: change,
         push_id,
-        ask,
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };
@@ -218,63 +211,36 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     }
 }
 
-/// How a walk of the rows tells them ([`walk_rows`]): as a declaration is made, or in a turn of
-/// the link's replay, which tells each row again, as zenoh-pico's push to a new peer does, in the
-/// envelope of the push's interest id where the replay names one (`Replay::push_id`).
-#[derive(Clone, Copy)]
-enum Walk {
-    AsMade,
-    Replay(PushId),
-}
-
-impl Walk {
-    fn telling(self) -> Telling {
-        match self {
-            Self::AsMade => Telling::AsMade,
-            Self::Replay(_) => Telling::Again,
-        }
-    }
-
-    fn push_id(self) -> PushId {
-        match self {
-            Self::AsMade => PushId::NONE,
-            Self::Replay(push_id) => push_id,
-        }
-    }
-}
-
-/// Tell the peer of the face at `at`, through `legs`, the rows that stand at the places `rows` in
-/// the order of the tables (`SessionTables::next_declared`), `most` of them at most, but none its
-/// peer is not asked of (`Replay::asked`), each told as `walk` says: how the walk ended, the
-/// place it goes on from, and how many changes the link took ([`tell_rows`] with the count).
-#[inline(always)]
+/// Tell the peer of the face at `at`, through `legs`, the rows that stand from the place `from` on
+/// in the order of the tables (`SessionTables::next_declared`), `most` of them at most, but none
+/// its peer is not asked of (`Replay::asked`), each told again in the envelope `push_id` names,
+/// as zenoh-pico's push to a new peer does: how the walk ended, the place it goes on from, and how
+/// many changes the link took.
 fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
-    rows: Range<usize>,
+    mut from: usize,
     most: usize,
-    walk: Walk,
+    push_id: PushId,
 ) -> (usize, Walked, usize) {
     let Some(place) = core.faces.face(at) else {
-        return (rows.end, Walked::Whole, 0);
+        return (usize::MAX, Walked::Whole, 0);
     };
     let link = link_sets::face_link(&place.row);
-    let mut from = rows.start;
     let mut left = most;
     loop {
         let mut past = from;
         // The walk writes each change here, where it is made, and the send reads it in place.
         let mut change: Option<Delta<'_>> = None;
-        let next = tables(&core.app).next_declared(
+        let Some(row) = tables(&core.app).next_declared(
             &mut past,
             |links| links.admits(link),
-            walk.telling(),
+            Telling::Again,
             |_, _| true,
             &mut change,
-        );
-        let Some(row) = next.filter(|_| past <= rows.end) else {
-            return (rows.end, Walked::Whole, most.saturating_sub(left));
+        ) else {
+            return (usize::MAX, Walked::Whole, most.saturating_sub(left));
         };
         let change = change
             .as_ref()
@@ -283,7 +249,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
             if left == 0 {
                 return (from, Walked::Spent, most);
             }
-            match send(core, at, legs, change, walk.push_id()) {
+            match send(core, at, legs, change, push_id) {
                 Sent::Took => left = left.saturating_sub(1),
                 Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
                 Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
@@ -291,41 +257,6 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         }
         from = past;
     }
-}
-
-/// [`walk_rows`] with no count: how the walk ended, and the place it goes on from.
-// Out of line: an operation's row and a link's replay are told by this one walk. The count is
-// dropped here, so a build in which no pace counts the end in a burst computes none.
-#[inline(never)]
-fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    core: &EngineState<L, C, Abi>,
-    at: usize,
-    legs: &Legs<'_, C, L, Abi>,
-    rows: Range<usize>,
-    most: usize,
-    walk: Walk,
-) -> (usize, Walked) {
-    let (next, walked, _) = walk_rows(core, at, legs, rows, most, walk);
-    (next, walked)
-}
-
-/// [`walk_rows`] of a link's replay, with its count: called only where the build sends the end
-/// and a pace of it can count the end in its burst (`ReplayPacing::FINAL_IN_BURST_REACHABLE`), so
-/// every other build holds the one walk out of line, [`tell_rows`].
-#[inline(never)]
-fn tell_rows_counted<
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
->(
-    core: &EngineState<L, C, Abi>,
-    at: usize,
-    legs: &Legs<'_, C, L, Abi>,
-    rows: Range<usize>,
-    most: usize,
-    walk: Walk,
-) -> (usize, Walked, usize) {
-    walk_rows(core, at, legs, rows, most, walk)
 }
 
 /// End the link of the face at `at`, which refused a change: its peer, which holds not what the
@@ -338,54 +269,12 @@ fn excluded<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core.engine.transport.links.abort_link(&core.faces, at);
 }
 
-/// Whether the peer of the face at `at` is told a change of the row at place `row` as it is made:
-/// where its link is up and the link's replay is past that place.
-fn told_now<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    core: &EngineState<L, C, Abi>,
-    at: usize,
-    row: usize,
-) -> bool {
-    core.faces.face(at).is_some_and(|place| {
-        super::super::FaceRec::up(place).is_some() && place.replay.reaches(row)
-    })
-}
-
-/// Tell the faces' peers the declaration `row` names, as it is made: whether a link refused it.
-pub(super) fn declared<
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
->(
-    core: &EngineState<L, C, Abi>,
-    row: DeclaredRow,
-    legs: &Legs<'_, C, L, Abi>,
-) -> bool {
-    let Some(row) = CoopTables::<Abi>::told_place(row) else {
-        return false;
-    };
-    let mut refused = false;
-    for at in 0..core.faces.places() {
-        if told_now(core, at, row) {
-            let rows = row..row.saturating_add(1);
-            let (_, walked) = tell_rows(core, at, legs, rows, usize::MAX, Walk::AsMade);
-            #[cfg(feature = "declaration-refusal-excludes")]
-            if matches!(walked, Walked::Refused)
-                // A client's one link refusing fails the declaration whole, which takes it back.
-                && !super::fails_whole(true, core.engine.config.whatami)
-            {
-                excluded(core, at);
-            }
-            refused |= !matches!(walked, Walked::Whole);
-        }
-    }
-    refused
-}
-
-/// Tell the faces' peers `gone`, the retraction of the declaration `row` named, which went, where
-/// `links`, the declaration's, admit the face.
-// Out of line: each operation that takes a row out tells its retraction by this one body.
+/// Tell the faces' peers `change`, the declaration of `row` as it is made or the retraction of the
+/// one that went, where `links`, the declaration's, admit the face, its link is up and the link's
+/// replay is past the row's place: whether a link refused it.
+// Out of line: each declaration and each retraction is told by this one body.
 #[inline(never)]
-pub(super) fn retracted<
+pub(super) fn tell<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
@@ -393,29 +282,40 @@ pub(super) fn retracted<
     core: &EngineState<L, C, Abi>,
     row: DeclaredRow,
     links: RowLinks,
-    gone: &Delta<'_>,
+    change: &Delta<'_>,
     legs: &Legs<'_, C, L, Abi>,
-) {
+) -> bool {
     let Some(told_at) = CoopTables::<Abi>::told_place(row) else {
-        return;
+        return false;
     };
+    if matches!(change, Delta::Unnamed) {
+        return false;
+    }
+    #[cfg(feature = "group")]
+    if !change.tells_links() {
+        return false;
+    }
+    let mut refused = false;
     for at in 0..core.faces.places() {
-        // `told_now`, the face admitted and its peer asked, read off one look at the face's place.
         let told = core.faces.face(at).is_some_and(|place| {
             super::super::FaceRec::up(place).is_some()
                 && place.replay.reaches(told_at)
                 && links.admits(link_sets::face_link(&place.row))
-                && place.replay.asked(row, gone)
+                && place.replay.asked(row, change)
         });
         if told {
-            // The row went: a retraction the link refuses is told by none.
-            let _sent = send(core, at, legs, gone, PushId::NONE);
+            let sent = send(core, at, legs, change, PushId::NONE);
             #[cfg(feature = "declaration-refusal-excludes")]
-            if matches!(_sent, Sent::Refused) {
+            if matches!(sent, Sent::Refused)
+                // A client's one link refusing fails the declaration whole, which takes it back.
+                && (change.is_retraction() || !super::fails_whole(true, core.engine.config.whatami))
+            {
                 excluded(core, at);
             }
+            refused |= !matches!(sent, Sent::Took);
         }
     }
+    refused
 }
 
 /// One turn of the replay the face is owed (`Replays::transfer`), through `legs`: the rows that
@@ -438,13 +338,8 @@ pub(super) fn transfer<
         return TurnEnd::Kept;
     };
     let from = replay.next;
-    let walk = Walk::Replay(replay.push_id());
-    let (next, walked, sent) = if cfg!(wz_initial_final) && ReplayPacing::FINAL_IN_BURST_REACHABLE {
-        tell_rows_counted(core, at, legs, from..usize::MAX, most, walk)
-    } else {
-        let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, walk);
-        (next, walked, 0)
-    };
+    let push_id = replay.push_id();
+    let (next, walked, sent) = walk_rows(core, at, legs, from, most, push_id);
     let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
         return TurnEnd::Kept;
     };
@@ -466,7 +361,7 @@ pub(super) fn transfer<
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
             if let Some(end) = replay.take_end() {
-                let _ = send(core, at, legs, &end, walk.push_id());
+                let _ = send(core, at, legs, &end, push_id);
             }
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),

@@ -248,15 +248,9 @@ use crate::declare::BoxedLivelinessSampleSink;
 // the import so a multicast-only build does not flag it unused.
 #[cfg(feature = "transport-unicast")]
 use crate::declare::LivelinessSample;
-// R311o — `OutboundKeyexprError` is wrapped by
-// `LivelinessAliasError::InvalidKeyexpr` which is itself unconditional
-// after the R311o type-ungating cascade; the import must therefore be
-// unconditional too.
-// R311mn (B2) — `LivelinessAliasError` lives in the `transport-unicast`-
-// gated `liveliness` submodule, the sole consumer of this import, so it now
-// follows the same gate.
+// What the unicast declarations' errors carry of a text that is no key expression.
 #[cfg(feature = "transport-unicast")]
-use crate::keyexpr_canon::OutboundKeyexprError;
+use crate::keyexpr_canon::{validate_keyexpr, KeyexprRefusal};
 use crate::locality::Locality;
 use crate::observer::ApplicationLayerObserver;
 use crate::pubsub::SubscriptionId;
@@ -3488,7 +3482,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// settles with both peers' zids known
     /// (`SessionInitParams.zid` is the local zid passed into
     /// outbound `InitSyn`; the peer's zid lands in
-    /// [`crate::session_glue::SessionLinkActions`]'s `inbound_peer_zid`
+    /// [`crate::session_glue::SessionLinkActions`]'s `remote_peer_zid`
     /// field).
     //
     // Round 2017 — the field is NAMED and not linked. `SessionLinkActions` is
@@ -4472,9 +4466,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
     /// announce a subscription to — the B4 local-filter model — so unlike the
     /// unicast [`Session::declare_subscriber`] there is no
     /// `Declare(DeclSubscriber)` emit and no RAII retraction (`retraction:
-    /// None`). The keyexpr never reaches the outbound wire, so the R300
-    /// outbound pico-safety gate (run by the unicast routed path) does not
-    /// apply; the one refusal is the subscriber table's ([`RegisterError`]),
+    /// None`). The one refusal is the subscriber table's ([`RegisterError`]),
     /// which holds the quota the session's creator stated. Whole-group
     /// subscriber-declaration exchange among multicast peers is a separate,
     /// later concern.
@@ -7931,12 +7923,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// only and emits nothing, exactly as pico gates the emit on
     /// `_z_locality_allows_remote`.
     ///
-    /// Fallible (pico `z_result_t` parity): the keyexpr now reaches the outbound
-    /// wire, so it runs the R300 outbound pico-safety gate. A non-canonical /
-    /// R299-bug-#3 keyexpr returns [`QueryableError::InvalidKeyexpr`] with the
-    /// local registration ROLLED BACK (pico unregisters on `_z_send_declare`
-    /// failure, primitives.c:359), so a rejected declare leaves no orphan
-    /// queryable. `ExceedsCapacity` / `FeatureDisabled` / `TransportUnavailable`
+    /// Fallible (pico `z_result_t` parity). The key is made here of the caller's
+    /// text, so a text that is no key expression in canon form returns
+    /// [`QueryableError::InvalidKeyexpr`] before anything is registered. A
+    /// declaration the send refuses has its local registration ROLLED BACK (pico
+    /// unregisters on `_z_send_declare` failure, primitives.c:359), so a rejected
+    /// declare leaves no orphan queryable. `ExceedsCapacity` / `FeatureDisabled` / `TransportUnavailable`
     /// mirror the [`Self::declare_subscriber`] reject family. There is no
     /// `UnknownMapping` (the literal path resolves no mapping id — that reject
     /// belongs to [`Self::declare_queryable_aliased`]) and no `RequiresUnicast`
@@ -8151,16 +8143,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     {
         #[cfg(feature = "query-queryable")]
         {
+            validate_keyexpr(&literal).map_err(QueryableAliasError::InvalidKeyexpr)?;
             let keyexpr_string = literal;
             let (id, cell) = self
                 .register_queryable_local(&keyexpr_string, &options, |_| callback)
                 .map_err(QueryableAliasError::Refused)?;
             // R311ow — announce the queryable to the router iff the locality
             // allows remote (pico `_z_register_queryable`, primitives.c:348),
-            // rolling the just-registered local entry back on a gate / transport
-            // reject so a rejected declare leaves no orphan queryable
-            // (primitives.c:359). `cell.kill()` suppresses any query staged
-            // between the register and this rollback.
+            // rolling the just-registered local entry back on a transport reject so a
+            // rejected declare leaves no orphan queryable (primitives.c:359).
+            // `cell.kill()` suppresses any query staged between the register and
+            // this rollback.
             let wire_suffix = if mapping_id == 0 {
                 Some(keyexpr_string.as_str())
             } else {
@@ -8770,7 +8763,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             }
             fn map_queryable_err(e: SendDeclareError) -> QueryableAliasError {
                 match e {
-                    SendDeclareError::Keyexpr(inner) => QueryableAliasError::InvalidKeyexpr(inner),
                     // W3 — literal keyexpr over MAX_KEYEXPR_BYTES, typed through.
                     // Both mean "too large to send; no wire bytes emitted, and
                     // nothing cached" — one bound is the codec's, the other the
@@ -8885,12 +8877,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// only and emits nothing, exactly as pico gates the emit on
     /// `_z_locality_allows_remote`.
     ///
-    /// Fallible (pico `z_result_t` parity): the keyexpr now reaches the outbound
-    /// wire, so it runs the R300 outbound pico-safety gate. A non-canonical /
-    /// R299-bug-#3 keyexpr returns [`SubscribeError::InvalidKeyexpr`] with the
-    /// local registration ROLLED BACK (pico unregisters on `_z_send_declare`
-    /// failure, primitives.c:243), so a rejected declare leaves no orphan
-    /// subscriber. `ExceedsCapacity` / `FeatureDisabled` / `TransportUnavailable`
+    /// Fallible (pico `z_result_t` parity). The key is made here of the caller's
+    /// text, so a text that is no key expression in canon form returns
+    /// [`SubscribeError::InvalidKeyexpr`] before anything is registered. A
+    /// declaration the send refuses has its local registration ROLLED BACK (pico
+    /// unregisters on `_z_send_declare` failure, primitives.c:243), so a rejected
+    /// declare leaves no orphan subscriber. `ExceedsCapacity` / `FeatureDisabled` / `TransportUnavailable`
     /// mirror the [`Self::declare_token`] reject family; there is no
     /// `RequiresUnicast` (this method lives on `impl Session<R, T, Unicast>`, so
     /// a multicast call is a compile error — the multicast `declare_subscriber`
@@ -9184,6 +9176,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
+        validate_keyexpr(&literal).map_err(SubscribeAliasError::InvalidKeyexpr)?;
         let keyexpr_string = literal;
         let (id, callback) = self
             .register_subscriber_local(&keyexpr_string, &options, callback)
@@ -9204,7 +9197,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             Err(e) => {
                 // pico parity (`_z_register_subscriber`, primitives.c:243): roll
                 // back the just-registered local entry when the wire announce
-                // fails, so a gate-rejected keyexpr leaves no orphan local
+                // fails, so a rejected declaration leaves no orphan local
                 // subscriber. `stop` suppresses any sample matched between the
                 // register and this rollback.
                 callback.stop();
@@ -9362,7 +9355,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             }
             fn map_subscribe_err(e: SendDeclareError) -> SubscribeAliasError {
                 match e {
-                    SendDeclareError::Keyexpr(inner) => SubscribeAliasError::InvalidKeyexpr(inner),
                     // W3 — literal keyexpr over MAX_KEYEXPR_BYTES, typed through.
                     // Both mean "too large to send; no wire bytes emitted, and
                     // nothing cached" — one bound is the codec's, the other the
@@ -9492,15 +9484,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// peer. The token stays alive on the peer for as long as this
     /// handle is alive on the local session.
     ///
-    /// Returns `Err(LivelinessAliasError::InvalidKeyexpr(_))` (R300)
-    /// when `keyexpr` fails the outbound pico-safety gate — either
-    /// non-canonical per the zenoh keyexpr grammar or matching the
-    /// R299 bug #3 SIGABRT pattern family. The gate rejects pre-emit,
-    /// so the wire bytes never leave and the token id allocator state
-    /// is unchanged (the id is *consumed* but with no token-id
-    /// bookkeeping leak: `alloc_next_token_id` is a pure counter, and a
-    /// skipped id has no protocol meaning on either side per zenoh-pico's
-    /// entity-id contract).
+    /// Returns `Err(LivelinessAliasError::InvalidKeyexpr(_))` when
+    /// `keyexpr` is no key expression in canon form: the key is made
+    /// here of the caller's text, so it is judged before the token
+    /// takes an id or a place.
     ///
     /// Returns `Err(LivelinessAliasError::IdsExhausted)` once the session
     /// has handed out every `u32` token id; no wire bytes are emitted.
@@ -9520,6 +9507,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         #[cfg(feature = "liveliness-token")]
         {
             let keyexpr_string = keyexpr.into();
+            validate_keyexpr(&keyexpr_string).map_err(LivelinessAliasError::InvalidKeyexpr)?;
             // B5b-2b — the declare family needs the unicast action bundle;
             // a multicast session has none, so reject honestly here (before
             // the seam) rather than letting the multicast send arm's
@@ -9536,7 +9524,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // mapping is shared (and unchanged) across the build + emit halves.
             fn map_decl_err(e: SendDeclareError) -> LivelinessAliasError {
                 match e {
-                    SendDeclareError::Keyexpr(inner) => LivelinessAliasError::InvalidKeyexpr(inner),
                     // W3 — a literal keyexpr longer than MAX_KEYEXPR_BYTES
                     // is a reachable caller-data condition (not a
                     // protocol invariant), so it projects to the typed
@@ -9571,7 +9558,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 }
             }
             // R311mw (B5b-2b-3) — build the `Declare(DeclToken)` via the
-            // prepare SSOT (resolve + R300 pico-safety gate + envelope) and
+            // prepare SSOT (the envelope) and
             // route the emit through the [`Self::send_network_message`] send
             // seam instead of `self.actions().send_declare_token` — the Declare
             // family lifted onto the seam (after the Push + Request families,
@@ -9646,9 +9633,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     ///
     /// Returns `Err(LivelinessAliasError::UnknownMapping(id))` when
     /// the mapping is absent at declare time, or
-    /// `Err(LivelinessAliasError::InvalidKeyexpr(_))` (R300) when
-    /// the reconstructed keyexpr (`prefix || inline_suffix`) fails
-    /// the outbound pico-safety gate. Mirror of
+    /// `Err(LivelinessAliasError::InvalidKeyexpr(_))` when the
+    /// reconstructed text (`prefix || inline_suffix`) is no key
+    /// expression in canon form. Mirror of
     /// [`SubscribeAliasError`] / [`QueryableAliasError`] /
     /// [`QueryAliasError`] / [`PublishAliasError`] on the token
     /// side.
@@ -9675,6 +9662,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     composed
                 }
             };
+            validate_keyexpr(&resolved).map_err(LivelinessAliasError::InvalidKeyexpr)?;
             let token_id = actions
                 .alloc_next_token_id()
                 .ok_or(LivelinessAliasError::IdsExhausted)?;

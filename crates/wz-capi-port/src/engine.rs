@@ -182,19 +182,14 @@ pub enum GetOf<'a> {
 }
 
 /// One get as the door the program called writes it, on its own frame, from what the program
-/// handed: the key as the program lent it, the form the door read it must be asked in, how the
-/// wire names it, what the get asks, and where it is asked. Every engine's one issue of a get, of
-/// every door, ABI and kind ([`SessionApi::issue_get`]), reads it where it lies: the door adds no
-/// record of its own, and the engine none before the get's row.
+/// handed: the key as the program lent it, how the wire names it, what the get asks, and where it
+/// is asked. Every engine's one issue of a get, of every door, ABI and kind
+/// ([`SessionApi::issue_get`]), reads it where it lies: the door adds no record of its own, and
+/// the engine none before the get's row.
 pub struct GetOrder<'a> {
     /// The key as the program lent it.
     pub keyexpr: &'a str,
-    /// The dialect whose canon form of [`Self::keyexpr`] the get is asked under, which the issue
-    /// writes on its own frame and names whole on the wire ([`in_canon_form`]); `None` for a key
-    /// the door read in canon form, asked as it is. The door measured the form within the build's
-    /// bound.
-    pub canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
-    /// How the wire names [`Self::keyexpr`]; a key asked in its canon form is named whole.
+    /// How the wire names [`Self::keyexpr`].
     pub wire: &'a WireKey,
     /// What the get asks: a query, which states the links it is asked on itself, or a snapshot of
     /// the liveliness tokens.
@@ -211,61 +206,16 @@ pub struct GetOrder<'a> {
 
 impl<'a> GetOrder<'a> {
     /// A get of the session on `keyexpr` as it is lent, named on the wire by `wire`, asking `of`
-    /// on every link the get may use: what a door that reads no canon form, no set of links for a
-    /// snapshot and no querier's filter writes.
+    /// on every link the get may use: what a door that reads no set of links for a snapshot and no
+    /// querier's filter writes.
     pub const fn plain(keyexpr: &'a str, wire: &'a WireKey, of: GetOf<'a>) -> Self {
         Self {
             keyexpr,
-            canon: None,
             wire,
             of,
             links: LinkRestriction::Any,
             filter: None,
         }
-    }
-
-    /// This order asked on `form`, its key's canon form, which `wire` names whole: what an
-    /// engine's issue asks once it wrote the form ([`in_canon_form`]).
-    pub fn in_form<'f>(&self, form: &'f str, wire: &'f WireKey) -> GetOrder<'f>
-    where
-        'a: 'f,
-    {
-        GetOrder {
-            keyexpr: form,
-            canon: None,
-            wire,
-            of: self.of,
-            links: self.links,
-            filter: self.filter,
-        }
-    }
-}
-
-/// `keyexpr`'s canon form in `dialect`, written in a room of the build's bound on a cold frame of
-/// its own and handed to `then`, whose answer it answers; `None`, `then` let go of uncalled, for a
-/// text with no form within the bound. Generic in `then`, so each send that rewrites a key has
-/// its own copy, which takes what the send moves in by value. The one rewriting of a key an engine
-/// sends in a form other than its text, a get's ([`GetOrder::canon`]) or a put's: a rewritten
-/// text names no declaration, as the one the key begins with covers the text as given, so the
-/// caller sends it whole. Kept off the frame of every send of a key in canon form, the common one,
-/// which holds no room for it.
-#[cold]
-#[inline(never)]
-pub fn in_canon_form<R>(
-    keyexpr: &str,
-    dialect: wz_session_core::keyexpr_canon::KeyexprDialect,
-    then: impl FnOnce(&str) -> R,
-) -> Option<R> {
-    let mut room =
-        [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
-    match wz_session_core::keyexpr_canon::canonize_parts_as(
-        &[keyexpr.as_bytes()],
-        &mut room,
-        dialect,
-        wz_session_core::keyexpr_canon::PartsForm::Canonized,
-    ) {
-        Ok(form) => Some(then(form)),
-        Err(_) => None,
     }
 }
 
@@ -465,21 +415,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// filter's record: the engine lends the key in them as it makes the record, the ABI writes its
-    /// own word, and they lie at one address while the filter stands.
+    /// own word, and they lie at one address while the filter stands, the entity's facts beside
+    /// them ([`FilterFacts::beside_loan`](wz_session_core::session_tables::FilterFacts::beside_loan)).
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
         id: FilterId,
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
-
-    /// The words the ABI keeps of the entity holding write filter `id`
-    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. `None` as [`Self::filter_key_loan`] answers none.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
 
     /// The schema the entity holding write filter `id` was declared with
     /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
@@ -870,10 +812,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
     /// own (`FilteredWrite::Options`) goes the general way. A bare one (`FilteredWrite::Bare`)
     /// goes as its filter's row keeps it: the plain way the row keeps
-    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else the general way
-    /// with the options the row's facts keep
-    /// ([`wz_session_core::session_tables::FilterFacts::options`]); it is never answered
-    /// `NotPlain`. The provided
+    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else it is answered
+    /// `NotPlain`, nothing sent, and its caller, which knows all its entity's writes carry, sends
+    /// it with options of its own. A write with options is never answered `NotPlain`. The provided
     /// answer is [`crate::FanoutError::NoPush`], nothing sent, as [`Self::publish_on_wire_all`]'s
     /// is.
     #[cfg(feature = "push")]
@@ -905,10 +846,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// engine reaches; for a query, one to the session's own queryables where its options admit
     /// them; for the liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the
     /// loss of its link, and its replies token declarations under the token's key, a get its
-    /// timeout ended told as it says. The key is asked in the form the order names
-    /// ([`GetOrder::canon`], written by [`in_canon_form`]), a snapshot on the set of links it
-    /// states ([`GetOrder::links`]), and a querier's get on the links its write filter decides
-    /// ([`GetOrder::filter`]), which an engine that reads no scope reads as every link the get may
+    /// timeout ended told as it says. The key is asked as the order gives it, a snapshot on the set
+    /// of links it states ([`GetOrder::links`]), and a querier's get on the links its write filter
+    /// decides ([`GetOrder::filter`]), which an engine that reads no scope reads as every link the get may
     /// use, as `session` and `off` ask. `callback` is the get's one [`crate::ReplyCallback`],
     /// which every leg hands its replies to: the engine drops it once, when the get is over, which
     /// is once its last leg ended and its issue returned, or within this call for a get that
@@ -1298,7 +1238,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// overrides it, as it does [`Self::declare_entity`].
     ///
     /// Before it answers, the filter's record keeps the entity's id in its facts
-    /// ([`SessionApi::filter_facts`]) and its plain way where the request states one and a
+    /// ([`wz_session_core::session_tables::FilterFacts`]) and its plain way where the request states one and a
     /// declaration names the key ([`SessionApi::keep_write_filter_plain`]); the answer names the
     /// words the door writes the loan of the key in ([`SessionApi::filter_key_loan`]). A filter
     /// whose record lends no key or no words refuses the entity as a closed session's
@@ -1432,53 +1372,6 @@ impl TokenState {
     }
 }
 
-/// The words an engine that keeps its write filters' records apart from a table of rows keeps for
-/// one filter's entity, in a place of their own that does not move while the record stands: the
-/// loan of the entity's key ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), then the
-/// facts its ABI keeps of the entity
-/// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
-#[repr(C)]
-pub struct FilterWords {
-    loan: wz_session_core::session_tables::KeyLoan,
-    facts: wz_session_core::session_tables::FilterFacts,
-}
-
-impl FilterWords {
-    /// The zero words of a write filter, which its ABI writes once the filter is declared.
-    pub const fn new() -> Self {
-        Self {
-            loan: wz_session_core::session_tables::KeyLoan::zero(),
-            facts: wz_session_core::session_tables::FilterFacts::zero(),
-        }
-    }
-
-    /// The loan, which the engine lends the filter's key in as it makes the record
-    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)).
-    pub fn key_loan(&self) -> &wz_session_core::session_tables::KeyLoan {
-        &self.loan
-    }
-
-    /// The words of the loan, where they lie: at this value's own address.
-    pub fn loan(
-        &self,
-    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
-        self.loan.words()
-    }
-
-    /// The words of the facts, where they lie.
-    pub fn facts(
-        &self,
-    ) -> core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
-        self.facts.words()
-    }
-}
-
-impl Default for FilterWords {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// What holds a session's engine for as long as it is held, and reaches it without holding it
 /// ([`Self::Handle`]): a count of an engine of the heap (`Arc`, reached by a `Weak`), or of one an
 /// engine places in its session's own memory, reached through a row of a table of the process its
@@ -1578,83 +1471,6 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
         // engine goes (I12).
         let under = unsafe { wz_own::Under::of(engine) };
         (!SessionApi::is_closed(&*under)).then_some(under)
-    }
-}
-
-#[cfg(test)]
-mod get_order_tests {
-    use super::{in_canon_form, GetOf, GetOrder};
-    use crate::WireKey;
-    use wz_session_core::keyexpr_canon::KeyexprDialect;
-    use wz_session_core::link_restriction::LinkRestriction;
-    use wz_session_core::reply_sink::DeadlineTold;
-
-    /// A key's canon form is written and handed on, and the order asked on it keeps every fact of
-    /// the get but its key, its form and its wire, which names the form whole; a text with no form
-    /// within the build's bound hands nothing on. The CONTROL is the order as the door wrote it.
-    /// Turned red by an order on its form that drops its set of links, its filter or its kind
-    /// (`GetOrder::in_form`), or by a form handed on past the bound (`in_canon_form`).
-    #[test]
-    fn an_order_on_its_keys_canon_form_keeps_the_rest_of_the_get() {
-        let declared = WireKey::literal();
-        let links = LinkRestriction::only([1]).expect("one slot");
-        let of = GetOf::Tokens {
-            timeout_ms: 7,
-            told: DeadlineTold::Reply,
-        };
-        let order = GetOrder {
-            canon: Some(KeyexprDialect::Pico),
-            links,
-            filter: Some(3),
-            ..GetOrder::plain("demo/**/*", &declared, of)
-        };
-        assert_eq!(
-            (order.keyexpr, order.canon),
-            ("demo/**/*", Some(KeyexprDialect::Pico)),
-            "CONTROL: as the door wrote it"
-        );
-        let whole = WireKey::literal();
-        let asked = in_canon_form(order.keyexpr, KeyexprDialect::Pico, |form| {
-            let asked = order.in_form(form, &whole);
-            assert_eq!((asked.keyexpr, asked.canon), ("demo/*/**", None));
-            assert!(core::ptr::eq(asked.wire, &whole), "named whole");
-            assert_eq!((asked.links, asked.filter), (links, Some(3)));
-            assert!(matches!(
-                asked.of,
-                GetOf::Tokens {
-                    timeout_ms: 7,
-                    told: DeadlineTold::Reply
-                }
-            ));
-        });
-        assert_eq!(asked, Some(()));
-        let long = "x".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
-        let mut called = false;
-        assert_eq!(
-            in_canon_form(&long, KeyexprDialect::Pico, |_| called = true),
-            None
-        );
-        assert!(!called, "nothing handed on past the bound");
-    }
-}
-
-#[cfg(test)]
-mod filter_words_tests {
-    use super::FilterWords;
-
-    /// A filter's words keep its loan first, at the address of the place that keeps them, and its
-    /// facts apart from the loan's words. Turned red by a loan laid after the facts (`first`), or
-    /// facts that overlap the loan (`apart`).
-    #[test]
-    fn a_filters_loan_lies_first_and_its_facts_apart() {
-        let words = alloc::boxed::Box::new(FilterWords::new());
-        assert_eq!(
-            words.loan().as_ptr().cast::<u8>().cast_const(),
-            core::ptr::from_ref(&*words).cast::<u8>(),
-            "first"
-        );
-        let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
-        assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
     }
 }
 

@@ -60,7 +60,6 @@
 //! API rewrite).
 
 use core::fmt;
-use core::mem::MaybeUninit;
 
 use crate::bounded::{BoundedString, Profile, Storage};
 use crate::caps;
@@ -68,7 +67,7 @@ use crate::keyexpr_match::MAX_KEYEXPR_CHUNKS;
 
 mod pass;
 
-#[cfg(any(feature = "storage-profile", test))]
+#[cfg(test)]
 use pass::ChunkShape;
 use pass::{canon_pass, write_canonical, FormOut};
 pub use pass::{KeyexprCanonError, KeyexprDialect};
@@ -154,82 +153,11 @@ pub fn canonize_keyexpr_as<P: Storage>(
     Ok(out)
 }
 
-/// The verdict [`canonize_keyexpr_in`] gives `input`, without the canonical form: the same
-/// refusal, of the same kind, for the same text, and `Ok` where it would canonize. Nothing is
-/// written, so a caller that needs only the verdict (an outbound declaration's check) holds no
-/// buffer and allocates nothing on any profile.
-pub fn canon_verdict(input: &str, dialect: KeyexprDialect) -> Result<(), KeyexprCanonError> {
-    if is_plain_canon(input) {
-        return Ok(());
-    }
-    verdict_walk(input, dialect).map(|_| ())
-}
-
-/// Whether `input` is a text of literal chunks that is its own canonical form, read in one pass
-/// over its bytes: every chunk holds a byte, no byte is `*`, `$`, `#` or `?`, and the byte and
-/// chunk bounds the pass applies admit it. Such a text has no wild run, no `$*` and no chunk the
-/// dialects split on, so [`canon_pass`] hands it back as it is in both dialects, and with no `**`
-/// chunk no zenoh-pico canonizer aborts on it. `false` says only that the pass is to judge the
-/// text, and gives no refusal of its own, so every refusal is still the pass's.
-// The pass reads a byte at a time through a writer's calls, which suits a key judged once; a key
-// a session names is judged at the door and again for each face it is announced on, and is mostly
-// literal.
-fn is_plain_canon(input: &str) -> bool {
-    if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-        return false;
-    }
-    let mut chunks = 1usize;
-    let mut in_chunk = false;
-    for &byte in input.as_bytes() {
-        match byte {
-            b'*' | b'$' | b'#' | b'?' => return false,
-            b'/' if !in_chunk => return false,
-            b'/' => {
-                chunks = chunks.saturating_add(1);
-                in_chunk = false;
-            }
-            _ => in_chunk = true,
-        }
-    }
-    in_chunk && chunks <= chunk_bound::<Profile>()
-}
-
-/// The pass [`canon_verdict`] runs, writing nothing: its reader, with what it followed on the
-/// way, or the refusal that stopped it.
-fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<OfText<'_>, KeyexprCanonError> {
-    if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-        return Err(KeyexprCanonError::ExceedsCapacity);
-    }
-    let mut read = OfText::new(input.as_bytes(), None);
-    canon_pass(&mut read, dialect, chunk_bound::<Profile>())?;
-    Ok(read)
-}
-
-/// The length of `input`'s canonical form in `dialect`, written nowhere: the length
-/// [`canonize_into`] writes, refused with its refusals, for a text of any length and any number of
-/// chunks. What a holder that keeps the form where nothing of it is written yet asks room of.
-pub fn canon_len(input: &str, dialect: KeyexprDialect) -> Result<usize, KeyexprCanonError> {
-    let mut read = OfText::new(input.as_bytes(), None);
-    canon_pass(&mut read, dialect, usize::MAX)?;
-    Ok(read.len)
-}
-
-/// Whether `kept` is `input`'s canonical form in `dialect`: held to the form byte by byte as the
-/// pass writes it, so the form is written nowhere, for a text of any length and any number of
-/// chunks. `false` for a text the pass refuses. What finds a form a holder keeps already, from the
-/// text it was made of.
-pub fn is_form_of(kept: &[u8], input: &str, dialect: KeyexprDialect) -> bool {
-    let mut against = OfText::new(input.as_bytes(), Some(kept));
-    let walked = canon_pass(&mut against, dialect, usize::MAX);
-    walked.is_ok() && against.len == kept.len()
-}
-
-/// Whether `input` is already the canonical form `dialect` writes: what comparing
-/// [`canonize_keyexpr_in`]'s answer with `input` says, decided as the pass writes each byte,
-/// against the text where it lies, so nothing is written and nothing is allocated on any profile.
-/// `false` for a text the pass refuses.
-pub fn is_canon(input: &str, dialect: KeyexprDialect) -> bool {
-    is_plain_canon(input) || is_canon_walked(input, dialect)
+/// Whether `input` is in canon form, its own canonical form: what [`canon_status`] answers of it,
+/// for a text of any length. Nothing is bounded or written. The two dialects write some texts
+/// otherwise and keep the same ones as they are, so this is the answer in both.
+pub fn is_canon(input: &str) -> bool {
+    canon_status(input.as_bytes()).is_ok()
 }
 
 /// Why zenoh-pico's canon walk stops on a text: a rewrite its canonizer makes there, or a refusal.
@@ -256,7 +184,7 @@ pub enum CanonStop {
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
 /// `zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {`). Its bytes are
 /// any, as zenoh-pico reads them, each judged as the canon pass judges it; nothing is bounded or
-/// written. `Ok` exactly where [`is_canon`] holds in the pico dialect, for a text of any length.
+/// written. `Ok` exactly where the canonizer, with no bound, writes the text back as it is.
 ///
 /// Two steps of zenoh-pico's walk are not taken: they are zenoh-pico defects, and upstream zenoh
 /// 1.10.2 answers as this walk and the canon pass do. A chunk of one byte other than `*` is judged
@@ -297,48 +225,6 @@ pub fn canon_status(text: &[u8]) -> Result<(), CanonStop> {
     Ok(())
 }
 
-/// A key text judged to be in canon form: made by [`CanonKey::judge`], which judges it, so a door
-/// handed one does not judge the text again. Where a holder keeps the text and its judgement apart
-/// (a query's key, judged the first time a reply names it), [`CanonKey::judged_before`] makes it
-/// again from the text without the walk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CanonKey<'a> {
-    text: &'a str,
-}
-
-impl<'a> CanonKey<'a> {
-    /// `text` as a canon key of `dialect`, or `None` where [`is_canon`] refuses it.
-    pub fn judge(text: &'a str, dialect: KeyexprDialect) -> Option<Self> {
-        is_canon(text, dialect).then_some(Self { text })
-    }
-
-    /// `text`, which a [`Self::judge`] took before, made a canon key again without the walk.
-    ///
-    /// # Safety
-    /// `text` is the text of a key [`Self::judge`] returned, or holds the same bytes: a holder of
-    /// a key reads it as canon and judges nothing, so a text not in canon form passed here would
-    /// go where every door refuses one.
-    pub const unsafe fn judged_before(text: &'a str) -> Self {
-        Self { text }
-    }
-
-    /// The key's text.
-    pub const fn as_str(self) -> &'a str {
-        self.text
-    }
-}
-
-/// [`is_canon`] as the pass answers it, for any text: the form is held to the text byte by byte
-/// as it is written, and the pass stops at the first byte the text does not hold.
-fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
-    if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-        return false;
-    }
-    let mut against = OfText::new(input.as_bytes(), Some(input.as_bytes()));
-    let walked = canon_pass(&mut against, dialect, chunk_bound::<Profile>());
-    walked.is_ok() && against.len == input.len()
-}
-
 /// The canonical form of `input` written into `out` from its first byte, and its length: the
 /// form [`canonize_keyexpr_in`] gives, refused with its refusals, bounded only by `out`. A text
 /// of any length is read, so a long text whose form is short is taken, and a form longer than
@@ -362,7 +248,7 @@ pub fn canonize_into(
 /// as it is, which the matcher answers alike for a text and its canon form.
 #[cfg(feature = "keyexpr-includes")]
 pub fn keyexpr_includes_as_canon(superset: &str, subset: &str) -> bool {
-    if is_canon(superset, KeyexprDialect::Pico) {
+    if is_canon(superset) {
         return crate::keyexpr_match::keyexpr_includes(superset, subset);
     }
     includes_by_form(superset, subset)
@@ -374,7 +260,7 @@ pub fn keyexpr_includes_as_canon(superset: &str, subset: &str) -> bool {
 #[cold]
 #[inline(never)]
 fn includes_by_form(superset: &str, subset: &str) -> bool {
-    let mut room = [MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
+    let mut room = [0u8; caps::MAX_KEYEXPR_BYTES];
     match canonize_parts_as(
         &[superset.as_bytes()],
         &mut room,
@@ -393,7 +279,7 @@ fn includes_by_form(superset: &str, subset: &str) -> bool {
 /// is read on the canon form ([`keyexpr_includes_as_canon`]).
 #[cfg(feature = "alloc")]
 pub fn into_canon_form(text: alloc::string::String) -> Option<alloc::string::String> {
-    if is_canon(&text, KeyexprDialect::Pico) {
+    if is_canon(&text) {
         return Some(text);
     }
     let mut bytes = text.into_bytes();
@@ -412,19 +298,12 @@ pub fn into_canon_form(text: alloc::string::String) -> Option<alloc::string::Str
 /// that is UTF-8 is UTF-8 after it, and a text that is not is canonized byte for byte.
 ///
 /// It is the pass's own property that makes this sound: the form never grows past what is read,
-/// so every byte written lies before the bytes the pass has still to read. A write past them is
-/// refused rather than made; no text reaches that refusal.
+/// so every byte written lies before the bytes the pass has still to read.
 pub fn canonize_in_place(
     text: &mut [u8],
     dialect: KeyexprDialect,
 ) -> Result<usize, KeyexprCanonError> {
-    let mut over = OverText {
-        text,
-        at: 0,
-        len: 0,
-    };
-    canon_pass(&mut over, dialect, usize::MAX)?;
-    Ok(over.len)
+    write_form(None, text, dialect)
 }
 
 /// The canonical form of the text `parts` make, read in order as one text, written into `out`
@@ -439,34 +318,25 @@ pub fn canonize_parts_into(
     out: &mut [u8],
     dialect: KeyexprDialect,
 ) -> Result<usize, KeyexprCanonError> {
-    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the writer writes only initialized
-    // bytes through the view, so every byte of `out` is still initialized when it is read again.
-    let room = unsafe { &mut *(core::ptr::from_mut(out) as *mut [MaybeUninit<u8>]) };
-    canonize_parts_uninit(parts, room, dialect).map(<[u8]>::len)
+    write_form(Some(parts), out, dialect)
 }
 
-/// [`canonize_parts_into`] into room whose bytes need not be initialized, and the form written
-/// there: no byte of `out` past the form is read or written, so a caller that keeps the room on
-/// its stack does not fill it before the pass, as an initialized buffer of the bound would make it.
-pub fn canonize_parts_uninit<'o>(
-    parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
+/// The form written into `room` of the text `parts` make, or of the text `room` holds where there
+/// are none: the one writer into bytes, and the length of the form.
+fn write_form(
+    parts: Option<&[&[u8]]>,
+    room: &mut [u8],
     dialect: KeyexprDialect,
-) -> Result<&'o [u8], KeyexprCanonError> {
-    let mut room = IntoRoom {
+) -> Result<usize, KeyexprCanonError> {
+    let mut out = IntoRoom {
         parts,
-        part: 0,
         at: 0,
         last: 0,
-        room: &mut *out,
+        room,
         len: 0,
     };
-    canon_pass(&mut room, dialect, usize::MAX)?;
-    let len = room.len;
-    // SAFETY: the bytes of `out` before `len` were each written by the room's `put`, which
-    // writes the form from its first byte on with no gap; the slice borrows `out` for as long as
-    // it is read.
-    Ok(unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), len) })
+    canon_pass(&mut out, dialect, usize::MAX)?;
+    Ok(out.len)
 }
 
 /// How a key made of parts takes a text that is not in canon form.
@@ -476,9 +346,6 @@ pub enum PartsForm {
     Canonized,
     /// Only a text that is its own canonical form is a key: concatenation, which rewrites nothing.
     AsGiven,
-    /// Every text is a key as it is written, in canon form or not, as zenoh-pico's owned key
-    /// copies its text unjudged: only the room's bound and UTF-8 are held to it.
-    Verbatim,
 }
 
 /// Why [`canonize_parts_as`] made no key of its parts.
@@ -493,43 +360,22 @@ pub enum PartsRefusal {
 }
 
 /// The key the text `parts` make, read in order as one text, written into `out` as
-/// [`canonize_parts_uninit`] writes it and taken as `form` says, as text. The one body every
+/// [`canonize_parts_into`] writes it and taken as `form` says, as text. The one body every
 /// builder of a key from parts (a concatenation, a join, a canonizing constructor) holds its
 /// text to, so each keeps only what it stores; nothing is copied or allocated.
 pub fn canonize_parts_as<'o>(
     parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
+    out: &'o mut [u8],
     dialect: KeyexprDialect,
     form: PartsForm,
 ) -> Result<&'o str, PartsRefusal> {
-    if form == PartsForm::Verbatim {
-        return verbatim_parts(parts, out);
-    }
-    let canon = canonize_parts_uninit(parts, out, dialect).map_err(PartsRefusal::Canon)?;
+    let len = canonize_parts_into(parts, out, dialect).map_err(PartsRefusal::Canon)?;
+    // The writer's length is never past the room it wrote.
+    let canon = out.get(..len).unwrap_or_default();
     if form == PartsForm::AsGiven && !spelled_by(parts, canon) {
         return Err(PartsRefusal::NotAsGiven);
     }
     core::str::from_utf8(canon).map_err(|_| PartsRefusal::NotText)
-}
-
-/// The text `parts` make, written one after another into `out` and taken as it is
-/// ([`PartsForm::Verbatim`]): refused for a text longer than `out` holds, as the canonizer refuses
-/// a form past its room, and for one that is not UTF-8.
-fn verbatim_parts<'o>(
-    parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
-) -> Result<&'o str, PartsRefusal> {
-    if parts.iter().map(|part| part.len()).sum::<usize>() > out.len() {
-        return Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity));
-    }
-    let mut at = 0usize;
-    for part in parts {
-        at = at.saturating_add(write_bytes(out.get_mut(at..).unwrap_or_default(), part));
-    }
-    // SAFETY: the bytes of `out` before `at` were each written above, from its first byte on
-    // with no gap; the slice borrows `out` for as long as it is read.
-    let written = unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), at) };
-    core::str::from_utf8(written).map_err(|_| PartsRefusal::NotText)
 }
 
 /// Whether `form` is the text `parts` make, read part by part where each lies, so the text is
@@ -543,15 +389,6 @@ fn spelled_by(parts: &[&[u8]], form: &[u8]) -> bool {
         }
     }
     rest.is_empty()
-}
-
-/// `src` written over the start of `dst`, as many bytes as both hold, and how many that is.
-fn write_bytes(dst: &mut [MaybeUninit<u8>], src: &[u8]) -> usize {
-    let n = src.len().min(dst.len());
-    // SAFETY: `n` bytes are read from `src` and written into `dst`, each holding at least that
-    // many, and a shared and an exclusive borrow do not overlap.
-    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<u8>(), n) };
-    n
 }
 
 /// Whether `P` refuses `input` for its length before any chunk is judged: the length of the
@@ -592,99 +429,26 @@ fn collapsed_len(input: &str) -> usize {
     }
 }
 
-/// The form of a text that lies in one place, held to bytes it is judged against (the text itself
-/// for the canon check, a kept form for [`is_form_of`]) or to nothing (the verdict, the length):
-/// nothing is written.
-struct OfText<'t> {
-    text: &'t [u8],
+/// The form written into `room` from its first byte, of a text in parts read in order as one text, or
+/// of the text the room itself holds.
+struct IntoRoom<'p, 'b, 'o> {
+    /// The parts not read to their end; `None` where the room holds the text.
+    parts: Option<&'p [&'b [u8]]>,
+    /// The next byte to read, of the first part left or of the room.
     at: usize,
-    /// The bytes of the form so far, each the held bytes' own at its place where some are held.
-    len: usize,
-    against: Option<&'t [u8]>,
-    /// The bytes of the chunk read so far.
-    #[cfg(feature = "storage-profile")]
-    chunk_len: usize,
-    /// zenoh-pico's abort, followed over the chunks read so far.
-    #[cfg(feature = "storage-profile")]
-    pico_abort: PicoAbortWatch,
-}
-
-impl<'t> OfText<'t> {
-    fn new(text: &'t [u8], against: Option<&'t [u8]>) -> Self {
-        Self {
-            text,
-            at: 0,
-            len: 0,
-            against,
-            #[cfg(feature = "storage-profile")]
-            chunk_len: 0,
-            #[cfg(feature = "storage-profile")]
-            pico_abort: PicoAbortWatch::START,
-        }
-    }
-
-    fn put(&mut self, bytes: &[u8]) -> bool {
-        let end = self.len.saturating_add(bytes.len());
-        if self
-            .against
-            .is_some_and(|held| held.get(self.len..end) != Some(bytes))
-        {
-            return false;
-        }
-        self.len = end;
-        true
-    }
-}
-
-impl FormOut for OfText<'_> {
-    fn read(&mut self) -> Option<u8> {
-        let byte = *self.text.get(self.at)?;
-        self.at = self.at.saturating_add(1);
-        #[cfg(feature = "storage-profile")]
-        if byte != b'/' {
-            self.chunk_len = self.chunk_len.saturating_add(1);
-        }
-        Some(byte)
-    }
-
-    #[cfg(feature = "storage-profile")]
-    fn settle(&mut self, ended: Option<ChunkShape>) -> bool {
-        if let Some(shape) = ended {
-            self.pico_abort = self.pico_abort.see(shape, self.chunk_len);
-            self.chunk_len = 0;
-        }
-        true
-    }
-
-    fn keep(&mut self) -> bool {
-        match self.at.checked_sub(1).and_then(|at| self.text.get(at)) {
-            Some(&byte) => self.put(&[byte]),
-            None => false,
-        }
-    }
-
-    fn spell(&mut self, spelling: &'static str) -> bool {
-        self.put(spelling.as_bytes())
-    }
-}
-
-/// The form written over the text it is read from.
-struct OverText<'t> {
-    text: &'t mut [u8],
-    at: usize,
+    last: u8,
+    room: &'o mut [u8],
     len: usize,
 }
 
-impl OverText<'_> {
-    /// `bytes` written at the end of the form; refused past the bytes already read, which the
-    /// pass's property promises no form reaches, rather than written where the pass has still
-    /// to read.
+impl IntoRoom<'_, '_, '_> {
     fn put(&mut self, bytes: &[u8]) -> bool {
         let end = self.len.saturating_add(bytes.len());
-        if end > self.at {
-            return false;
-        }
-        match self.text.get_mut(self.len..end) {
+        debug_assert!(
+            self.parts.is_some() || end <= self.at,
+            "the form of a text in the room is written over bytes not read yet"
+        );
+        match self.room.get_mut(self.len..end) {
             Some(dst) => {
                 dst.copy_from_slice(bytes);
                 self.len = end;
@@ -695,61 +459,22 @@ impl OverText<'_> {
     }
 }
 
-impl FormOut for OverText<'_> {
-    fn read(&mut self) -> Option<u8> {
-        let byte = *self.text.get(self.at)?;
-        self.at = self.at.saturating_add(1);
-        Some(byte)
-    }
-
-    fn keep(&mut self) -> bool {
-        match self.at.checked_sub(1).and_then(|at| self.text.get(at)) {
-            Some(&byte) => self.put(&[byte]),
-            None => false,
-        }
-    }
-
-    fn spell(&mut self, spelling: &'static str) -> bool {
-        self.put(spelling.as_bytes())
-    }
-}
-
-/// The form of a text in parts, read in order as one text, written into a caller's room.
-struct IntoRoom<'p, 'b, 'o> {
-    parts: &'p [&'b [u8]],
-    part: usize,
-    at: usize,
-    last: u8,
-    room: &'o mut [MaybeUninit<u8>],
-    len: usize,
-}
-
-impl IntoRoom<'_, '_, '_> {
-    fn put(&mut self, bytes: &[u8]) -> bool {
-        let end = self.len.saturating_add(bytes.len());
-        match self.room.get_mut(self.len..end) {
-            Some(dst) => {
-                write_bytes(dst, bytes);
-                self.len = end;
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 impl FormOut for IntoRoom<'_, '_, '_> {
     fn read(&mut self) -> Option<u8> {
-        loop {
-            let part = self.parts.get(self.part)?;
+        let byte = loop {
+            let Some(parts) = self.parts else {
+                break *self.room.get(self.at)?;
+            };
+            let (part, rest) = parts.split_first()?;
             if let Some(&byte) = part.get(self.at) {
-                self.at = self.at.saturating_add(1);
-                self.last = byte;
-                return Some(byte);
+                break byte;
             }
-            self.part = self.part.saturating_add(1);
+            self.parts = Some(rest);
             self.at = 0;
-        }
+        };
+        self.at = self.at.saturating_add(1);
+        self.last = byte;
+        Some(byte)
     }
 
     fn keep(&mut self) -> bool {
@@ -766,7 +491,24 @@ impl FormOut for IntoRoom<'_, '_, '_> {
 /// writing nothing.
 #[cfg(test)]
 fn chunk_shape(chunk: &[u8]) -> Result<ChunkShape, KeyexprCanonError> {
-    let mut nothing = OfText::new(&[], None);
+    /// A writer that keeps nothing: the shape is read off the pass.
+    struct Nothing;
+
+    impl FormOut for Nothing {
+        fn read(&mut self) -> Option<u8> {
+            None
+        }
+
+        fn keep(&mut self) -> bool {
+            true
+        }
+
+        fn spell(&mut self, _spelling: &'static str) -> bool {
+            true
+        }
+    }
+
+    let mut nothing = Nothing;
     let mut pass = pass::Pass::new(KeyexprDialect::Pico, usize::MAX);
     for &byte in chunk {
         pass.byte(byte, &mut nothing)?;
@@ -1032,348 +774,13 @@ pub fn validate_keyexpr(text: &str) -> Result<(), KeyexprRefusal> {
     Ok(())
 }
 
-// ──────────────────────────────────────────────────────────────────
-// R300 — outbound-side gate guarding zenoh-pico bug #3 (SIGABRT)
-//
-// R311gb (Track 2) — this whole section stays `alloc`-gated: it guards
-// the outbound DECLARE *wire emit* path (consumed by the AP-only
-// `session_glue` send-declare builders), which is AP-retention per the
-// Track 2 borrow boundary. Only the inbound canon core above is
-// no-alloc.
-// ──────────────────────────────────────────────────────────────────
-
-#[cfg(feature = "alloc")]
-use alloc::string::String;
-
-/// The text an outbound-keyexpr refusal quotes ([`OutboundKeyexprError`]): a `String`
-/// on the heap profile, and on a build with no allocator a text of
-/// `DIAGNOSTIC_TEXT_BYTES`. It is DIAGNOSTIC: what a person reads in the refusal's
-/// message, never a value anything acts on, so a quote longer than the bound is cut at
-/// a character boundary rather than refused. The bound is small because the refusal
-/// is returned by value, and a keyexpr's whole 256 bytes twice would make every
-/// `Result` that can carry it large.
-#[cfg(feature = "alloc")]
-pub type DiagnosticText = String;
-/// See the heap form of this alias.
-#[cfg(all(feature = "storage-profile", not(feature = "alloc")))]
-pub type DiagnosticText = heapless::String<DIAGNOSTIC_TEXT_BYTES>;
-
-/// How much of a keyexpr a refusal quotes on a build with no allocator.
-#[cfg(all(feature = "storage-profile", not(feature = "alloc")))]
-pub const DIAGNOSTIC_TEXT_BYTES: usize = 48;
-
-/// `text` as a [`DiagnosticText`], or the empty text when the heap has no room for the copy: the
-/// refusal that quotes it stands without the quote, and a full heap never ends the program here.
-#[cfg(feature = "alloc")]
-fn diagnostic_text(text: &str) -> DiagnosticText {
-    let mut out = DiagnosticText::new();
-    // Refused, `out` is left empty, which is the answer.
-    let _ = crate::bounded::push_heap_text(&mut out, text);
-    out
-}
-
-/// `text` as a [`DiagnosticText`], cut at the last character boundary that fits.
-#[cfg(all(feature = "storage-profile", not(feature = "alloc")))]
-fn diagnostic_text(text: &str) -> DiagnosticText {
-    let mut end = text.len().min(DIAGNOSTIC_TEXT_BYTES);
-    // 0 is a boundary, so the walk stops there at the latest.
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    let mut out = DiagnosticText::new();
-    // Cannot fail: `end` is at most the capacity.
-    let _ = out.push_str(text.get(..end).unwrap_or_default());
-    out
-}
-
-/// Errors returned by [`check_outbound_keyexpr_pico_safe`] when an
-/// outbound DECLARE-side keyexpr (after mapping-table reconstruction)
-/// would either fail the structural canon or trip a known buggy
-/// zenoh-pico canon path on the receive side.
-///
-/// ## Scope
-///
-/// This error type sits one layer above [`KeyexprCanonError`]:
-///
-/// * [`KeyexprCanonError`] is the faithful mirror of zenoh-pico's
-///   `zp_keyexpr_canon_status_t` — "what does pico's canon reject".
-/// * [`OutboundKeyexprError`] adds a wz-side defensive variant
-///   ([`OutboundKeyexprError::PicoBugThreeFamily`]) that detects
-///   keyexpr shapes pico's canon ACCEPTS structurally but then
-///   CRASHES on at canonical rewrite time (R299 fixture documented
-///   bug #3 — `vendor/zenoh-pico/src/session/keyexpr.c:340`
-///   `assert(false)` SIGABRT).
-///
-/// The gate is NARROW (R300 scope): only the SIGABRT-prone shape
-/// (`** chunk` + literal chunk(s) + `*`-shape chunk) is rejected.
-/// The wire-interop-drift shapes (R299 bug #1 / bug #2 — wrong
-/// output but no crash) remain allowed; rejecting those is the
-/// architectural carry \[R299 #3\] that requires a separate decision
-/// round.
-///
-/// ## Where the SIGABRT comes from
-///
-/// pico's `__zp_canon_prefix` case-1 branch (single-byte chunk that
-/// is NOT `*` while `in_big_wild = true`) takes the
-/// `else { advance; continue; }` path which SKIPS the post-walk
-/// `in_big_wild = false` reset. A subsequent `*`-shape chunk then
-/// re-enters case-1 with stale `in_big_wild` and returns
-/// `SINGLE_STAR_AFTER_DOUBLE_STAR` with `*len` pointing at the `/`
-/// between the literal and the `*`. Main canonize then fails the
-/// `chunk_end - reader == 2` precondition and triggers
-/// `assert(false)`, aborting the receiving process via SIGABRT.
-///
-/// R311y544 — this paragraph used to say the trigger fires on
-/// multi-char literals as well (`**/foo/*`, `**/abc/*/def`), citing
-/// the R299 fixture `canon_known_pico_anomaly_double_star_literal_star_aborts`
-/// as empirical. That fixture never called pico on them; it says in so
-/// many words that it cannot, because an in-process abort would take
-/// the test binary with it. A SUBPROCESS can, and does
-/// (`layer3_keyexpr_canon::canon_pico_abort_family_is_single_byte_chunks_only_measured`):
-/// a real `_z_keyexpr_canonize` canonizes both of those to themselves.
-///
-/// Only a chunk of length ONE holds the window open, because
-/// `case 1:` (`keyexpr.c:130-138`) is the only branch that reaches the
-/// reset-skipping `else { advance; continue; }`. Anything longer falls
-/// through to the char-walk and runs `in_big_wild = false`
-/// (`keyexpr.c:206`). The window must ALSO have at least one
-/// intervening chunk: with the closer adjacent to the `**`, pico's
-/// `pos - 3` offset addresses the `**` chunk correctly and the result
-/// is bug #1 (wrong output) rather than an abort.
-#[cfg(feature = "storage-profile")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutboundKeyexprError {
-    /// Input failed the structural keyexpr grammar (empty chunk,
-    /// reserved character, unbound `$`, bare `*` mid-chunk, …). The
-    /// inner [`KeyexprCanonError`] carries the specific
-    /// pico-`zp_keyexpr_canon_status_t` mirror code.
-    NotCanonical(KeyexprCanonError),
-    /// Input would crash zenoh-pico's `_z_keyexpr_canonize` on the
-    /// receive side via SIGABRT (R299 bug #3 family). The shape is
-    /// `** chunk` followed by at least one non-`*`-shape chunk
-    /// followed by a `*`-shape chunk (single `*`, `**`, or any
-    /// `$*`-only run that canonizes to `*`).
-    PicoBugThreeFamily {
-        /// The full input keyexpr (post mapping-table
-        /// reconstruction), preserved verbatim for diagnostics.
-        keyexpr: DiagnosticText,
-        /// The trailing `*`-shape chunk that closed the bug window.
-        offending_chunk: DiagnosticText,
-    },
-}
-
-#[cfg(feature = "storage-profile")]
-impl fmt::Display for OutboundKeyexprError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotCanonical(inner) => {
-                write!(f, "outbound keyexpr non-canonical: {inner}")
-            }
-            Self::PicoBugThreeFamily {
-                keyexpr,
-                offending_chunk,
-            } => write!(
-                f,
-                "outbound keyexpr `{keyexpr}` would crash zenoh-pico via \
-                 SIGABRT (R299 bug #3 — `**` chunk followed by literal \
-                 then `*`-shape chunk `{offending_chunk}`)"
-            ),
-        }
-    }
-}
-
-#[cfg(feature = "storage-profile")]
-impl core::error::Error for OutboundKeyexprError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::NotCanonical(inner) => Some(inner),
-            Self::PicoBugThreeFamily { .. } => None,
-        }
-    }
-}
-
-/// Check whether an outbound DECLARE-side keyexpr is safe to send to
-/// a zenoh-pico peer.
-///
-/// Returns `Ok(())` when the input is both structurally canonical
-/// (per [`canonize_keyexpr`]) and outside the R299-documented
-/// SIGABRT pattern family. Returns
-/// [`OutboundKeyexprError::NotCanonical`] when the input violates
-/// the keyexpr grammar, and
-/// [`OutboundKeyexprError::PicoBugThreeFamily`] when the input would
-/// trigger the receive-side `assert(false)` at
-/// `vendor/zenoh-pico/src/session/keyexpr.c:340`.
-///
-/// The input is expected to be the FULL reconstructed keyexpr — the
-/// caller (e.g. `crate::session_glue::SessionLinkActions` outbound
-/// DECLARE paths) must resolve `(mapping_id, suffix)` to a literal
-/// before invoking this check; otherwise a cross-boundary bug #3
-/// pattern (prefix=`"**"` + suffix=`"/c/*"`) slips through.
-///
-/// # Examples
-///
-/// ```
-/// use wz_session_core::keyexpr_canon::{
-///     check_outbound_keyexpr_pico_safe, OutboundKeyexprError,
-/// };
-///
-/// // Safe — no `**` chunk.
-/// assert!(check_outbound_keyexpr_pico_safe("home/temp").is_ok());
-///
-/// // Safe — `**` directly followed by `*` (R299 bug #1, no crash;
-/// // wire-interop drift deferred to architectural carry R299 #3).
-/// assert!(check_outbound_keyexpr_pico_safe("**/*").is_ok());
-///
-/// // Reject — `**` + literal + `*` (R299 bug #3, SIGABRT on pico).
-/// assert!(matches!(
-///     check_outbound_keyexpr_pico_safe("**/c/*"),
-///     Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-/// ));
-/// ```
-// Out of line: what makes a refusal's text is laid out here and not at each caller.
-#[cfg(feature = "storage-profile")]
-#[inline(never)]
-pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyexprError> {
-    if is_outbound_pico_safe(input) {
-        return Ok(());
-    }
-    outbound_walked(input)
-}
-
-/// Whether [`check_outbound_keyexpr_pico_safe`] answers `Ok` for `input`: the same verdict for a
-/// caller that tells no one why, with no refusal's text made to be dropped.
-// Out of line: every door and the tables ask it.
-#[cfg(feature = "storage-profile")]
-#[inline(never)]
-pub fn is_outbound_pico_safe(input: &str) -> bool {
-    is_plain_canon(input) || matches!(offending_chunk(input), Ok(None))
-}
-
-/// [`check_outbound_keyexpr_pico_safe`] as the pass answers it, for any text.
-#[cfg(feature = "storage-profile")]
-fn outbound_walked(input: &str) -> Result<(), OutboundKeyexprError> {
-    match offending_chunk(input).map_err(OutboundKeyexprError::NotCanonical)? {
-        Some(offending) => Err(OutboundKeyexprError::PicoBugThreeFamily {
-            keyexpr: diagnostic_text(input),
-            offending_chunk: diagnostic_text(offending),
-        }),
-        None => Ok(()),
-    }
-}
-
-/// The chunk of `input` zenoh-pico's rewrite aborts on, or the refusal of a text not in canon
-/// form.
-// Out of line: the check that quotes its refusal and the one that answers yes or no walk the text
-// through this one body.
-#[cfg(feature = "storage-profile")]
-#[inline(never)]
-fn offending_chunk(input: &str) -> Result<Option<&'static str>, KeyexprCanonError> {
-    // The structural verdict and the abort shape are read in one walk of the text. The verdict
-    // comes first: the wire emit path uses the raw suffix verbatim (R300 NARROW scope; pre-emit
-    // canonization is the R299 carry #3 architectural decision), so no canonical form is built
-    // and the check allocates nothing.
-    match verdict_walk(input, KeyexprDialect::Pico)?.pico_abort {
-        PicoAbortWatch::Aborts(offending) => Ok(Some(offending)),
-        PicoAbortWatch::Open { .. } | PicoAbortWatch::Safe => Ok(None),
-    }
-}
-
-/// The bug #3 family, followed a chunk at a time as the pass judges each one: a direct
-/// model of pico's `__zp_canon_prefix` chunk loop
-/// (`vendor/zenoh-pico/src/session/keyexpr.c:121-209`), because that loop is what decides
-/// whether the abort fires.
-///
-/// ONLY a chunk of length 1 keeps the window open. pico reaches the reset-skipping
-/// `else { advance; continue; }` exclusively from `case 1:` (`keyexpr.c:130-138`); every chunk
-/// of length >= 2 that is not `**` falls through to the char-walk and runs
-/// `in_big_wild = false` (`keyexpr.c:206`). R311y544 measured this rather than reading it:
-/// `layer3_keyexpr_canon::canon_pico_abort_family_is_single_byte_chunks_only_measured` runs the
-/// real `_z_keyexpr_canonize` in a subprocess and pins the outcome for each shape, including the
-/// `**/ab/*` vs `**/a/*` boundary; `**/foo/*` and `**/abc/*/def` canonize to themselves on a
-/// real pico.
-///
-/// The closer must be an exact `*` or `**`. A `$*`-shape closer takes pico's LONE_DOLLAR_STAR
-/// branch, whose offset addresses the `$*` chunk itself, so it cannot trip the assert
-/// (measured: `**/c/$*` returns `**/c/*`).
-///
-/// The model stops at the first chunk for which pico's loop leaves `Z_KEYEXPR_CANON_SUCCESS`,
-/// because that is where `__zp_canon_prefix` returns. Past that point control is in the rewrite
-/// loop (`keyexpr.c:342-422`), which carries no assert, so nothing later in the keyexpr can
-/// abort.
-#[cfg(feature = "storage-profile")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PicoAbortWatch {
-    /// pico's loop is still running.
-    Open {
-        /// pico's `in_big_wild`, set by a `**` chunk.
-        big_wild: bool,
-        /// Whether a chunk has passed since that `**` while the window stayed open. It is
-        /// what separates an ABORT from bug #1: pico's rewrite offset is `pos(closer) - 3`,
-        /// which addresses the `**` chunk exactly when the closer is adjacent to it, and lands
-        /// mid-keyexpr otherwise (`keyexpr.c:132` / `:147` vs the `chunk_end - reader == 2`
-        /// precondition at `:330`).
-        intervening: bool,
-    },
-    /// pico's loop returned on a chunk that does not abort.
-    Safe,
-    /// pico's loop returns on this closer and the rewrite aborts.
-    Aborts(&'static str),
-}
-
-#[cfg(feature = "storage-profile")]
-impl PicoAbortWatch {
-    const START: Self = Self::Open {
-        big_wild: false,
-        intervening: false,
-    };
-
-    /// The watch once pico's loop has read one more chunk, of `shape` and `len` bytes as the
-    /// text holds it.
-    fn see(self, shape: ChunkShape, len: usize) -> Self {
-        let Self::Open {
-            big_wild,
-            intervening,
-        } = self
-        else {
-            return self;
-        };
-        match shape {
-            // SINGLE_STAR_AFTER_DOUBLE_STAR or DOUBLE_STAR_AFTER_DOUBLE_STAR: the loop ends here.
-            ChunkShape::SingleStar | ChunkShape::DoubleStar if big_wild => {
-                if !intervening {
-                    Self::Safe
-                } else if shape == ChunkShape::DoubleStar {
-                    Self::Aborts("**")
-                } else {
-                    Self::Aborts("*")
-                }
-            }
-            ChunkShape::DoubleStar => Self::Open {
-                big_wild: true,
-                intervening: false,
-            },
-            // pico's `case 1:` else-branch with the window closed: nothing to carry.
-            ChunkShape::SingleStar => self,
-            // LONE_DOLLAR_STAR, whose offset addresses this chunk itself.
-            ChunkShape::LoneDollarStar => Self::Safe,
-            // pico's `case 1:`: advance without resetting the window.
-            ChunkShape::Mixed if len == 1 => Self::Open {
-                big_wild,
-                intervening: big_wild,
-            },
-            // Any longer chunk reaches the char-walk, which resets it.
-            ChunkShape::Mixed => Self::START,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// [`canon_status`] stops where zenoh-pico's walk stops, at the first chunk that needs a
     /// rewrite or is refused, so a refusal later in the text is not answered before a rewrite
-    /// earlier in it; it is `Ok` exactly where the pico dialect's [`is_canon`] holds; and it
+    /// earlier in it; it is `Ok` exactly where the canonizer writes the text back as it is; and it
     /// answers as upstream zenoh where zenoh-pico's walk is defective, so a chunk of one byte is
     /// judged (`a/#`, `a/$`) and ends a wild run (`**/a/*`). Turned red by a rewrite answered as a refusal,
     /// by the chunks read in another order, or by a status that disagrees with the canon pass.
@@ -1410,7 +817,8 @@ mod tests {
             assert_eq!(canon_status(text.as_bytes()), status, "{text}");
             assert_eq!(
                 status.is_ok(),
-                is_canon(text, KeyexprDialect::Pico),
+                canonize_keyexpr_in(text, KeyexprDialect::Pico)
+                    .is_ok_and(|form| form.as_str() == text),
                 "{text}: the canon pass agrees"
             );
         }
@@ -1419,66 +827,6 @@ mod tests {
             Ok(()),
             "any bytes, as zenoh-pico reads them"
         );
-    }
-
-    /// The length of a form, written nowhere, is the length the canonizer writes, for texts it
-    /// keeps, rewrites, shortens past the byte bound and refuses, in both dialects. Turned red by
-    /// `canon_len` counting a byte the pass does not write, or bounding the text's length.
-    #[test]
-    fn a_forms_length_is_the_length_the_canonizer_writes() {
-        let long = alloc::format!("a/{}b", "$*".repeat(caps::MAX_KEYEXPR_BYTES));
-        let inputs = [
-            "home/temp",
-            "home/$*/temp",
-            "home/$*$*$*foo",
-            "home/**/*/temp",
-            "a/**/**/b",
-            long.as_str(),
-            "home//temp",
-            "home/foo?bar",
-            "",
-        ];
-        for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-            for input in inputs {
-                let mut out = alloc::vec![0u8; input.len()];
-                assert_eq!(
-                    canon_len(input, dialect),
-                    canonize_into(input, &mut out, dialect),
-                    "{input:?} in {dialect:?}"
-                );
-            }
-        }
-        assert_eq!(
-            canon_len(&long, KeyexprDialect::Pico),
-            Ok(5),
-            "past the bound"
-        );
-    }
-
-    /// A kept form is found from the text it was made of, and no other bytes are: not the text
-    /// where it is not its own form, not a form of another text of the same length, not a form cut
-    /// short, and nothing for a text with no form. Turned red by `is_form_of` judging the text
-    /// against itself, or taking a form that the text's form only begins with.
-    #[test]
-    fn a_kept_form_is_found_from_the_text_alone() {
-        let dialect = KeyexprDialect::Pico;
-        assert!(is_form_of(b"home/*/temp", "home/$*/temp", dialect));
-        assert!(is_form_of(b"home/*/**/temp", "home/**/*/temp", dialect));
-        assert!(
-            is_form_of(b"home/temp", "home/temp", dialect),
-            "its own form"
-        );
-        assert!(
-            !is_form_of(b"home/$*/temp", "home/$*/temp", dialect),
-            "not its form"
-        );
-        assert!(
-            !is_form_of(b"home/*/tamp", "home/$*/temp", dialect),
-            "another text"
-        );
-        assert!(!is_form_of(b"home/*", "home/$*/temp", dialect), "cut short");
-        assert!(!is_form_of(b"home/temp/x", "home/temp", dialect), "longer");
-        assert!(!is_form_of(b"home//temp", "home//temp", dialect), "no form");
     }
 
     /// The canon check answers what comparing the canonizer's answer with the text answers, in
@@ -1511,7 +859,7 @@ mod tests {
             for input in inputs {
                 let compared =
                     canonize_keyexpr_in(input, dialect).is_ok_and(|form| form.as_str() == input);
-                assert_eq!(is_canon(input, dialect), compared, "{input:?} {dialect:?}");
+                assert_eq!(is_canon(input), compared, "{input:?} {dialect:?}");
                 canon = canon.saturating_add(usize::from(compared));
             }
         }
@@ -1596,34 +944,52 @@ mod tests {
         );
     }
 
-    /// The writer into room of no set bytes gives the form the writer into a buffer gives, as a
-    /// view of the room's first bytes, and writes no byte past the form; a form past the room is
-    /// refused as past the capacity. Turned red by a form read from past what was written, or a
-    /// piece written past it.
+    /// The writer into a room writes the form from the room's first byte and no byte past it; a form
+    /// past the room is refused as past the capacity. Turned red by a form that starts past the
+    /// room's first byte, or a piece written past it.
     #[test]
-    fn a_form_written_into_unset_room_is_its_first_bytes_and_no_more() {
+    fn a_form_written_into_a_room_is_its_first_bytes_and_no_more() {
         let parts: [&[u8]; 3] = [b"home/te", b"mp/$", b"*$*x"];
-        let mut out = [0u8; 32];
-        let len = canonize_parts_into(&parts, &mut out, KeyexprDialect::Pico).expect("a key");
-        let mut room = [MaybeUninit::new(0xa5u8); 32];
-        let form = canonize_parts_uninit(&parts, &mut room, KeyexprDialect::Pico).expect("a key");
-        assert_eq!(form, b"home/temp/$*x");
-        assert_eq!(form, &out[..len]);
-        // SAFETY: every byte of the room was set before the walk, which writes only bytes.
-        let after = room.map(|byte| unsafe { byte.assume_init() });
-        assert_eq!(&after[..len], b"home/temp/$*x");
-        assert!(after[len..].iter().all(|&byte| byte == 0xa5), "{after:?}");
+        let mut room = [0xa5u8; 32];
+        let len = canonize_parts_into(&parts, &mut room, KeyexprDialect::Pico).expect("a key");
+        assert_eq!(&room[..len], b"home/temp/$*x");
+        assert!(room[len..].iter().all(|&byte| byte == 0xa5), "{room:?}");
 
-        let mut short = [MaybeUninit::<u8>::uninit(); 12];
+        let mut short = [0u8; 12];
         assert_eq!(
-            canonize_parts_uninit(&parts, &mut short, KeyexprDialect::Pico),
+            canonize_parts_into(&parts, &mut short, KeyexprDialect::Pico),
             Err(KeyexprCanonError::ExceedsCapacity)
         );
         let refused: [&[u8]; 2] = [b"a?", b"b"];
         assert_eq!(
-            canonize_parts_uninit(&refused, &mut room, KeyexprDialect::Pico),
+            canonize_parts_into(&refused, &mut room, KeyexprDialect::Pico),
             Err(KeyexprCanonError::ContainsSharpOrQmark)
         );
+    }
+
+    /// The writer over the text it reads holds the pass to its property, that no byte is written
+    /// before it is read: a write ahead of the reading is caught where it is made. Every text the
+    /// tests canonize in place runs under it. Turned red by the assertion left out, or by one that
+    /// counts a write of parts, whose text no write touches, as this one.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "written over bytes not read yet")]
+    fn a_write_ahead_of_the_reading_of_the_same_bytes_is_caught() {
+        let writer = |parts, room| IntoRoom {
+            parts,
+            at: 0,
+            last: 0,
+            room,
+            len: 0,
+        };
+        let (mut apart, mut over) = (*b"....", *b"a/b.");
+        let whole: [&[u8]; 1] = [b"a/b"];
+        let mut out = writer(Some(&whole), &mut apart);
+        assert!(out.spell("**"), "CONTROL: a text apart from the room");
+        let mut out = writer(None, &mut over);
+        assert_eq!(out.read(), Some(b'a'));
+        assert!(out.keep(), "CONTROL: the byte just read");
+        out.spell("/");
     }
 
     /// A key made of parts is its form under `Canonized`, and under `AsGiven` only when the
@@ -1632,7 +998,7 @@ mod tests {
     /// the `AsGiven` check run under `Canonized`.
     #[test]
     fn a_key_of_parts_is_taken_as_its_form_says() {
-        let mut room = [MaybeUninit::<u8>::uninit(); 32];
+        let mut room = [0u8; 32];
         let rewritten: [&[u8]; 2] = [b"a/x$*", b"$*/b"];
         assert_eq!(
             canonize_parts_as(
@@ -1671,7 +1037,7 @@ mod tests {
                 Err(PartsRefusal::Canon(KeyexprCanonError::EmptyChunk))
             );
         }
-        let mut tight = [MaybeUninit::<u8>::uninit(); 3];
+        let mut tight = [0u8; 3];
         assert_eq!(
             canonize_parts_as(
                 &canon,
@@ -1688,45 +1054,6 @@ mod tests {
                 &mut room,
                 KeyexprDialect::Pico,
                 PartsForm::Canonized
-            ),
-            Err(PartsRefusal::NotText)
-        );
-    }
-
-    /// Under `Verbatim` a key of parts is their text as written, whether or not it is in canon
-    /// form, or has one; it is refused only past the room and where it is not UTF-8. Turned red by
-    /// a `Verbatim` that canonizes, judges the text, or writes a part over the one before it.
-    #[test]
-    fn a_key_of_parts_taken_verbatim_is_their_text() {
-        let mut room = [MaybeUninit::<u8>::uninit(); 32];
-        for (parts, text) in [
-            ([b"a/**".as_slice(), b"/**/b"], "a/**/**/b"),
-            ([b"a/", b"$*"], "a/$*"),
-            ([b"a", b"//b"], "a//b"),
-            ([b"a/b", b"/"], "a/b/"),
-            ([b"a/b", b"/c"], "a/b/c"),
-        ] {
-            assert_eq!(
-                canonize_parts_as(&parts, &mut room, KeyexprDialect::Pico, PartsForm::Verbatim),
-                Ok(text)
-            );
-        }
-        let mut tight = [MaybeUninit::<u8>::uninit(); 4];
-        assert_eq!(
-            canonize_parts_as(
-                &[b"a/b".as_slice(), b"/c"],
-                &mut tight,
-                KeyexprDialect::Pico,
-                PartsForm::Verbatim
-            ),
-            Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity))
-        );
-        assert_eq!(
-            canonize_parts_as(
-                &[b"a/\xff".as_slice()],
-                &mut room,
-                KeyexprDialect::Pico,
-                PartsForm::Verbatim
             ),
             Err(PartsRefusal::NotText)
         );
@@ -1945,12 +1272,21 @@ mod tests {
         use alloc::borrow::ToOwned;
         use alloc::string::String;
 
-        #[cfg(feature = "storage-profile")]
-        use super::super::PicoAbortWatch;
         use super::super::{
-            caps, exceeds_byte_bound, write_bytes, BoundedString, ChunkShape, KeyexprCanonError,
-            KeyexprDialect, Profile, Storage, MAX_KEYEXPR_CHUNKS,
+            caps, exceeds_byte_bound, BoundedString, ChunkShape, KeyexprCanonError, KeyexprDialect,
+            Storage, MAX_KEYEXPR_CHUNKS,
         };
+
+        /// `src` written over the start of `dst`, as many bytes as both hold, and how many that is.
+        fn write_bytes(dst: &mut [MaybeUninit<u8>], src: &[u8]) -> usize {
+            let n = src.len().min(dst.len());
+            // SAFETY: `n` bytes are read from `src` and written into `dst`, each holding at least that
+            // many, and a shared and an exclusive borrow do not overlap.
+            unsafe {
+                core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<u8>(), n)
+            };
+            n
+        }
 
         /// The text the walk reads a byte at a time: the parts of a text, in order, read as the one text
         /// they make with no copy of it made. A text that lies in one place is one part. Every walk reads
@@ -2059,8 +1395,7 @@ mod tests {
         ///
         /// Every writer of the form steps this one walk (the canonizer, the verdict, the canon check,
         /// the writer into a caller's buffer and the writer over the text itself), so no two of them
-        /// can disagree on a text, and the outbound check reads the chunks it judges from the same
-        /// walk. It holds places and counts and no borrow of the text, which it is handed at each step.
+        /// can disagree on a text. It holds places and counts and no borrow of the text, which it is handed at each step.
         ///
         /// The form never grows: each chunk written stands for a chunk read that is at least as long,
         /// and each `/` for a `/` read. So when a piece is handed out, everything written before it
@@ -2098,9 +1433,6 @@ mod tests {
             singles: usize,
             double: bool,
             step: Step,
-            /// What a zenoh-pico canonizer would do with the chunks read so far.
-            #[cfg(feature = "storage-profile")]
-            pub(super) pico_abort: PicoAbortWatch,
         }
 
         impl CanonWalk {
@@ -2113,8 +1445,6 @@ mod tests {
                     singles: 0,
                     double: false,
                     step: Step::Read,
-                    #[cfg(feature = "storage-profile")]
-                    pico_abort: PicoAbortWatch::START,
                 }
             }
 
@@ -2157,11 +1487,6 @@ mod tests {
                                 Ok(shape) => shape,
                                 Err(refused) => return Some(Err(refused)),
                             };
-                            #[cfg(feature = "storage-profile")]
-                            {
-                                self.pico_abort =
-                                    self.pico_abort.see(shape, end.saturating_sub(start));
-                            }
                             // The ONE case the two dialects split on — see [`KeyexprDialect`]: pico ends
                             // the wild run at a `$*` chunk and writes `*` after whatever the run held;
                             // zenoh-c folds it into the run.
@@ -2386,44 +1711,18 @@ mod tests {
             Ok(out.as_str().to_owned())
         }
 
-        /// `verdict_walk` as it stepped the walk.
-        pub(super) fn verdict(
-            input: &str,
-            dialect: KeyexprDialect,
-        ) -> Result<CanonWalk, KeyexprCanonError> {
-            if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-                return Err(KeyexprCanonError::ExceedsCapacity);
-            }
-            let whole = input.as_bytes();
-            let text = Parts(core::slice::from_ref(&whole));
-            let mut walk = CanonWalk::new(
-                dialect,
-                <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
-            );
-            while let Some(piece) = walk.next(&text) {
-                piece?;
-            }
-            Ok(walk)
-        }
-
-        /// `is_canon_walked` as it stepped the walk.
+        /// The canon check as it stepped the walk, with no bound.
         pub(super) fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
-            if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-                return false;
-            }
             let mut rest = input;
-            let walked = walk_canonical(
-                input,
-                dialect,
-                <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
-                &mut |piece: &str| match rest.strip_prefix(piece) {
-                    Some(after) => {
-                        rest = after;
-                        Ok(())
-                    }
-                    None => Err(KeyexprCanonError::ExceedsCapacity),
-                },
-            );
+            let walked = walk_canonical(input, dialect, false, &mut |piece: &str| match rest
+                .strip_prefix(piece)
+            {
+                Some(after) => {
+                    rest = after;
+                    Ok(())
+                }
+                None => Err(KeyexprCanonError::ExceedsCapacity),
+            });
             walked.is_ok() && rest.is_empty()
         }
 
@@ -2843,7 +2142,7 @@ mod tests {
 
     /// The pass writes what the walk wrote on `text`, form and refusal and the refusal's kind,
     /// through every writer, in both dialects: the canonizer on a policy with no bound and on one
-    /// with both bounds, the canon check, the verdict (and the pico abort it reads), the writer
+    /// with both bounds, the canon check, the writer
     /// into rooms of the text's length, half of it and three bytes, the writer of the text cut
     /// into three parts at `cuts`, and the writer over the text.
     #[cfg(feature = "alloc")]
@@ -2864,20 +2163,9 @@ mod tests {
                 "the canonizer, both bounds, {label}"
             );
             assert_eq!(
-                is_canon_walked(text, dialect),
+                is_canon(text),
                 old::is_canon_walked(text, dialect),
                 "the canon check, {label}"
-            );
-            assert_eq!(
-                verdict_walk(text, dialect).map(|_| ()),
-                old::verdict(text, dialect).map(|_| ()),
-                "the verdict, {label}"
-            );
-            #[cfg(feature = "storage-profile")]
-            assert_eq!(
-                verdict_walk(text, dialect).map(|pass| pass.pico_abort),
-                old::verdict(text, dialect).map(|walk| walk.pico_abort),
-                "the pico abort, {label}"
             );
             for room in [bytes.len(), bytes.len() / 2, 3] {
                 let mut new_room = vec![0u8; room];
@@ -2935,9 +2223,7 @@ mod tests {
     }
 
     /// Every writer of the form reads each byte of the text once: the reading that judges a chunk
-    /// is the reading that writes it, so a text is read in one pass whichever writer asks. The
-    /// texts hold a wildcard, so the canon check and the verdict read them through the pass and
-    /// not through the literal scan ahead of it.
+    /// is the reading that writes it, so a text is read in one pass whichever writer asks.
     #[cfg(feature = "alloc")]
     #[test]
     fn every_writer_reads_each_byte_of_the_text_once() {
@@ -2977,18 +2263,6 @@ mod tests {
                     let _ = canonize_in_place(&mut over, dialect);
                 });
                 assert_eq!(read, len, "the writer over the text, {label}");
-                let read = bytes_read_by(|| {
-                    let _ = canon_verdict(text, dialect);
-                });
-                assert_eq!(read, len, "the verdict, {label}");
-            }
-        }
-        for text in canonical {
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                let mut canon = false;
-                let read = bytes_read_by(|| canon = is_canon(text, dialect));
-                assert!(canon, "{text:?} {dialect:?} is canonical");
-                assert_eq!(read, text.len(), "the canon check, {text:?} {dialect:?}");
             }
         }
     }
@@ -3002,26 +2276,6 @@ mod tests {
         walk_alphabet(writers_agree_on);
     }
 
-    /// The verdict is the canonizer's, refusal kind included, on every text the walk is held to,
-    /// in both dialects: the outbound check that asks it refuses exactly what a canonize refuses.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_verdict_is_the_canonizers_without_the_output() {
-        let agree = |text: &str| {
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                assert_eq!(
-                    canon_verdict(text, dialect),
-                    canonize_keyexpr_in(text, dialect).map(|_| ()),
-                    "{text:?}, {dialect:?}"
-                );
-            }
-        };
-        for text in canon_corpus() {
-            agree(&text);
-        }
-        walk_alphabet(agree);
-    }
-
     /// A text is judged its own canonical form exactly when the canonizer writes it back as it is,
     /// in both dialects, a refused text being no canonical form. Turned red by a comparison that
     /// reads a prefix of the canonical form as the whole of it, or the other way round.
@@ -3031,8 +2285,9 @@ mod tests {
         let agree = |text: &str| {
             for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
                 assert_eq!(
-                    is_canon(text, dialect),
-                    canonize_keyexpr_in(text, dialect).is_ok_and(|canon| canon.as_str() == text),
+                    is_canon(text),
+                    canonize_keyexpr_as::<crate::bounded::Heap>(text, dialect)
+                        .is_ok_and(|canon| canon.as_str() == text),
                     "{text:?}, {dialect:?}"
                 );
             }
@@ -3047,63 +2302,24 @@ mod tests {
             ("a/*/**", true),
             ("a//b", false),
         ] {
-            assert_eq!(is_canon(text, KeyexprDialect::Pico), canon, "{text}");
+            assert_eq!(is_canon(text), canon, "{text}");
         }
     }
 
-    /// The one pass takes a text of literal chunks and nothing else: an empty text, an empty
-    /// chunk at either end or between two, and a chunk with a `*`, a `$`, a `#` or a `?` are
-    /// left to the walk. Turned red by a pass that reads `/` after `/` as a chunk, or any of
-    /// those four bytes as a literal one.
-    #[test]
-    fn the_one_pass_takes_literal_chunks_only() {
-        for text in ["thr", "a/b/c", "home/temp", "\u{e9}/x"] {
-            assert!(is_plain_canon(text), "{text:?}");
-        }
-        for text in [
-            "", "/", "a/", "/a", "a//b", "a/*", "**", "a/$*", "a$b", "a#b", "a?b",
-        ] {
-            assert!(!is_plain_canon(text), "{text:?}");
-        }
-    }
-
-    /// A canon key is made of exactly the texts the canon check takes, its text as it was given.
-    /// Turned red by a judgement that takes a text the check refuses (`a//b`, `a/**/*`).
-    #[test]
-    fn a_canon_key_is_made_of_a_text_the_check_takes() {
-        for text in ["thr", "a/b", "a/*/**"] {
-            let key = CanonKey::judge(text, KeyexprDialect::Pico).expect("canon");
-            assert_eq!(key.as_str(), text);
-        }
-        for text in ["", "a//b", "a/**/*", "a/", "a#b"] {
-            assert_eq!(
-                CanonKey::judge(text, KeyexprDialect::Pico),
-                None,
-                "{text:?}"
-            );
-        }
-        // SAFETY: `a/b` is the text of the key judged above.
-        let again = unsafe { CanonKey::judged_before("a/b") };
-        assert_eq!(Some(again), CanonKey::judge("a/b", KeyexprDialect::Pico));
-    }
-
-    /// Every text judged canon intersects itself, in both dialects, which is what lets a reply
-    /// keyed with its query's own canon key be covered with nothing split
-    /// (`crate::reply_acceptance::canon_reply_intersects`). Turned red by a canon check that takes
-    /// a text the matchers refuse (an empty chunk, or more chunks than the fixed backing holds).
+    /// Every text judged canon intersects itself, so a get covers a reply keyed with its own text
+    /// with nothing split, but for a key deeper than the fixed backing holds, which its matcher
+    /// refuses whatever made the key. Turned red by a canon check that takes a text the matchers
+    /// refuse (an empty chunk).
     #[cfg(feature = "alloc")]
     #[test]
     fn a_canon_key_intersects_itself() {
+        use crate::keyexpr_match::{keyexpr_intersects, REFUSES_DEEP_KEYS};
         let mut canon = 0usize;
         let mut agree = |text: &str| {
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                if let Some(key) = CanonKey::judge(text, dialect) {
-                    canon = canon.saturating_add(1);
-                    assert!(
-                        crate::keyexpr_match::keyexpr_intersects(key.as_str(), key.as_str()),
-                        "{text:?} {dialect:?}"
-                    );
-                }
+            if is_canon(text) {
+                canon = canon.saturating_add(1);
+                let held = !REFUSES_DEEP_KEYS || text.split('/').count() <= MAX_KEYEXPR_CHUNKS;
+                assert_eq!(keyexpr_intersects(text, text), held, "{text:?}");
             }
         };
         for text in canon_corpus() {
@@ -3111,62 +2327,6 @@ mod tests {
         }
         walk_alphabet(&mut agree);
         assert!(canon > 0);
-    }
-
-    /// Each judgement of a text answers as the walk answers it, in both dialects: the canon check,
-    /// the verdict and the outbound check. A text the one pass takes the walk finds canonical and
-    /// keeps as it is; any other is the walk's to judge. Turned red by a pass that takes an empty
-    /// chunk (`a//b`), a `*` or a `$` as a literal byte, or that drops the chunk bound (the corpus
-    /// holds texts at and past it).
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_plain_text_is_judged_by_one_pass_as_the_walk_judges_it() {
-        let mut plain = 0usize;
-        let mut other = 0usize;
-        let mut agree = |text: &str| {
-            let taken = is_plain_canon(text);
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                if taken {
-                    assert!(is_canon_walked(text, dialect), "{text:?} {dialect:?}");
-                }
-                assert_eq!(
-                    is_canon(text, dialect),
-                    is_canon_walked(text, dialect),
-                    "{text:?} {dialect:?}"
-                );
-                assert_eq!(
-                    canon_verdict(text, dialect),
-                    verdict_walk(text, dialect).map(|_| ()),
-                    "{text:?} {dialect:?}"
-                );
-            }
-            #[cfg(feature = "storage-profile")]
-            assert_eq!(
-                check_outbound_keyexpr_pico_safe(text),
-                outbound_walked(text),
-                "{text:?}"
-            );
-            #[cfg(feature = "storage-profile")]
-            assert_eq!(
-                is_outbound_pico_safe(text),
-                outbound_walked(text).is_ok(),
-                "{text:?}"
-            );
-            if taken {
-                plain = plain.saturating_add(1);
-            } else {
-                other = other.saturating_add(1);
-            }
-        };
-        for text in canon_corpus() {
-            agree(&text);
-        }
-        walk_alphabet(&mut agree);
-        // Both answers are met, so a pass that took every text or none would fail.
-        assert!(
-            plain > 0 && other > 0,
-            "{plain} taken, {other} left to the walk"
-        );
     }
 
     /// A wild key, which only the passes canonize, is taken whole into a key of the lent policy.
@@ -3430,309 +2590,6 @@ mod tests {
             let twice = canonize_keyexpr(once.as_str()).unwrap();
             assert_eq!(twice.as_str(), once.as_str(), "{text}");
         }
-    }
-
-    // ── R300 — check_outbound_keyexpr_pico_safe ────────────────
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_safe_for_canonical_literal_keyexpr() {
-        assert!(check_outbound_keyexpr_pico_safe("home/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("a/b/c").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("liveliness/devA").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_safe_for_canonical_wildcard_keyexpr() {
-        assert!(check_outbound_keyexpr_pico_safe("home/*/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("home/**").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("home/**/temp").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_safe_for_bug_one_family_immediate_star_after_double_star() {
-        // R299 bug #1 patterns — pico canon produces wrong output
-        // (`*/**` etc.) but does NOT SIGABRT. R300 NARROW scope
-        // allows these; wire-interop drift is the R299 carry #3
-        // architectural decision.
-        assert!(check_outbound_keyexpr_pico_safe("**/*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("home/**/*/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/$*/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/$*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/**").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_rejects_bug_three_family_double_star_literal_star() {
-        // R299 bug #3 — `**` + SINGLE-BYTE chunk(s) + `*`-shape chunk.
-        // Pico SIGABRTs on receive canonize; R300 rejects pre-emit.
-        //
-        // R311y544 removed `**/foo/*` and `**/abc/*/def` from this list.
-        // They were here on the strength of the word "empirically" in
-        // this module's doc, and the fixture it cited never called pico
-        // on them. A subprocess probe does, and a real
-        // `_z_keyexpr_canonize` canonizes both to themselves — a
-        // multi-byte chunk reaches pico's char-walk, which resets
-        // `in_big_wild`. They now live in
-        // `outbound_allows_multi_byte_chunk_after_double_star` below.
-        let cases = [("**/c/*", "*"), ("**/a/b/*", "*")];
-        for (input, expected_offending) in cases {
-            match check_outbound_keyexpr_pico_safe(input) {
-                Err(OutboundKeyexprError::PicoBugThreeFamily {
-                    keyexpr,
-                    offending_chunk,
-                }) => {
-                    assert_eq!(keyexpr, input, "keyexpr field mismatch for `{}`", input);
-                    assert_eq!(
-                        offending_chunk, expected_offending,
-                        "offending_chunk mismatch for `{}`",
-                        input,
-                    );
-                }
-                other => panic!(
-                    "expected PicoBugThreeFamily for `{}`, got {:?}",
-                    input, other
-                ),
-            }
-        }
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_rejects_bug_three_family_with_dsl_or_double_star_trailing() {
-        // Bug #3 also fires when the closer is `**` rather than `*` —
-        // pico's DOUBLE_STAR_AFTER_DOUBLE_STAR takes the same rewrite
-        // path with the same off-by-a-chunk offset.
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/c/**"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        // A `$*`-shape closer does NOT. R311y544 measured it: pico
-        // takes the LONE_DOLLAR_STAR branch, whose offset addresses the
-        // `$*` chunk itself, so the `chunk_end - reader == 2`
-        // precondition holds and no assert fires — `**/c/$*` comes back
-        // as `**/c/*`. Refusing it was a false positive.
-        assert!(check_outbound_keyexpr_pico_safe("**/c/$*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/c/$*$*").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_allows_multi_byte_chunk_after_double_star() {
-        // R311y544 — the half of the gate that was wrong, and the
-        // reason it mattered: `<base>/@adv/pub/**` for a `**`-tailed
-        // base is exactly this shape, and refusing it disabled the
-        // advanced subscriber's entire recovery plane for upstream's
-        // own default keyexpr.
-        //
-        // Only pico's `case 1:` (chunk length 1) skips the
-        // `in_big_wild = false` reset. Every chunk of length >= 2 that
-        // is not `**` falls through to the char-walk and closes the
-        // window. Measured, not read, by
-        // `layer3_keyexpr_canon::canon_pico_abort_family_is_single_byte_chunks_only_measured`.
-        assert!(check_outbound_keyexpr_pico_safe("**/foo/*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/abc/*/def").is_ok());
-        // The boundary: two bytes is already enough.
-        assert!(check_outbound_keyexpr_pico_safe("**/ab/*").is_ok());
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/*"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        // An opened window is CLOSED again by a later long chunk.
-        assert!(check_outbound_keyexpr_pico_safe("**/a/foo/*").is_ok());
-        // The three derived `@adv` channels for a `**`-tailed base.
-        assert!(check_outbound_keyexpr_pico_safe("demo/example/**/@adv/pub/**").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("demo/example/**/@adv/**").is_ok());
-        assert!(
-            check_outbound_keyexpr_pico_safe("demo/example/**/@adv/*/a0b1c2d3e4f5/1/**").is_ok()
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_rejects_structurally_invalid_keyexpr() {
-        // Grammar violations pass through to NotCanonical. The
-        // inner KeyexprCanonError variant mirrors pico's
-        // zp_keyexpr_canon_status_t.
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("home//temp"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::EmptyChunk,
-            )),
-        );
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("home/foo?bar"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::ContainsSharpOrQmark,
-            )),
-        );
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("home/foo$"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::ContainsUnboundDollar,
-            )),
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_mixed_chunk_after_double_star_closes_the_bug_window() {
-        // A Mixed chunk (literal + `$*` + literal) is NOT star-shape,
-        // and it is longer than one byte, so on pico it reaches the
-        // char-walk and CLOSES the window rather than holding it open.
-        // R311y544 renamed and corrected this test: it previously
-        // asserted the opposite for `**/foo$*bar/*`, which a real pico
-        // canonizes to itself.
-        assert!(check_outbound_keyexpr_pico_safe("**/foo$*bar").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/foo$*bar/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/foo$*bar/*").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_conservatively_rejects_double_star_after_literal_segment() {
-        // A `**` closer aborts as surely as a `*` one, so these stay
-        // rejected — but they are now rejected on a MEASUREMENT rather
-        // than on conservatism. This comment used to end "narrowing
-        // this false-positive zone ... is a future round, pending an
-        // empirical fork-based pico abort probe"; R311y544 built that
-        // probe (`probe_pico_canon`, a subprocess rather than a fork)
-        // and did the narrowing. What survives here is the part the
-        // probe CONFIRMED: a single-byte chunk between the `**` and
-        // the closer really does hold pico's window open.
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/**"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/**/b"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/**/b/*"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-    }
-
-    /// The outbound check as it was written before it read the text once: the canon verdict,
-    /// then a second walk of the raw chunks split at `/`. Kept as the oracle the one walk is
-    /// held to.
-    #[cfg(feature = "alloc")]
-    fn reference_outbound(input: &str) -> Result<(), OutboundKeyexprError> {
-        canonize_keyexpr_in(input, KeyexprDialect::Pico)
-            .map_err(OutboundKeyexprError::NotCanonical)?;
-        let star_run =
-            |chunk: &str| !chunk.is_empty() && chunk.as_bytes().chunks(2).all(|t| t == b"$*");
-        let mut big_wild_open = false;
-        let mut intervening = false;
-        for chunk in input.split('/') {
-            let abort = |offending: &str| {
-                Err(OutboundKeyexprError::PicoBugThreeFamily {
-                    keyexpr: input.to_owned(),
-                    offending_chunk: offending.to_owned(),
-                })
-            };
-            if chunk == "**" {
-                if big_wild_open {
-                    return if intervening { abort(chunk) } else { Ok(()) };
-                }
-                big_wild_open = true;
-                intervening = false;
-            } else if chunk == "*" {
-                if big_wild_open {
-                    return if intervening { abort(chunk) } else { Ok(()) };
-                }
-            } else if star_run(chunk) {
-                return Ok(());
-            } else if chunk.len() == 1 {
-                intervening = big_wild_open;
-            } else {
-                big_wild_open = false;
-                intervening = false;
-            }
-        }
-        Ok(())
-    }
-
-    /// The outbound check that reads the text once answers what the canon verdict followed by a
-    /// split walk of the raw chunks answered, refusal and offending chunk included, on every text
-    /// the canon walk is held to and on the abort shapes with longer chunks.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_outbound_check_in_one_walk_agrees_with_the_two_walks() {
-        let agree = |text: &str| {
-            assert_eq!(
-                check_outbound_keyexpr_pico_safe(text),
-                reference_outbound(text),
-                "{text:?}"
-            );
-        };
-        for text in [
-            "**/a/$*$*/*",
-            "**/ab/a/*",
-            "x/**/a/b/c/**",
-            "**/a$*b/a/*",
-            "**/a/*/b/**",
-            "**/a/**/a/*",
-        ] {
-            agree(text);
-        }
-        for text in canon_corpus() {
-            agree(&text);
-        }
-        walk_alphabet(agree);
-        // The alphabet reaches the abort shape, so the agreement covers it.
-        let mut aborts = 0usize;
-        walk_alphabet(|text| {
-            aborts += usize::from(matches!(
-                check_outbound_keyexpr_pico_safe(text),
-                Err(OutboundKeyexprError::PicoBugThreeFamily { .. })
-            ));
-        });
-        assert!(aborts > 0);
-    }
-
-    /// A grammar fault behind the abort shape is the refusal the check gives: the whole text is
-    /// judged before the shape is. Turned red by a check that answers from the abort shape as
-    /// soon as it is read.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_grammar_fault_behind_the_abort_shape_is_the_refusal() {
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("**/c/*/b?"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::ContainsSharpOrQmark,
-            )),
-        );
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("**/c/**/b//d"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::EmptyChunk,
-            )),
-        );
-        // Control: the same shape with no fault behind it is the abort.
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/c/*/b"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. })
-        ));
-    }
-
-    /// The chunks the abort shape is read from are the shapes the canon walk judges: a run of
-    /// `$*` is a lone `$*`, which ends pico's loop, and a chunk with a `$*` and a literal is
-    /// a longer chunk, which closes the window.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_abort_shape_reads_a_dollar_star_run_as_one_chunk_shape() {
-        assert_eq!(check_outbound_keyexpr_pico_safe("**/c/$*$*$*/*"), Ok(()));
-        assert_eq!(check_outbound_keyexpr_pico_safe("**/c/$*x/*"), Ok(()));
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/c/d/*"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. })
-        ));
     }
 
     // ── The validator ──

@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 125,
+ "revision": 127,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -541,6 +541,27 @@
     "macro ZEXT_CAP_WINDOW_JOINS removed",
     "macro ZEXT_FEATURE_REST_PUTS removed",
     "macro ZEXT_FEATURE_WINDOW_JOINS removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 126,
+   "reason": "payload-arena-bytes: A break, approved by the owner, 2026-12-19: The arena hands each payload a block of its own bytes, so counts of blocks of three sizes stated\nnothing the arena reads but their sum: one count of bytes states it whole, and the report of the\nmemory payloads take is its bytes and its largest free block rather than three pools of blocks it\nno longer keeps.",
+   "breaks": [
+    "type struct <zext_object_pool_counts_t>: struct <zext_object_pool_counts_t> size=112 {struct_size@0:size_t; sessions@4:size_t; publishers@8:size_t; subscribers@12:size_t; queryables@16:size_t; liveliness_tokens@20:size_t; liveliness_subscribers@24:size_t; samples@28:size_t; replies@32:size_t; queries@36:size_t; bytes@40:size_t; configs@44:size_t; hellos@48:size_t; payload_bytes@52:size_t; queriers@56:size_t; keyexprs@60:size_t; encodings@64:size_t; gets@68:size_t; liveliness_gets@72:size_t; matching_listeners@76:size_t; decl_watches@80:size_t; transport_events_listeners@84:size_t; link_events_listeners@88:size_t; small_payload_blocks@92:size_t; medium_payload_blocks@96:size_t; large_payload_blocks@100:size_t; writers@104:size_t; cancellation_tokens@108:size_t} -> struct <zext_object_pool_counts_t> size=100 {struct_size@0:size_t; sessions@4:size_t; publishers@8:size_t; subscribers@12:size_t; queryables@16:size_t; liveliness_tokens@20:size_t; liveliness_subscribers@24:size_t; samples@28:size_t; replies@32:size_t; queries@36:size_t; bytes@40:size_t; configs@44:size_t; hellos@48:size_t; payload_bytes@52:size_t; queriers@56:size_t; keyexprs@60:size_t; encodings@64:size_t; gets@68:size_t; liveliness_gets@72:size_t; matching_listeners@76:size_t; decl_watches@80:size_t; transport_events_listeners@84:size_t; link_events_listeners@88:size_t; writers@92:size_t; cancellation_tokens@96:size_t}",
+    "macro ZEXT_OBJECT_POOL_KINDS: = 27 -> = 25",
+    "macro ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK removed",
+    "macro ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK removed",
+    "macro ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 127,
+   "reason": "outbound-key-canon-capability: A break, approved by the owner, 2026-12-19: The doors' second judgement refused a key its constructor had already admitted, or one a program\nmade unchecked and answers for itself, which upstream zenoh and zenoh-pico send as it is held. Of a\nkey in canon form it refused only those zenoh-pico's canonizer fails on, which is that library's to\nmend and not a form this one withholds. A reply named with an unchecked key is sent under it as\nwell: whether the query covers the key is judged, as zenoh-pico judges it, and its form is not.; outbound-key-canon-policy: A break, approved by the owner, 2026-12-20: A policy that chooses nothing would be a false surface, and one that answered `Z_OK` for `on` would\npromise a refusal no door makes. A program that wants its keys in canon form has it of the checked\nconstructors, which refuse any other text in every build.",
+   "breaks": [
+    "macro ZEXT_CAP_OUTBOUND_KEY_CANON removed",
+    "macro ZEXT_FEATURE_OUTBOUND_KEY_CANON removed"
    ]
   }
  ],
@@ -1784,8 +1805,8 @@
   "struct <zext_moved_transfer_sender_t>": "struct <zext_moved_transfer_sender_t> size=4 {_this@0:zext_owned_transfer_sender_t}",
   "struct <zext_moved_transport_t>": "struct <zext_moved_transport_t> size=4 {_this@0:zext_owned_transport_t}",
   "struct <zext_object_pool_class_t>": "struct <zext_object_pool_class_t> size=32 {struct_size@0:size_t; slot_bytes@4:size_t; slots@8:size_t; in_use@12:size_t; high_water@16:size_t; refused@20:size_t; bytes@24:size_t; committed_bytes@28:size_t}",
-  "struct <zext_object_pool_counts_t>": "struct <zext_object_pool_counts_t> size=112 {struct_size@0:size_t; sessions@4:size_t; publishers@8:size_t; subscribers@12:size_t; queryables@16:size_t; liveliness_tokens@20:size_t; liveliness_subscribers@24:size_t; samples@28:size_t; replies@32:size_t; queries@36:size_t; bytes@40:size_t; configs@44:size_t; hellos@48:size_t; payload_bytes@52:size_t; queriers@56:size_t; keyexprs@60:size_t; encodings@64:size_t; gets@68:size_t; liveliness_gets@72:size_t; matching_listeners@76:size_t; decl_watches@80:size_t; transport_events_listeners@84:size_t; link_events_listeners@88:size_t; small_payload_blocks@92:size_t; medium_payload_blocks@96:size_t; large_payload_blocks@100:size_t; writers@104:size_t; cancellation_tokens@108:size_t}",
-  "struct <zext_object_pool_kind_t>": "struct <zext_object_pool_kind_t> size=32 {struct_size@0:size_t; slot_bytes@4:size_t; slots@8:size_t; in_use@12:size_t; high_water@16:size_t; refused@20:size_t; bytes@24:size_t; committed_bytes@28:size_t}",
+  "struct <zext_object_pool_counts_t>": "struct <zext_object_pool_counts_t> size=100 {struct_size@0:size_t; sessions@4:size_t; publishers@8:size_t; subscribers@12:size_t; queryables@16:size_t; liveliness_tokens@20:size_t; liveliness_subscribers@24:size_t; samples@28:size_t; replies@32:size_t; queries@36:size_t; bytes@40:size_t; configs@44:size_t; hellos@48:size_t; payload_bytes@52:size_t; queriers@56:size_t; keyexprs@60:size_t; encodings@64:size_t; gets@68:size_t; liveliness_gets@72:size_t; matching_listeners@76:size_t; decl_watches@80:size_t; transport_events_listeners@84:size_t; link_events_listeners@88:size_t; writers@92:size_t; cancellation_tokens@96:size_t}",
+  "struct <zext_object_pool_kind_t>": "struct <zext_object_pool_kind_t> size=36 {struct_size@0:size_t; slot_bytes@4:size_t; slots@8:size_t; in_use@12:size_t; high_water@16:size_t; refused@20:size_t; bytes@24:size_t; committed_bytes@28:size_t; largest_free_bytes@32:size_t}",
   "struct <zext_open_options_t>": "struct <zext_open_options_t> size=20 {struct_size@0:size_t; declarations@4:zext_declaration_t *; count@8:size_t; start@12:zext_open_start_t; reserved_start@16:uint32_t}",
   "struct <zext_owned_channel_query_t>": "struct <zext_owned_channel_query_t> size=4 {_channel@0:void *}",
   "struct <zext_owned_channel_reply_t>": "struct <zext_owned_channel_reply_t> size=4 {_channel@0:void *}",
@@ -2847,7 +2868,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 125",
+  "ZEXT_ABI_REVISION": "= 127",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2902,6 +2923,7 @@
   "ZEXT_CAP_GET_OPTIONS": "= 41",
   "ZEXT_CAP_GET_TO_PEER": "= 40",
   "ZEXT_CAP_GOSSIP": "= 25",
+  "ZEXT_CAP_GROUP_ANSWER_RESUME": "= 188",
   "ZEXT_CAP_GROUP_JOIN_RETRY": "= 187",
   "ZEXT_CAP_GROUP_OWN_SOURCE_FILTER": "= 181",
   "ZEXT_CAP_GROUP_PORT_KEPT": "= 182",
@@ -2966,7 +2988,6 @@
   "ZEXT_CAP_OBJECT_POOL": "= 61",
   "ZEXT_CAP_OBJECT_POOL_REGION": "= 62",
   "ZEXT_CAP_OPEN_DECLARED": "= 38",
-  "ZEXT_CAP_OUTBOUND_KEY_CANON": "= 98",
   "ZEXT_CAP_PANIC_REPORT_FORMATTED": "= 110",
   "ZEXT_CAP_PEER": "= 3",
   "ZEXT_CAP_PEER_CLOSE_FINAL": "= 169",
@@ -3222,6 +3243,7 @@
   "ZEXT_FEATURE_GET_OPTIONS": "= 0",
   "ZEXT_FEATURE_GET_TO_PEER": "= 0",
   "ZEXT_FEATURE_GOSSIP": "= 0",
+  "ZEXT_FEATURE_GROUP_ANSWER_RESUME": "= 0",
   "ZEXT_FEATURE_GROUP_JOIN_RETRY": "= 0",
   "ZEXT_FEATURE_GROUP_OWN_SOURCE_FILTER": "= 0",
   "ZEXT_FEATURE_GROUP_PORT_KEPT": "= 0",
@@ -3278,7 +3300,6 @@
   "ZEXT_FEATURE_OBJECT_POOL": "= 0",
   "ZEXT_FEATURE_OBJECT_POOL_REGION": "= 0",
   "ZEXT_FEATURE_OPEN_DECLARED": "= 0",
-  "ZEXT_FEATURE_OUTBOUND_KEY_CANON": "= 0",
   "ZEXT_FEATURE_PANIC_REPORT_FORMATTED": "= 0",
   "ZEXT_FEATURE_PEER_CLOSE_FINAL": "= 0",
   "ZEXT_FEATURE_PEER_SLOTS": "= 0",
@@ -3444,7 +3465,7 @@
   "ZEXT_METADATA_ENCODING": "= 1",
   "ZEXT_METADATA_SOURCE_INFO": "= 4",
   "ZEXT_OBJECT_POOL_CLASSES": "= 11",
-  "ZEXT_OBJECT_POOL_KINDS": "= 27",
+  "ZEXT_OBJECT_POOL_KINDS": "= 25",
   "ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER": "= 20",
   "ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER": "= 21",
   "ZEXT_OBJECT_POOL_KIND_CONFIG": "= 10",
@@ -3452,14 +3473,12 @@
   "ZEXT_OBJECT_POOL_KIND_GET": "= 15",
   "ZEXT_OBJECT_POOL_KIND_HELLO": "= 11",
   "ZEXT_OBJECT_POOL_KIND_KEYEXPR": "= 13",
-  "ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK": "= 26",
   "ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET": "= 16",
-  "ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK": "= 25",
+  "ZEXT_OBJECT_POOL_KIND_PAYLOAD": "= 24",
   "ZEXT_OBJECT_POOL_KIND_QUERY": "= 8",
   "ZEXT_OBJECT_POOL_KIND_REPLY": "= 7",
   "ZEXT_OBJECT_POOL_KIND_SAMPLE": "= 6",
   "ZEXT_OBJECT_POOL_KIND_SESSION": "= 0",
-  "ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK": "= 24",
   "ZEXT_OBJECT_POOL_KIND_WRITER": "= 23",
   "ZEXT_OPEN_START_LATER": "= 1",
   "ZEXT_OPEN_START_NOW": "= 0",

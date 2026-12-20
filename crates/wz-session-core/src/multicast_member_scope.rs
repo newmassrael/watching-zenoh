@@ -352,16 +352,14 @@ mod tests {
         );
     }
 
-    /// A read's sink walks a payload through the session's sink: each record reaches the session's
-    /// sink, and a walk that may stop ends before the next record once the session's sink takes no
-    /// other, answered as stopped; one that may not reads the payload to its end. CONTROL a session
-    /// that takes another is handed both. Turned red by a walk that hands a record past the read's
-    /// sink to another sink, or asks it other than the session's sink whether it takes another
-    /// (`ReadSink::takes_another`, `walk_lent_payload`'s `may_stop && !on_event.takes_another()`).
+    /// A walk that may stop ends before the next record once the session's sink takes no other,
+    /// answered as stopped; one that may not reads the payload to its end. CONTROL a session that
+    /// takes another is handed both. Turned red by a walk that does not ask the session's sink
+    /// whether it takes another (`walk_lent_payload`'s `may_stop && !on_event.takes_another()`).
     #[cfg(all(feature = "rx-control", feature = "rx-in-place",))]
     #[test]
-    fn a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says() {
-        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, LentWalk, ReadSink};
+    fn a_walk_of_a_payload_stops_where_the_sessions_sink_says() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, LentWalk};
         struct Session {
             records: usize,
             takes: bool,
@@ -406,9 +404,7 @@ mod tests {
                 #[cfg(feature = "transport-stats")]
                 &mut count,
             );
-            let (read, stopped) = ReadSink::new(may_stop, &mut session)
-                .walk_lent(walk)
-                .expect("the payload walks");
+            let (read, stopped) = session.walk_lent(walk).expect("the payload walks");
             (session.records, read < payload.len(), stopped)
         };
         assert_eq!(
@@ -490,12 +486,12 @@ mod tests {
     fn one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed() {
         use crate::driver_loop::{
             rejoin_fragment, ChainFace, DriverLoopOutcome, EventSink, IterationEvent,
-            MulticastPeerId,
         };
         use crate::reassembly_dispatch::{Fragment, ReassemblyConfig, ReassemblyDispatcher};
+        use crate::session_zid::SessionZid;
         #[derive(Debug, PartialEq)]
         enum Seen {
-            Source(MulticastPeerId),
+            Source(SessionZid),
             Declare,
             DecodeError,
         }
@@ -503,7 +499,7 @@ mod tests {
             reasm: &mut ReassemblyDispatcher<2, 256>,
             first_sn: u64,
             message: &[u8],
-            source: Option<MulticastPeerId>,
+            source: Option<SessionZid>,
             reports_decode_error: bool,
             sink: &mut dyn EventSink,
         ) {
@@ -548,7 +544,7 @@ mod tests {
         let cut = message
             .get(..message.len() - 1)
             .expect("a message of bytes");
-        let sender = MulticastPeerId::from_wire(&[0x5A; 8]);
+        let sender = SessionZid::from_array([0x5A; 8]);
         let mut reasm: ReassemblyDispatcher<2, 256> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut seen: Vec<Seen> = Vec::new();

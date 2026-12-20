@@ -1,0 +1,17 @@
+title = "a bare put kept at the take that first sends it"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-f2-1220"
+change = "Ib3878395f26e211c075a4f8e3bacad639cfd02de"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# No body of a name of its own goes: the read, the write and the forgetting of a row's plan were
+# inlined in the put's decision and in the let-go's publish, and leave every form that keeps puts
+# (pdef, api, ship). nostd keeps the plan, and with it those bodies.
+deletes = []
+after = ["S3-6-1g"]
+# Against S3-6-1g's branch: pdef, api and ship at 876fb9c7d5, nostd at the branch's end, where its
+# growth is the 34 B write_family and the 10 B put_on_dial gained.
+measured = ["nostd=+48", "pdef=-848", "api=-672", "ship=-1520"]

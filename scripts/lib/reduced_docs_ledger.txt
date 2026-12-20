@@ -427,7 +427,6 @@ wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolve
 wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::set_link_priority_range`: the struct `SessionLinkActions` has no field or associated item named `set_link_priority_range`
 wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::set_qos_offer`: the struct `SessionLinkActions` has no field or associated item named `set_qos_offer`
 wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `SessionLinkActions::negotiate_qos_link_against_peer`: the struct `SessionLinkActions` has no field or associated item named `negotiate_qos_link_against_peer`
-wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `check_outbound_keyexpr_pico_safe`: no item named `check_outbound_keyexpr_pico_safe` in scope
 wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::check_keepalive_deadline`: no item named `check_keepalive_deadline` in module `drive`
 wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::check_requested_close`: no item named `check_requested_close` in module `drive`
 wz-session-core	crates/wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::keepalive_wake_deadline`: no item named `keepalive_wake_deadline` in module `drive`

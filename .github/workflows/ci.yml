@@ -112,7 +112,8 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'CI change' || 
 # may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
 # tree's own; docs/verdicts-in-the-fleet.md, "One push in six slots"). Run 47711311365
 # (4c466326f4) made 42 jobs, and 70 minutes after it started 32 of them still waited for a
-# runner. So a push starts the six jobs whose red is the costliest to learn later, and every
+# runner. So a push starts the jobs whose red is the costliest to learn later, six runners'
+# worth (the last two below take one runner in turn), and every
 # other job of this file runs in the change run of each commit the night dispatcher reaches
 # (`change` above), or, for the few whose run is longer than a change run may take, in the night:
 #   ci                    the workspace build and its tests (C1 and the job's other legs),
@@ -120,12 +121,13 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'CI change' || 
 #   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
 #                         to C0g)
 #   gate-provenance       the static gates of Layer C0, and the host benches' gates (C0hb)
-#   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
+#   feature-gates-peel-2  clippy over the workspace (C2), and C1bo, C1cj
 #   pico-dll-windows      the x64 DLL packages of host-peer-all, every pico extension on, in
 #                         both threading arms, built and tested on Windows, and zenoh-pico's
 #                         programs on them (owner, 2026-12-07: the Windows DLL is kept ready
 #                         ahead of size and speed, so it took capability-cost's place); observed
 #   nightly-verdict       the newest nights' reds
+#   feature-gates-peel-4  C4, C4b, C1i, on the runner nightly-verdict leaves (it needs that job)
 # No job of a run keeps house: the superseded cache generations a run's saves leave are deleted
 # by cache-prune.yml, which the run's end starts (workflow_run), so the run and its concurrency
 # group end when its verdicts do (docs/design/hosted-verdict-flow.md, 2.1). What a push
@@ -310,7 +312,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","image","interop","isolated-crates","landing-size","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","feature-gates-peel-4","footprint","fuzz-regress","gate-provenance","image","interop","isolated-crates","landing-size","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -5509,7 +5511,8 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1bh
 
       # (Layers C2, C4, C4b and C1i, the four R3414 peeled from the `ci` job,
-      # run in `feature-gates-peel-2` now: see that job for the measurement.)
+      # run in `feature-gates-peel-2` (C2) and `feature-gates-peel-4` (C4, C4b,
+      # C1i) now: see those jobs for the measurements.)
 
       # The measurement this job's own header asks for and has never had: it
       # declares "THIS JOB HAS NO OTHER DISK HEADROOM" while recording that
@@ -5870,6 +5873,9 @@ jobs:
   #
   # BUDGET 30, the budget of the sibling peel: this job READS the shared `ci`
   # cache, as that one does, so its first run is not cold.
+  #
+  # (C4, C4b and C1i run in `feature-gates-peel-4` now: see that job for the
+  # measurement that moved them.)
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
     needs: plan
@@ -5951,43 +5957,10 @@ jobs:
       # R3414 — these four were peeled from the `ci` job, whose clock went to
       # 97% on a cold cache (see its `Budget margin` step). C2's deploy arm SKIPs
       # here exactly as it did there (no `arm-none-eabi-gcc` in either job).
+      # (The other three, C4, C4b and C1i, run in `feature-gates-peel-4` now.)
       - name: Layer C2 — cargo clippy --deny warnings
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C2') }}
         run: bash scripts/run-ci.sh --layer C2
-
-      - name: Layer C4 — wz facade preset composability matrix
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C4') }}
-        # R311eb — cargo-builds the wz facade under all 7 named presets
-        # (mcu-minimal/-extended, ap-client/-router/-full, zenoh-cpp,
-        # cortex-m4-default) so a preset feature-list drift or incoherent
-        # combo cannot pass CI invisibly. Facade-level analog of C1h;
-        # enforced here (unlike the local-only C3 lint-isolation lane)
-        # because it is a composability guard, not a redundant lint pass.
-        # no_std footing of the MCU presets stays Layer G's cross-compile.
-        run: bash scripts/run-ci.sh --layer C4
-
-      - name: Layer C4b — wz facade arbitrary-incomplete-subset matrix
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C4b') }}
-        # R311ek — cargo-builds the wz facade under deliberately-incomplete
-        # coherent consumer subsets (pubsub-only / queryable-only /
-        # zget-reply-only / declare-observer). The named-preset C4 lane
-        # only covers COMPLETE profiles, and C1h only covers the
-        # wz-session-core layer; this lane is the facade-level analog of
-        # C1h that locks the runtime-tokio glue's over-broad-gating
-        # regression class (observer / liveliness_subscriber / source_info
-        # ext encoder) the default-feature CI never exercises.
-        run: bash scripts/run-ci.sh --layer C4b
-
-      - name: Layer C1i — scouting-active glue unit tests
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C1i') }}
-        # R311ep — scouting-active is off by default, so Layer C1's
-        # `cargo test --workspace` never builds the scouting glue. This
-        # lane builds + runs the deterministic scouting unit tests
-        # (Scout framing / Hello-locator extraction / scout-timeout)
-        # under --features scouting-active + deny-warnings. The
-        # socket-bound multicast e2e is the opt-in Layer M (multicast
-        # routing is environment-dependent; not a default gate).
-        run: bash scripts/run-ci.sh --layer C1i
 
       # R311y587 — the dissection C ABI, driven from a real C translation unit.
       # The Rust tests cover the functions; only C covers what is true ONLY
@@ -6011,6 +5984,161 @@ jobs:
       - name: Layer C1cj — replay C ABI from real C (R2441)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C1cj') }}
         run: bash scripts/run-ci.sh --layer C1cj
+
+      - name: Disk headroom after the lanes (measurement, not a gate)
+        if: always()
+        run: df -h /
+
+      - name: Budget margin — this job may not approach its timeout in silence
+        # 1800 is `timeout-minutes: 30` in seconds; the two are one fact and
+        # `scripts/lib/job_budget_binding.py` holds them together. 90 / 20 are
+        # the parent job's alarm and floor, for the reason its sibling peel
+        # gives.
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # ─────────────────────────────────────────────────────────────────
+  # The FOURTH peel. Push run 50496974801 (ad04e682e3) put `feature-gates-peel-2`
+  # at 1755s of its 1800s (97%) with every lane green, and its margin step fired;
+  # the push run of 3f6fb52a29 had read 95%. Its steps took 98s of setup, then
+  # C2 633, C4 238, C4b 349, C1i 78, C1bo 220 and C1cj 139s. C2 grows with the
+  # workspace it lints: 168s on run 41667795029, 633s here.
+  #
+  # WHY THESE THREE, and they are a theme rather than the heaviest: C4, C4b and
+  # C1i build the facade and the tokio runtime at feature sets of their own and
+  # call no gate of tools/wz-verify. C2 and the two C ABI legs stay in
+  # `feature-gates-peel-2`, whose name says so and whose wz-verify step they use
+  # (C2's no_std member list, the C ABIs' vocabulary and pin gates). C4's
+  # preset-ap-full reaches librocksdb-sys (`cargo tree -p wz --no-default-features
+  # --features preset-ap-full -i librocksdb-sys`), so this job restores the
+  # engine too; no preset or subset reaches zenoh-pico-sys. That leaves
+  # `feature-gates-peel-2` near 1090s (61%) and this job near 760s (42%).
+  #
+  # WHY IT NEEDS `nightly-verdict`. A push may hold six runners at once and its
+  # longest chain of jobs may take 60 minutes (PUSH TIER above; soft_job_gate.py,
+  # PUSH_JOBS and PUSH_TIME), and the push held six before this job. Waiting for
+  # `nightly-verdict`, which holds the sixth for the minute it reads the API,
+  # puts this job on that runner after it: the two never run together, so the
+  # push still holds six, and this chain is 30 minutes after the longer of the
+  # plan's 8 and that job's 5. The wait reads nothing that job makes, which
+  # lane_verdicts.py (AFTER_ONLY) records, so a red or a skip of it (it runs on
+  # a push to main alone) is not read as this job judging nothing, and the
+  # `!cancelled()` of the plan's guard runs this job whatever its outcome.
+  #
+  # BUDGET 30, the budget of the sibling peels: this job READS the shared `ci`
+  # cache, as they do, so its first run is not cold.
+  feature-gates-peel-4:
+    name: feature-gate NEG lanes, facade presets and subsets, scouting glue (peeled for budget)
+    needs: [plan, nightly-verdict]
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-4')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        # `recursive`, for the reason `feature-gates-peel-2` gives.
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `feature-gates` copy for why this cache exists and why its
+        # RESTORE and SAVE are split.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # The list of `feature-gates-peel-2`: C4's preset-ap-full links the
+        # RocksDB engine, whose five codecs these are, and `cmake` builds that
+        # engine on a cache miss; no lane here reaches zenoh-pico-sys.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            . -> target
+            vendor/sce -> target
+
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C4 — wz facade preset composability matrix
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-4/C4') }}
+        # R311eb — cargo-builds the wz facade under all 7 named presets
+        # (mcu-minimal/-extended, ap-client/-router/-full, zenoh-cpp,
+        # cortex-m4-default) so a preset feature-list drift or incoherent
+        # combo cannot pass CI invisibly. Facade-level analog of C1h;
+        # enforced here (unlike the local-only C3 lint-isolation lane)
+        # because it is a composability guard, not a redundant lint pass.
+        # no_std footing of the MCU presets stays Layer G's cross-compile.
+        run: bash scripts/run-ci.sh --layer C4
+
+      - name: Layer C4b — wz facade arbitrary-incomplete-subset matrix
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-4/C4b') }}
+        # R311ek — cargo-builds the wz facade under deliberately-incomplete
+        # coherent consumer subsets (pubsub-only / queryable-only /
+        # zget-reply-only / declare-observer). The named-preset C4 lane
+        # only covers COMPLETE profiles, and C1h only covers the
+        # wz-session-core layer; this lane is the facade-level analog of
+        # C1h that locks the runtime-tokio glue's over-broad-gating
+        # regression class (observer / liveliness_subscriber / source_info
+        # ext encoder) the default-feature CI never exercises.
+        run: bash scripts/run-ci.sh --layer C4b
+
+      - name: Layer C1i — scouting-active glue unit tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-4/C1i') }}
+        # R311ep — scouting-active is off by default, so Layer C1's
+        # `cargo test --workspace` never builds the scouting glue. This
+        # lane builds + runs the deterministic scouting unit tests
+        # (Scout framing / Hello-locator extraction / scout-timeout)
+        # under --features scouting-active + deny-warnings. The
+        # socket-bound multicast e2e is the opt-in Layer M (multicast
+        # routing is environment-dependent; not a default gate).
+        run: bash scripts/run-ci.sh --layer C1i
 
       - name: Disk headroom after the lanes (measurement, not a gate)
         if: always()
@@ -7375,7 +7503,8 @@ jobs:
   # the jobs' annotations) and checks out the range reader alone.
   nightly-verdict:
     name: the newest nightly run's verdict
-    # The sixth of the push's six runners (PUSH TIER), for the few seconds it reads the API.
+    # The sixth of the push's six runners (PUSH TIER), for the few seconds it reads the API;
+    # `feature-gates-peel-4` waits for it and takes that runner after it.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 5

@@ -96,8 +96,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
-    // carry it whole; elsewhere the leg that sends a put and the take of its own
-    // (`Self::decide_alone`) would carry it twice.
+    // carry it whole. Where every face shares the send lock one leg alone calls it
+    // (`Self::put_on_faces`), whose body written with it came out larger than the two apart.
     #[inline(never)]
     pub(in crate::engine) fn decide_put<'p>(
         fresh: FreshState<'_, L, C, Abi>,
@@ -120,13 +120,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A plan names the key by its declaration: it is kept only from a put named so
         // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
         // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
+        // What a plan stands on counts the session's own subscribers, the queryables none
+        // (`PlanInputs`), so a filter that counts queryables plans nothing.
         // What the record is made from, read in one place, so it is written once whichever way the
         // put goes: its facts, the head it is written from, its plan while that stands, and
         // whether it plans its way.
         let (facts, head, planned, plans) = 'found: {
             let plans = match (put.by, row) {
                 (PutBy::Bare(_), Some(row))
-                    if key.matching.is_none()
+                    if row.plane() == Plane::Subscribers
+                        && key.matching.is_none()
                         && link_sets::states_no_set(row.links())
                         && key.ungated() =>
                 {
@@ -134,6 +137,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let groups_left = !groups_of(&core.faces).joins().next().is_some();
                     #[cfg(not(feature = "group"))]
                     let groups_left = true;
+                    // A put a take kept (`HeldPuts`) comes to no decision, so the row keeps no
+                    // plan beside it.
+                    #[cfg(not(wz_prepared_puts))]
                     if groups_left {
                         if let Some(planned) = row.planned_put(key.keyexpr) {
                             break 'found (

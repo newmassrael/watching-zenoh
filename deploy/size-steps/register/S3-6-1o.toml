@@ -1,0 +1,14 @@
+title = "whether a put may be dropped asked once in the face-places form"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-kept-lent-1220"
+change = "I9bc138df8fb99b0448dfc6c1ef7b294b2ec80979"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# No body of a name of its own goes: the second question was inlined in put_on_faces.
+deletes = []
+after = ["S3-6-1n"]
+# Only ship is of the form that asked twice; it was read with S3-6-1p, whose row has the two together.
+measured = ["api=+0"]

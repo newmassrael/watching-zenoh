@@ -18,7 +18,6 @@ use wz_session_core::bounded::{
     TextBacking,
 };
 use wz_session_core::json5::{parse, Json5Value};
-use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
 use wz_session_core::locality::Locality;
 use wz_session_core::pubsub::SubscriberTable;
 use wz_session_core::reliability::Reliability;
@@ -106,36 +105,6 @@ fn a_heap_text_refuses_what_the_heap_has_no_room_for() {
     assert!(TextBacking::push(&mut text, 'é').is_ok());
     assert!(TextBacking::push_str(&mut text, "/x").is_ok());
     assert_eq!(text, "keyé/x");
-}
-
-/// A keyexpr that would end a zenoh-pico peer is refused whatever the heap holds: with room, the
-/// refusal quotes it; with none, it quotes nothing. Turned red by the quote made with
-/// `to_string`, which ends the process on the refusal.
-#[test]
-fn a_refused_keyexpr_is_refused_on_a_full_heap_with_no_quote() {
-    match check_outbound_keyexpr_pico_safe("**/c/*") {
-        Err(OutboundKeyexprError::PicoBugThreeFamily {
-            keyexpr,
-            offending_chunk,
-        }) => {
-            assert_eq!(keyexpr, "**/c/*");
-            assert_eq!(offending_chunk, "*");
-        }
-        other => panic!("CONTROL: refused with the quote, got {other:?}"),
-    }
-    match refused(|| check_outbound_keyexpr_pico_safe("**/c/*")) {
-        Err(OutboundKeyexprError::PicoBugThreeFamily {
-            keyexpr,
-            offending_chunk,
-        }) => {
-            assert!(keyexpr.is_empty() && offending_chunk.is_empty());
-        }
-        other => panic!("refused with no quote, got {other:?}"),
-    }
-    assert_eq!(
-        refused(|| check_outbound_keyexpr_pico_safe("home/temp")),
-        Ok(())
-    );
 }
 
 /// A planner the heap has no room for is none, where an allocation that ends the process on the

@@ -549,22 +549,23 @@ impl PublisherState {
         })
     }
 
-    /// Put `payload` with nothing of its own as the publisher's filter's row keeps it, `facts`
-    /// the row's: the plain way the row keeps, or the general way by those facts where the put is
-    /// not plain on this session, which its session sends itself.
+    /// Put `payload` with nothing of its own the plain way the publisher's filter's row keeps,
+    /// `facts` the row's: `None`, nothing sent, where the put is not plain on this session, which
+    /// its caller sends with options ([`Self::publish`]).
     pub(crate) fn put_bare(
         &self,
         payload: &[u8],
         facts: &FilterFacts,
-    ) -> Result<usize, wz_capi_port::FanoutError> {
+    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
         use wz_capi_port::{FilteredPut, FilteredWrite};
         match self
             .engine
             .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts))
         {
-            FilteredPut::Sent(sent) => sent,
+            FilteredPut::Sent(sent) => Some(sent),
             // A lifted filter holds nothing back: one that answers so went with its session.
-            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+            FilteredPut::Suppressed => Some(Ok(0)),
+            FilteredPut::NotPlain => None,
         }
     }
 
@@ -889,12 +890,6 @@ pub(crate) unsafe fn declare_publisher_stated(
         }) else {
             return Z_ENULL;
         };
-        // The same outbound canonicity gate the session put applies, hoisted to
-        // the DECLARATION so a program learns its keyexpr is unusable when it
-        // declares rather than on every later put.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
-            return Z_EINVAL;
-        }
         // Every publisher is declared through the session's engine, which it holds counted so
         // that its filter is let go of after the session handle has been.
         let engine = held.engine();
@@ -956,7 +951,6 @@ pub(crate) unsafe fn declare_publisher_stated(
             links,
             node: None,
             plain,
-            canon: None,
         }) else {
             // The session has no entity id left, no room for the row, or is closed: a publisher
             // that cannot ask could never be told it matches.
@@ -1103,9 +1097,8 @@ pub unsafe extern "C" fn z_publisher_put(
                 Err(why) => publish_refusal(why),
             };
         }
-        // A put that brings nothing of its own goes as its filter's row keeps it: the plain way,
-        // or the general way by the row's facts where it is not plain on this session, which the
-        // session sends itself.
+        // A put that brings nothing of its own goes the plain way its filter's row keeps, and with
+        // options, as any other, where it is not plain on this session.
         let bare = match &payload {
             crate::bytes::Outbound::Bytes(bytes) => {
                 (overrides.is_empty() && state.rides_bare(facts)).then_some(bytes)
@@ -1116,8 +1109,8 @@ pub unsafe extern "C" fn z_publisher_put(
             ))]
             crate::bytes::Outbound::Chunk(_) => None,
         };
-        if let Some(bytes) = bare {
-            return match state.put_bare(bytes, facts) {
+        if let Some(sent) = bare.and_then(|bytes| state.put_bare(bytes, facts)) {
+            return match sent {
                 Ok(_) => Z_OK,
                 Err(why) => publish_refusal(why),
             };

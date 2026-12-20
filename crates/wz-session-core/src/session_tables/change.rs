@@ -141,7 +141,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // Read before the facts move: a group reads the origin it was told by.
             let (wire, names) = retraction_names::<P>(self.keyexprs(), &found.key);
             ToldChange::Withdrawn(Retracting {
-                kind,
                 origin,
                 wire,
                 names,

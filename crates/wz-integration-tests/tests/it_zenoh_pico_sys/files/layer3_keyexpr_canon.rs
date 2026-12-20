@@ -81,11 +81,7 @@
 use std::os::raw::c_char;
 
 use proptest::prelude::*;
-// R311y544 — the outbound gate under differential test lives in
-// wz-session-core; the canon it wraps is re-exported through
-// wz-runtime-tokio, which is where the rest of this fixture reaches it.
 use wz_session_core::keyexpr_canon::{canonize_keyexpr, KeyexprCanonError};
-use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
 
 /// Invoke zenoh-pico's `_z_keyexpr_canonize` against a writable copy
 /// of `input`. Returns the canonical rewritten string on SUCCESS, or
@@ -199,10 +195,9 @@ fn assert_agree(input: &str) {
 // reports which of the three outcomes pico actually produced, so the
 // bug-#3 family membership is a measurement rather than a reading.
 //
-// It matters because `check_outbound_keyexpr_pico_safe`'s doc asserts
-// the trigger fires on multi-char literals too ("Empirically … `**/foo/*`,
-// `**/abc/*/def`") and cites this fixture as the evidence — a fixture
-// that never called pico on them.
+// wz sends such a key as it is made: it is in canon form, and upstream
+// makes and sends it too. What a peer application meets when it canonizes
+// the key it received is what is measured here.
 
 /// The env var carrying the probe input to the re-exec'd child.
 const PICO_CANON_PROBE_ENV: &str = "WZ_PICO_CANON_PROBE_INPUT";
@@ -478,16 +473,12 @@ fn canon_pico_abort_family_is_single_byte_chunks_only_measured() {
     // R311y544 — the MEASUREMENT the test above says cannot be taken.
     // It can; it just needs a subprocess. See `probe_pico_canon`.
     //
-    // The claim under test is the one `check_outbound_keyexpr_pico_safe`
-    // rests its gate on: "the trigger fires on multi-char literals as
-    // well (`**/foo/*`, `**/abc/*/def`), not only the documented
-    // single-char case", cited to the fixture above — which never called
-    // pico on them. pico's `__zp_canon_prefix` reaches the
-    // reset-skipping `else { advance; continue; }` ONLY from
-    // `case 1:` (`keyexpr.c:130-138`), i.e. only for a chunk of length
-    // ONE. A chunk of length >= 2 that is not `**` falls through to the
-    // char-walk and executes `in_big_wild = false` (`keyexpr.c:206`),
-    // closing the window.
+    // The abort needs a chunk of length ONE behind the `**`: pico's
+    // `__zp_canon_prefix` reaches the reset-skipping
+    // `else { advance; continue; }` ONLY from `case 1:`
+    // (`keyexpr.c:130-138`). A chunk of length >= 2 that is not `**` falls
+    // through to the char-walk and executes `in_big_wild = false`
+    // (`keyexpr.c:206`), closing the window.
     //
     // Each row is (input, what a real `_z_keyexpr_canonize` does).
     let cases: &[(&str, PicoCanonOutcome)] = &[
@@ -498,8 +489,6 @@ fn canon_pico_abort_family_is_single_byte_chunks_only_measured() {
         // DOUBLE_STAR_AFTER_DOUBLE_STAR taking the same rewrite path.
         ("**/c/**", PicoCanonOutcome::Signal(libc::SIGABRT)),
         // ── a chunk of length >= 2 CLOSES the window: no abort ──
-        // These two are the exact strings the gate's doc calls
-        // empirical aborts. They are not.
         (
             "**/foo/*",
             PicoCanonOutcome::Success("**/foo/*".to_string()),
@@ -534,129 +523,20 @@ fn canon_pico_abort_family_is_single_byte_chunks_only_measured() {
             &probe_pico_canon(input),
             expected,
             "pico's real canon outcome for `{input}` changed — upstream may \
-             have fixed or widened R299 bug #3; the outbound gate \
-             (`check_outbound_keyexpr_pico_safe`) is calibrated against \
-             exactly this table and must be re-derived",
+             have fixed or widened R299 bug #3, and this table states which keys a \
+             pico application cannot canonize",
         );
     }
-}
-
-// wz-proves: keyexpr-canon codec-parity partial
-#[test]
-fn outbound_pico_safe_gate_rejects_exactly_what_pico_aborts_on() {
-    // R311y544 — the gate is a CLAIM about a foreign process, so prove
-    // it against that process rather than against its own doc comment.
-    //
-    // Enumerate every keyexpr over a chunk alphabet chosen to cover
-    // each branch of pico's `__zp_canon_prefix` switch — a length-1
-    // literal (`case 1`, the only reset-skipping path), a length-2
-    // literal (the boundary), a longer literal, `*`, `**` and `$*` —
-    // then require, for each, that
-    //
-    //     check_outbound_keyexpr_pico_safe(ke).is_err()
-    //         <=> a real `_z_keyexpr_canonize(ke)` dies on a signal.
-    //
-    // Both directions matter. `=>` is the safety property the gate
-    // exists for. `<=` is the one R311y543 lacked: an over-broad gate
-    // silently disabled the advanced subscriber's whole recovery plane
-    // for the commonest base keyexpr in the world.
-    const CHUNKS: &[&str] = &["a", "ab", "foo", "*", "**", "$*", "$*$*", "x$*y"];
-
-    // Every string any wz-side unit test asserts a verdict for, so the
-    // unit tests are backed by this measurement rather than by a reading
-    // of pico's source.
-    const UNIT_TEST_STRINGS: &[&str] = &[
-        "**/c/*",
-        "**/foo/*",
-        "**/abc/*/def",
-        "**/a/b/*",
-        "**/c/**",
-        "**/c/$*",
-        "**/c/$*$*",
-        "**/foo$*bar",
-        "**/foo$*bar/temp",
-        "**/foo$*bar/*",
-        "**/a/**",
-        "**/a/**/b",
-        "**/a/**/b/*",
-        "**/*",
-        "**/**",
-        "**/$*",
-        "**/$*/temp",
-        "home/**/*/temp",
-    ];
-
-    let mut corpus: Vec<String> = UNIT_TEST_STRINGS.iter().map(|s| s.to_string()).collect();
-    for a in CHUNKS {
-        for b in CHUNKS {
-            corpus.push(format!("{a}/{b}"));
-            for c in CHUNKS {
-                corpus.push(format!("{a}/{b}/{c}"));
-            }
-        }
-    }
-    // The @adv-shaped tail, which is the whole reason this gate is
-    // being re-derived: a `**`-tailed base plus the derived namespace.
-    for a in CHUNKS {
-        for b in CHUNKS {
-            corpus.push(format!("{a}/**/@adv/pub/{b}"));
-            corpus.push(format!("{a}/{b}/**/@adv/pub/**"));
-        }
-    }
-
-    let mut checked = 0usize;
-    let mut rejected = 0usize;
-    let mut aborting = 0usize;
-    for ke in &corpus {
-        // Inputs the grammar itself refuses are out of scope: the gate
-        // reports NotCanonical for them and never reaches the bug walk.
-        let verdict = check_outbound_keyexpr_pico_safe(ke);
-        if matches!(verdict, Err(OutboundKeyexprError::NotCanonical(_))) {
-            continue;
-        }
-        checked += 1;
-        let gate_rejects = verdict.is_err();
-        let outcome = probe_pico_canon(ke);
-        let pico_aborts = matches!(outcome, PicoCanonOutcome::Signal(_));
-        if gate_rejects {
-            rejected += 1;
-        }
-        if pico_aborts {
-            aborting += 1;
-        }
-        assert_eq!(
-            gate_rejects,
-            pico_aborts,
-            "`{ke}`: check_outbound_keyexpr_pico_safe says {}, a real \
-             zenoh-pico says {outcome:?}",
-            if gate_rejects { "REFUSE" } else { "allow" },
-        );
-    }
-
-    // Guard against a vacuous pass: the corpus must actually exercise
-    // both verdicts, or the equality above holds for free.
-    assert!(
-        checked > 200,
-        "corpus collapsed to {checked} canonical inputs",
-    );
-    assert!(aborting > 0, "no input in the corpus aborts a real pico");
-    assert_eq!(
-        rejected, aborting,
-        "the two counters are the same quantity measured from each side",
-    );
 }
 
 // wz-proves: keyexpr-canon codec-parity partial
 #[test]
 fn canon_derived_adv_keyexprs_do_not_abort_pico() {
-    // R311y544 — the consequence half of the exclusion, measured.
-    //
     // wz's advanced subscriber derives three `@adv` channels from its
-    // base keyexpr, and for a `**`-tailed base all three were refused by
-    // `check_outbound_keyexpr_pico_safe` on the grounds that they would
-    // SIGABRT a real zenoh-pico peer. They do not, and they structurally
-    // cannot: the chunk immediately following the base's trailing `**`
-    // is always `@adv`, four bytes, which closes pico's window.
+    // base keyexpr. For a `**`-tailed base none of them aborts a pico
+    // application that canonizes it: the chunk immediately following the
+    // base's trailing `**` is always `@adv`, four bytes, which closes
+    // pico's window.
     //
     // Upstream's own `z_advanced_sub.c` defaults to `demo/example/**`,
     // so these are the COMMON derived forms, not edge cases.

@@ -13,8 +13,7 @@
 //! frames it owes when a put expires are written once the peer reads again.
 
 use wz_capi_port::{
-    FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold, SessionApi,
-    SessionDrive, WireKey,
+    FanoutError, FilterId, FilterPlane, FilteredPut, KeyHold, SessionApi, SessionDrive, WireKey,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::declare_form::InterestAsk;
@@ -166,12 +165,9 @@ impl Put {
                 .publish_on_wire_all(KEY, &WireKey::literal(), payload, &blocking())
                 .map(drop),
             Self::Declared(filter) => {
-                // Riding as declared, and sent the general way by those facts where it is not
-                // plain here, as pico's publisher's put is.
-                let facts = crate::tests::facts_of(
-                    wz_session_core::publish_options::QosLevels::of_options(&blocking()),
-                );
-                match publisher.publish_filtered(filter, payload, FilteredWrite::Bare(facts)) {
+                // Riding as declared, and sent with those options where it is not plain here, as
+                // pico's publisher's put is.
+                match crate::tests::put_by_door(&**publisher, filter, payload, &blocking()).0 {
                     FilteredPut::Sent(sent) => sent.map(drop),
                     FilteredPut::Suppressed | FilteredPut::NotPlain => {
                         panic!("CONTROL: the peer's subscriber opened the filter")

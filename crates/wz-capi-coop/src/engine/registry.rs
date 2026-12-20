@@ -54,6 +54,8 @@ use wz_session_core::bounded::{At, Laid};
 use crate::RowPolicy;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::IterationEvent;
+#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
+use wz_session_core::face_table::Strided;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::key_arena::KeySpace;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
@@ -64,8 +66,6 @@ use wz_session_core::limits::SessionLimits;
     all(test, wz_on_use, feature = "std")
 ))]
 use wz_session_core::peer_row::PeerRow;
-#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
-use wz_session_core::peer_row::RowPlaces;
 use wz_session_core::peer_row::{PeerLocked, PeerParts};
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
@@ -95,11 +95,11 @@ use super::GetCall;
 use super::{DispatchDelivery, SubscriberRow};
 #[cfg(all(test, wz_face_spans))]
 use crate::arena::FacePeers;
-#[cfg(wz_group_senders)]
-use wz_session_core::multicast_peer_lost::MulticastPeerId;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{Answering, PendingGetHandle};
+#[cfg(wz_group_senders)]
+use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
 use wz_session_core::declare::remote::KeyRule;
@@ -306,7 +306,7 @@ impl Sets {
         // SAFETY: the blocks were lent at the open, `count` of them `stride` bytes apart, each on
         // the arena's alignment and of at least a row's bytes, each holding its face's row; the
         // arena outlives the table, and only the table reaches a row's locked part.
-        unsafe { RowPlaces::over(blocks.cast(), stride, count) }
+        unsafe { PeerRow::locked_places(blocks.cast(), stride, count) }
     }
 
     /// Write at `at` the session's table of its faces over the places of `store`, the locked parts
@@ -586,9 +586,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     /// holds no leg of begins none.
     pub(super) fn admit(
         &mut self,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
         // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
@@ -596,7 +594,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
-        let member = sender.as_ref().map(MulticastPeerId::as_slice);
+        let member = sender.as_ref().map(SessionZid::as_slice);
         #[cfg(not(wz_group_senders))]
         let member = None;
         admit_to(
@@ -1039,9 +1037,9 @@ pub(super) type FacePlace<Rec> = PeerLocked<Rec>;
 /// The parts of the rows of a face table that keeps nothing of a link beside each row's session
 /// half and what its watchers are still to be told: what names the parts of a session's state no
 /// engine's links take part in, and the table a test makes.
-pub(crate) struct NoLink;
+pub(crate) struct LinklessParts;
 
-impl PeerParts for NoLink {
+impl PeerParts for LinklessParts {
     type Row = RowHold;
     type Told = Told;
     type Placed = ();
@@ -1063,7 +1061,7 @@ impl PeerParts for NoLink {
 }
 
 /// A table no engine's links take part in joins no group.
-impl FaceGroups for NoLink {
+impl FaceGroups for LinklessParts {
     type Place = ();
     type Store = wz_session_core::face_table::NoPlaces;
 
@@ -1077,7 +1075,7 @@ impl FaceGroups for NoLink {
 /// of the face table's span, or inline in the engine's place where the build holds its dial role's
 /// face alone (`direct::FaceSlots`).
 #[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
-pub(super) type FacePlaceStore<Rec> = RowPlaces<Rec>;
+pub(super) type FacePlaceStore<Rec> = Strided<PeerLocked<Rec>>;
 /// See the other forms: where the session's tables take their memory on use, each row is made in
 /// an allocation of its own at its place's first face (`direct::FaceSlots`), before the face
 /// takes the place.
@@ -1559,24 +1557,50 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Queryable;
-    // The program's watches of what the peers declare are the only observers this engine installs
-    // (`decl_watch`), each held in its row of an observer list; a build without them holds none,
-    // so its observer lists are of a sink that cannot be made and hold nothing to drop or free.
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+    // The program's watches of what the peers declare (`decl_watch`) and, with `tracing-spans`,
+    // the spans of what a session that is no node registers (`routing_spans`) are the only
+    // observers this engine installs, each held in its row of an observer list; a build with
+    // neither holds none, so its observer lists are of a sink that cannot be made and hold nothing
+    // to drop or free.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        not(feature = "tracing-spans")
     ))]
     type Declared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        feature = "tracing-spans"
+    ))]
+    type Declared = super::routing_spans::Spans<
+        WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>,
+    >;
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
     type Undeclared = WatchObserver<<Abi as wz_session_core::callbacks::AbiCallbacks>::DeclWatch>;
-    #[cfg(not(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )))]
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        not(feature = "tracing-spans")
+    ))]
     type Declared = NoSink;
+    #[cfg(all(
+        not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )),
+        feature = "tracing-spans"
+    ))]
+    type Declared = super::routing_spans::Spans<NoSink>;
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -1678,7 +1702,7 @@ impl<'a, Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, 
 /// The declaration watches a session's state holds of the callbacks `Abi`, whatever engine holds
 /// the state.
 type DeclWatchesOf<Abi> =
-    <super::CoopSession<NoLink, Abi> as wz_session_core::session_state::SessionParts>::DeclWatches;
+    <super::CoopSession<LinklessParts, Abi> as wz_session_core::session_state::SessionParts>::DeclWatches;
 
 /// The parts of a session's state the control arms of a face's records read: the faces' sets, the
 /// application's half, the delivery, where the matching listeners were last read, and the
@@ -1830,9 +1854,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn take_lent_answer(
         &mut self,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         if let Some(response_final) = record.response_final() {
@@ -1854,9 +1876,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn end_get_leg(
         &mut self,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         rid: wz_session_core::wire_id::RequestId,
     ) {
         if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
@@ -1866,7 +1886,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             let _ = self.app.tables.answer_leg_from(
                 get,
                 face.at(),
-                sender.as_ref().map(MulticastPeerId::as_slice),
+                sender.as_ref().map(SessionZid::as_slice),
             );
             #[cfg(not(wz_group_senders))]
             let _ = self.app.tables.answer_leg(get, face.at());
@@ -2778,9 +2798,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     pub(super) fn dispatch_reply(
         &mut self,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         self.control().take_lent_answer(
@@ -3454,10 +3472,10 @@ pub(super) mod test_faces {
     pub(in crate::engine) fn state_of(
         app: super::super::AppStore<wz_capi_port::PortCallbacks>,
         departed: Departed,
-        faces: FaceTable<NoLink>,
+        faces: FaceTable<LinklessParts>,
         keys: super::super::KeyStore,
         gets: super::super::GetsStore,
-    ) -> super::super::SessionState<NoLink, wz_capi_port::PortCallbacks> {
+    ) -> super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks> {
         #[cfg(feature = "queryable")]
         let plane = {
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(
@@ -3526,14 +3544,14 @@ pub(super) mod test_faces {
     /// The table of the faces of `sets`'s places, made by `sets`, taken on use: what the test of
     /// an on-use face that went keeping its place builds its state over (`counted`).
     #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
-    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<NoLink> {
+    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<LinklessParts> {
         let rows = no_link_rows(sets.face_places());
-        let mut table = MaybeUninit::<FaceTable<NoLink>>::uninit();
+        let mut table = MaybeUninit::<FaceTable<LinklessParts>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
         unsafe {
             sets.write_face_table(
-                core::ptr::NonNull::from(&mut table).cast::<FaceTable<NoLink>>(),
+                core::ptr::NonNull::from(&mut table).cast::<FaceTable<LinklessParts>>(),
                 rows,
             );
             table.assume_init()
@@ -3543,15 +3561,15 @@ pub(super) mod test_faces {
     /// The places of a test's table of `places` faces where the build's one row lies inline in the
     /// engine: a row of its own for each, leaked.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<NoLink> {
+    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<LinklessParts> {
         let mut rows = Vec::with_capacity(places);
-        rows.resize_with(places, MaybeUninit::<PeerRow<NoLink>>::uninit);
-        let rows: &'static mut [MaybeUninit<PeerRow<NoLink>>] = rows.leak();
+        rows.resize_with(places, MaybeUninit::<PeerRow<LinklessParts>>::uninit);
+        let rows: &'static mut [MaybeUninit<PeerRow<LinklessParts>>] = rows.leak();
         // SAFETY: the rows are leaked, so they stay where they are; only the table reaches them.
         unsafe {
-            RowPlaces::over(
+            PeerRow::locked_places(
                 NonNull::from(rows).cast(),
-                core::mem::size_of::<PeerRow<NoLink>>(),
+                core::mem::size_of::<PeerRow<LinklessParts>>(),
                 places,
             )
         }
@@ -3559,10 +3577,10 @@ pub(super) mod test_faces {
 
     /// The places of a test's on-use table of `places` faces, each row made and kept by the store.
     #[cfg(all(wz_on_use, feature = "std", any(feature = "listen", feature = "group")))]
-    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<NoLink> {
-        let rows = OnUseRows::<NoLink>::counted(places).expect("the test allocator answers");
+    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<LinklessParts> {
+        let rows = OnUseRows::<LinklessParts>::counted(places).expect("the test allocator answers");
         for at in 0..places {
-            // SAFETY: every part of a row of `NoLink` but its locked part is of no bytes, and the
+            // SAFETY: every part of a row of `LinklessParts` but its locked part is of no bytes, and the
             // locked part holds any bytes until a face takes its place.
             let made = unsafe { rows.made(at, |_| {}) };
             assert!(made.is_some(), "the test allocator answers");
@@ -3578,7 +3596,7 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn put_in(
-        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         at: usize,
         id: FaceId,
     ) -> HeldFace {
@@ -3610,7 +3628,7 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn add_in(
-        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         id: FaceId,
     ) -> Option<HeldFace> {
         let at = (0..state.faces.places()).find(|at| state.faces.kind(*at).is_none())?;
@@ -3621,7 +3639,7 @@ pub(super) mod test_faces {
     /// that is owed nothing: its place with its row.
     #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     pub(in crate::engine) fn remove_in(
-        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
         state.departed.remove_face(
@@ -3638,7 +3656,7 @@ pub(super) mod test_faces {
     /// still owed (`EngineHalf::keep_departed`): its place kept, departed, with its set.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn depart_in(
-        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
@@ -3658,7 +3676,7 @@ pub(super) mod test_faces {
     /// departed face's owed nothing (`EngineHalf::let_go_if_spent`): whether it was.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn let_go_if_spent_in(
-        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         at: usize,
     ) -> bool {
         let spent = state.faces.get(at).is_some_and(super::place_is_spent);
@@ -3673,7 +3691,10 @@ pub(super) mod test_faces {
         all(wz_face_spans, any(feature = "listen", feature = "group")),
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
-    pub(in crate::engine) fn row_in(faces: &mut FaceTable<NoLink>, id: FaceId) -> &mut FaceRow {
+    pub(in crate::engine) fn row_in(
+        faces: &mut FaceTable<LinklessParts>,
+        id: FaceId,
+    ) -> &mut FaceRow {
         let held = faces.held(id);
         faces.set_mut(held).expect("the table holds the face")
     }
@@ -4037,19 +4058,21 @@ mod tests {
     /// lie in. Where the tables lie in a region, its block last: the state's handles let go of
     /// what lies in it first.
     struct Held {
-        state: super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
+        state: super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
         arena: SessionArena,
         _block: RegionMemory,
     }
 
     /// A zeroed region of a session whose engine keeps no record beside a face's row, given back
     /// when dropped.
-    struct RegionMemory(NonNull<crate::region::StateRegion<NoLink, wz_capi_port::PortCallbacks>>);
+    struct RegionMemory(
+        NonNull<crate::region::StateRegion<LinklessParts, wz_capi_port::PortCallbacks>>,
+    );
 
     impl RegionMemory {
         fn zeroed() -> Self {
             let layout = core::alloc::Layout::new::<
-                crate::region::StateRegion<NoLink, wz_capi_port::PortCallbacks>,
+                crate::region::StateRegion<LinklessParts, wz_capi_port::PortCallbacks>,
             >();
             // SAFETY: the layout is of a type of some bytes.
             let at = unsafe { alloc::alloc::alloc_zeroed(layout) };
@@ -4067,7 +4090,7 @@ mod tests {
                 alloc::alloc::dealloc(
                     self.0.as_ptr().cast::<u8>(),
                     core::alloc::Layout::new::<
-                        crate::region::StateRegion<NoLink, wz_capi_port::PortCallbacks>,
+                        crate::region::StateRegion<LinklessParts, wz_capi_port::PortCallbacks>,
                     >(),
                 );
             }
@@ -4128,13 +4151,13 @@ mod tests {
                 keys,
                 &peers,
                 limits,
-                core::mem::size_of::<PeerRow<NoLink>>(),
+                core::mem::size_of::<PeerRow<LinklessParts>>(),
             )?;
             let app = placed::RegistryRegion::bind(registry, &limits, &rows);
-            let mut table = MaybeUninit::<FaceTable<NoLink>>::uninit();
+            let mut table = MaybeUninit::<FaceTable<LinklessParts>>::uninit();
             let places = sets.row_places();
             sets.write_face_table(
-                NonNull::from(&mut table).cast::<FaceTable<NoLink>>(),
+                NonNull::from(&mut table).cast::<FaceTable<LinklessParts>>(),
                 places,
             );
             super::test_faces::state_of(
@@ -4230,7 +4253,8 @@ mod tests {
             remote_decls: 16,
             interests: 16,
         };
-        let stride = Arena::span(core::mem::size_of::<PeerRow<NoLink>>()).expect("a row has bytes");
+        let stride =
+            Arena::span(core::mem::size_of::<PeerRow<LinklessParts>>()).expect("a row has bytes");
         for dial in [true, false] {
             let mut held = held_as(3, pools, dial);
             let peers = test_peers(3, pools, dial);
@@ -4242,11 +4266,11 @@ mod tests {
             let face = put_in(&mut held.state, last, 5);
             assert_eq!(face.at(), last, "CONTROL: the last place");
             let place = held.state.faces.get(last).expect("the place is held")
-                as *const FacePlace<NoLink> as usize;
+                as *const FacePlace<LinklessParts> as usize;
             let row = first
                 .as_ptr()
                 .wrapping_add(last * stride)
-                .cast::<PeerRow<NoLink>>();
+                .cast::<PeerRow<LinklessParts>>();
             // SAFETY: the row lies in the run; nothing is read.
             let locked = unsafe { PeerRow::locked_at(row) } as usize;
             assert_eq!(

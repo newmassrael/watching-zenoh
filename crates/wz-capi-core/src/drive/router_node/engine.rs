@@ -177,7 +177,7 @@ struct FilterRecord {
     listeners: Vec<MatchId>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the record moves.
-    words: Box<wz_capi_port::FilterWords>,
+    words: Box<wz_session_core::session_tables::FilterWords>,
     /// The schema the filter's entity was declared with, as given.
     schema: Option<Box<[u8]>>,
 }
@@ -233,7 +233,7 @@ impl EngineState {
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key: Box<str> = keyexpr.into();
-        let words = Box::new(wz_capi_port::FilterWords::new());
+        let words = Box::new(wz_session_core::session_tables::FilterWords::new());
         // SAFETY: the words are new, lent to no one; the text is the record's own buffer, which
         // stays where it is when the map moves the record and goes with it.
         unsafe { words.key_loan().lend(&key, None) };
@@ -563,15 +563,6 @@ impl wz_capi_port::SessionApi for RouterState {
         self.engine.filter_record(id, |record| record.words.loan())
     }
 
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.engine.filter_record(id, |record| record.words.facts())
-    }
-
     // The record's boxed bytes stay where they are while the record moves.
     fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
         self.engine
@@ -735,21 +726,10 @@ impl wz_capi_port::SessionApi for RouterState {
         payload: &[u8],
         write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        // The node's filters hold nothing back and keep no plain way: a bare write goes the
-        // general way by the facts its entity was declared with. A write goes on the key its
+        // The node's filters hold nothing back and keep no plain way. A write goes on the key its
         // filter's record keeps, as it names it; a filter gone has no entity to write for.
-        let kept;
-        let opts = match write {
-            FilteredWrite::Options(opts) => opts,
-            FilteredWrite::Bare(facts) => {
-                kept = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
-                    // SAFETY: the record keeps the schema while the filter stands, which it does
-                    // while its entity writes through it, as this write does.
-                    wz_capi_port::SessionApi::filter_schema(self, filter)
-                        .map(|view| unsafe { view.bytes() })
-                });
-                &kept
-            }
+        let FilteredWrite::Options(opts) = write else {
+            return FilteredPut::NotPlain;
         };
         match self.engine.filter_wire(filter) {
             Some((keyexpr, wire)) => {
@@ -765,8 +745,7 @@ impl wz_capi_port::SessionApi for RouterState {
 
     // A query by one leg of the node's own face, the liveliness tokens by another, on every link:
     // the node reads no set of links, which it refuses by name as the provided answer does, and no
-    // querier's filter, which leaves every link the get may use. A key the door read must be asked
-    // in its canon form is written first, and asked as its text.
+    // querier's filter, which leaves every link the get may use.
     fn issue_get(
         &self,
         order: &wz_capi_port::GetOrder<'_>,
@@ -774,17 +753,6 @@ impl wz_capi_port::SessionApi for RouterState {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         wz_capi_port::LinksNotHonoured::unless_unrestricted(order.links)?;
-        if let Some(dialect) = order.canon {
-            return wz_capi_port::in_canon_form(order.keyexpr, dialect, |form| {
-                wz_capi_port::SessionApi::issue_get(
-                    self,
-                    &order.in_form(form, &WireKey::literal()),
-                    token,
-                    callback,
-                )
-            })
-            .unwrap_or(Err(Refusal::KeyTooLong));
-        }
         // A closed node asks nothing, as upstream's query on a session whose primitives are gone
         // fails (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`).
         if RouterState::is_closed(self) {

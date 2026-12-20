@@ -1,0 +1,16 @@
+title = "a put kept as its own take decided it"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-one-door-1220"
+change = "I9e7b8a916387b738551a54eb3c9167cbf3cc4714"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# No body of a name of its own goes: the row read again for the kept put was inlined in
+# put_on_faces.
+deletes = []
+after = ["S3-6-1m"]
+# api alone was read for this step, with the fix that keeps the put by its record's facts. nostd came
+# out 304 B smaller and pdef 656 B smaller by this step and S3-6-1m together.
+measured = ["api=-416"]

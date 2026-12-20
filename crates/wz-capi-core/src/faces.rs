@@ -119,8 +119,8 @@ use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, Queryab
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, OutboundKeyGate,
-    SessionLinkActions, SessionZid,
+    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
+    SessionZid,
 };
 use wz_runtime_tokio::sink::SampleRef;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
@@ -529,7 +529,7 @@ struct FilterEntry {
     held: Option<KeyexprHandle>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the entries move.
-    words: Box<wz_capi_port::FilterWords>,
+    words: Box<wz_session_core::session_tables::FilterWords>,
     /// The schema the filter's entity was declared with, as given
     /// ([`SharedSession::keep_write_filter_schema`]).
     schema: Option<Box<[u8]>>,
@@ -3343,9 +3343,6 @@ pub struct SessionResources {
     /// liveliness snapshots and its queryables' replies alike: the dialect of the API it is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
-    /// What the node's local plane holds a key it declares to, as every face of the node does
-    /// (`OpenStance::key_gate`, which the calling ABI states).
-    pub key_gate: OutboundKeyGate,
     /// R3074 -- whether the node gossips: it tells a face it meets which nodes it knows and
     /// where they are, and dials the nodes it is told of. zenoh's peer does by default, its
     /// config's gossip switch being on, and it is what makes two peers that each reached a third
@@ -3516,7 +3513,6 @@ impl SessionResources {
             liveliness_to_self: false,
             initial_interest: false,
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
-            key_gate: OutboundKeyGate::Canon,
             #[cfg(feature = "peer")]
             gossip: None,
             auth: None,
@@ -3669,7 +3665,6 @@ impl SharedSession {
                 liveliness_to_self: _,
             initial_interest,
             reply_keys,
-            key_gate,
             #[cfg(feature = "peer")]
             gossip,
             auth,
@@ -3727,7 +3722,6 @@ impl SharedSession {
                 accept: wz_runtime_tokio::accept_bounds::AcceptBounds::default(),
                 policy: session_policy,
                 limits: session_limits,
-                key_gate,
             },
         )?;
         let actions = new_session_actions(driver, params, clock)?;
@@ -8182,7 +8176,7 @@ impl SharedSession {
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let keyexpr: Arc<str> = Arc::from(keyexpr);
-        let words = Box::new(wz_capi_port::FilterWords::new());
+        let words = Box::new(wz_session_core::session_tables::FilterWords::new());
         // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer.
         unsafe { lend_entry_key(&guard.tables, words.key_loan(), &keyexpr, [held, None]) };
         guard.filters.push(FilterEntry {
@@ -8225,39 +8219,16 @@ impl SharedSession {
         }
     }
 
-    /// The words the ABI keeps beside the entity holding write filter `id`
-    /// ([`wz_capi_port::FilterWords`]), read where the entry's box keeps them: the loan of the
-    /// entity's key, then its facts. `None` when no filter is `id`.
-    fn filter_words<T>(
-        &self,
-        id: FilterId,
-        read: impl FnOnce(&wz_capi_port::FilterWords) -> T,
-    ) -> Option<T> {
-        let guard = self.lock();
-        guard
-            .filters
-            .iter()
-            .find(|e| e.id == id)
-            .map(|entry| read(&entry.words))
-    }
-
     /// The words of the loan of the key of the entity holding write filter `id`, where the
-    /// entry's box keeps them; `None` when no filter is `id`.
+    /// entry's box keeps them, the facts the ABI keeps of the entity beside them
+    /// ([`wz_session_core::session_tables::FilterWords`]); `None` when no filter is `id`.
     pub(crate) fn filter_key_loan(
         &self,
         id: FilterId,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        self.filter_words(id, wz_capi_port::FilterWords::loan)
-    }
-
-    /// The words of the facts the ABI keeps of the entity holding write filter `id`, where the
-    /// entry's box keeps them; `None` when no filter is `id`.
-    pub(crate) fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.filter_words(id, wz_capi_port::FilterWords::facts)
+        let guard = self.lock();
+        let entry = guard.filters.iter().find(|e| e.id == id)?;
+        Some(entry.words.loan())
     }
 
     /// The schema the entity holding write filter `id` was declared with, where the entry's box
@@ -9660,8 +9631,6 @@ mod matching_aggregate_tests {
     /// (`lent`) or shared between filters (`loan`), or words answered past the filter (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
-        use wz_session_core::session_tables::FILTER_FACTS_WORDS;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             test_zid(),
@@ -9694,8 +9663,6 @@ mod matching_aggregate_tests {
         );
         let loan =
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter).expect("the filter's words");
-        let facts =
-            wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
             assert_eq!(
@@ -9705,8 +9672,8 @@ mod matching_aggregate_tests {
             );
             assert_eq!((*loan.as_ptr())[3], 0, "the owner's word left to the ABI");
             assert_eq!(
-                *facts.as_ptr(),
-                [0; FILTER_FACTS_WORDS],
+                wz_session_core::session_tables::FilterFacts::beside_loan(loan).entity(),
+                0,
                 "zero when declared"
             );
         }
@@ -9718,11 +9685,6 @@ mod matching_aggregate_tests {
         wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
-            None,
-            "gone"
-        );
-        assert_eq!(
-            wz_capi_port::SessionApi::filter_facts(&shared, filter),
             None,
             "gone"
         );
@@ -10067,18 +10029,14 @@ mod matching_aggregate_tests {
         assert_eq!(dropped.load(Ordering::SeqCst), 2, "a refused get");
     }
 
-    /// Through the engine port a get whose order names its key's canon form is asked in that form,
-    /// one with no form within the bound refused as a key the session does not hold, and a query
-    /// whose order states a set of links refused by that statement, as a query states its links
-    /// in its options. Each refused get lets go of its callback in the call. The CONTROL is a key
-    /// whose form fits, asked of an open session with no face, which reaches nobody. Turned red by
-    /// an issue that reads no form of its order (the long key then asked as given), or that asks a
-    /// query of every link where its order states a set.
+    /// Through the engine port a query whose order states a set of links is refused by that
+    /// statement, as a query states its links in its options, and lets go of its callback in the
+    /// call. The CONTROL states none, asked of an open session with no face, which reaches nobody.
+    /// Turned red by an issue that asks a query of every link where its order states a set.
     #[cfg(feature = "query")]
     #[test]
-    fn the_port_asks_a_get_in_its_orders_form_and_refuses_a_querys_set() {
+    fn the_port_refuses_a_querys_set_of_links() {
         use wz_capi_port::{GetOf, GetOrder, Refusal, StatementNotHonoured};
-        use wz_session_core::keyexpr_canon::KeyexprDialect;
         use wz_session_core::query_options::QueryOptions;
 
         let shared = SharedSession::new(
@@ -10112,31 +10070,18 @@ mod matching_aggregate_tests {
             .with_allowed_destination(wz_session_core::locality::Locality::Remote);
         let query = opts.ask();
         let wire = WireKey::literal();
-        let in_form = |keyexpr| GetOrder {
-            canon: Some(KeyexprDialect::Pico),
-            ..GetOrder::plain(keyexpr, &wire, GetOf::Query(&query))
-        };
-        assert_eq!(
-            ask(&in_form("wz/get/**/*")),
-            Ok(0),
-            "CONTROL: a form within the bound"
-        );
+        let on_every = GetOrder::plain("wz/get/a", &wire, GetOf::Query(&query));
+        assert_eq!(ask(&on_every), Ok(0), "CONTROL: a query of every link");
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "a get over at once");
-        let long = format!(
-            "wz/get/{}",
-            "x".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
-        );
-        assert_eq!(ask(&in_form(&long)), Err(Refusal::KeyTooLong));
-        assert_eq!(dropped.load(Ordering::SeqCst), 2, "a get with no form");
         let on_set = GetOrder {
             links: LinkRestriction::only([1]).expect("one slot"),
-            ..GetOrder::plain("wz/get/a", &wire, GetOf::Query(&query))
+            ..on_every
         };
         assert_eq!(
             ask(&on_set),
             Err(Refusal::NotHonoured(StatementNotHonoured::Links))
         );
-        assert_eq!(dropped.load(Ordering::SeqCst), 3, "a query on a set");
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "a query on a set");
     }
 
     /// The session numbers every declaration from one `u32` space, upstream's `EntityId`: it
@@ -16405,10 +16350,12 @@ mod face_match_tests {
 mod write_filter_scope_tests {
     use super::*;
     use wz_runtime_tokio_test_support::{
-        establish_pair_with_responder_engine, peer_declares_subscriber, EstablishedPair,
+        establish_pair_through_with, establish_pair_with_responder_engine,
+        peer_declares_subscriber, EstablishedPair,
     };
     use wz_session_core::inbound::InboundFrame;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
 
     /// The key every write of these tests is on.
     const KEY: &str = "wz/scope/put";
@@ -16629,8 +16576,9 @@ mod write_filter_scope_tests {
 
     /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
     /// declares nothing is sent the put. Under `session`, the CONTROL, the face is asked an
-    /// Interest and the put is held back while nothing matches. Turned red by an `off` that still
-    /// asks (`declare_write_filter`) or still holds back (`write_filter_holds_back`).
+    /// Interest and the put is held back while nothing matches. The face's session asks the peers
+    /// beside it, so its link carries what the filter asks in both. Turned red by an `off` that
+    /// still asks (`declare_write_filter`) or still holds back (`write_filter_holds_back`).
     #[tokio::test]
     async fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         for (scope, puts, interests) in [
@@ -16638,7 +16586,22 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Session, 0, 1),
         ] {
             let shared = node_under(scope);
-            let (pair, _) = establish_pair_with_responder_engine(0x41, 0x42).await;
+            let pair = establish_pair_through_with(
+                0x41,
+                0x42,
+                |params| {
+                    params
+                        .policy
+                        .select_peer_asks_peers_entities(PeerAsksPeersEntities::WhenARouter)
+                        .expect("the test build asks a peer's entities");
+                    params
+                        .policy
+                        .select_peer_ends_asks_on_peers(PeerEndsAsksOnPeers::Always)
+                        .expect("the test build ends what it asked of a peer");
+                },
+                |recorder| recorder,
+            )
+            .await;
             assert!(shared.face_up(FAR, &pair.resp_actions, false));
             let before = sends(&pair);
             let filter = shared

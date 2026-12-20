@@ -498,8 +498,8 @@ class Program:
     text writes the group interface `#iface=lo`, in whose place a play on a host with no interface of
     that name states the adapter the host sends the group by (`PlayAddresses`). `arms`: the threading arms it plays
     in, True zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`). `needs_off`: the other switches its
-    text gates its code on being off (`gate_needs_off`); against a header that states one of them on
-    it compiles to the stub `main` its gate leaves (`played_by_header`). `needs_on`: those of
+    text, its corrections made, gates its code on being off (`gate_needs_off`); against a header that
+    states one of them on it compiles to the stub `main` its gate leaves (`played_by_header`). `needs_on`: those of
     `LOCAL_DELIVERY` its gate needs on (`gate_needs_on`), which zenoh-pico's default build leaves off;
     against a header that does not state one of them on it is that stub too."""
 
@@ -560,9 +560,14 @@ def win(name: str, **kw) -> Program:
 BOTH_ARMS = (True, False)
 ARM_WORDS = {True: "multi-threaded", False: "single-threaded"}
 
-# The switch the peer tests' gates need off: they are written for a build that does not deliver a
-# session's own puts to its own subscribers.
-NO_LOCAL_DELIVERY = ("Z_FEATURE_LOCAL_SUBSCRIBER",)
+# The term of the peer tests' gates that asks for a build that does not deliver a session's own puts to its
+# own subscribers. Their bodies are written for either build: where a header states the session-local
+# switches on, they declare their publisher and querier for remote destinations alone
+# (`vendor/zenoh-pico/tests/z_test_peer_unicast.c` @ `pub_opts.allowed_destination = Z_LOCALITY_REMOTE;`,
+# `qry_opts.allowed_destination = Z_LOCALITY_REMOTE;`), so each session hears only the other three, as
+# the counts the programs assert are written for. The term alone keeps them off such a library, and
+# their correction drops it (`local_delivery_guard`).
+NO_LOCAL_DELIVERY_TERM = "Z_FEATURE_LOCAL_SUBSCRIBER == 0 && "
 # zenoh-pico's switches of a session's delivery to its own entities, off in its default build
 # (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`). A library
 # whose header leaves one off lacks nothing of the default API, so a test of the switch is not played on
@@ -661,6 +666,24 @@ def tls_guard(guard: str) -> tuple[tuple[str, str], ...]:
     return ((guard, guard.replace(TLS_SWITCH, TLS_EITHER)),)
 
 
+# The line of each peer test's gate that holds `NO_LOCAL_DELIVERY_TERM`, as upstream wrote it.
+PEER_UNICAST_GATE = ("    Z_FEATURE_MULTI_THREAD == 1 && Z_FEATURE_LOCAL_SUBSCRIBER == 0 && "
+                     "Z_FEATURE_UNICAST_PEER == 1 && "
+                     "                \\\n")
+PEER_MULTICAST_GATE = ("    Z_FEATURE_MULTI_THREAD == 1 && Z_FEATURE_LOCAL_SUBSCRIBER == 0 && "
+                       "defined Z_FEATURE_UNSTABLE_API\n")
+
+
+def local_delivery_guard(line: str) -> tuple[tuple[str, str], ...]:
+    """The correction of a peer test's gate, its line `line`: `NO_LOCAL_DELIVERY_TERM` dropped, every other
+    term as upstream wrote it. A line without the term is refused, so the correction cannot become one that
+    changes nothing."""
+    if line.count(NO_LOCAL_DELIVERY_TERM) != 1:
+        raise Refusal(f"a peer test's gate line holds {NO_LOCAL_DELIVERY_TERM.strip()} "
+                      f"{line.count(NO_LOCAL_DELIVERY_TERM)} times, not once: {line.strip()}")
+    return ((line, line.replace(NO_LOCAL_DELIVERY_TERM, "")),)
+
+
 # The root, the certificate and the key the TLS examples carry in their text, each base64 of a PEM (the
 # `*_BASE64` keys read them so), and the file of the router's tls/ listener each is written to.
 INLINE_PEMS = {"SERVER_CA_PEM": "ca.pem", "SERVER_CERT_PEM": "server.pem", "SERVER_KEY_PEM": "server-key.pem"}
@@ -742,8 +765,9 @@ PROGRAM_LIST = (
        test("z_open_test", lane_corrections=OPEN_TEST_CORRECTIONS),
        test("z_test_fragment_tx", iface_lo=1), test("z_test_fragment_rx", iface_lo=1), test("z_perf_tx", iface_lo=1),
        test("z_perf_rx", iface_lo=1),
-       test("z_test_peer_unicast", task_calls=True, needs_off=NO_LOCAL_DELIVERY),
-       test("z_test_peer_multicast", task_calls=True, iface_lo=4, needs_off=NO_LOCAL_DELIVERY),
+       test("z_test_peer_unicast", task_calls=True, corrections=local_delivery_guard(PEER_UNICAST_GATE)),
+       test("z_test_peer_multicast", task_calls=True, iface_lo=4,
+            corrections=local_delivery_guard(PEER_MULTICAST_GATE)),
        test("z_tls_config_test", tls=True, crypto=True, corrections=tls_guard("#if Z_FEATURE_LINK_TLS == 1\n"))]
     + [Program(f"tests/cpp/{n}.cpp", body=body) for n, body in CXX_TESTS.items()]
     + [example(c11, n) for n in C11_EXAMPLES]
@@ -1759,6 +1783,35 @@ def _unterminated_parse() -> str:
             "while on Linux it passed (Nightly run 48298372495)")
 
 
+# The lines zenoh-pico's open test comes to two refused connects by, at the pin, and their text: the case
+# states the endpoint nobody listens on after the one that answers, the config hands the last inserted
+# first, the open connects to each in turn and waits for the connect, and what it left is connected to
+# once more before it returns; the case waits for that open for a time of its own. The selftest holds
+# each line to the vendored tree.
+REFUSED_OPEN_SITES = {
+    "stated": ("tests/z_open_test.c", 400, "zp_config_insert(z_loan_mut(c2), Z_CONFIG_CONNECT_KEY, bad_locator);"),
+    "waited": ("tests/z_open_test.c", 414, "open_test_wait_for_async_open(&ctx, listener_sessions, "
+                                           "_ZP_ARRAY_SIZE(listener_sessions), 3000);"),
+    "last_first": ("src/protocol/config.c", 37, "res = _z_str_intmap_insert_push(ps, key, _z_str_clone(value));"),
+    "in_turn": ("src/net/session.c", 218, "ret = _z_open_inner(zn, locator, zid, _Z_PEER_OP_OPEN, config);"),
+    "again": ("src/transport/manager.c", 317, "z_result_t peer_ret = _z_new_peer(zt, session_id, locator, config);"),
+    "connect": ("src/link/transport/tcp/tcp_windows.c", 107,
+                "if ((ret == _Z_RES_OK) && (connect(sock->_sock._fd, it->ai_addr, (int)it->ai_addrlen) < 0)) {"),
+}
+
+
+def _refused_open() -> str:
+    stated, waited, last_first, in_turn, again, connect = (
+        f"`vendor/zenoh-pico/{path}:{line}`" for path, line, _ in REFUSED_OPEN_SITES.values())
+    return (f"zenoh-pico's test states an endpoint nobody listens on after the one that answers ({stated}), the "
+            f"config hands the last inserted first ({last_first}), the open connects to each in turn ({in_turn}) and "
+            f"once more to the one it left ({again}), each connect waited for to its end ({connect}), and the test "
+            f"waits 3 s for that open ({waited}). Windows answers a connect to a loopback port nobody listens on "
+            "after 2.04 s (five of them took 2036 to 2074 ms), where Linux refuses it at once, so the two take "
+            "longer than the test waits: on one Windows host, with the x64 release package of 2026-12-20, "
+            "zenoh-pico failed 60 of 60 plays and the library 60 of 60, while on Linux both pass")
+
+
 # The lines the perf pair's end is decided by, at the pin, and their text: the sender puts each length
 # as fast as its loop turns and its one end packet as the last length's loop ends, then closes its
 # session; the receiver ends on that packet alone, its main thread spinning until it comes; the group
@@ -1823,6 +1876,7 @@ HOST_CANNOT_CARRY = {
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
+    ("windows", "tests/z_open_test"): _refused_open(),
     ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_channel"): _msvc_c_init("examples/unix/c11/z_queryable_channel.c"),
@@ -2696,7 +2750,11 @@ def table_findings(pico: pathlib.Path) -> list[str]:
             findings.append(f"{path} is the subject of {subjects.get(path, 0)} scenarios, not one")
         src = pico / path
         if src.is_file():
-            text = src.read_text(encoding="utf-8")
+            try:
+                text = corrected(src.read_text(encoding="utf-8"), corrections_of(PROGRAMS[path]), PROGRAMS[path].name)
+            except Refusal as refusal:
+                findings.append(f"{path}: {refusal}")
+                continue
             for gated, stated, word in ((gate_needs_off(text), PROGRAMS[path].needs_off, "off"),
                                         (gate_needs_on(text), PROGRAMS[path].needs_on, "on")):
                 if gated != set(stated):
@@ -6399,16 +6457,18 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
         return judged(args, runner, host, subject, scenarios)
 
 
-def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str]) \
+def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str],
+                     table: dict[str, Program] | None = None) \
         -> tuple[list[Scenario | ScriptCase], list[tuple[Scenario | ScriptCase, list[str]]]]:
     """The scenarios a library whose header states the switches `on` on plays, and those it does not,
     each with what its programs' gates need of the switches that the header states otherwise (`<switch>
     off`, `<switch> on`): built against that header such a program is the stub `main` its gate leaves,
-    which calls nothing of the library."""
+    which calls nothing of the library. `table` is the programs by path, `PROGRAMS` when not given."""
+    table = PROGRAMS if table is None else table
     kept: list[Scenario | ScriptCase] = []
     left: list[tuple[Scenario | ScriptCase, list[str]]] = []
     for sc in scenarios:
-        programs = [PROGRAMS[path] for path in programs_of([sc])]
+        programs = [table[path] for path in programs_of([sc])]
         needs = sorted({f"{switch} off" for program in programs for switch in program.needs_off if switch in on}
                        | {f"{switch} on" for program in programs for switch in program.needs_on if switch not in on})
         if needs:
@@ -7470,6 +7530,14 @@ def selftest() -> int:
     expect("the multi-queryable test is declared not carried on Windows alone, for the parse its own text makes",
            HOST_CANNOT_CARRY.get(("windows", "tests/z_multi_queryable_test")) == _unterminated_parse()
            and ("linux", "tests/z_multi_queryable_test") not in HOST_CANNOT_CARRY)
+    if (PICO / "CMakeLists.txt").is_file():
+        strayed = {name: (path, line, text) for name, (path, line, text) in REFUSED_OPEN_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the open test's two refused connects are cited by reads its text in the vendored tree",
+               not strayed, strayed)
+    expect("the open test is declared not carried on Windows alone, for the two refused connects its open waits out",
+           HOST_CANNOT_CARRY.get(("windows", "tests/z_open_test")) == _refused_open()
+           and ("linux", "tests/z_open_test") not in HOST_CANNOT_CARRY)
     import lane_decl  # the lanes' declaration, read for what the lane that runs these programs declares
     entries, _ = lane_decl.parse((ROOT / lane_decl.DECL_PATH).read_text(encoding="utf-8"))
     lane = [e for e in entries if e.fn == "layer_zpu_pico_upstream_linux"]
@@ -8661,12 +8729,35 @@ def selftest() -> int:
            gate_needs_off("#if Z_FEATURE_A == 1 && \\\n    Z_FEATURE_LOCAL_SUBSCRIBER == 0\n#elif Z_FEATURE_B==0\n"
                           "#if Z_FEATURE_MULTI_THREAD == 0\nint x = Z_FEATURE_C == 0;\n")
            == {"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_B"})
-    peer, sub = SCENARIO_BY_ID["tests/z_test_peer_unicast"], SCENARIO_BY_ID["c11/z_sub"]
-    kept, left = played_by_header([peer, sub], frozenset({"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_QUERY"}))
+    sub = SCENARIO_BY_ID["c11/z_sub"]
+    off_gated = Program("tests/z_off_gated_test.c", needs_off=("Z_FEATURE_LOCAL_SUBSCRIBER",))
+    gated = Scenario(Proc(off_gated.path), router=False)
+    table = {**PROGRAMS, off_gated.path: off_gated}
+    kept, left = played_by_header([gated, sub], frozenset({"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_QUERY"}), table)
     expect("a header that states on a switch a program's gate needs off does not play it, and says which",
-           kept == [sub] and left == [(peer, ["Z_FEATURE_LOCAL_SUBSCRIBER off"])], (kept, left))
+           kept == [sub] and left == [(gated, ["Z_FEATURE_LOCAL_SUBSCRIBER off"])], (kept, left))
     expect("a header that states none of them on plays every scenario",
-           played_by_header([peer, sub], frozenset({"Z_FEATURE_QUERY"})) == ([peer, sub], []))
+           played_by_header([gated, sub], frozenset({"Z_FEATURE_QUERY"}), table) == ([gated, sub], []))
+    peers = [SCENARIO_BY_ID[f"tests/{name}"] for name in ("z_test_peer_unicast", "z_test_peer_multicast")]
+    peer_texts = [(PICO / sc.subject.program).read_text(encoding="utf-8") for sc in peers]
+    peer_fixed = [corrected(text, corrections_of(PROGRAMS[sc.subject.program]), sc.subject.program)
+                  for sc, text in zip(peers, peer_texts)]
+    expect("the peer tests' gates are corrected to drop their one term on session-local delivery and no other, "
+           "so a header that states the session-local switches on plays them, as one that states them off does",
+           all(gate_needs_off(text) == {"Z_FEATURE_LOCAL_SUBSCRIBER"} for text in peer_texts)
+           and all(gate_needs_off(text) == set() and NO_LOCAL_DELIVERY_TERM not in text for text in peer_fixed)
+           and all(len(text) == len(fixed) + len(NO_LOCAL_DELIVERY_TERM)
+                   and text.replace(NO_LOCAL_DELIVERY_TERM, "", 1) == fixed for text, fixed in zip(peer_texts, peer_fixed))
+           and all("pub_opts.allowed_destination = Z_LOCALITY_REMOTE;" in text
+                   and "qry_opts.allowed_destination = Z_LOCALITY_REMOTE;" in text for text in peer_fixed)
+           and all(not PROGRAMS[sc.subject.program].needs_off for sc in peers)
+           and played_by_header(peers, frozenset(LOCAL_DELIVERY)) == (peers, [])
+           and played_by_header(peers, frozenset()) == (peers, []))
+    expect("a peer test's gate correction is refused on a line without its term, or with it twice",
+           refused(lambda: local_delivery_guard("#if Z_FEATURE_QUERY == 1\n"))
+           and refused(lambda: local_delivery_guard(NO_LOCAL_DELIVERY_TERM * 2 + "\n"))
+           and local_delivery_guard("#if A == 1 && " + NO_LOCAL_DELIVERY_TERM + "B == 1\n")
+           == (("#if A == 1 && " + NO_LOCAL_DELIVERY_TERM + "B == 1\n", "#if A == 1 && B == 1\n"),))
     local = [SCENARIO_BY_ID[f"tests/{name}"] for name in LOCAL_TESTS]
     expect("the tests of the session-local switches play where the header states each on, and are said where it "
            "does not", played_by_header(local, frozenset(LOCAL_DELIVERY)) == (local, [])
@@ -9483,15 +9574,15 @@ def selftest() -> int:
            and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d",
                                                     sanitizer="address")))
 
-    unicast_id = "tests/z_test_peer_unicast"
+    peer_ids = {"tests/z_test_peer_unicast", "tests/z_test_peer_multicast"}
     plain_ids = played_ids("linux", None, None, True, frozenset())
-    gated_ids = played_ids("linux", None, None, True, frozenset(NO_LOCAL_DELIVERY))
-    local_ids = {f"tests/{name}" for name, on in LOCAL_TESTS.items() if set(on) <= set(NO_LOCAL_DELIVERY)}
+    gated_ids = played_ids("linux", None, None, True, frozenset(LOCAL_DELIVERY))
+    local_ids = {f"tests/{name}" for name in LOCAL_TESTS}
     c11_ids = played_ids("linux", ["c11"], None, True, frozenset())
     expect("a list narrowed to a library names the ids a run on it plays: not one whose gate its header leaves to a "
            "stub, and only those of the sets and ids asked",
-           unicast_id in plain_ids and unicast_id not in gated_ids and local_ids
-           and set(gated_ids) - set(plain_ids) == local_ids
+           peer_ids <= set(plain_ids) and peer_ids <= set(gated_ids) and local_ids
+           and set(gated_ids) - set(plain_ids) == local_ids and set(plain_ids) <= set(gated_ids)
            and c11_ids and all(i.startswith("c11/") for i in c11_ids)
            and played_ids("linux", ["c11"], ["c11/z_pub"], True, frozenset()) == ["c11/z_pub"]
            and set(played_ids("linux", ["tests"], None, False, frozenset())) < set(played_ids("linux", ["tests"], None,

@@ -220,7 +220,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("congestion-control-check", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
-    ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
     ("get-legs-by-face", &["core", "pico", "c"]),
@@ -1239,12 +1238,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "refuse",
     ),
     (
-        "outbound-key-canon",
-        "WZ_POLICY_OUTBOUND_KEY_CANON",
-        &["off", "on"],
-        "off",
-    ),
-    (
         "tls-material-at-link",
         "WZ_POLICY_TLS_MATERIAL_AT_LINK",
         &["off", "on"],
@@ -1278,7 +1271,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "keyexpr-canonical-only",
         "WZ_POLICY_KEYEXPR_CANONICAL_ONLY",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "router-declared-key",
@@ -1512,7 +1505,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-session-rules"),
-    ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
     (
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
@@ -1631,8 +1623,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh", "deliver"),
     ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh-c", "last"),
     ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh", "last"),
-    ("WZ_POLICY_KEYEXPR_CANONICAL_ONLY", "zenoh-c", "on"),
-    ("WZ_POLICY_KEYEXPR_CANONICAL_ONLY", "zenoh", "on"),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-c", "once"),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh", "once"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-c", "query-key"),

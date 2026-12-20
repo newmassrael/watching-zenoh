@@ -769,7 +769,9 @@ pub trait LinkWaits: Send + Sync {
     /// Block until one of `on` has input, or room for an entry that asks for it, or `timeout_us`
     /// microseconds have passed; at once when one already has, and when `on` is empty. The bound
     /// is on the session's clock, as every due it is read off is: the stack converts it once, to
-    /// what its platform's wait takes ([`wait_ms`] for one in milliseconds). A failed wait is a
+    /// what its platform's wait takes ([`wait_ms`] for one in milliseconds). One of a look
+    /// ([`LOOK_US`]) or less ends on the host's time even where the program moves the session's
+    /// clock and leaves it standing: what a look is for is announced by nothing. A failed wait is a
     /// quiet link: the step that follows reads and reports the failure. An entry the stack cannot
     /// name to its platform bounds the wait at a look ([`LOOK_US`]), so it is not starved behind
     /// a wait on the others.
@@ -4877,9 +4879,9 @@ impl<
         let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
-            let mut sink =
-                wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
-            turn.datagram(unit, engine, actions, peer, &mut sink);
+            let datagram =
+                wz_session_core::drive::LentDatagram::bytes(unit).kept_by_link(link.keeps_input());
+            turn.datagram(datagram, engine, actions, peer, &mut *on_event);
             // The unit that established the lean transport is the last one of the universal
             // framing: the link reads the front of the next one after this returns.
             #[cfg(feature = "transport-lowlatency")]
@@ -6069,7 +6071,6 @@ mod wake_budget_tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
-            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -7804,7 +7805,6 @@ mod slot_step_tests {
             limits: wz_session_core::limits::SessionLimits::BUILD,
             cookie_signing_key: SigningKey::from_slice(&[7u8; 32]).expect("key").into(),
             region: None,
-            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 

@@ -6838,11 +6838,17 @@ mod shared_decode_tests {
     test,
     feature = "transport-stats",
     feature = "alloc",
+    feature = "codec-frame",
     feature = "attachment-bytes",
     any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response"
+        all(feature = "codec-push", feature = "rx-push"),
+        all(
+            any(
+                feature = "codec-request",
+                all(feature = "codec-response", feature = "rx-response")
+            ),
+            any(feature = "rx-control", feature = "session-unicast", wz_group_frames)
+        )
     )
 ))]
 mod attachment_identity_tests {
@@ -7101,7 +7107,10 @@ mod mandatory_extension_rule_tests {
             response.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Response(Box::new(response))
         });
-        every_header("reply envelope", &[], |header| {
+        // A Reply's own chain is read by the build's `reply-ext-chain`, whose `refuse` refuses
+        // every entry of it.
+        let rules = crate::ext_admit::ChainRules::BUILD;
+        for header in headers() {
             let mut response = reply();
             match &mut response.body {
                 crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => {
@@ -7109,8 +7118,16 @@ mod mandatory_extension_rule_tests {
                 }
                 other => panic!("a reply carries a Reply, got {other:?}"),
             }
-            NetworkMessage::Response(Box::new(response))
-        });
+            assert_eq!(
+                NetworkMessage::Response(Box::new(response)).ext_admission(rules),
+                match rules.reply() {
+                    crate::policy::ReplyExtChain::Refuse =>
+                        ExtAdmission::UnknownMandatory { eid: header },
+                    crate::policy::ReplyExtChain::ReadPast => expected(&[], header),
+                },
+                "reply envelope: {header:#04x}"
+            );
+        }
         every_header("reply put body", SHM, |header| {
             let mut response = reply();
             match &mut response.body {

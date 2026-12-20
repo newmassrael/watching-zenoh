@@ -171,6 +171,118 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
     });
 }
 
+/// What a lost link and the one dialled again bring the program comes in one order: the lost
+/// link's tokens go, then the gets it carried end, then its face is told down; and the new link's
+/// face is told up before the session's declarations are replayed to it. CONTROL: the get is open
+/// and the token alive as the link goes, and the replay comes after. Turned red by a look that
+/// carries any two of them out the other way round (`Session::look`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "liveliness", feature = "get-legs-by-face"))]
+#[test]
+fn a_lost_link_takes_its_tokens_then_its_gets_then_its_face_and_a_new_face_is_told_before_its_replay(
+) {
+    use std::sync::atomic::Ordering;
+    use wz_capi_port::{EntityOrder, LivelinessSink, WireKey};
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    use super::get::{ask, remote_get};
+
+    /// What the program was told, in order.
+    #[derive(Debug, PartialEq)]
+    enum Heard {
+        TokenGone { get_open: bool },
+        Down { get_open: bool },
+        Up { replays: usize },
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config
+        }));
+        let heard: Arc<Mutex<Vec<Heard>>> = Arc::default();
+        let alive = Arc::new(Mutex::new(false));
+        router.send(Command::Silence);
+        let before = router.seen(|s| s.queries);
+        let mut opts = remote_get();
+        opts.timeout_ms = 60_000;
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the query to reach the router", || {
+            router.seen(|s| s.queries) == before + 1
+        });
+
+        let (into, lives, held) = (heard.clone(), alive.clone(), leg.clone());
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                EntityOrder::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        if sample.kind == LivelinessSampleKind::Put {
+                            *lives.lock().unwrap() = true;
+                            return;
+                        }
+                        let get_open = !held.lock().unwrap().ended;
+                        into.lock().unwrap().push(Heard::TokenGone { get_open });
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness");
+        router.send(Command::DeclareToken(6, "demo/theirs"));
+        sim.reads_until(&engine, "the router's token to be heard", || {
+            *alive.lock().unwrap()
+        });
+        let (into, held) = (heard.clone(), leg.clone());
+        let reach = EngineHold::downgrade(&engine);
+        engine
+            .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    let told = match kind {
+                        FaceEventKind::Down => Heard::Down {
+                            get_open: !held.lock().unwrap().ended,
+                        },
+                        _ => Heard::Up {
+                            replays: reach.upgrade().map_or(usize::MAX, |engine| {
+                                engine.takes.replay_holds.load(Ordering::SeqCst)
+                            }),
+                        },
+                    };
+                    into.lock().unwrap().push(told);
+                },
+            )))
+            .expect("an open session watches its faces");
+        assert!(!leg.lock().unwrap().ended, "CONTROL: the get is open");
+        let replays = engine.takes.replay_holds.load(Ordering::SeqCst);
+
+        router.send(Command::Close);
+        drop(router);
+        sim.steps_with_time(&engine, 10, "the face to be lost", || {
+            heard.lock().unwrap().len() >= 2
+        });
+        let _router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
+            heard.lock().unwrap().len() >= 3
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                Heard::TokenGone { get_open: true },
+                Heard::Down { get_open: false },
+                Heard::Up { replays },
+            ]
+        );
+        sim.reads_until(&engine, "CONTROL: the replay after the face", || {
+            engine.takes.replay_holds.load(Ordering::SeqCst) > replays
+        });
+        wz_capi_port::SessionDrive::close(&*engine);
+    });
+}
+
 /// A watcher is told of a face that comes up, and of the same face as it goes, with what its link
 /// said beyond its row, as the snapshot of the standing face says it: the band and the class the
 /// dialled endpoint stated. CONTROL: the standing face's snapshot says them. Turned red by a
@@ -260,11 +372,13 @@ fn walking_the_faces_a_row_at_a_time_allocates_nothing() {
 
 /// A face's change is told by the look that made it, before the read hands out any record it reads
 /// after the change: a listener holding two clients' faces is told the first's departure before the
-/// sample the second pushed in the same turn of the world, which the read reads after it, the first
-/// face's row lying ahead of the second's. The CONTROL is each face's arrival, told as it came.
-/// Turned red by a change left to a hand-out at the end of the read's pass, which tells it after
-/// the sample, or by a read with no read task that claims one face a pass as a team's does
-/// (`Session::team_follows`), which reads the second face first.
+/// sample the second pushed, which the same read reads after it, the first face's row lying ahead
+/// of the second's: the Close and the sample both wait at the listener's ends before it reads
+/// again, and one turn of the world, a read of the listener's, tells both. The CONTROL is each
+/// face's arrival, told as it came. Turned red by a change left to a hand-out at the end of the
+/// read's pass, which tells it after the sample, by a departure left to the read after the one
+/// that read the Close, or by a read with no read task that claims one face a pass as a team's
+/// does (`Session::team_follows`), which reads the second face first.
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_face_change_is_told_before_the_records_that_follow_it() {
@@ -330,25 +444,20 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
             ["up", "up"],
             "CONTROL: each face's arrival, told as it came"
         );
-        // The first client's Close leaves it as the world turns, which steps the listener first:
-        // the listener reads it with the sample pushed after that turn, in one read.
+        // The Close is written as it is sent, and the sample as its client is turned alone, so
+        // the listener's next read finds both.
         first.send(Command::Close);
-        sim.turn();
+        second.push("demo/after", b"x");
+        second.turn_alone();
         assert!(
             told.lock().unwrap().is_empty(),
-            "CONTROL: the Close is not read in the turn it leaves"
+            "CONTROL: the listener read nothing before both waited for it"
         );
-        second.push("demo/after", b"x");
-        // What was told after each turn of the world, read when the order is not the one asserted.
-        let mut turns = Vec::new();
-        while told.lock().unwrap().len() < 2 && turns.len() < 64 {
-            sim.turn();
-            turns.push(told.lock().unwrap().clone());
-        }
+        sim.turn();
         assert_eq!(
             *told.lock().unwrap(),
             ["down", "sample"],
-            "the departure is told before the record read after it: {turns:?}"
+            "the read that read both told the departure before the record read after it"
         );
         // A read with no read task has no thread of a team to leave a face to.
         #[cfg(all(wz_leaders, feature = "read-team"))]

@@ -118,6 +118,13 @@ const CLASSIFIED: &[(&str, &str, &str)] = &[
          demux pump the accepted face's inputs (`wire_inputs`) still hold by Arc, \
          which is where the stray datagrams to this number must arrive and be refused",
     ),
+    (
+        "crates/wz-capi-coop/src/scout_answer.rs::bind::replies",
+        "not-a-port",
+        "the pair is each reply socket and the interface address it was bound on, both \
+         kept in the answerer the function returns; no number is read off a socket, and \
+         the reply sockets live as long as the answerer does",
+    ),
 ];
 
 static LOCAL_ADDR: LazyLock<Re> =

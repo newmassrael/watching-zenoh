@@ -53,19 +53,17 @@ use crate::config::{
     Z_CONFIG_SESSION_ZID_KEY,
 };
 use crate::config_policy::PolicyStatements;
+use crate::endpoint::Side;
 use crate::ffi::guarded;
+use crate::open_purpose::OpenOf;
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::prelude::*;
-// The read-task doors' refusals, which only the multi-threaded arm has.
-use crate::endpoint::Side;
-use crate::open_purpose::OpenOf;
-#[cfg(feature = "multi-thread")]
-use crate::result::Z_EINVAL;
+// The read-task doors' refusal, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 #[cfg(not(feature = "multi-thread"))]
 use crate::result::{
@@ -843,7 +841,11 @@ pub(crate) type HostLinks = PipeLinks;
 /// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
 /// a link, and as the host's links beside them are.
 #[cfg(feature = "app-transport")]
-pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, BuildPlace>;
+pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<
+    wz_capi_coop::LinkCount,
+    BuildPlace,
+    crate::coop_host::SessionSource,
+>;
 
 #[cfg(feature = "app-transport")]
 pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
@@ -1030,8 +1032,8 @@ impl Told {
 
 /// The session and the key a door that declares an entity reads before it takes the entity's
 /// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
-/// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
-/// judges it, then a declaration the session cannot tell its links
+/// closed one refused as `on_closed` says, then the key as it is held
+/// ([`crate::keyexpr::keyexpr_str`], `Z_EINVAL` for none), then a declaration the session cannot tell its links
 /// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
@@ -1041,7 +1043,7 @@ impl Told {
 /// set is read by this one way whatever door declares it.
 ///
 /// # Safety
-/// As [`session_handle`] and [`crate::keyexpr::outbound_keyexpr`].
+/// As [`session_handle`] and [`crate::keyexpr::keyexpr_str`].
 #[inline(never)]
 pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
@@ -1057,7 +1059,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
+    let key = crate::keyexpr::keyexpr_str(keyexpr).ok_or(Z_EINVAL)?;
     let engine: &Engine = engine_held(handle);
     if engine.declaration_unlinked() {
         let whole = crate::keyexpr::declared_of(keyexpr)
@@ -1612,6 +1614,8 @@ pub(crate) fn read_open<'cfg>(
     // the system's sockets (`crate::link_settings`), so a locator of those the transport does not
     // carry, and an open that would scout on the system's sockets, are refused before anything
     // else is read.
+    #[cfg(all(feature = "app-transport", not(feature = "udp-listen")))]
+    let mut open = open;
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_some() {
         // A locator a statement moves to the system's sockets is not the transport's to carry.
@@ -1620,6 +1624,11 @@ pub(crate) fn read_open<'cfg>(
         #[cfg(not(feature = "link-settings"))]
         let rides = |_: &&str| true;
         let carried_listen = open.listen.filter(rides);
+        // A `udp/` listen the transport carries is its datagram listener.
+        #[cfg(not(feature = "udp-listen"))]
+        {
+            open.udp_carried = carried_listen.is_some();
+        }
         if scouts || carried_listen.is_some() || open.connect.iter().any(|locator| rides(&locator))
         {
             if let Some(code) = crate::app_transport::refused_open(
@@ -1816,6 +1825,25 @@ pub(crate) struct OpenConfig<'cfg> {
     /// The text of `Z_CONFIG_SESSION_ZID_KEY`, if the config states one: the id the session opens
     /// on. Read by [`session_zid`], which says whether pico's reader could take it.
     pub(crate) zid: Option<&'cfg str>,
+    /// Whether the program's transport carries the unicast `udp/` endpoint the open listens on, as
+    /// its datagram listener, which the open's reading marks ([`read_open`]). Only a build with
+    /// the transport and no udp listener of wz's has it: wz's udp listener binds every such
+    /// endpoint, and with neither the open refuses one, as zenoh-pico's listen does
+    /// ([`Side::Listen`]).
+    #[cfg(all(feature = "app-transport", not(feature = "udp-listen")))]
+    pub(crate) udp_carried: bool,
+}
+
+impl OpenConfig<'_> {
+    /// How the open's listen locator is judged, a port of 0 taken under `listen-port-zero` on
+    /// (`port_zero`).
+    pub(crate) const fn listen_side(&self, port_zero: bool) -> Side {
+        #[cfg(all(feature = "app-transport", not(feature = "udp-listen")))]
+        let udp = self.udp_carried;
+        #[cfg(not(all(feature = "app-transport", not(feature = "udp-listen"))))]
+        let udp = cfg!(feature = "udp-listen");
+        Side::Listen { port_zero, udp }
+    }
 }
 
 /// The id the session opens on: the one `Z_CONFIG_SESSION_ZID_KEY` names, and `None` when the
@@ -2140,12 +2168,11 @@ pub(crate) fn dialled_endpoints<'a>(
 
 /// The locator an open listens on of `listen`: a group it joins, and a unicast locator unless
 /// pico's open passes it over, which an open that is not told to fail on it does
-/// ([`judged_endpoints`]), a port of 0 taken under `listen-port-zero` on (`port_zero`).
+/// ([`judged_endpoints`]), judged as `side` says ([`OpenConfig::listen_side`]).
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-pub(crate) fn listened_endpoint(listen: Option<&str>, port_zero: bool) -> Option<&str> {
+pub(crate) fn listened_endpoint(listen: Option<&str>, side: Side) -> Option<&str> {
     listen.filter(|endpoint| {
-        is_listened_group(endpoint)
-            || crate::endpoint::checked(endpoint, Side::Listen { port_zero }).is_ok()
+        is_listened_group(endpoint) || crate::endpoint::checked(endpoint, side).is_ok()
     })
 }
 
@@ -2188,7 +2215,7 @@ fn judged_endpoints(
     }
     let checked = open
         .listen
-        .map(|endpoint| crate::endpoint::checked(endpoint, Side::Listen { port_zero }));
+        .map(|endpoint| crate::endpoint::checked(endpoint, open.listen_side(port_zero)));
     let listening = match checked {
         Some(Err(code)) if persistence.listen_exit_on_failure => return Err(code),
         Some(Err(_)) | None => false,
@@ -2274,6 +2301,8 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
         listens: cfg.values(Z_CONFIG_LISTEN_KEY).iter().count(),
         dial_whatami,
         zid: cfg.get(Z_CONFIG_SESSION_ZID_KEY),
+        #[cfg(all(feature = "app-transport", not(feature = "udp-listen")))]
+        udp_carried: false,
     })
 }
 
@@ -3605,8 +3634,7 @@ mod dial_set_tests {
 /// The unicast endpoints the open writes, where the door keeps them: `dial`, the endpoints the
 /// config states to connect to, in the order they are dialled ([`stated_dials`]), and `listen`,
 /// the one it states to listen on, each as the program wrote it: the engine writes of it what its
-/// one reading reads (`wz_capi_coop::locator_text::endpoint_extent`, judged at `read_open`),
-/// as it writes each locator a lookup finds where the config states none to connect to.
+/// row holds (`wz_capi_coop::open_source::row_text`, judged at `read_open`).
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
@@ -4067,7 +4095,12 @@ fn region_kind(
     #[cfg(not(feature = "multicast-transport"))]
     let _ = (joins_a_group, policy);
     if listens > 0 {
-        return match (udp_listens > 0, dials > 0) {
+        // A build with no udp listener binds no udp port: a `udp/` endpoint it listens on is the
+        // program's transport's datagram listener, laid out as any listener's, as a plan laid out
+        // from the config lays it (its shape counts no udp listen there); the open's reading
+        // refused one over the host's links (`OpenConfig::listen_side`).
+        let binds_ports = cfg!(feature = "udp-listen") && udp_listens > 0;
+        return match (binds_ports, dials > 0) {
             (false, true) => RegionKind::DiallingListener,
             (false, false) => RegionKind::Listener,
             (true, true) => RegionKind::DiallingUdpListener,
@@ -5045,8 +5078,10 @@ mod region_kind_tests {
     /// The kind of session an open makes its config in: a group's member where it joins a group, a
     /// listener on `udp/` or a stream, dialling or not, before what it dials; a peer that dials
     /// several endpoints each a peer of its own where the build holds that shape; else the dial
-    /// role's, looking its node up or not. Turned red by a kind read off another fact of the open,
-    /// or by a listener or a group read as a dialler.
+    /// role's, looking its node up or not; a `udp/` listen of a build with no udp listener is any
+    /// listener's, as it binds no udp port. Turned red by a kind read off another fact of the open,
+    /// by a listener or a group read as a dialler, or by a `udp/` listen read as a udp port's in
+    /// a build that has no shape for one, whose open over the program's transport is then refused.
     #[test]
     fn an_open_names_the_kind_its_config_is_made_in() {
         let policy = opening_policy();
@@ -5077,13 +5112,17 @@ mod region_kind_tests {
             RegionKind::DiallingListener,
             "a listener that dials every endpoint as a peer of its own is a listener"
         );
-        assert_eq!(
-            kind(false, 1, 1, 0, DialSet::FirstAnswering, false),
-            RegionKind::UdpListener
-        );
+        // A udp port is bound by a build with the udp listener alone; in one without it, a `udp/`
+        // listen (the program's transport's) is laid out as any listener's.
+        let (udp, dialling_udp) = if cfg!(feature = "udp-listen") {
+            (RegionKind::UdpListener, RegionKind::DiallingUdpListener)
+        } else {
+            (RegionKind::Listener, RegionKind::DiallingListener)
+        };
+        assert_eq!(kind(false, 1, 1, 0, DialSet::FirstAnswering, false), udp);
         assert_eq!(
             kind(false, 1, 1, 1, DialSet::FirstAnswering, false),
-            RegionKind::DiallingUdpListener
+            dialling_udp
         );
         #[cfg(feature = "peer")]
         assert_eq!(
@@ -5510,7 +5549,7 @@ unsafe fn place_session(
     // and the stacks the build carries beside them, made once the drive thread is bound and given
     // back before the engine is assembled, so none of the values they are wrapped through lies in
     // this frame while it is.
-    let links = session_links(LinkStage {
+    let links = session_links(LinkSources {
         limits,
         #[cfg(any(
             feature = "tls-mbedtls",
@@ -5961,9 +6000,9 @@ unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResul
     Z_OK
 }
 
-/// What the open's stage of links reads ([`session_links`]): borrowed, what the open goes on to
+/// What the open makes its links of ([`session_links`]): borrowed, what the open goes on to
 /// use after it, and moved, what of the request only the links take.
-struct LinkStage<'a> {
+struct LinkSources<'a> {
     /// The session limits, whose batch a datagram link reads into and whose accept timeout a
     /// `tls/` listener's handshake is given.
     limits: &'a SessionLimits,
@@ -6018,8 +6057,8 @@ struct LinkStage<'a> {
     )),
     inline(always)
 )]
-fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
-    let LinkStage {
+fn session_links(stage: LinkSources<'_>) -> Result<PicoLinks, ZResult> {
+    let LinkSources {
         limits,
         #[cfg(any(
             feature = "tls-mbedtls",
@@ -7529,7 +7568,7 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
             let engine = handle.engine()?;
             let eid = wz_capi_port::SessionApi::entity_id_of(&*engine, handle.row())?;
-            Some((wz_capi_port::SessionApi::zid(&*engine), eid))
+            Some((engine, eid))
         }),
     )
 }
@@ -7602,14 +7641,19 @@ pub unsafe extern "C" fn ze_advanced_subscriber_keyexpr(
 ///
 /// One projection for all seven accessors above so the "what does a dead handle
 /// report" answer cannot differ between them — the class of asymmetry this
-/// crate has already paid for.
+/// crate has already paid for. The zid is the session's alone, so a door hands the engine it
+/// holds and its entity's `eid`.
+// Out of line: each door inlined the read of the session's zid and the engine's let go.
 #[cfg(feature = "unstable-api")]
+#[inline(never)]
 fn entity_id_of(
-    identity: Option<([u8; 16], wz_session_core::wire_id::EntityId)>,
+    entity: Option<(EngineHold, wz_session_core::wire_id::EntityId)>,
 ) -> crate::entity::z_entity_global_id_t {
-    match identity {
-        Some((zid, eid)) => crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t { id: zid },
+    match entity {
+        Some((engine, eid)) => crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t {
+                id: wz_capi_port::SessionApi::zid(&*engine),
+            },
             eid,
         },
         None => crate::entity::z_entity_global_id_t {

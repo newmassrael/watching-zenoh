@@ -879,19 +879,15 @@ impl Drop for QueryableAnnouncement {
 }
 
 /// R246 / R311ow — typed error returned by
-/// [`Session::declare_queryable_aliased`]. `transport-unicast`-gated (it names
-/// [`OutboundKeyexprError`] and the aliased declare lives on
-/// `impl Session<R, T, Unicast>`). Structurally identical to
+/// [`Session::declare_queryable_aliased`]. `transport-unicast`-gated (the
+/// aliased declare lives on `impl Session<R, T, Unicast>`). Structurally identical to
 /// [`SubscribeAliasError`]: the alias resolution can miss (`UnknownMapping`),
 /// and — since R311ow routed the aliased queryable by delegating to the
 /// emitting literal [`Session::declare_queryable`] — the wire
 /// `Declare(DeclQueryable)` can fail the same way as the literal path. Those
 /// reject variants are projected verbatim from [`QueryableError`] via the
 /// [`From`] impl below, so the literal and aliased routed-queryable paths share
-/// ONE error surface (SSOT) rather than diverging. R311r had type-ungated this
-/// enum while `declare_queryable` was still a local-only wire-no-op; R311ow
-/// re-gates it on `transport-unicast` now that it names the unicast-only
-/// outbound-keyexpr gate type, mirroring the subscriber re-gate in R311ou.
+/// ONE error surface (SSOT) rather than diverging.
 #[cfg(feature = "transport-unicast")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryableAliasError {
@@ -899,11 +895,9 @@ pub enum QueryableAliasError {
     /// outbound mapping table (or a later `send_undeclare_kexpr`
     /// retracted it before the declare_queryable_aliased call).
     UnknownMapping(wz_session_core::wire_id::ExprId),
-    /// R311ow — the resolved keyexpr (`outbound_mapping[id] || inline_suffix`)
-    /// failed the R300 outbound pico-safety gate. Projected from
-    /// [`QueryableError::InvalidKeyexpr`]; the local registration was rolled
-    /// back, so no orphan queryable lingers.
-    InvalidKeyexpr(OutboundKeyexprError),
+    /// The resolved text (`outbound_mapping[id] || inline_suffix`) is no key
+    /// expression in canon form. Nothing was registered and nothing announced.
+    InvalidKeyexpr(KeyexprRefusal),
     /// R311ow — the resolved keyexpr exceeded the bounded-codec capacity.
     /// Projected from [`QueryableError::ExceedsCapacity`].
     ExceedsCapacity,
@@ -951,7 +945,7 @@ impl std::fmt::Display for QueryableAliasError {
             ),
             QueryableAliasError::InvalidKeyexpr(e) => write!(
                 f,
-                "QueryableAliasError: resolved keyexpr failed the outbound pico-safety gate: {e}"
+                "QueryableAliasError: the resolved text is no key expression: {e}"
             ),
             QueryableAliasError::ExceedsCapacity => write!(
                 f,
@@ -998,17 +992,15 @@ impl std::error::Error for QueryableAliasError {}
 /// `impl Session<R, T, Unicast>`, so a multicast call is a compile error, not a
 /// runtime reject (typestate makes the transport mismatch unrepresentable).
 ///
-/// `transport-unicast`-gated: it names [`OutboundKeyexprError`] (the
-/// `transport-unicast`-gated R300 gate type) and is returned only by the
-/// unicast `Session::declare_queryable`.
+/// `transport-unicast`-gated: it is returned only by the unicast
+/// `Session::declare_queryable`.
 #[cfg(feature = "transport-unicast")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryableError {
-    /// R300 — the keyexpr failed the outbound pico-safety gate: either
-    /// non-canonical per the zenoh keyexpr grammar, OR matching the R299 bug #3
-    /// SIGABRT pattern family. The wire bytes never left; the local
-    /// registration was rolled back so no orphan queryable lingers.
-    InvalidKeyexpr(OutboundKeyexprError),
+    /// The text is no key expression in canon form. The door makes the key of
+    /// the caller's text, so the text is judged there, before anything is
+    /// registered or announced.
+    InvalidKeyexpr(KeyexprRefusal),
     /// W3 — the literal keyexpr exceeded the declared bounded-codec capacity
     /// (`MAX_KEYEXPR_BYTES`) while copying into the no-alloc owned DECLARE
     /// mirror, so no wire bytes were emitted. The local registration was
@@ -1048,10 +1040,7 @@ impl std::fmt::Display for QueryableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             QueryableError::InvalidKeyexpr(e) => {
-                write!(
-                    f,
-                    "QueryableError: keyexpr failed the outbound pico-safety gate: {e}"
-                )
+                write!(f, "QueryableError: the text is no key expression: {e}")
             }
             QueryableError::ExceedsCapacity => write!(
                 f,

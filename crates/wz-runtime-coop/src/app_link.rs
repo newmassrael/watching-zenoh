@@ -99,8 +99,10 @@ use crate::session_drive::{
     Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
     LOOK_US,
 };
+use crate::session_runtime::{LinksEntropy, NoEntropy};
 use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
+use wz_session_core::entropy::EntropyHolding;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
@@ -210,10 +212,15 @@ mod wait_parked {
         }
     }
 
+    /// The bound of a look ([`super::LOOK_US`]) as a wait counts it.
+    const LOOK_MS: u64 = super::LOOK_US.div_ceil(1_000);
+
     /// When a wait of `timeout_ms` ends: on the session's clock when the links were given one
     /// ([`Waits::count_on`]), else on the host's monotonic clock (`wz_host_sync::monotonic_ns`),
-    /// with `std` or without. A session has one source of time, so a wait on a clock the program
-    /// moves never reads the host's.
+    /// with `std` or without. A session has one source of time, so a due on a clock the program
+    /// moves never reads the host's. A look is no due: its waiter bounds it because nothing
+    /// announces what it looks for, so it ends on the host's clock however long the program leaves
+    /// its own where it stands.
     struct Deadline<'a> {
         clock: Option<&'a super::SharedClock>,
         at_ns: u64,
@@ -221,6 +228,7 @@ mod wait_parked {
 
     impl<'a> Deadline<'a> {
         fn after_ms(clock: Option<&'a super::SharedClock>, timeout_ms: u64) -> Self {
+            let clock = clock.filter(|_| timeout_ms > LOOK_MS);
             let at_ns = Self::now_ns(clock).saturating_add(timeout_ms.saturating_mul(1_000_000));
             Self { clock, at_ns }
         }
@@ -272,8 +280,8 @@ mod wait_parked {
             }
         }
 
-        /// Count every bounded wait on these, and on each clone made of them from now on, on
-        /// `clock`, the session's, whose every move wakes them.
+        /// Count every bounded wait on these longer than a look ([`Deadline`]), and on each clone
+        /// made of them from now on, on `clock`, the session's, whose every move wakes them.
         pub(super) fn count_on(&mut self, clock: super::SharedClock) {
             clock.watch_moves(self.waker.clone());
             self.clock = Some(clock);
@@ -1601,7 +1609,7 @@ pub struct AppMaking {
 /// `P` is the place every link holds its socket in ([`crate::erased_socket`]): the links' own two
 /// sockets' ([`AppSockets`]) until the composer of these links and a host's beside them, whose
 /// drivers share one body, states one place for all ([`AppLinks::placed_in`]).
-pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
+pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     transport: SessionTransport,
     /// The waits of the transport, made with the links: every link they open shares its wake.
     waits: AppWaits,
@@ -1621,8 +1629,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// the program tells no datagram's destination. A place for each group a session joins at
     /// most: one task cell each (`caps::MAX_TASKS`).
     joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
-    /// The place the links hold their sockets in.
-    sockets: PhantomData<fn() -> P>,
+    /// The place the links hold their sockets in, and the entropy source the sessions over them
+    /// draw from ([`LinksEntropy`]).
+    sockets: PhantomData<fn() -> (P, E)>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
     /// given back as the links are dropped, and a count of the memory the rows lie in after them.
     rows: Option<RowsLease<KeptHold>>,
@@ -1650,10 +1659,10 @@ impl AppLinks {
     }
 }
 
-impl<N: CountKind, P> AppLinks<N, P> {
+impl<N: CountKind, P, E> AppLinks<N, P, E> {
     /// The same links, for sessions that count the handles on a link as `M` does: asked before a
     /// session is opened over them, which is when it lends them its cells.
-    pub fn counted_by<M: CountKind>(self) -> AppLinks<M, P> {
+    pub fn counted_by<M: CountKind>(self) -> AppLinks<M, P, E> {
         debug_assert!(
             self.place.cells.table().is_none()
                 && self.lent.tables().is_none()
@@ -1677,13 +1686,31 @@ impl<N: CountKind, P> AppLinks<N, P> {
     /// others beside them, so the drivers of all are one body
     /// ([`IpLinks::placed_in`](crate::ip_stack::IpLinks::placed_in) states the same of a host's).
     /// A place that does not hold both sockets of these links is refused at compile time.
-    pub fn placed_in<Q>(self) -> AppLinks<N, Q> {
+    pub fn placed_in<Q>(self) -> AppLinks<N, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<AppSockets>(),
                 "the place holds both sockets of the program's links"
             );
         }
+        AppLinks {
+            transport: self.transport,
+            waits: self.waits,
+            datagram_rx: self.datagram_rx,
+            lent: self.lent,
+            place: self.place,
+            group_rx: self.group_rx,
+            joined: self.joined,
+            sockets: PhantomData,
+            rows: self.rows,
+        }
+    }
+
+    /// The same links, whose sessions draw from a source of `F` ([`LinksEntropy`]): the source
+    /// of the platform the program runs on, which the engine over them sizes the source's place
+    /// by and is handed a value of when it opens a session.
+    #[must_use]
+    pub fn drawing<F: EntropyHolding + Send + 'static>(self) -> AppLinks<N, P, F> {
         AppLinks {
             transport: self.transport,
             waits: self.waits,
@@ -1774,9 +1801,9 @@ impl<N: CountKind, P> AppLinks<N, P> {
         self
     }
 
-    /// Links whose every bounded wait, an open's for the program to report a link up for its
-    /// `OPEN_WAIT_MS` among them, counts on `clock` and reads no other: the clock of a session timed
-    /// by a time base the program supplies, in place of the wall clock.
+    /// Links whose every bounded wait longer than a look ([`LOOK_US`]), an open's for the program to
+    /// report a link up for its `OPEN_WAIT_MS` among them, counts on `clock` and reads no other: the
+    /// clock of a session timed by a time base the program supplies, in place of the wall clock.
     #[must_use]
     pub fn counted_on(mut self, clock: SharedClock) -> Self {
         self.waits.wake.count_on(clock);
@@ -1802,7 +1829,12 @@ impl<N: CountKind, P> AppLinks<N, P> {
     }
 }
 
-impl<N: CountKind, P: PlacedSockets> SessionLinks<N> for AppLinks<N, P>
+/// The source the sessions over these links draw from, the one [`AppLinks::drawing`] named.
+impl<N: CountKind, P, E: EntropyHolding + Send + 'static> LinksEntropy for AppLinks<N, P, E> {
+    type Source = E;
+}
+
+impl<N: CountKind, P: PlacedSockets, E> SessionLinks<N> for AppLinks<N, P, E>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -3797,11 +3829,13 @@ mod tests {
     #[test]
     fn a_wait_on_the_sessions_clock_standing_still_ends_only_on_what_it_waits_for() {
         const WAKES: usize = 16;
+        // A due of the session's, past a look, which ends on the host's time.
+        const BOUND_MS: u64 = 60_000;
         let until = Arc::new(Until::default());
         let mut waits = wait::Waits::new();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut looks = 0;
-        waits.wait_while(1, &mut |_: Option<&core::task::Waker>| {
+        waits.wait_while(BOUND_MS, &mut |_: Option<&core::task::Waker>| {
             looks += 1;
             // A wake that moves no clock.
             until.wake_moves();
@@ -4951,6 +4985,36 @@ mod tests {
                     spent_ms(|| waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000_000)),
                     1,
                     "a look is a millisecond"
+                );
+            });
+        }
+
+        /// A wait bounded at a look ends within it while the session's clock stands still, on a
+        /// link's input and for its room alike: a send that looks for a room nothing announces (a
+        /// slot another sender's frame holds) looks again however long the program leaves its clock
+        /// where it is. Turned red by a look counted on the session's clock, which nothing here
+        /// moves: the run then ends with no thread that can go on.
+        #[test]
+        fn a_look_ends_while_the_sessions_clock_stands_still() {
+            check(|| {
+                let (script, transport) = transport();
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                let mut waits = AppWaits::new(Arc::clone(&transport));
+                let stream = AppStreamSocket::dial(&session(&transport, 4), &waits, PEER).unwrap();
+                waits
+                    .wake
+                    .count_on(Arc::new(Until::default()) as SharedClock);
+                assert_eq!(stream.write(b"abcd"), Ok(4), "the link holds its bound");
+                let on = WaitOn::AppLink(stream.held.handle);
+                assert_eq!(
+                    spent_ms(|| waits.wait(&[LinkWait::input(on)], LOOK_US)),
+                    1,
+                    "a look for input is a millisecond"
+                );
+                assert_eq!(
+                    spent_ms(|| assert!(!waits.wait_room(on, LOOK_US), "no room came")),
+                    1,
+                    "a look for room is a millisecond"
                 );
             });
         }

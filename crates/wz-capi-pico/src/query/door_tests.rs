@@ -442,54 +442,45 @@ fn the_door_answers_the_responders_verdict_as_pico_does() {
     assert!(pico_has_anyke(b"\xff;_anyke") && !pico_has_anyke(b"_anyke=true"));
 }
 
-/// A reply named with the loan `z_query_keyexpr` hands out is judged once, from the first reply,
-/// and every later one reads the verdict kept: a canon key is sent under the query's key. A key
-/// lent any other way is judged where it lies whatever the query's verdict, and one with the
-/// query's own text is covered. Turned red by a verdict that is not kept, or a loan of the query's
-/// text read as the query's own.
+/// A reply goes out under the key it is handed: the loan `z_query_keyexpr` hands out, a key the
+/// program made, and one not in canon form that an unchecked view holds, whose form is judged
+/// where a key is made and not where it is sent. Whether the query covers it is judged all the
+/// same. Turned red by a reply door that judges the form of its key.
 #[test]
-fn a_reply_with_the_querys_own_key_is_judged_once() {
-    let answering = Answering::open(c"demo/q");
-    let same_text = view_key(c"demo/q");
-    let mut seen = Vec::new();
+fn a_reply_is_sent_under_the_key_it_is_handed() {
+    let answering = Answering::open(c"demo/**");
+    let made = view_key(c"demo/q");
+    // SAFETY: a zeroed view is a null one, which the unchecked constructor overwrites.
+    let mut given: z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+    // SAFETY: a live view and a C string.
+    unsafe { crate::keyexpr::z_view_keyexpr_from_str_unchecked(&mut given, c"demo/**/*".as_ptr()) };
+    let mut codes = Vec::new();
     let heard = answering.ask(c"", &mut |query| {
-        // SAFETY: the query the callback was handed is the marshal its dispatch lent, read for
-        // the call; the keys are this frame's.
+        // SAFETY: the query the callback was handed; the keys are this frame's.
         unsafe {
-            let marshal =
-                crate::abi::handle_ref::<z_loaned_query_t, QueryMarshal>(query).expect("a query");
-            let own = z_query_keyexpr(query);
-            let before = marshal.own_verdict.get();
-            let first = put_reply(query, own);
-            let found = marshal.own_verdict.get();
-            let del = z_query_reply_del(query, own, core::ptr::null());
-            // What the next reply reads is the verdict kept, not the text judged again.
-            marshal
-                .own_verdict
-                .set(KeyVerdict::Refused(crate::result::Z_ERR_GENERIC));
-            let kept = put_reply(query, own);
-            let other = put_reply(query, z_view_keyexpr_loan(&same_text));
-            seen.push((before, first, found, del, kept, other));
+            codes.push(put_reply(query, z_query_keyexpr(query)));
+            codes.push(put_reply(query, z_view_keyexpr_loan(&made)));
+            codes.push(put_reply(query, z_view_keyexpr_loan(&given)));
+            codes.push(z_query_reply_del(
+                query,
+                z_view_keyexpr_loan(&given),
+                core::ptr::null(),
+            ));
         }
     });
     answering.end();
-    assert_eq!(
-        seen,
-        [(
-            KeyVerdict::Unread,
-            Z_OK,
-            KeyVerdict::Canon,
-            Z_OK,
-            crate::result::Z_ERR_GENERIC,
-            Z_OK
-        )]
-    );
+    assert_eq!(codes, [Z_OK; 4]);
     assert_eq!(
         heard
             .iter()
             .map(|heard| (heard.form, heard.key.as_str()))
             .collect::<Vec<_>>(),
-        [("put", "demo/q"), ("del", "demo/q"), ("put", "demo/q")]
+        [
+            ("put", "demo/**"),
+            ("put", "demo/q"),
+            ("put", "demo/**/*"),
+            ("del", "demo/**/*")
+        ]
     );
 }
 
@@ -566,7 +557,7 @@ fn each_reply_door_answers_through_one_body() {
 }
 
 /// What a reply door was moved is consumed whatever it answers: refused for a null query, a null
-/// key, a key not in canon form, a key outside the query or no payload, a Put has spent its
+/// key, a key outside the query, in canon form or not, or no payload, a Put has spent its
 /// payload, its attachment and its encoding, a Del its attachment and an Err its encoding, each a
 /// value that frees once. The CONTROL is each door's reply answered, which spends the same and is
 /// heard. Turned red by a refusal read before what the door was moved is taken (`send_reply`), as
@@ -605,7 +596,7 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
                 (query, own, true, Z_OK),
                 (null, own, true, Z_EINVAL),
                 (query, core::ptr::null(), true, Z_ERR_NULL),
-                (query, crooked, true, Z_EINVAL),
+                (query, crooked, true, Z_ERR_KEYEXPR_NOT_MATCH),
                 (query, own, false, Z_ERR_NULL),
             ] {
                 let (mut value, mut attachment, mut coding) =
@@ -633,7 +624,7 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
                 (query, own, Z_OK),
                 (null, own, Z_EINVAL),
                 (query, core::ptr::null(), Z_ERR_NULL),
-                (query, crooked, Z_EINVAL),
+                (query, crooked, Z_ERR_KEYEXPR_NOT_MATCH),
                 (query, other, Z_ERR_KEYEXPR_NOT_MATCH),
             ] {
                 let mut attachment = payload(c"a");
@@ -1101,10 +1092,8 @@ fn refused_escapes_leave_the_next_one_its_place() {
     );
 }
 
-/// The gets of a key a program lends as made, with no check, in a build without the outbound key
-/// gate (`outbound-key-canon`), whose policy would refuse a key not in canon form.
-#[cfg(not(feature = "outbound-key-canon"))]
-mod canon_get {
+/// The gets of a key a program lends as made, with no check.
+mod unchecked_get {
     use super::*;
 
     impl Answering {
@@ -1142,9 +1131,9 @@ mod canon_get {
     }
 
     /// `z_get` of a key not in canon form asks it as the key holds it, as zenoh-pico asks the text
-    /// a key holds: a build without the gate sends no canon form. The CONTROL is a key in canon
-    /// form, asked as it is given. Turned red by `order_get` handing its engine a form for a key
-    /// not in canon form (`declared_form` naming one in this build), which asks it rewritten.
+    /// a key holds: a key's form is judged where the key is made, and an unchecked view is its
+    /// maker's to answer for. The CONTROL is a key in canon form, asked as it is given. Turned red
+    /// by `order_get` handing its engine a form for a key not in canon form.
     #[test]
     fn a_get_is_asked_under_its_key_as_the_key_holds_it() {
         let answering = Answering::open(c"demo/q/**");
