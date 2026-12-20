@@ -119,9 +119,6 @@ pub(super) struct Mark {
 }
 
 impl Mark {
-    /// The mark of no row: a row of the heap.
-    pub(super) const NONE: Self = Self { word: None, bit: 0 };
-
     /// The row of `handle` in the run whose word is `word`.
     pub(super) fn of(word: Option<NonNull<ReadyWord>>, handle: LinkHandle) -> Self {
         Self {
@@ -402,21 +399,6 @@ impl Rows {
         // SAFETY: as `Self::iter_mut` states; the row is handed out once, for as long as `&mut self`
         // is borrowed.
         Some((unsafe { row.as_mut() }, mark))
-    }
-
-    /// Where the coming of the link of `handle` is marked, whether or not its row holds it now:
-    /// [`Mark::NONE`] for a row of the heap and for a run no longer linked.
-    pub(super) fn mark_of(&self, handle: LinkHandle) -> Mark {
-        let (tag, _) = Place::of(handle);
-        let run = Self::runs(self.lent).find(|run| {
-            // SAFETY: a linked run's head, written by `Rows::lend`, its storage kept until the
-            // run retires.
-            tag != HEAP_TAG && u32::from(unsafe { run.as_ref() }.tag) == tag
-        });
-        // SAFETY: a linked run's head.
-        run.map_or(Mark::NONE, |run| {
-            Mark::of(Some(unsafe { Run::ready_word(run) }), handle)
-        })
     }
 
     /// The ready word of `lender`'s run, while it is linked: it stays where it is until the run

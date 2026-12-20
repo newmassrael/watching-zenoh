@@ -37,15 +37,17 @@ use alloc::boxed::Box;
 #[cfg(target_has_atomic = "ptr")]
 use alloc::sync::Arc;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::task::Waker;
+
+use crate::atomic::AtomicU32;
 
 use wz_platform::sync::Lock;
 
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
-    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, SendGate, SendStep,
+    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, Retired, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
 use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, ReadyRows, ReadyWord, RunKeep};
@@ -76,16 +78,25 @@ pub trait AppPort: Send + Sync {
 /// The mark of a call into the program under way ([`AppTransport::call`]), put back as it was when
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
-    transport: &'t AppTransport,
-    /// The mark to put back; `None` once the call's answer put it back under the same hold.
-    before: Option<usize>,
+    calling: &'t AtomicUsize,
+    /// The mark to put back.
+    before: usize,
+}
+
+impl<'t> CallMark<'t> {
+    /// Mark the thread whose word is `word` as inside a call into the program until the mark
+    /// drops. A load and a store, not one swap: only the drive thread of a bound transport calls
+    /// the program, and the mark is read on a bound one alone, by the thread that set it.
+    fn of(calling: &'t AtomicUsize, word: usize) -> Self {
+        let before = calling.load(Ordering::Relaxed);
+        calling.store(word, Ordering::Relaxed);
+        Self { calling, before }
+    }
 }
 
 impl Drop for CallMark<'_> {
     fn drop(&mut self) {
-        if let Some(before) = self.before {
-            self.transport.with(|table| table.leave_call(before));
-        }
+        self.calling.store(self.before, Ordering::Relaxed);
     }
 }
 
@@ -119,6 +130,21 @@ pub struct AppTransport {
     /// by one that may once it made every call it could. A settle that reads it just before such
     /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
     calls_owed: AtomicBool,
+    /// Datagram sends not made since this was last taken, their thread not allowed to call the
+    /// program: counted and taken with no hold of the table.
+    sends_not_made: AtomicU32,
+    /// The word of the thread inside a call into the program, 0 for none ([`CallMark`]).
+    calling: AtomicUsize,
+}
+
+/// What a hold of the table took of what is due ([`AppTransport::take_due`]).
+enum Taken {
+    /// Nothing is due: the perform ended in that hold.
+    Done,
+    /// The last thing due, a wake: the perform ended in that hold, and the wake is made after it.
+    Last(Waker),
+    /// A thing due, more of which may follow it.
+    Next(Due),
 }
 
 impl AppTransport {
@@ -129,6 +155,8 @@ impl AppTransport {
             port,
             thread: None,
             calls_owed: AtomicBool::new(false),
+            sends_not_made: AtomicU32::new(0),
+            calling: AtomicUsize::new(0),
         }
     }
 
@@ -165,11 +193,7 @@ impl AppTransport {
         if self.thread.is_none() {
             return f(self.port.as_ref());
         }
-        let word = self.caller();
-        let _mark = CallMark {
-            transport: self,
-            before: Some(self.with(|table| table.enter_call(word))),
-        };
+        let _mark = CallMark::of(&self.calling, self.caller());
         f(self.port.as_ref())
     }
 
@@ -180,7 +204,8 @@ impl AppTransport {
             return false;
         }
         let word = self.caller();
-        self.with(|table| table.in_call(word))
+        // The mark is read first, so a step outside every call takes no hold.
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && self.with(|t| t.is_bound())
     }
 
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
@@ -191,12 +216,12 @@ impl AppTransport {
 
     /// Count a datagram send not made because the calling thread may not call the program.
     pub fn count_send_not_made(&self) {
-        self.with(AppLinkTable::count_send_not_made);
+        self.sends_not_made.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The datagram sends not made since the last take.
+    /// The datagram sends not made since the last take, counted anew from here.
     pub fn take_sends_not_made(&self) -> u32 {
-        self.with(AppLinkTable::take_sends_not_made)
+        self.sends_not_made.swap(0, Ordering::Relaxed)
     }
 
     /// What the program hands with every group datagram of this transport
@@ -236,8 +261,14 @@ impl AppTransport {
     #[inline(never)]
     fn settle_owed(&self) {
         let word = self.caller();
-        if self.with(|table| table.may_call(word)) {
-            self.perform_due(word);
+        let mut retired = None;
+        let first = self.with(|table| {
+            table
+                .may_call(word)
+                .then(|| self.take_due(table, word, &mut retired))
+        });
+        if let Some(first) = first {
+            self.perform_from(word, first, retired);
         }
     }
 
@@ -263,36 +294,87 @@ impl AppTransport {
         if effects.is_empty() {
             return;
         }
-        self.perform_due(self.caller());
+        let word = self.caller();
+        let mut retired = None;
+        let first = self.with(|table| self.take_due(table, word, &mut retired));
+        self.perform_from(word, first, retired);
     }
 
-    /// [`Self::perform`] for the thread whose word is `word`.
-    fn perform_due(&self, word: usize) {
-        // The runs retired while this performed, whose keeps go back once the last hold is let go.
+    /// Run `f` on the table with the lock held and do what it left due ([`Self::perform`]), the
+    /// first of it taken in the same hold: a program's call that leaves one wake, or none, holds
+    /// the lock once.
+    fn held_then_performed<T>(&self, f: impl FnOnce(&mut AppLinkTable) -> (T, Effects)) -> T {
         let mut retired = None;
-        while let Some(due) = self.with(|table| {
-            let calls = table.may_call(word);
-            let due = table.next_due_where(calls);
-            if due.is_none() {
-                // The hold that ends the perform: a thread that may not call leaves what it
-                // queued for a settle, and one that may leaves none but a call behind one out.
-                self.calls_owed.store(table.owes_calls(), Ordering::Release);
-                retired = Some(table.take_retired());
+        let mut word = 0;
+        let (value, first) = self.with(|table| {
+            let (value, effects) = f(table);
+            if effects.is_empty() {
+                return (value, None);
             }
-            due
-        }) {
-            match due {
+            word = self.caller();
+            (value, Some(self.take_due(table, word, &mut retired)))
+        });
+        if let Some(first) = first {
+            self.perform_from(word, first, retired);
+        }
+        value
+    }
+
+    /// Take the next thing due for the thread whose word is `word` in this hold of the table. The
+    /// hold that finds nothing past what it takes ends the perform: a thread that may not call
+    /// leaves what it queued for a settle, one that may leaves none but a call behind one out,
+    /// and the runs retired meanwhile go to `retired`, whose keeps go back once the hold is let go.
+    fn take_due(
+        &self,
+        table: &mut AppLinkTable,
+        word: usize,
+        retired: &mut Option<Retired>,
+    ) -> Taken {
+        let calls = table.may_call(word);
+        let taken = match table.next_due_where(calls) {
+            None => Taken::Done,
+            Some(Due::Wake(waker)) if !table.has_due_where(calls) => Taken::Last(waker),
+            Some(due) => return Taken::Next(due),
+        };
+        self.calls_owed.store(table.owes_calls(), Ordering::Release);
+        *retired = Some(table.take_retired());
+        taken
+    }
+
+    /// Do `first` and what is due after it, for the thread whose word is `word`, each with the
+    /// lock let go; the report of a call and the take of what follows it are one hold.
+    fn perform_from(&self, word: usize, first: Taken, mut retired: Option<Retired>) {
+        let mut next = first;
+        loop {
+            let due = match next {
+                Taken::Done => break,
+                Taken::Last(waker) => {
+                    waker.wake();
+                    break;
+                }
+                Taken::Next(due) => due,
+            };
+            next = match due {
                 Due::Close(link) => {
                     self.call(|port| port.close(link));
-                    // What the report makes due is the table's, and this loop takes it.
-                    let _ = self.with(|table| table.close_done(link));
+                    // What the report makes due is the table's, and the take that follows finds it.
+                    self.with(|table| {
+                        let _ = table.close_done(link);
+                        self.take_due(table, word, &mut retired)
+                    })
                 }
                 Due::Drained(link) => {
                     self.call(|port| port.drained(link));
-                    let _ = self.with(|table| table.drained_done(link));
+                    self.with(|table| {
+                        let _ = table.drained_done(link);
+                        self.take_due(table, word, &mut retired)
+                    })
                 }
-                Due::Wake(waker) => waker.wake(),
-            }
+                Due::Wake(waker) => {
+                    waker.wake();
+                    self.with(|table| self.take_due(table, word, &mut retired))
+                }
+            };
         }
         drop(retired);
     }
@@ -305,46 +387,30 @@ impl AppTransport {
     }
 
     /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
-    /// answers a retry of made again. The gate, the mark of the call under way and the thread's
-    /// leave to call are one hold of the table, and the answer and the mark put back another, so a
-    /// send is two crossings. On a thread that may not call the program nothing of the link is
+    /// answers a retry of made again. The gate and the thread's leave to call are one hold of the
+    /// table, and the answer another, so a send is two crossings; the call under way is marked
+    /// between them with no hold. On a thread that may not call the program nothing of the link is
     /// marked and the program is not called ([`Sent::NotHere`]).
     pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
         let word = self.caller();
         let marks = self.thread.is_some();
         loop {
-            let gate = self.with(|table| {
-                if !table.may_call(word) {
-                    return None;
-                }
-                let gate = table.begin_send(link, None);
-                let before = match gate {
-                    SendGate::Go(_) if marks => Some(table.enter_call(word)),
-                    _ => None,
-                };
-                Some((gate, before))
-            });
-            let (ticket, before) = match gate {
+            let gate =
+                self.with(|table| table.may_call(word).then(|| table.begin_send(link, None)));
+            let ticket = match gate {
                 None => return Sent::NotHere,
-                Some((SendGate::Go(ticket), before)) => (ticket, before),
-                Some((SendGate::Closed, _)) => return Sent::Closed,
-                Some((SendGate::Blocked | SendGate::Opening | SendGate::Busy, _)) => {
+                Some(SendGate::Go(ticket)) => ticket,
+                Some(SendGate::Closed) => return Sent::Closed,
+                Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
                     return Sent::NotNow
                 }
             };
-            // Put back by the answer's hold, or by its drop where the program's send unwinds.
-            let mut mark = CallMark {
-                transport: self,
-                before,
-            };
+            // Put back before the answer's hold, or by its drop where the program's send unwinds.
+            let mark = marks.then(|| CallMark::of(&self.calling, word));
             let answer = self.port.send(link, bytes);
-            let (step, effects) = self.with(|table| {
-                if let Some(before) = mark.before.take() {
-                    table.leave_call(before);
-                }
-                table.send_answered(ticket, bytes.len(), answer)
-            });
-            self.perform(effects);
+            drop(mark);
+            let step =
+                self.held_then_performed(|table| table.send_answered(ticket, bytes.len(), answer));
             match step {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Sent::Took(taken),
@@ -368,9 +434,7 @@ impl AppTransport {
         bytes: &[u8],
         source: Option<&str>,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.received(link, bytes, source))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.received(link, bytes, source)))
     }
 
     /// [`Self::received`] with what the program hands with the datagram: a group datagram with a
@@ -381,16 +445,12 @@ impl AppTransport {
         bytes: &[u8],
         meta: DatagramMeta<'_>,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.received_meta(link, bytes, meta))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.received_meta(link, bytes, meta)))
     }
 
     /// The program says `event` happened to `link`.
     pub fn event(&self, link: LinkHandle, event: ProgramEvent) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.event(link, event))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.event(link, event)))
     }
 
     /// The program says `link` failed for `cause`: stated and closed in one step under the
@@ -401,9 +461,7 @@ impl AppTransport {
         link: LinkHandle,
         cause: crate::link::LinkCause,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.fail(link, cause))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.fail(link, cause)))
     }
 
     /// The program accepted a stream on `listener`, whose remote end it names `remote`: the
@@ -413,9 +471,10 @@ impl AppTransport {
         listener: LinkHandle,
         remote: &str,
     ) -> Result<LinkHandle, InboundRefusal> {
-        let (link, effects) = self.with(|table| table.accepted(listener, remote))?;
-        self.perform(effects);
-        Ok(link)
+        self.held_then_performed(|table| match table.accepted(listener, remote) {
+            Ok((link, effects)) => (Ok(link), effects),
+            Err(refusal) => (Err(refusal), Effects::default()),
+        })
     }
 
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
@@ -448,15 +507,22 @@ impl AppTransport {
         } else {
             ProgramOpen::Refused
         };
-        let effects = self.with(|table| table.opened(handle, answer));
-        self.perform(effects);
+        self.held_then_performed(|table| ((), table.opened(handle, answer)));
         Some(handle)
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.
     pub fn release(&self, link: LinkHandle) {
-        let effects = self.with(|table| table.release(link));
-        self.perform(effects);
+        self.held_then_performed(|table| ((), table.release(link)));
+    }
+}
+
+/// A program's call the table answered with `answer`, as [`AppTransport::held_then_performed`]
+/// takes it: nothing due where it was refused.
+fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefusal>, Effects) {
+    match answer {
+        Ok(effects) => (Ok(()), effects),
+        Err(refusal) => (Err(refusal), Effects::default()),
     }
 }
 
@@ -1343,6 +1409,76 @@ mod tests {
             "an unwound call leaves no mark"
         );
         transport.release_drive(word);
+    }
+
+    /// A waker that counts its wakes.
+    struct Counted(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Counted {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn counted() -> (Arc<Counted>, Waker) {
+        let count = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
+        (Arc::clone(&count), Waker::from(count))
+    }
+
+    fn wakes(count: &Counted) -> usize {
+        count.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A program's call that leaves wakes and closes due does all of it before it returns: a
+    /// listener's end wakes the waiter of each stream accepted on it and not yet taken, and closes
+    /// each on the program, whose report is heard; nothing is left owed. One that leaves a single
+    /// wake makes it. Turned red by a perform that stops at the wake it took first
+    /// (`AppTransport::take_due` ending on a wake while more is due), one that drops the wake it
+    /// ended on, or a close whose report is not heard (`AppTransport::perform_from`).
+    #[test]
+    fn a_program_call_does_every_wake_and_close_it_leaves() {
+        use crate::app_link_table::StreamRead;
+        let (calls, transport) = transport();
+        let listener = transport.begin_open(
+            AppLinkKind::StreamListen,
+            "tcp/192.0.2.1:7447",
+            Quota::at_most(64),
+        );
+        let first = transport
+            .accepted(listener, "tcp/198.51.100.9:40001")
+            .expect("accepted");
+        let second = transport
+            .accepted(listener, "tcp/198.51.100.9:40002")
+            .expect("accepted");
+        let (on_first, first_waker) = counted();
+        let (on_second, second_waker) = counted();
+        let mut buf = [0u8; 8];
+        let wait = |link, waker: &Waker| {
+            let mut buf = [0u8; 8];
+            transport.with(|table| table.read_stream(link, &mut buf, Some(waker)))
+        };
+        assert_eq!(wait(first, &first_waker), StreamRead::Empty);
+        transport.received(first, b"abc", None).unwrap();
+        assert_eq!(wakes(&on_first), 1, "a single wake is made");
+        let _ = transport.with(|table| table.read_stream(first, &mut buf, None));
+
+        assert_eq!(wait(first, &first_waker), StreamRead::Empty);
+        assert_eq!(wait(second, &second_waker), StreamRead::Empty);
+        transport
+            .event(listener, ProgramEvent::Closed)
+            .expect("taken");
+        assert_eq!(wakes(&on_first), 2, "the first stream's waiter");
+        assert_eq!(wakes(&on_second), 1, "the second stream's waiter");
+        let closes = calls.closes.lock().unwrap().clone();
+        assert!(
+            closes.contains(&first) && closes.contains(&second),
+            "each stream is closed on the program: {closes:?}"
+        );
+        assert!(!transport.with(|table| table.owes_calls()), "nothing owed");
+        assert!(
+            transport.with(|table| table.next_due()).is_none(),
+            "nothing left due"
+        );
     }
 
     /// Datagram sends not made are counted until taken, then counted anew. Turned red by a count

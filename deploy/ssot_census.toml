@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 411
-bytes = 241016
+bytes = 240823
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -6155,8 +6155,8 @@ why = "6 members, the same set, in 2 crates"
 #   one instead of its fields.
 
 [totals.second_form]
-items = 256
-bytes = 351986
+items = 251
+bytes = 348112
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -6215,20 +6215,6 @@ register = ["OL-8g", "PF-4", "WS-2b"]
 why = "4 field(s) copied by text"
 
 [[second_form]]
-key = "form:wz-heap::chunks::ChunkPool~wz-heap::chunks::ChunkSpan"
-count = 2
-bytes = 722
-linked = { api = 719, client = 335, peer = 335 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-heap/src/chunks.rs:156",
-  "crates/wz-heap/src/chunks.rs:774",
-]
-source = "crates/wz-heap/src/chunks.rs"
-register = []
-why = "3 field(s) copied by of"
-
-[[second_form]]
 key = "form:wz-session-core::slot_map::RawSlots~wz-session-core::slot_map::SlotsMut"
 count = 2
 bytes = 548
@@ -6241,51 +6227,6 @@ sites = [
 source = "crates/wz-session-core/src/slot_map.rs"
 register = []
 why = "3 field(s) copied by into_raw, into_vacant, raw"
-
-[[second_form]]
-key = "form:wz-ext-pubsub::sample_head::HeadIn~wz-ext-pubsub::walked::WalkedSample"
-count = 2
-bytes = 659
-linked = { api = 982, client = 0, peer = 0 }
-images = ["api"]
-folds = ["value"]
-sites = [
-  "crates/wz-ext-pubsub/src/sample_head.rs:52",
-  "crates/wz-ext-pubsub/src/walked.rs:17",
-]
-source = "crates/wz-ext-pubsub/src/walked.rs"
-register = ["ADV-2", "ADV-B"]
-why = "8 field(s) copied by place"
-
-[[second_form]]
-key = "form:wz-ext-pubsub::walked::WalkedSample~wz-session-core::reply_sink::ReplyRef"
-count = 2
-bytes = 917
-linked = { api = 982, client = 0, peer = 0 }
-images = ["api"]
-folds = ["value"]
-sites = [
-  "crates/wz-ext-pubsub/src/walked.rs:17",
-  "crates/wz-session-core/src/reply_sink.rs:65",
-]
-source = "crates/wz-session-core/src/reply_sink.rs"
-register = ["ADV-2", "ADV-B", "QP-2"]
-why = "8 field(s) copied by of_reply"
-
-[[second_form]]
-key = "form:wz-ext-pubsub::walked::WalkedSample~wz-session-core::sink::SampleRef"
-count = 2
-bytes = 917
-linked = { api = 982, client = 0, peer = 0 }
-images = ["api"]
-folds = ["value"]
-sites = [
-  "crates/wz-ext-pubsub/src/walked.rs:17",
-  "crates/wz-session-core/src/sink.rs:55",
-]
-source = "crates/wz-session-core/src/sink.rs"
-register = ["ADV-2", "ADV-B", "QP-2"]
-why = "9 field(s) copied by of"
 
 [[second_form]]
 key = "form:wz-session-core::slot_map::SlotsAt~wz-session-core::slot_map::SpanCols"
@@ -8097,20 +8038,6 @@ sites = [
 source = "crates/wz-ext-pubsub/src/advanced_publisher.rs"
 register = []
 why = "3 field(s) copied by publish_sample"
-
-[[second_form]]
-key = "form:wz-ext-pubsub::advanced_cache::SampleBody~wz-ext-pubsub::sample_head::HeadIn"
-count = 2
-bytes = 659
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_cache.rs:178",
-  "crates/wz-ext-pubsub/src/sample_head.rs:52",
-]
-source = "crates/wz-ext-pubsub/src/advanced_cache.rs"
-register = []
-why = "5 field(s) copied by head_in"
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_publisher::AdvancedPublisherOptions~wz-ext-pubsub::advanced_publisher::WireQos"
@@ -10915,7 +10842,7 @@ bytes = 88
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-ext-pubsub/src/sample_head.rs:38",
+  "crates/wz-ext-pubsub/src/advanced_cache/records.rs:106",
   "crates/wz-router-core/src/gossip/rows.rs:713",
   "crates/wz-session-core/src/reply_hold.rs:53",
   "crates/wz-session-core/src/reply_stage.rs:310",
