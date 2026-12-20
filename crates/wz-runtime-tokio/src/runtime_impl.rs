@@ -903,21 +903,18 @@ mod tests {
     /// A bound ends a future that never goes idle and spends its task's whole cooperative budget
     /// in every poll, as a loop of socket calls that answer at once does. Turned red by a bound
     /// whose sleep is read within that budget, which is spent each time its turn comes.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_bound_ends_a_future_that_spends_the_whole_budget_in_every_poll() {
         let clock = TokioTime::new();
-        let started = std::time::Instant::now();
         let busy = async {
-            loop {
+            for _ in 0..1 << 20 {
                 tokio::task::coop::consume_budget().await;
-                assert!(
-                    started.elapsed() < std::time::Duration::from_secs(5),
-                    "the bound of 10 ms never ended the future"
-                );
             }
+            "the bound never ended the future"
         };
-        let bounded: Result<(), TimeoutElapsed> = timeout_on(&clock, 10, busy).await;
-        assert_eq!(bounded, Err(TimeoutElapsed));
+        let bounded = timeout_on(&clock, 10, busy);
+        tokio::time::advance(TokioDuration::from_millis(20)).await;
+        assert_eq!(bounded.await, Err(TimeoutElapsed));
     }
 
     #[tokio::test]
