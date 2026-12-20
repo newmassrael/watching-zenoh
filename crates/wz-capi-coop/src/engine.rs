@@ -7480,8 +7480,15 @@ pub(crate) struct ReaderBody<
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     ReaderBody<L, C, Abi>
 {
-    /// Step the session until the task is told to stop or the session ends.
+    /// Step the session until the task is told to stop or the session ends, and say the run ended.
     pub(crate) fn run(self) {
+        self.step_on();
+        self.engine.run_ended(self.run);
+    }
+
+    /// The steps of [`Self::run`].
+    #[inline(always)]
+    fn step_on(&self) {
         // Where the faces go to the pool's owners this thread is the seat's, whose calls a test
         // counts.
         #[cfg(all(
@@ -7525,16 +7532,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
-    }
-}
-
-/// The task's run is over however its thread ends, or where the system makes it none.
-#[cfg(feature = "threads")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
-    for ReaderBody<L, C, Abi>
-{
-    fn drop(&mut self) {
-        self.engine.run_ended(self.run);
     }
 }
 
@@ -21876,15 +21873,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(());
         };
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
-        // thread is made: one that ends at once, or that the system refuses, ends it
-        // (`ReaderBody`'s drop).
+        // thread is made, as one that ends at once ends it (`ReaderBody::run`).
         let run = self.begin_run();
         let (thread, id) = spawn(ReaderBody {
             engine,
             run,
             #[cfg(feature = "task-deadlines")]
             start_by,
-        })?;
+        })
+        .inspect_err(|_| self.run_ended(run))?;
         // Where the stack makes readiness sets the faces go to the process's owners as each link
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
         // (`owners`); elsewhere the rest of a team of reads that lead and follow each other. A
@@ -22017,10 +22014,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it ended, whose task runs no more for a reader of the bit (`Self::run_ended`).
     #[cfg(feature = "threads")]
     fn end_run(&self) -> usize {
-        let ended = self.reader_run.fetch_add(2, Ordering::AcqRel) >> 1;
+        #[cfg(feature = "task-deadlines")]
+        {
+            self.reader_run.fetch_add(2, Ordering::AcqRel) >> 1
+        }
+        // The one writer beside this lock's holder is the run's own end, whose bit goes here too.
         #[cfg(not(feature = "task-deadlines"))]
-        self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
-        ended
+        {
+            let ended = self.run_now();
+            self.reader_run
+                .swap(ended.wrapping_add(1) << 1, Ordering::AcqRel);
+            ended
+        }
     }
 
     /// Have the session's read task read that its run is over, which its caller counted.

@@ -10265,7 +10265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // gathered. What came due since is the next read's, whose wait is then a look; what moved
         // a due meanwhile rang the session's wake, an entry the wait found.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let idle = quiet && waits && found == 0 && !self.owes_unwaited(lent);
+        let idle = quiet && waits && found == 0;
         // Nothing to read, to write or to look at: the read ends where it waited, with no row
         // reached and nothing of the session held, as zenoh-pico's read returns at its socket's
         // timeout. The read task reads again.
@@ -11247,9 +11247,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `awaits`, in microseconds. A port is listened on, let go of or refused only by a reader in
     /// the seat (the read's own turn, the open, the close), so no entry a wait names goes while it
     /// waits. The wait's bound (`wait_bound`, none for no wait, whatever the rows then hold), and
-    /// whether such a wait may end a read that finds nothing (`Self::pump_wait`): never where it
-    /// ends at a due, where a link waits in its own loop or a port is asked at every step, and in a
-    /// build with no read task. `None` once the session closed.
+    /// whether such a wait, its end finding nothing, leaves nothing owed (`Self::pump_wait`): never
+    /// where it ends at a due, where a link is owed a turn no entry of the wait tells
+    /// (`Self::face_entries`) or waits in its own loop, where a port is asked at every step, or
+    /// before the open's wait is over, and in a build with no read task. `None` once the session closed.
     #[cfg(not(wz_one_face_read))]
     #[inline(never)]
     fn seat_wait(
@@ -11293,9 +11294,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut faces_due_us = u64::MAX;
         #[cfg(any(feature = "listen", feature = "group"))]
         let mut dials = false;
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let mut owes = !self.dial_opened.load(Ordering::Relaxed);
         let faces = self.face_entries(
             lent,
             &mut faces_due_us,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            &mut owes,
             #[cfg(any(feature = "listen", feature = "group"))]
             &mut dials,
         );
@@ -11443,14 +11448,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             #[cfg(feature = "listen")]
-            let asks = own.asks;
-            #[cfg(not(feature = "listen"))]
-            let asks = false;
+            let owes = owes || own.asks;
             // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a
             // due of the rows does.
             let due_us = due_us.min(faces_stack_us).min(ports_stack_us);
             let quiet =
-                !(asks || faces_look || session_look) && bound.is_some_and(|us| us < due_us);
+                !(owes || faces_look || session_look) && bound.is_some_and(|us| us < due_us);
             Some((bound, quiet))
         }
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
@@ -12841,13 +12844,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// while the step holds the face. The same walk brings `due_us` down to the earliest of the
     /// rows' dues (`Self::row_due_us`), each link's word read anew first where its link left it so,
     /// and sets `dials` where a face gives no entry and the stack's dials name their answers: its
-    /// dial may be under way, whose entry the session's half puts (`Timing::own_waits`).
+    /// dial may be under way, whose entry the session's half puts (`Timing::own_waits`). It sets
+    /// `owes` where the next pass may owe a face a turn whatever the wait finds, read off the entry
+    /// the face gives: none from one that does not rest, as its link waits for another's buffer or
+    /// it has none up, or one waited on for its room, as its link owes its stack a write; or where
+    /// its life ended or left a placing.
     #[cfg(not(wz_one_face_read))]
     #[inline(always)]
     fn face_entries<'s>(
         &'s self,
         lent: impl RowsLent + 's,
         due_us: &'s mut u64,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        owes: &'s mut bool,
         #[cfg(any(feature = "listen", feature = "group"))] dials: &'s mut bool,
     ) -> impl Iterator<Item = wz_runtime_coop::faces::FaceEntry> + 's {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -12861,31 +12870,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face.hold_word();
                 *due_us = (*due_us).min(self.row_due_us(face));
                 let entry = wz_runtime_coop::faces::row_wait(face, face.at());
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                {
+                    use wz_runtime_coop::faces::FaceEntry;
+                    *owes |= match &entry {
+                        Some(FaceEntry::Wait { on, .. }) => on.room,
+                        _ => !face.words.read.marks.rests(),
+                    } || Self::look_unwaited(face);
+                }
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
                     *dials |= Self::DIALS_ANSWER && entry.is_none();
                 }
                 entry
-            })
-    }
-
-    /// Whether a pass after a wait that found nothing may owe a face a turn all the same, as the
-    /// turn itself reads it (`Self::row_turn`), a face whose row is `lent` to another read's step
-    /// passed over: no link of it is up, its link waits for a buffer or owes its stack a write, or
-    /// its life ended or left a placing; or the open's wait is not over. Read once the wait ended
-    /// and only where it found nothing, so a read of input does not pay for it.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn owes_unwaited(&self, lent: impl RowsLent) -> bool {
-        !self.dial_opened.load(Ordering::Relaxed)
-            || self.direct.walked().any(|face| {
-                let facts = face.site.facts();
-                let read = facts.read();
-                !lent.holds(face.at())
-                    && !face.words.read.marks.rests()
-                    && (!read.established
-                        || read.waits_for_buffer
-                        || facts.owes_write()
-                        || Self::look_unwaited(face))
             })
     }
 
