@@ -533,7 +533,14 @@ mod tests {
             "tls/127.0.0.1:9000#root_ca_certificate={path};enable_mtls=1;\
              connect_private_key={path};connect_certificate={path};verify_name_on_connect=0"
         );
-        for side in [Side::Dial, Side::Peer, Side::Listen { port_zero: false }] {
+        for side in [
+            Side::Dial,
+            Side::Peer,
+            Side::Listen {
+                port_zero: false,
+                udp: false,
+            },
+        ] {
             assert_eq!(checked(&long, side), Ok(()), "{side:?}");
         }
         let host = "h".repeat(MAX_LOCATOR_LEN);
