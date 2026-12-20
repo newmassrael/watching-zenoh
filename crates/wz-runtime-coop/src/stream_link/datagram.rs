@@ -104,9 +104,9 @@ impl DatagramPeer {
         };
         // The socket names its kind where a build has more than `udp/` (`DatagramSocket::LINK`);
         // a build without `dtls` has `udp/` alone.
-        #[cfg(feature = "dtls")]
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         let kind = socket.datagram_link().kind;
-        #[cfg(not(feature = "dtls"))]
+        #[cfg(not(any(feature = "dtls", feature = "raweth")))]
         let kind = LinkProto::Udp.kind();
         wz_session_core::link::LinkSubject::ip(
             kind,
@@ -664,9 +664,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The kind of link a datagram link is: `udp/`, or the kind of the layer its socket's
     /// datagrams cross (`DatagramSocket::LINK`).
     pub(super) fn datagram_kind(&self) -> wz_session_core::link::LinkKind {
-        #[cfg(feature = "dtls")]
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         let kind = self.datagram_socket().datagram_link().kind;
-        #[cfg(not(feature = "dtls"))]
+        #[cfg(not(any(feature = "dtls", feature = "raweth")))]
         let kind = LinkProto::Udp.kind();
         kind
     }
@@ -677,8 +677,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// (`link_mtu` bounds the session's send budget, so a message past it fragments instead of
     /// being encoded into a slot too short for it).
     ///
-    /// Whatever its storage, a frame is one datagram, so it is held to UDP's link MTU as
-    /// zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
+    /// Whatever its storage, a frame is one datagram, so it is held to what one carries, UDP's link
+    /// MTU as zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
     /// let a full batch past what the socket sends, and a refused send ends the link's writer.
     pub(super) fn datagram_mtu(&self) -> usize {
         let storage = if self.tx.lends() {
@@ -687,10 +687,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             DEFAULT_LINK_MTU
         };
         // A layer over the datagrams takes its own part of each (a `dtls/` record's header and
-        // tag), which the socket's type states.
-        #[cfg(feature = "dtls")]
+        // tag), and an Ethernet frame carries more than UDP's: the socket's type states it.
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         let mtu = self.datagram_socket().datagram_link().mtu;
-        #[cfg(not(feature = "dtls"))]
+        #[cfg(not(any(feature = "dtls", feature = "raweth")))]
         let mtu = wz_session_core::link::UDP_LINK_MTU;
         storage.min(mtu)
     }

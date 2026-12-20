@@ -31,7 +31,9 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE};
+use wz_session_core::raweth_link::{
+    frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE, TAGGED_FRAME_BUDGET,
+};
 
 use crate::atomic::Arc;
 use crate::datagram_loss::DatagramLoss;
@@ -42,7 +44,7 @@ use crate::group_transport::{
 };
 use crate::session_drive::{NoWaits, WaitOn};
 use crate::sync::{LockKind, Shared};
-use crate::udp_link::{DatagramSocket, Received};
+use crate::udp_link::{DatagramLink, DatagramSocket, Received};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One end of a raw Ethernet medium: whole frames written to and read from one interface, by a
@@ -160,6 +162,11 @@ impl<D: RawEthDevice + Send + Sync + 'static> DatagramSocket for RawEthSocket<D>
     type Carried = Present;
     type Waits = NoWaits;
     type Net = ();
+    /// What a frame carries behind the widest header a mapping makes, whatever this one's.
+    const LINK: DatagramLink = DatagramLink {
+        mtu: TAGGED_FRAME_BUDGET as usize,
+        ..DatagramLink::UDP
+    };
 
     // A group's socket is made by its join.
     fn bind(_net: &(), _at: SocketAddr) -> Result<Self, GroupSend> {
@@ -460,6 +467,27 @@ mod tests {
     #[test]
     fn a_device_that_names_its_input_names_its_room_by_the_same_handle() {
         assert_eq!(NamedDevice.room_wait(), Some(WaitOn::Socket(5)));
+    }
+
+    /// The link a `reth/` group sends through frames its batches to what an Ethernet frame carries
+    /// behind the widest header, which no group's own budget is under. The CONTROL is a `udp/`
+    /// link, held to UDP's. Turned red by a socket that answers for UDP's link
+    /// (`DatagramSocket::LINK`), whose messages past 1,450 bytes leave in fragments.
+    #[test]
+    fn a_groups_link_frames_to_what_an_ethernet_frame_carries() {
+        use crate::erased_socket::OneDatagram;
+        use crate::stream_link::StreamFlow;
+        use wz_session_core::link::UDP_LINK_MTU;
+
+        let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=e0", PairRule::OF_THE_BUILD)
+            .expect("reth");
+        let endpoint = reth.raweth().expect("a raw Ethernet group").clone();
+        let budget = usize::from(endpoint.frame_budget());
+        let socket = RawEthSocket::new(Arc::new(NamedDevice), endpoint).expect("the heap has room");
+        let link = StreamFlow::<OneDatagram<RawEthSocket<NamedDevice>>>::initiator(socket, GROUP);
+        assert_eq!(link.link_mtu(), 1514 - 20);
+        assert!(link.link_mtu() <= budget);
+        assert_eq!(DatagramLink::UDP.mtu, UDP_LINK_MTU, "CONTROL");
     }
 
     /// The medium the devices share: the frames written to it, the frames queued to be read,

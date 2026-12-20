@@ -392,9 +392,10 @@ pub trait DatagramSocket: Sized {
     const LENT_CAPACITY: Option<usize> = None;
 
     /// What a link over a socket of this type is ([`DatagramLink`]): a `udp/` link, the provided
-    /// answer, or one whose datagrams cross a layer of the socket's own (a `dtls/` link's
-    /// records), which names its kind and the longest frame one of its datagrams carries.
-    #[cfg(feature = "dtls")]
+    /// answer, or one whose datagrams are not UDP's alone (a `dtls/` link's records, the Ethernet
+    /// frames of a `reth/` group), which names its kind and the longest frame one of its datagrams
+    /// carries.
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     const LINK: DatagramLink = DatagramLink::UDP;
 
     /// Lend the oldest datagram queued to `f` where the socket holds it (a stack's own buffer,
@@ -807,7 +808,7 @@ fn ends_fit_within(
 /// holds, so its answer writes no end to measure it.
 pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>) -> bool {
     // A kind of a longer scheme than `udp` writes longer ends than every bound above admits.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     if S::LINK.kind != wz_session_core::link::LinkKind::Udp {
         return peer.is_none_or(|peer| kind_ends_fit(S::LINK.kind, socket.local(), peer));
     }
@@ -835,7 +836,7 @@ pub(crate) fn datagram_fits(
 
 /// What a link over a datagram socket is ([`DatagramSocket::LINK`]): the kind it reports, which
 /// names its locators' scheme, and the longest frame one of its datagrams carries.
-#[cfg(feature = "dtls")]
+#[cfg(any(feature = "dtls", feature = "raweth"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatagramLink {
     /// The kind of link.
@@ -844,7 +845,7 @@ pub struct DatagramLink {
     pub mtu: usize,
 }
 
-#[cfg(feature = "dtls")]
+#[cfg(any(feature = "dtls", feature = "raweth"))]
 impl DatagramLink {
     /// A `udp/` link: a frame is one datagram of UDP's link MTU.
     pub const UDP: Self = Self {
@@ -855,7 +856,7 @@ impl DatagramLink {
 
 /// Whether a link of `kind` from `local` to `peer` names both its ends in the pair of locators a
 /// reader of the build keeps them in, each end written under the kind's scheme and measured.
-#[cfg(feature = "dtls")]
+#[cfg(any(feature = "dtls", feature = "raweth"))]
 pub(crate) fn kind_ends_fit(
     kind: wz_session_core::link::LinkKind,
     local: SocketAddr,
@@ -1758,7 +1759,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
     // A share's link is the port's socket's kind of link.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     const LINK: DatagramLink = S::LINK;
 
     // A failure of the port's socket is the port's: read as that socket reads it.
@@ -1930,7 +1931,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
     // Either kind is a link of its socket's kind.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     const LINK: DatagramLink = S::LINK;
 
     type Net = S::Net;

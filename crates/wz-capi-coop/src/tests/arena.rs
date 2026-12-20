@@ -1399,7 +1399,7 @@ fn a_links_slot_holds_a_datagram_of_the_groups_batch() {
     assert_eq!(slot(vec![group_join(1_300)]), 1_300);
     assert_eq!(
         slot(vec![group_join(8_192)]),
-        usize::from(wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM),
+        crate::arena::GROUP_DATAGRAM,
         "a batch past one datagram"
     );
 }

@@ -3514,6 +3514,17 @@ const fn capacity(batch: u16, handshake: usize) -> usize {
     )
 }
 
+/// The most bytes one datagram of a group carries, over every transport the build joins groups on:
+/// UDP's link MTU, or what a raw Ethernet frame carries, which is more.
+#[cfg(feature = "group")]
+pub(crate) const GROUP_DATAGRAM: usize = {
+    #[cfg(feature = "raweth")]
+    let most_of_all = wz_session_core::raweth_link::TAGGED_FRAME_BUDGET as usize;
+    #[cfg(not(feature = "raweth"))]
+    let most_of_all = UDP_LINK_MTU;
+    most_of_all
+};
+
 /// The length of each transmit slot of a link of a session of `shape` whose receive buffers are
 /// `link_bytes` long. A slot holds what its link frames: a stream frames the whole batch, so a
 /// session that may open one keeps slots of the buffers' length; a datagram frames no batch past
@@ -3531,7 +3542,7 @@ const fn slot_capacity(link_bytes: usize, shape: &PlanShape) -> usize {
         shape.handshake_bytes(),
     );
     #[cfg(feature = "group")]
-    let slot = most(slot, least(shape.group_batch, UDP_LINK_MTU));
+    let slot = most(slot, least(shape.group_batch, GROUP_DATAGRAM));
     slot
 }
 
