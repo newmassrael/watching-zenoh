@@ -1441,7 +1441,9 @@ mod rx_pool_tests {
 
 #[cfg(test)]
 mod no_progress_tests {
-    use super::{TxQueueConf, TxQueueConfError, WAIT_BEFORE_CLOSE_US};
+    use super::{
+        blocking_wait_us, KeepAliveConf, TxQueueConf, TxQueueConfError, WAIT_BEFORE_CLOSE_US,
+    };
     use crate::limits::SessionLimits;
     use crate::policy::SessionPolicy;
 
