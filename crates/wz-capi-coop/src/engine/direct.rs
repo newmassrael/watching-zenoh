@@ -16704,11 +16704,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         facts.tell(told);
     }
 
-    /// Have the dial role's facts give no entry a wait could find, as a link that waits in a loop
-    /// of its own tells them.
+    /// Have the dial role's facts give no entry to a wait, as those of a row that holds no link a
+    /// pump reads.
     #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) fn dial_gives_no_entry(&self) {
-        self.direct.dial().site.facts().tell_wait(None);
+        self.direct.dial().site.facts().forget_link();
     }
 
     /// Ask the dial role's link to end, as a close of it does, and wake no read.
