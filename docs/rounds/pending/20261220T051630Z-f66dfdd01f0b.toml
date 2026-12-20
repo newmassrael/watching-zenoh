@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A taken link is placed by its face's own look, and the turn judges each due once, off one reading of the clock.
+'''
+changes = '''
+wz-capi-coop engine.rs and engine/direct.rs, wz-session-core, wz-runtime-coop: take_link, drop_taken, the second verdict of a refused port, the second walk for the jobs' due and the pump's copy of a standing link's due are deleted. Steps one-drive-2f, 3a and 3b are filed.
+'''
+verification = '''
+The api image shrinks 3448 B against main c8ba9d124d, RAM unchanged; before its last merge nostd 192 B, pdef 1792 B and ship 3344 B. Tests of capi-coop: 1099 and 1119 passed. Clippy of three forms rc 0.
+'''
+carry = '''
+The turn itself is replaced next: a step takes the session once and reads the clock once.
+'''
