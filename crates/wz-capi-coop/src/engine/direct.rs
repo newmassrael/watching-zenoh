@@ -806,7 +806,7 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// The member the records being handed came from, as the read named it ahead of their
     /// datagram: what the router is told a Push it routes came from.
     #[cfg(feature = "router")]
-    source: Option<wz_session_core::multicast_peer_lost::MulticastPeerId>,
+    source: Option<wz_session_core::session_zid::SessionZid>,
     /// Whether the step moved what the router is told of the group's members: one came or went,
     /// or one declared something (`Session::tell_group_members`, once the step is made).
     #[cfg(feature = "router")]
@@ -1210,7 +1210,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`group::GroupNotes::sender`); `None` for a link's record, which came from its face's one
     /// peer.
     #[cfg(wz_group_senders)]
-    fn sender(&self) -> Option<wz_session_core::multicast_peer_lost::MulticastPeerId> {
+    fn sender(&self) -> Option<wz_session_core::session_zid::SessionZid> {
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
