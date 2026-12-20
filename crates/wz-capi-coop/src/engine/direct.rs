@@ -17227,19 +17227,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.try_lock().is_some() && self.seat.seated()
     }
 
-    /// Sit in the seat once it is free, as the read task of a run begun does, and stand up.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn sit_once_free(&self) {
-        drop(self.seat.sit_while(self, || true));
-    }
-
     /// Whether no face's send place is held now: a try of each finds no holder.
     #[cfg(all(
         test,

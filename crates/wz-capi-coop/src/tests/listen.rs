@@ -5347,13 +5347,15 @@ fn looks_of(session: &IpEngine) -> usize {
 
 /// A read of the read task on a quiet world ends where its wait ran the read's whole bound and
 /// found nothing, as zenoh-pico's read returns at its socket's timeout, with no look at the face:
-/// the read task's body reads again. A wait bounded short of that bound, by a due or at nothing,
-/// does not end it. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
-/// pass that goes on past a wait that spent the bound (the idle wait unread by
-/// `Session::turn_rows`), whose read never returns on a quiet world, or by one that ends at a
-/// poll, whose wait spends none of the clock. Run under each seed of `SEEDS`.
+/// the read task's body reads again, up to the read whose wait spent its bound: a wait the world
+/// lets pass finds nothing with the clock standing, and ends its read as well. A wait bounded at
+/// nothing ends none. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
+/// pass that goes on past a wait that found nothing (`idle` unread by `Session::pump_wait`), whose
+/// read never returns on a quiet world, or by one that ends at a poll, whose wait is asked with no
+/// time. Run under each seed of `SEEDS`.
 #[test]
 fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
+    const READS: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
@@ -5361,16 +5363,24 @@ fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
         let ends = listener.takes.bound_ends.load(Ordering::Relaxed);
         let looks = looks_of(&listener);
         let before = sim.clock().now_us();
-        listener.read_as_task().expect("the session is open");
-        assert_eq!(
-            listener.takes.bound_ends.load(Ordering::Relaxed),
-            ends + 1,
-            "the read ended at a wait that found nothing"
-        );
-        assert!(
-            sim.clock().now_us() > before,
-            "the read's wait spent its bound"
-        );
+        let mut reads = 0;
+        while sim.clock().now_us() == before {
+            assert!(reads < READS, "a read's wait spent its bound");
+            sim.take_waits();
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+            assert_eq!(
+                listener.takes.bound_ends.load(Ordering::Relaxed),
+                ends + reads,
+                "the read ended at a wait that found nothing"
+            );
+            assert!(
+                sim.take_waits()
+                    .last()
+                    .is_some_and(|&bound_us| bound_us > 0),
+                "the wait that ended the read had time to spend"
+            );
+        }
         assert_eq!(looks_of(&listener), looks, "no look at the face");
     });
 }

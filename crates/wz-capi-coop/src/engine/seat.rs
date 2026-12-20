@@ -551,4 +551,61 @@ mod tests {
         assert_eq!(seat.waiting(), 0, "the waiter counted itself out");
         drop(held);
     }
+
+    /// A stand-up beside a wait for the seat, every schedule of the two and every stale read the
+    /// memory model allows them run by the model checker, over the session's own lock and
+    /// condition: a wake lost is a deadlock there.
+    #[cfg(all(feature = "threads", feature = "model"))]
+    mod searches {
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::{Condvar, Mutex, MutexGuard};
+
+        use super::super::SeatMonitor;
+        use super::seat;
+
+        /// The session's lock and its condition as the engine makes them, which the checker runs.
+        struct Monitor {
+            lock: Mutex<()>,
+            changed: Condvar,
+        }
+
+        impl SeatMonitor for Monitor {
+            type Held<'a> = MutexGuard<'a, ()>;
+
+            fn hold(&self) -> Self::Held<'_> {
+                self.lock.lock()
+            }
+
+            fn wait<'a>(&'a self, held: Self::Held<'a>) -> Self::Held<'a> {
+                self.changed.wait(held)
+            }
+
+            fn tell(&self, _held: &Self::Held<'_>) {
+                self.changed.notify_all();
+            }
+        }
+
+        /// A reader that comes to wait for the seat as its sitter stands up sits in it: either it
+        /// finds the seat free, or the stand-up finds it counted and wakes it. Turned red, as a
+        /// deadlock, by either fence of the two left out (`ReaderSeat::sit_while`,
+        /// `Seated::drop`), or by a waiter that tries the seat before it counts itself.
+        #[test]
+        fn a_stand_up_beside_a_waiter_loses_no_wake() {
+            check(|| {
+                let monitor = Monitor {
+                    lock: Mutex::new(()),
+                    changed: Condvar::new(),
+                };
+                let seat = seat(3);
+                let held = seat.sit(&monitor).expect("CONTROL: a free seat is sat in");
+                scope(|threads| {
+                    let waiter =
+                        threads.spawn(|| seat.sit_while(&monitor, || true).map(|own| *own));
+                    drop(held);
+                    assert_eq!(waiter.join(), Some(3), "the waiter sat");
+                });
+                assert!(!seat.seated(), "the waiter stood up in turn");
+            });
+        }
+    }
 }

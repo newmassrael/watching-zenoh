@@ -868,3 +868,32 @@ fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_
         );
     });
 }
+
+/// A close beside the stand-up of the reader in the seat lets the links go by one of the two,
+/// whatever their order: the close finds the seat free, or the reader finds the session closed
+/// (`Session::hand_over_close`). The reader is let go on by a thread the close does not order, so
+/// every stale read the memory model allows it is searched. CONTROL: the session held its link
+/// before. Turned red by either fence of the two left out (`Session::let_go_link`,
+/// `seat::Seated`'s stand-up).
+#[cfg(all(feature = "listen", feature = "threads", feature = "model"))]
+#[test]
+fn a_close_beside_a_stand_up_lets_the_links_go_by_one_of_them() {
+    use wz_host_sync::{model::scope, Parker};
+    super::sim::every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert_eq!(engine.links_held(), 1, "CONTROL: the session's link");
+        let let_on = Parker::new();
+        scope(|threads| {
+            let closing = engine.sit_as_reader(|| {
+                let closing = threads.spawn(|| wz_capi_port::SessionDrive::close(&*engine));
+                let letting = threads.spawn(|| let_on.unpark());
+                let_on.park();
+                letting.join();
+                closing
+            });
+            closing.join();
+        });
+        assert_eq!(engine.links_held(), 0, "the links went with the close");
+    });
+}
