@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get is admitted, sent and ended by one body each, and the total of copied types is the merged tree's.
+'''
+changes = '''
+wz-capi-coop, wz-session-core and wz-capi-pico: the second bodies of a get's admission and of its end are deleted. The steps' files are in deploy/size-steps/pending. deploy/ssot_census.toml: the total of type twins is 242763 bytes.
+'''
+verification = '''
+The api image shrinks 2355 B against main c8ba9d124d and the client 16 B, RAM unchanged. Tests: capi-coop 383, 257 and 229, session-core 331, capi-pico 179, none failed. Clippy of eight forms rc 0. The type twin gate is rc 0 on the merge with the queue.
+'''
+carry = '''
+What a get costs over zenoh-pico is read again job by job before the next replacement.
+'''
