@@ -151,7 +151,7 @@ fn the_holding_threads_close_lets_go_of_its_hold() {
     feature = "std",
     debug_assertions,
     not(feature = "host-sys"),
-    not(any(feature = "listen", feature = "group"))
+    wz_dial_alone
 ))]
 #[test]
 fn a_take_that_finds_a_link_held_by_a_send_is_busy_and_holds_nothing() {
