@@ -4193,10 +4193,7 @@ mod tests {
             }
         }
 
-        let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
-            Box::new(Unanswered),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
         let waits = AppWaits::new(transport);
         let written = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
         assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
@@ -4216,10 +4213,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_wait_on_the_wake_the_session_lends() {
-        let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock::new()),
-            Box::new(Unanswered),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         let mut made = unsafe {
