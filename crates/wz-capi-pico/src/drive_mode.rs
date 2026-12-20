@@ -859,6 +859,10 @@ mod world_tests {
     /// where the faces share the session's lock (`WZ_COOP_VALUE_LOCKS=off`), a face's leg
     /// (`Session::put_leg`) reads its put droppable by `drops_for_room` too.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "each put is held to return within 500 ms of the clock, which the interpreter's own pace passes"
+    )]
     fn an_application_driven_put_on_a_link_that_would_block_waits_for_nothing() {
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
@@ -903,6 +907,10 @@ mod world_tests {
     /// for room, and by a chain past the bound cut as a blocking message's expiry, which closes
     /// the session (`tx-expiry-keeps-session` off).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "each put is held to return within 500 ms of the clock, which the interpreter's own pace passes"
+    )]
     fn an_application_driven_chain_on_a_link_that_would_block_waits_for_nothing() {
         let chain = chain_a_drained_link_takes();
         assert!(chain.len() > FRAME, "CONTROL: a sample past a frame");
