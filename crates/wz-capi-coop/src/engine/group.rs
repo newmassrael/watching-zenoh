@@ -1359,7 +1359,7 @@ struct JoinFacts {
     /// (`link-times`), told the session's step as it is opened.
     #[cfg(feature = "link-times")]
     keep_alives: Option<u32>,
-    /// Whether the group is one of shared memory (`EngineHalf::group_shm`), which a put of a
+    /// Whether the group is one of shared memory (`GroupFaces::group_shm`), which a put of a
     /// buffer of shared memory is sent the descriptor of.
     #[cfg(feature = "transport-shm")]
     shm: bool,

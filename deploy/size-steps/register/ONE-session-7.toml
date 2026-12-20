@@ -1,0 +1,18 @@
+title = "a group's endpoint lent to the one body that reads it, each dialled address judged once"
+design = "docs/size/steps/one-session-open.md"
+section = "4"
+status = "branch"
+branch = "one-session-7-1220"
+change = "I15bdd5a15cfaad26dbb72f3150b2ab57c7aac0cf"
+families = ["open-close", "peers"]
+cases = ["*"]
+owner = "one-owner-1218"
+# Step 7 of ONE-session. A config that joined a group held its endpoint as a String in a Vec, two
+# blocks of the heap at each open, and the group's row read its plan after the row was made. The
+# texts are lent and each row is made with its join read in. The door judged each address it dials
+# and walked the list again to view and count it: one pass does the three.
+# The estimate was 1,200 B of api, the bytes of the bodies deleted without those that stand in for
+# them. Measured at 46b6d94803 against fa9e07fbbd; the tip differs from it by tests and comments.
+# RAM +0 in all four.
+deletes = ["CoopConfig.groups (Vec<GroupJoin>)", "TransportState::plan_group", "EngineHalf::plan_group", "stated_dials", "opens"]
+measured = ["nostd=-236", "pdef=-528", "api=-384", "ship=-144"]
