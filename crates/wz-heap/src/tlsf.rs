@@ -174,26 +174,66 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         self.control.cast()
     }
 
-    /// Whether blocks one after another, each free or one `counts` answers for, would hold a block
-    /// of `bytes` bytes once every one of them is free: what a holder asks before it gives any of
-    /// its own back for one take. A walk of every block.
-    pub fn would_hold(&self, bytes: usize, counts: impl Fn(NonNull<u8>) -> bool) -> bool {
-        let (mut at, mut run) = (0u32, 0usize);
+    /// Call `each` with every block, its bytes and whether it is free, in the order they lie.
+    pub fn each_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
+        let mut at = 0u32;
         while at < self.granules {
             // SAFETY: the blocks lie one after another from the area's start, each as long as its
             // head says, so this one is a block's start.
             let (granules, free) = unsafe { (self.granules_of(at), self.is_free(at)) };
-            run = if free || counts(self.place(at)) {
-                run + granules as usize * GRANULE
-            } else {
-                0
-            };
-            if run >= bytes {
-                return true;
-            }
+            each(self.place(at), granules as usize * GRANULE, free);
             at += granules;
         }
-        false
+    }
+
+    /// Move each held block `moves` answers for down over the free block before it, so the free
+    /// bytes between the blocks that stay lie in one block each, and tell `moved` where it lay and
+    /// where it lies, the arena whole between two of them; whether any moved.
+    ///
+    /// # Safety
+    /// A block `moves` answers for is its holder's bytes alone, read and written by nothing while
+    /// this runs, and is reached after it where `moved` said it lies.
+    pub unsafe fn gather(
+        &mut self,
+        moves: impl Fn(NonNull<u8>) -> bool,
+        mut moved: impl FnMut(&Self, NonNull<u8>, NonNull<u8>),
+    ) -> bool {
+        let (mut at, mut any) = (0u32, false);
+        while at < self.granules {
+            // SAFETY: as in [`Self::each_block`]; the block after a free one is held and is the
+            // area's, and the one after that its neighbour or the area's end. The free blocks on
+            // both sides are off their lists before the held block is written over the first, and
+            // what is left of both lies after it, its own block from there.
+            unsafe {
+                let (hole, free) = (self.granules_of(at), self.is_free(at));
+                let from = at + hole;
+                if !free || from >= self.granules || !moves(self.place(from)) {
+                    at = from;
+                    continue;
+                }
+                let word = self.size_word(from).load(Ordering::Relaxed);
+                let held = granules_in(word);
+                self.remove(at, hole);
+                let (after, mut rest) = (from + held, hole);
+                if after < self.granules && self.is_free(after) {
+                    let more = self.granules_of(after);
+                    self.remove(after, more);
+                    rest += more;
+                }
+                core::ptr::copy(
+                    self.area_at(from),
+                    self.area_at(at),
+                    held as usize * GRANULE,
+                );
+                self.size_word(at)
+                    .store(word & !PREV_FREE, Ordering::Relaxed);
+                self.lay_free(at + held, rest);
+                moved(self, self.place(from), self.place(at));
+                at += held;
+            }
+            any = true;
+        }
+        any
     }
 
     /// The bytes of the free blocks.

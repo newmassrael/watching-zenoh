@@ -230,9 +230,9 @@ fn the_room_an_admission_took_is_held_for_its_put() {
 }
 
 /// A put whose cache cannot make room from its own samples is refused before anything goes, for
-/// its own samples' bytes fall short or lie apart, and a cache that refuses new samples refuses
-/// when the arena is short, letting none go. Turned red by an eviction made before the refusal is
-/// known, or a room summed over blocks that do not touch.
+/// its own samples' bytes fall short, and a cache that refuses new samples refuses when the arena
+/// is short, letting none go. Turned red by an eviction made before the refusal is known, or
+/// another cache's sample counted among the room.
 #[test]
 fn a_refused_put_lets_nothing_go() {
     let mut span = Span::of_blocks(2 * LEAST_BLOCK + 4 * BLOCK);
@@ -246,9 +246,9 @@ fn a_refused_put_lets_nothing_go() {
     assert_eq!(table.free_bytes(), 0);
     let fitting = |blocks: usize| vec![1; blocks * BLOCK - TAIL - OWN_STAMPS];
     assert_eq!(
-        queue.admit(&mut table, &put(&fitting(3)), evict),
+        queue.admit(&mut table, &put(&fitting(4)), evict),
         Err(PublishError::ExceedsCacheRoom),
-        "three of its own, another cache's sample between them"
+        "three of its own, and another cache's sample"
     );
     assert_eq!(numbers(&queue, &table), [0, 1, 2]);
     assert_eq!(
@@ -264,6 +264,95 @@ fn a_refused_put_lets_nothing_go() {
     assert_eq!(numbers(&queue, &table), [0; 0], "its oldest went first");
     queue.withdraw(&mut table, reserved);
     assert_eq!(numbers(&other, &table), [9]);
+}
+
+/// Where a cache's bytes are enough but another's samples lie between them, those are moved
+/// together, each still its own cache's in its order with what it held, and a cache that refuses
+/// new samples is admitted to holes the same way; a block an admitted put took stays where it
+/// lies. Turned red by a refusal while the bytes are there, a moved sample still named where it
+/// lay (its neighbour's link, or its queue's first or last), or a block moved from under its put.
+#[test]
+fn samples_between_a_caches_own_are_moved_for_its_put() {
+    let mut span = Span::of_blocks(3 * LEAST_BLOCK + 7 * BLOCK);
+    let mut table = span.table();
+    let evict = Overflow::EvictOldest;
+    let [own, other, third] =
+        [(); 3].map(|()| RecordQueue::declare(&mut table, 10).expect("a free block"));
+    for sn in 0..3 {
+        keep(&own, &mut table, put(&[sn as u8]), sn, evict).expect("room");
+        keep(&other, &mut table, put(&[sn as u8]), 10 + sn, evict).expect("room");
+    }
+    let fitting = |blocks: usize| vec![0xA5; blocks * BLOCK - TAIL - OWN_STAMPS - 2];
+    let others = |table: &CacheTable| {
+        let mut kept = Vec::new();
+        samples(&other, table, |sample| {
+            kept.push((sample.source_info.map(|by| by.sn), sample.payload.to_vec()));
+        });
+        kept
+    };
+    let before = others(&table);
+    keep(&own, &mut table, put(&fitting(4)), 3, evict).expect("its three and the free one");
+    assert_eq!(numbers(&own, &table), [3]);
+    assert_eq!(others(&table), before);
+    assert_eq!(table.free_bytes(), 0);
+
+    keep(&own, &mut table, put(b"a"), 4, evict).expect("its own room");
+    keep(&own, &mut table, put(b"b"), 5, evict).expect("room");
+    other.evict_oldest(&mut table);
+    assert_eq!(numbers(&other, &table), [11, 12]);
+    let held = third
+        .admit(&mut table, &put(b"held"), Overflow::RefuseNew)
+        .expect("room");
+    let held_at = at(table.area(), held.record);
+    own.retract(&mut table);
+    let free = table.free_bytes();
+    let whole = vec![0; free - TAIL - OWN_STAMPS];
+    assert_eq!(
+        third.admit(&mut table, &put(&whole), Overflow::RefuseNew),
+        Err(PublishError::ExceedsCacheRoom),
+        "a queue's block and an admitted one lie between"
+    );
+    gather(&mut table);
+    assert_eq!(table.free_bytes(), free);
+    let (source, time) = stamps(20);
+    let own_id = TimestampHint::new(time.time, &[1, 2, 3]).expect("a short id");
+    third.keep(&mut table, held, &put(b"held"), Some(&source), &own_id);
+    // SAFETY: the record kept there.
+    assert_eq!(unsafe { Record::view(held_at) }.payload, b"held");
+    assert_eq!(numbers(&third, &table), [20]);
+    keep(&other, &mut table, put(b"z"), 13, evict).expect("room");
+    assert_eq!(
+        numbers(&other, &table),
+        [11, 12, 13],
+        "linked past a moved last"
+    );
+    for queue in [other, third] {
+        queue.retract(&mut table);
+    }
+    assert_eq!(table.free_bytes(), table.area_bytes());
+}
+
+/// A cache that refuses new samples is admitted to bytes that lie apart, none let go of. Turned
+/// red by a refusal while the bytes are there.
+#[test]
+fn a_cache_that_refuses_is_admitted_to_holes_gathered() {
+    let mut span = Span::of_blocks(2 * LEAST_BLOCK + 6 * BLOCK);
+    let mut table = span.table();
+    let refuse = Overflow::RefuseNew;
+    let stays = RecordQueue::declare(&mut table, 10).expect("a free block");
+    let goes = RecordQueue::declare(&mut table, 10).expect("a free block");
+    for sn in 0..3 {
+        keep(&stays, &mut table, put(&[sn as u8]), sn, refuse).expect("room");
+        keep(&goes, &mut table, put(b"g"), sn, refuse).expect("room");
+    }
+    while goes.evict_oldest(&mut table) {}
+    let body = vec![7; 3 * BLOCK - TAIL - OWN_STAMPS - 2];
+    keep(&stays, &mut table, put(&body), 3, refuse).expect("three holes of a block each");
+    assert_eq!(numbers(&stays, &table), [0, 1, 2, 3]);
+    assert_eq!(
+        keep(&goes, &mut table, put(b"g"), 4, refuse),
+        Err(PublishError::ExceedsCacheRoom)
+    );
 }
 
 /// A cache that refuses new samples counts what it admitted with what it keeps against its depth,
@@ -708,8 +797,8 @@ fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
 }
 
 /// Long runs of mixed sizes refuse no more puts, and keep no fewer samples, than chunks of the same
-/// bytes would: the arena's blocks join as they go free. Turned red by blocks that stay apart, or
-/// an eviction that lets go of more than the put needs.
+/// bytes would: what is free joins, and is gathered where a put would be refused. Turned red by
+/// blocks that stay apart, or an eviction that lets go of more than the put needs.
 #[test]
 fn a_long_mixed_run_refuses_no_more_and_keeps_no_fewer_than_chunks_did() {
     let mut worse = Vec::new();

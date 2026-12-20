@@ -130,10 +130,13 @@ impl CacheMemory {
 
     /// An advanced subscriber's share, an arena in one block of the memory's ([`HOLD_BACK_BYTES`]),
     /// whose one holder takes and gives in it with no lock of the memory's until it gives it back
-    /// ([`Self::release`]); `None` when no block that long is free.
+    /// ([`Self::release`]); `None` when the memory's samples gathered leave no block that long
+    /// free.
     pub fn reserve(&self) -> Option<CacheTable> {
         self.with_table(|table| {
-            let (id, bytes) = records::take(table, HOLD_BACK_BYTES)?;
+            let (id, bytes) = records::take(table, HOLD_BACK_BYTES).or_else(|| {
+                records::gather(table).then(|| records::take(table, HOLD_BACK_BYTES))?
+            })?;
             let block = records::at(table.area(), id).cast::<u8>();
             // SAFETY: the block just taken, past its head, the share's alone until it is given back.
             unsafe { CacheTable::new(block.add(GRANULE), bytes - GRANULE) }

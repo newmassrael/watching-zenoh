@@ -18,9 +18,12 @@
 //! Every cache keeps its own samples and lets go of its own alone, as each cache of zenoh and of
 //! zenoh-pico owns its queue (`zenoh-ext/src/advanced_cache.rs` @
 //! `if queue.len() >= self.max_samples.get() {`, `vendor/zenoh-pico/src/collections/advanced_cache.c`
-//! @ `_z_sample_ring_push_force_drop(&cache->_cache, s);`). Nothing is moved. A put takes its block
-//! when it is admitted, before it is sent, so no other cache's put takes that room before the
-//! sample is kept.
+//! @ `_z_sample_ring_push_force_drop(&cache->_cache, s);`). A put takes its block when it is
+//! admitted, before it is sent, so no other cache's put takes that room before the sample is kept.
+//!
+//! The samples of several caches lie between each other, so the bytes a cache could free may be
+//! enough and in no one block. A put is refused for too few bytes alone: the samples are moved
+//! together ([`gather`]) where one would be refused otherwise, and nowhere else.
 
 use core::mem::{align_of, offset_of, size_of};
 use core::num::NonZeroU32;
@@ -81,6 +84,10 @@ const KEY: u32 = 1 << 9;
 const SHARED: u32 = 1 << 10;
 /// One of the samples of the queue that asks what letting them go frees ([`RecordQueue::frees`]).
 const COUNTED: u32 = 1 << 11;
+/// A record was written in the block; one with neither this nor [`QUEUE`] is another holder's.
+const KEPT: u32 = 1 << 12;
+/// The block holds a [`Queue`].
+const QUEUE: u32 = 1 << 13;
 const QOS_AT: u32 = 16;
 const STAMP_LEN_AT: u32 = 24;
 
@@ -202,7 +209,7 @@ impl Record {
                 to = to.add(part.len());
             });
             addr_of_mut!((*record).next).write(0);
-            addr_of_mut!((*record).shape).write(shape | shared);
+            addr_of_mut!((*record).shape).write(shape | shared | KEPT);
             addr_of_mut!((*record).payload).write(sample.payload.len() as u32);
         }
     }
@@ -348,14 +355,64 @@ pub(crate) fn at(area: NonNull<u8>, id: NonZeroU32) -> NonNull<Record> {
     unsafe { area.add((id.get() as usize - 1) * GRANULE) }.cast()
 }
 
+/// The id of the block at `block` of the arena whose blocks start at `area`.
+fn id_of(area: NonNull<u8>, block: NonNull<u8>) -> NonZeroU32 {
+    let index = (block.as_ptr() as usize - area.as_ptr() as usize) / GRANULE;
+    NonZeroU32::MIN.saturating_add(index as u32)
+}
+
+/// Where the shape of the held block at `block` lies, which [`take`] writes first and after it the
+/// block's holder alone, under its arena's lock.
+fn shape_at(block: NonNull<u8>) -> *mut u32 {
+    // SAFETY: a block's head, inside it.
+    unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape) }
+}
+
 /// A block of `table` of at least `bytes` bytes, by its id, and the bytes it has: its record, or
 /// what it holds past its head, is written by its taker, and until then it is no queue's sample.
 pub(crate) fn take(table: &mut CacheTable, bytes: usize) -> Option<(NonZeroU32, usize)> {
     let (block, bytes) = table.take(bytes)?;
     // SAFETY: a block just taken, as long as a least block.
-    unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape).write(0) };
-    let index = (block.as_ptr() as usize - table.area().as_ptr() as usize) / GRANULE;
-    Some((NonZeroU32::MIN.saturating_add(index as u32), bytes))
+    unsafe { shape_at(block).write(0) };
+    Some((id_of(table.area(), block), bytes))
+}
+
+/// Move the samples the queues of `table` keep together, so the bytes free between the blocks that
+/// stay (a queue, a share, a block an admitted put took) lie in one block; whether any moved.
+// Out of line: an admission and a share's reservation gather through this one body.
+#[inline(never)]
+pub(crate) fn gather(table: &mut CacheTable) -> bool {
+    let area = table.area();
+    // SAFETY: a block's shape is read under the arena's one holder, as here, and one that says it
+    // is kept is a record on a queue's chain: no reference to it stands past a step of the arena's,
+    // no pointer lies in it, and the ids that name it are its queue's and its neighbour's, both
+    // written below.
+    unsafe {
+        table.gather(
+            |block| shape_at(block).read() & KEPT != 0,
+            |table, from, to| {
+                let (from, to) = (id_of(area, from), id_of(area, to));
+                let renamed = |id: &mut Option<NonZeroU32>| {
+                    if *id == Some(from) {
+                        *id = Some(to);
+                    }
+                };
+                table.each_block(&mut |block, _, free| {
+                    let shape = if free { 0 } else { shape_at(block).read() };
+                    if shape & QUEUE != 0 {
+                        let chain = &mut (*queue_in(block)).chain;
+                        renamed(&mut chain.first);
+                        renamed(&mut chain.last);
+                    } else if shape & KEPT != 0 {
+                        let id = id_of(area, block);
+                        let mut next = Chain::next(area, id);
+                        renamed(&mut next);
+                        set_next(area, id, next);
+                    }
+                });
+            },
+        )
+    }
 }
 
 /// Give back the block `id` names, what it held let go of.
@@ -414,11 +471,17 @@ struct Queue {
     admitted: u32,
 }
 
+/// Where the queue of the block at `block` lies.
+fn queue_in(block: NonNull<u8>) -> *mut Queue {
+    // SAFETY: a queue's block holds one past its head.
+    unsafe { block.add(GRANULE) }.cast().as_ptr()
+}
+
 /// The bytes of a queue's block.
 const QUEUE_BYTES: usize = GRANULE + size_of::<Queue>();
 
 // A queue's block is a least one, and its head's words are the queue's to leave: the arena's and a
-// record's shape, which a block that is no record says nothing in ([`take`]).
+// record's shape, which says only that the block holds a queue.
 const _: () = assert!(
     QUEUE_BYTES <= LEAST_BLOCK
         && align_of::<Queue>() <= GRANULE
@@ -587,7 +650,10 @@ impl RecordQueue {
             max_samples: u32::try_from(max_samples.max(1)).unwrap_or(u32::MAX),
         };
         // SAFETY: `Self::at`'s; nothing lies in it yet.
-        unsafe { declared.at(table).write(Queue::default()) };
+        unsafe {
+            shape_at(at(table.area(), queue).cast()).write(QUEUE);
+            declared.at(table).write(Queue::default());
+        }
         Some(declared)
     }
 
@@ -608,18 +674,16 @@ impl RecordQueue {
     /// there, by its arena's one holder, for one step at a time. No other step reaches the block,
     /// so a reference formed to a field of it lives beside the arena's.
     fn at(&self, table: &CacheTable) -> *mut Queue {
-        // SAFETY: the block the declaration took, which holds a queue past its head.
-        unsafe { at(table.area(), self.queue).byte_add(GRANULE) }
-            .cast()
-            .as_ptr()
+        queue_in(at(table.area(), self.queue).cast())
     }
 
     /// Admit `body`, asked before its put takes a time or a number: the block its sample needs with
     /// the stamps it will take, taken now. Refused with [`PublishError::ExceedsCacheRoom`], letting
     /// nothing go: under [`Overflow::RefuseNew`] when the queue keeps its depth with what it
-    /// admitted or the arena has no block free that holds it; under [`Overflow::EvictOldest`] when
-    /// it would have none with every sample of the queue let go of. Otherwise the queue's own
-    /// oldest samples go until the block is free: never another queue's.
+    /// admitted or the arena has too few bytes free; under [`Overflow::EvictOldest`] when it would
+    /// have too few with every sample of the queue let go of. Otherwise the queue's own oldest
+    /// samples go until the block is free, never another queue's, and where those alone free none
+    /// the arena's samples are gathered first.
     // Out of line: a put's admission and a keep of a room that reserved nothing admit through this
     // one body.
     #[inline(never)]
@@ -645,14 +709,18 @@ impl RecordQueue {
         if keeps && held >= self.max_samples as usize {
             return Err(refused);
         }
-        let mut evicting = false;
+        let mut moving = None;
         let (record, bytes) = loop {
             if let Some(taken) = take(table, need) {
                 break taken;
             }
             // Asked once: a block that letting every sample go frees is free by the last of them.
-            evicting = evicting || !keeps && self.frees(table, need);
-            if !evicting || !self.evict_oldest(table) {
+            moving = moving.or_else(|| {
+                [false, true]
+                    .into_iter()
+                    .find(|&moving| self.frees(table, need, !keeps, moving))
+            });
+            if !(moving.ok_or(refused)? && gather(table)) && !self.evict_oldest(table) {
                 return Err(refused);
             }
         };
@@ -661,31 +729,36 @@ impl RecordQueue {
         Ok(Reserved { record, bytes })
     }
 
-    /// Whether letting every sample of the queue go frees a block of `bytes` bytes.
-    fn frees(&self, table: &CacheTable, bytes: usize) -> bool {
-        let shape = |block: NonNull<u8>| {
-            // SAFETY: a held block's shape, written by [`take`] and after it under the arena's lock
-            // alone, by the caller that reads it here.
-            unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape) }
-        };
-        let turn = |counted: bool| {
+    /// Whether the arena would have a block of `bytes` bytes free, with every sample of the queue let
+    /// go where `evicting`, and with every queue's gathered where `moving`.
+    fn frees(&self, table: &CacheTable, bytes: usize, evicting: bool, moving: bool) -> bool {
+        let turn = |counted: u32| {
             self.each_at(table, &mut |record| {
-                let shape = shape(record.cast());
-                // SAFETY: as above.
-                unsafe {
-                    shape.write(if counted {
-                        shape.read() | COUNTED
-                    } else {
-                        shape.read() & !COUNTED
-                    })
-                };
+                let shape = shape_at(record.cast());
+                // SAFETY: a kept sample's, the arena's one holder's here.
+                unsafe { shape.write(shape.read() & !COUNTED | counted) };
             });
         };
-        turn(true);
-        // SAFETY: as above.
-        let frees = table.would_hold(bytes, |block| unsafe { shape(block).read() } & COUNTED != 0);
-        turn(false);
-        frees
+        if evicting {
+            turn(COUNTED);
+        }
+        let (mut run, mut most) = (0, 0);
+        table.each_block(&mut |block, len, free| {
+            let shape = if free {
+                COUNTED
+            } else {
+                // SAFETY: a held block's, as above.
+                unsafe { shape_at(block).read() }
+            };
+            if shape & COUNTED != 0 {
+                run += len;
+                most = most.max(run);
+            } else if !(moving && shape & KEPT != 0) {
+                run = 0;
+            }
+        });
+        turn(0);
+        most >= bytes
     }
 
     /// Give back the block [`Self::admit`] took for a put that failed after it and keeps nothing.
