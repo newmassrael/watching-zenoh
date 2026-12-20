@@ -5309,6 +5309,128 @@ mod cut {
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
 
+    /// A reply a member's queryable makes while its group's socket is full and the group's link has
+    /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
+    /// a link's is, and the query's Final still leaves once the socket takes datagrams again: the
+    /// get hears every reply answered `Ok`, which the link kept, and none refused. The CONTROL is
+    /// a reply made with room, answered `Ok` and heard. Turned red by a group's reply answered
+    /// `Ok` though it was dropped (`GroupPush::reply`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_reply_the_groups_socket_has_no_room_for_is_refused_to_its_queryable() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::{AnswerParts, ReplyError};
+        use wz_session_core::reply_sink::ReplyRef;
+
+        /// What a get heard, its callback gone once the get is over.
+        type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        // The datagram its full socket refuses is held for it, so a reply answered `Ok` leaves.
+        let second = GatedMember::open(&network, 2, MulticastSendHold::On);
+        SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
+        let answers: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = Arc::clone(&answers);
+        second
+            .engine
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&second.engine, move |query, out| {
+                        // Past what the link keeps of a full socket: a batch of 2,048 B.
+                        let replies = if query.keyexpr.ends_with("full") {
+                            64
+                        } else {
+                            1
+                        };
+                        for at in 0..replies {
+                            let payload = [at; 512];
+                            let answered = out.send(AnswerParts::put(&payload));
+                            let refused = answered.is_err();
+                            into.lock().unwrap().push(answered);
+                            if refused {
+                                break;
+                            }
+                        }
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second.engine);
+        let ask = |keyexpr: &str| {
+            let heard = Heard::default();
+            let into = Arc::clone(&heard);
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            // Past every wait below, so only the Final ends the get.
+            opts.timeout_ms = 60_000;
+            let issued = first.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    keyexpr,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(opts.ask()),
+                ),
+                None,
+                ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                    into.lock().unwrap().push(view.payload.to_vec());
+                }),
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            heard
+        };
+
+        let heard = ask("demo/group/room");
+        eventually("the get with room to end", || {
+            Arc::strong_count(&heard) == 1
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [[0u8; 512].to_vec()],
+            "CONTROL: heard"
+        );
+        assert_eq!(
+            *answers.lock().unwrap(),
+            [Ok(())],
+            "CONTROL: a reply with room"
+        );
+
+        answers.lock().unwrap().clear();
+        second.full.store(true, Ordering::SeqCst);
+        let heard = ask("demo/group/full");
+        eventually("the queryable to be refused a reply", || {
+            answers.lock().unwrap().last().is_some_and(Result::is_err)
+        });
+        let answered = std::mem::take(&mut *answers.lock().unwrap());
+        let (refused, went) = answered.split_last().expect("one answer at least");
+        assert_eq!(
+            *refused,
+            Err(ReplyError::NoRoom),
+            "after {} answered",
+            went.len()
+        );
+        assert!(went.iter().all(Result::is_ok), "{answered:?}");
+        second.writable();
+        eventually("the get to end by its Final", || {
+            Arc::strong_count(&heard) == 1
+        });
+        let kept: Vec<Vec<u8>> = (0..went.len()).map(|at| [at as u8; 512].to_vec()).collect();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            kept,
+            "every reply answered Ok, and none refused, was heard"
+        );
+        SessionDrive::close(&*second.engine);
+        SessionDrive::close(&*first);
+    }
+
     /// A group's Requests are never kept for room, so where its socket has no room for the Final of
     /// a Request refused for want of a row, the Final waits in the group's row, and a Request
     /// refused while the row's places are taken has its Final dropped and counted as a reply the
