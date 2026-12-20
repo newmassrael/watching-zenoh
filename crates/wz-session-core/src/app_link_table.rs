@@ -1680,9 +1680,6 @@ pub struct AppLinkTable {
     /// The word of the thread inside a call into the program, 0 while none is under way. One word
     /// suffices where it is read: on a bound transport only the drive thread calls the program.
     calling: usize,
-    /// Datagram sends not made since this was last taken, their thread not allowed to call the
-    /// program.
-    sends_not_made: u32,
     /// What the program hands with every group datagram ([`Self::state_datagram_facts`]).
     facts: DatagramFacts,
     /// Group datagrams handed with a destination no open group link keeps, since this was last
@@ -1710,7 +1707,6 @@ impl AppLinkTable {
             drive: 0,
             drive_binders: 0,
             calling: 0,
-            sends_not_made: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
             owed: Owed::NONE,
@@ -1738,16 +1734,6 @@ impl AppLinkTable {
     /// transport.
     pub fn in_call(&self, word: usize) -> bool {
         self.is_bound() && word != 0 && self.calling == word
-    }
-
-    /// Count a datagram send not made because its thread may not call the program.
-    pub fn count_send_not_made(&mut self) {
-        self.sends_not_made = self.sends_not_made.saturating_add(1);
-    }
-
-    /// The datagram sends not made since the last take, counted anew from here.
-    pub fn take_sends_not_made(&mut self) -> u32 {
-        core::mem::take(&mut self.sends_not_made)
     }
 
     /// The program hands `facts` with every group datagram of this transport: from here a group
@@ -1945,6 +1931,12 @@ impl AppLinkTable {
             .find_map(|row| row.link.wake_due.pop())?;
         self.owed.wakes = self.owed.wakes.saturating_sub(1);
         Some(Due::Wake(waker))
+    }
+
+    /// Whether anything is due for a host that may call the program (`calls`) or may not, as
+    /// [`Self::next_due_where`] would hand it out: a wake, or with `calls` a close or a drained.
+    pub(crate) fn has_due_where(&self, calls: bool) -> bool {
+        self.owed.wakes != 0 || (calls && self.owes_calls())
     }
 
     /// Whether anything is due of the links read down: the host then tells the program of them
