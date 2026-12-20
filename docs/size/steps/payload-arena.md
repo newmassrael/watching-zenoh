@@ -405,27 +405,27 @@ its bit back and lets its share go; the channel lets its own share go at its rel
 goes back to the arena once the channel is gone and the program has dropped the last element it
 received.
 
-The default capacity (owner, 2026-12-19; at PA-5, coordinator 2026-12-20) is min(HELD_SAMPLES,
-the most places of the default e whose reservation the build's arena takes while it holds nothing
-else), at least 1 (`placed_channel.rs` `default_capacity`, worked out when the library is
-compiled from `process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`). Until PA-5
-the first term was HELD_LARGE_PAYLOAD_BLOCKS, the payloads of the largest size a program holds at
-once; that limit is retired with the block counts, and HELD_SAMPLES, the samples a program holds at
-once, states the same thing of what a channel holds until the program takes it, so the rule keeps
-its form; a channel of the default options is made in every profile, the smallest among them. No count in the limits divides the arena among several channels: a program with a second
-channel states its capacity or its e, as a zenoh-pico or zenoh-c program states every channel's
-capacity (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `if (capacity < 1) {`).
-Per profile, e = round16(message + key + 16) - 16 and the arena its counts state:
+The default capacity (owner, 2026-12-19; at PA-5, coordinator 2026-12-20) is half the places of
+the default e whose reservation the build's arena takes while it holds nothing else, rounded down,
+at least 1 (`placed_channel.rs` `default_capacity`, worked out when the library is compiled from
+`process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`). Half is the program's:
+the payloads, strings and slices it owns take their blocks from the same arena, so a channel the
+program did not size leaves them room for as much again as it takes. Until PA-5 the rule was
+min(HELD_LARGE_PAYLOAD_BLOCKS, the places), the largest blocks' share given to the channel and the
+small and middle ones' left to the program; with the block counts retired no limit states a share,
+and the arena's bytes alone state it. A channel of the default options is made in every profile,
+the smallest among them. No count in the limits divides the arena among several channels: a
+program with a second channel states its capacity or its e, as a zenoh-pico or zenoh-c program
+states every channel's capacity (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @
+`if (capacity < 1) {`). Per profile, e = round16(message + key + 16) - 16 and the arena its counts
+state:
 
-| profile | e | arena (blocks' area) | admitted | HELD_SAMPLES | default capacity | before PA-5 |
-|---|---|---|---|---|---|---|
-| the limits' defaults | 4,352 | 136,784 | 31 | 18 | 18 | 20 |
-| host-peer, host-peer-ext, host-dtls | 4,352 | 187,984 | 42 | 800 | 42 | 20 |
-| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 800 | 20 | 20 |
+| profile | e | arena (blocks' area) | admitted | default capacity | before PA-5 |
+|---|---|---|---|---|---|
+| the limits' defaults | 4,352 | 136,784 | 31 | 15 | 20 |
+| host-peer, host-peer-ext, host-dtls | 4,352 | 187,984 | 42 | 21 | 20 |
+| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 10 | 20 |
 
-The limits' defaults hold two fewer, the samples they state; the hosts of a 4,096-byte message as
-many as their arena admits, which leaves a default channel's arena nothing else while it is full: a
-program that owns payloads beside a full default channel there states the channel's capacity.
 `placed_channel.rs` `each_named_profile_has_its_default_capacity` holds the three rows.
 
 ## 4. Every wz body the replacement deletes

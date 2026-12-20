@@ -49,22 +49,20 @@ pub const ZEXT_CHANNEL_FULL_REFUSE: zext_channel_full_t = 0;
 /// The oldest held element is dropped for the newest: a ring.
 pub const ZEXT_CHANNEL_FULL_DROP_OLDEST: zext_channel_full_t = 1;
 
-/// The capacity `zext_channel_options_default` writes: [`default_capacity`] of the build's arena
-/// and of the samples its limits state a program holds at once.
-const DEFAULT_CAPACITY: usize = default_capacity(
-    crate::process_pool::BUILT_ARENA_AREA,
-    wz_session_core::caps::HELD_SAMPLES,
-);
+/// The capacity `zext_channel_options_default` writes: [`default_capacity`] of the default
+/// element in the build's arena.
+const DEFAULT_CAPACITY: usize =
+    default_capacity(DEFAULT_ELEMENT_BYTES, crate::process_pool::BUILT_ARENA_AREA);
 
-/// The capacity of the default options where the payload arena's blocks span `area` bytes and the
-/// limits state `held` samples held at once: the fewer of those and of the places of the default
-/// element whose reservation the arena admits at a channel's `new_in` while it holds nothing
-/// else. The limits already state how many samples a program holds, and a channel holds what it
-/// received until the program takes it, so a channel of the default options is made in every
-/// profile, the smallest among them. At least one, the least a channel holds: an arena of no slot
-/// refuses it at `new_in`, as it refuses every channel.
-const fn default_capacity(area: usize, held: usize) -> usize {
-    match crate::bytes::Reservation::slots_within(DEFAULT_ELEMENT_BYTES, area, held) {
+/// The capacity of the default options for elements of `element` bytes where the payload arena's
+/// blocks span `area` bytes: half the places whose reservation the arena admits at a channel's
+/// `new_in` while it holds nothing else, rounded down. The other half is the program's: the
+/// payloads, strings and slices it owns take their blocks from the same arena, so a channel the
+/// program did not size leaves them room for as much again, and a channel of the default options
+/// is made in every profile, the smallest among them. At least one, the least a channel holds: an
+/// arena of no slot refuses it at `new_in`, as it refuses every channel.
+const fn default_capacity(element: usize, area: usize) -> usize {
+    match crate::bytes::Reservation::slots_within(element, area, usize::MAX) / 2 {
         0 => 1,
         slots => slots,
     }
@@ -1428,57 +1426,54 @@ mod tests {
         );
     }
 
-    /// The default capacity is the fewer of the samples the limits state held and the places the
-    /// arena admits, each winning where it is the fewer, and one where the arena holds no slot or
-    /// the limits state no sample. Turned red by a capacity past either term, or of 0
+    /// The default capacity is half the places the arena admits, rounded down, and one where it
+    /// admits fewer than two. Turned red by a default that takes every place, or none
     /// (`default_capacity`).
     #[test]
-    fn the_default_capacity_is_the_fewer_of_the_held_samples_and_the_arenas_places() {
+    fn the_default_capacity_is_half_the_arenas_places() {
         // Four elements' bytes hold three slots, each a head and a granule past its element.
-        let three = 4 * DEFAULT_ELEMENT_BYTES;
-        assert_eq!(default_capacity(three, 20), 3, "the arena the fewer");
-        assert_eq!(default_capacity(three, 2), 2, "the held samples the fewer");
-        assert_eq!(default_capacity(usize::MAX, 7), 7);
-        assert_eq!(default_capacity(0, 20), 1);
-        assert_eq!(default_capacity(DEFAULT_ELEMENT_BYTES, 20), 1);
-        assert_eq!(default_capacity(usize::MAX, 0), 1);
+        let element = DEFAULT_ELEMENT_BYTES;
+        let three = 4 * element;
+        assert_eq!(default_capacity(element, three), 1, "half of three");
         assert_eq!(
-            DEFAULT_CAPACITY,
-            default_capacity(
-                crate::process_pool::BUILT_ARENA_AREA,
-                wz_session_core::caps::HELD_SAMPLES
-            )
+            default_capacity(element, 2 * three),
+            3,
+            "half of six or seven"
         );
+        assert_eq!(default_capacity(element, 0), 1);
+        assert_eq!(default_capacity(element, element), 1);
+        let admitted = crate::bytes::Reservation::slots_within(
+            element,
+            crate::process_pool::BUILT_ARENA_AREA,
+            usize::MAX,
+        );
+        assert_eq!(DEFAULT_CAPACITY, (admitted / 2).max(1));
     }
 
-    /// The default capacity of each named profile, from the arena bytes, the held samples and the
-    /// default element its file states (`configs/profiles/`): the limits' defaults hold 18
-    /// samples in an arena of 31 places of 4,352 bytes; host-peer, host-peer-ext and host-dtls 800
-    /// in one of 42; the profiles of 300,000-byte messages 800 in one of 20 places of 300,256.
-    /// Turned red by a default that is not the fewer of the two (`default_capacity`), or an arena
-    /// laid other than `process_pool::area_of` lays it.
+    /// The default capacity of each named profile, from the arena bytes and the default element
+    /// its file states (`configs/profiles/`): the limits' defaults half of 31 places of 4,352
+    /// bytes; host-peer, host-peer-ext and host-dtls half of 42; the profiles of 300,000-byte
+    /// messages half of 20 places of 300,256. Turned red by a default that is not half the places
+    /// (`default_capacity`), or an arena laid other than `process_pool::area_of` lays it.
     #[test]
     fn each_named_profile_has_its_default_capacity() {
         let area = crate::process_pool::area_of;
-        let capacity = |element, bytes, held| match crate::bytes::Reservation::slots_within(
-            element,
-            area(bytes),
-            held,
-        ) {
-            0 => 1,
-            slots => slots,
+        let places = |element, bytes| {
+            crate::bytes::Reservation::slots_within(element, area(bytes), usize::MAX)
         };
-        assert_eq!(capacity(4352, 137_024, usize::MAX), 31);
-        assert_eq!(capacity(4352, 137_024, 18), 18, "the limits' defaults");
-        assert_eq!(capacity(4352, 188_224, 800), 42, "host-peer-ext");
-        assert_eq!(capacity(300_256, 6_106_304, 800), 20, "host-peer-all");
+        assert_eq!(places(4352, 137_024), 31);
+        assert_eq!(places(4352, 188_224), 42);
+        assert_eq!(places(300_256, 6_106_304), 20);
         assert_eq!(
-            capacity(
-                DEFAULT_ELEMENT_BYTES,
-                crate::process_pool::built_arena_bytes(),
-                wz_session_core::caps::HELD_SAMPLES
-            ),
-            DEFAULT_CAPACITY
+            default_capacity(4352, area(137_024)),
+            15,
+            "the limits' defaults"
+        );
+        assert_eq!(default_capacity(4352, area(188_224)), 21, "host-peer-ext");
+        assert_eq!(
+            default_capacity(300_256, area(6_106_304)),
+            10,
+            "host-peer-all"
         );
     }
 
@@ -2437,15 +2432,16 @@ mod tests {
             }
         }
 
-        /// A channel of the default options is made in an arena of the build's shape. Turned red
-        /// by a default past the build's arena, which refused every channel of the default
-        /// options (`default_capacity`).
+        /// A channel of the default options is made in an arena of the build's shape, and beside
+        /// it the program still owns a payload of the largest message a session delivers and a
+        /// small one. Turned red by a default past the build's arena, which refused every channel
+        /// of the default options, or one that takes the program's half (`default_capacity`).
         #[test]
-        fn a_channel_of_the_default_options_is_made_in_the_builds_arena() {
+        fn a_channel_of_the_default_options_leaves_the_owned_payloads_their_share() {
             in_own_arena(|before| {
                 let channel = Channel::of(&sized(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE, 0))
                     .expect("the default admitted");
-                let owned = [48].map(|bytes| {
+                let owned = [DEFAULT_ELEMENT_BYTES, 48].map(|bytes| {
                     crate::bytes::ByteBuf::copy_of(&vec![0x5A; bytes])
                         .expect("an owned payload beside the channel")
                 });
