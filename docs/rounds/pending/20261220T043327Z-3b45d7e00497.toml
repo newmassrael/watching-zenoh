@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's two texts lie in the payload pools as a string does, and a clone shares them.
+'''
+changes = '''
+wz-capi-pico: bytes.rs, connectivity.rs.
+'''
+verification = '''
+The no-heap sweep reads the same 117 rows on the tip and on its base, rc 0 on both.
+'''
+carry = '''
+A build with link-history-gate stops while an advanced entity is declared, on main as on this tip: three threads wait and none wakes. It is being traced to its cause in its own item.
+'''
