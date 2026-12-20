@@ -1,8 +1,8 @@
 # The send as zenoh-pico's: one lock, one frame, one write
 
-Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. SND-1 landed and
-SND-2a and SND-2c are built and measured. The probes of the other steps are in section 8, which replaces the
-order of section 6.
+Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. Closed after three
+steps, 2026-12-21: SND-1, SND-2a and SND-2c. Section 10 says why the other steps are not built and
+what is left. The probes are in section 8, which replaces the order of section 6.
 
 It stands on the link replacement `LNK` (`links-pico.md`, approved): a link's `write` answers how
 much it took, owes nothing after a call, reads no clock and takes no lock, and the sender writes a
@@ -202,7 +202,7 @@ reaches half of its target.
 | SND-2 | `169e051315`, the one encode alone | +48 / +176 | | not built |
 | SND-3 | `1f19b3a0b3`, the conduit's lock gone | -160 / -384 | -1,076 / -1,963 | not built |
 | SND-4 | `5dcf53aa2f` | -32 / +272 | -2,357 / -4,037 | not built |
-| SND-5 | `10b0284896` | no measurement | -593 / -350 | |
+| SND-5 | `10b0284896` | no measurement | -593 / -350 | not built (section 10) |
 | SND-6 | `37d20ab57c` | +32 / -128 | -407 / -752 | not built; the window's bytes leave with `LNK`'s owed write |
 
 Taken one at a time, a step deletes a body whose callers keep their own ways to it, and the compiler
@@ -337,7 +337,47 @@ frame, so the wire would change. A layout in turn and a count have no window, an
 and for a message that joins one. With `over_slice` answering the bytes counted and not the bytes
 stored it fails.
 
+Counted at `fa4a429671`, SND-2a and SND-2c, package form, instructions an operation:
+
+| | before | at `fa4a429671` | zenoh-pico |
+|---|---:|---:|---:|
+| put | 2,061.0 | 2,035.2 | 2,071.8 |
+| get, asking | 11,957.1 | 11,818.0 | 10,394.6 |
+| get, answering | 10,235.5 | 9,820.9 | 8,859.0 |
+
+"Before" is `45464f6610`, the first part of SND-2c with SND-2a under it.
+
 Not in it: the claim and the handing over. What of them is the place's is about 80 and 105 a message
 and 570 B of api (`RingLend`, `claimed` and the calls of `PushIo` that read one record three ways).
 Until the link owes nothing after a call (`LNK` step 2) the claim has an answer to wait for, so it
 goes after that step. This lane holds it: the place's 185 of a message, after `LNK` step 2.
+
+## 10. Where the replacement ends
+
+Closed after SND-2c. The bodies the other steps name, with zenoh-pico's for the same work, nostd / api,
+whole symbols of the receipts of `3319245c77`:
+
+| step | bodies of wz | wz | zenoh-pico | what deleting gives |
+|---|---|---:|---:|---|
+| SND-4, the session's half of a put | `put_on_links` 627 / 1,163, `decide_put` 1,865 / 1,583, `put_on_dial` 1,963 / 0, `leg_outcome` 131 / 0, `put_on_faces` 0 / 2,543, `write_lane` 0 / 1,161, `LinkLeg::send_on` 0 / 624, `send_to_publish` 0 / 154 | 4,586 / 7,228 | 1,417 / 2,213 | probe `5dcf53aa2f`: -32 / +272 |
+| SND-5, a transport message | `send_lent_on` 1,040 / 700, `hand_close` 171, `send_keep_alive` 86, `write_close_on_this_link` 69, `send_control_lent` 67, `send_unframed` 0 / 63 | 1,433 / 1,156 | 807 / 823 | not measured; its four small bodies hold 307 / 370, and that only if their callers grow by nothing |
+| SND-6, the window | `batch_door` 1,460 / 2,360, `batch_link` 138 / 156, `drain_conduits` 53 / 110, `flush_conduit` 30 / 78, `flush_open_batch` 53 / 53, `begin_drain` 15 / 22, `set_window` 14 / 19 | 1,763 / 2,798 | 464 / 718 | probe `37d20ab57c`: +32 / -128 |
+
+The three together are at most -498 of api: SND-6 as measured, SND-5 unmeasured and its small bodies
+taken whole, SND-4 none. The bound set for going on was -1,500.
+
+What the probe of the whole list (`7dc36f4765`) took and no step landed, api, by symbol:
+
+| bytes | where | why it stays |
+|---:|---|---|
+| 1,221 | `put_on_links` 597, `put_on_faces` 445, `decide_put` 179, where the kept plan stands | without the plan a put costs 2,922.0 instructions |
+| 276 | `admit_chain`, `settle_blocking_expiry` | a chain that asks for its room, a session kept past a spent wait |
+| 177 | `chain_from` | each fragment waits within the message's wait: two tests of a slow link |
+
+What is left, and whose it is:
+
+| left | bytes or instructions | who |
+|---|---|---|
+| the write owed above the link, in `batch_door` and the window | 1,093 / 1,568 at the probe `8e5a71833f` | `LNK-2` |
+| the place's claim and handing over (`RingLend`, `claimed`, the calls of `PushIo`) | 185 instructions a message, 570 B of api | this lane, after `LNK-2` (register row `SND-2`) |
+| the five forms of one value between a row and the place (section 5) | no gain measured | no step |
