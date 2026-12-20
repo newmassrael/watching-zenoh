@@ -4214,9 +4214,9 @@ impl Drop for RowStepping<'_> {
     }
 }
 
-// No row lent where a session has one reader: its pump's wait and `holds_input` lend none. Where
-// reads lead, `holds_input` lends none in the type of the leaders' (`leader_seat::NONE_LENT`), so
-// each build holds one body of `Session::faces_hold_input`.
+// No row lent where a session has one reader. Where reads lead, what lends none does so in the
+// type of the leaders' (`leader_seat::NONE_LENT`), so each build holds one body of what is asked
+// with the rows lent.
 #[cfg(not(wz_leaders))]
 const NONE_LENT: wz_runtime_coop::faces::NoRowsLent = wz_runtime_coop::faces::NoRowsLent;
 
@@ -10090,6 +10090,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.load(Ordering::Acquire) {
             return Err(SessionClosed);
         }
+        if most_us == 0 {
+            self.ask_dials_at_step();
+        }
         let rows = &mut own.room;
         rows.clear();
         let put = put_face_entries(rows, wz_runtime_coop::faces::row_wait(face, face.at()));
@@ -11234,6 +11237,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut dials,
         );
         let put = put_face_entries(&mut own.room, faces);
+        // A face under a dial gives no entry and does not rest, so the walk counts it owing.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let owes = true;
+        if most_us == 0 && owes {
+            self.ask_dials_at_step();
+        }
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.input_held.load(Ordering::Relaxed));
         let Some((faces_look, faces_stack_us)) = put else {
@@ -12082,7 +12091,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The earliest due of the rows, read off each row with nothing of the
-    /// session held: the dues of its entries and its link's due word, the word read anew first
+    /// session held, 0 where a row's link holds input its read took: the dues of its entries and its link's due word, the word read anew first
     /// where its link left it so (`DirectFace::hold_word`), in the reader's seat, as a row's read
     /// slot is the seated reader's: a reader that sits there meanwhile reads it itself, and the row
     /// is due at once until it did. What a program asks between reads; a
@@ -12093,6 +12102,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn rows_due_us(&self) -> u64 {
         let mut due_us = NEVER;
         for face in self.direct.walked() {
+            if face.site.facts().read().holds_input {
+                return 0;
+            }
             if face.word_is_stale() {
                 if let Some(_seat) = self.seat.sit(self) {
                     face.read_word();
@@ -12564,15 +12576,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.words.read.due.pump.set(at_us);
     }
 
-    /// Have each face whose dial is under way looked at by the step the program makes now
-    /// (`SessionDrive::step_once`). A program that drives the session hands in its answer to a
-    /// dial between its steps, and a step bounded at nothing makes no wait that would find that
-    /// answer (`PendingDial::answer_wait`), so the dial's own look time would leave a refusal or
-    /// a link made unread by every step its clock has not moved past.
+    /// Have each face whose dial is under way looked at by the read being made, which is bounded
+    /// at nothing: it waits for no dial's answer, so the dial's own look time would leave a
+    /// refusal or a link made unread by every such read its clock has not moved past. Where a
+    /// walk of the rows tells which are owed a turn, it is asked only where one is.
     ///
     /// The session is held for a row that may be dialling alone: one whose link is not up and that
     /// does not rest, which a row under a dial never does (`Self::look`).
-    pub(super) fn ask_dials_at_step(&self) {
+    fn ask_dials_at_step(&self) {
         let mut held = None;
         for face in self.direct.walked() {
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -12633,22 +12644,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.load(Ordering::Acquire) {
             return (u32::MAX, None);
         }
-        let holds_input = self.faces_hold_input(NONE_LENT);
         let links = usize::from(self.due.links.load(Ordering::Acquire));
         #[cfg(feature = "group")]
-        let (holds_input, links, now_us) = if self.joins_groups {
+        let (groups_hold, links, now_us) = if self.joins_groups {
             let Some(held) = self.live() else {
                 return (u32::MAX, None);
             };
             (
-                holds_input || held.0.groups_hold_input(NONE_LENT),
+                held.0.groups_hold_input(NONE_LENT),
                 links.saturating_add(super::groups_up(&held.0.faces)),
                 0,
             )
         } else {
-            (holds_input, links, now_us)
+            (false, links, now_us)
         };
-        let due_us = if holds_input {
+        #[cfg(not(feature = "group"))]
+        let groups_hold = false;
+        let due_us = if groups_hold {
             0
         } else {
             let now_us = if now_us == 0 {
@@ -12811,12 +12823,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the
     /// face's read last told it (`DirectFace::tell_facts`), read with nothing of the session
-    /// held, a face whose row is `lent` to another read's step passed over: what a program reads
+    /// held: what a program reads
     /// to know a step has work (`Self::holds_input`). A read's wait reads the same in the walk
     /// that gathers its faces' half (`Self::seat_wait`). A test may have every read find it so
     /// (`Takes::input_held`).
     #[inline(always)]
-    fn faces_hold_input(&self, lent: impl RowsLent) -> bool {
+    fn faces_hold_input(&self) -> bool {
         #[cfg(test)]
         if self.takes.input_held.load(Ordering::Relaxed) {
             return true;
@@ -12825,12 +12837,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.direct
                 .walked()
-                .any(|face| !lent.holds(face.at()) && face.site.facts().read().holds_input)
+                .any(|face| face.site.facts().read().holds_input)
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
-            let dial = self.direct.dial();
-            !lent.holds(dial.at()) && dial.site.facts().read().holds_input
+            self.direct.dial().site.facts().read().holds_input
         }
     }
 
@@ -12840,7 +12851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// steps the session reads to know a step now has work, and a simulated world whether the
     /// session rests. Input still in the links' stack is the stack's to tell.
     pub fn holds_input(&self) -> bool {
-        self.faces_hold_input(NONE_LENT) || self.groups_hold_input()
+        self.faces_hold_input() || self.groups_hold_input()
     }
 
     /// Whether a face's read stopped for room, as its read last told it
@@ -16959,6 +16970,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     mark | wz_session_core::due_word::DUE_READ_ANEW,
                     Ordering::Release,
                 );
+            }
+        }
+    }
+
+    /// Tell each row whose link is up whether that link holds input, as the row's read tells it.
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    pub(crate) fn tell_input_held(&self, holds_input: bool) {
+        for face in self.direct.walked() {
+            let facts = face.site.facts();
+            let told = facts.read();
+            if told.established {
+                facts.tell(wz_runtime_coop::faces::ReadFacts {
+                    holds_input,
+                    ..told
+                });
             }
         }
     }
