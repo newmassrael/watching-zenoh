@@ -1,0 +1,195 @@
+# The send as zenoh-pico's: one lock, one frame, one write
+
+Status: design, 2026-12-20, lane `fold-codec`, structural replacement `SND`. Nothing of it is built.
+It waits for the coordinator's answers to section 7.
+
+It stands on the link replacement `LNK` (`links-pico.md`, approved): a link's `write` answers how
+much it took, owes nothing after a call, reads no clock and takes no lock, and the sender writes a
+begun frame to its end under the transmit lock it holds. `TxHalf`, `write_owed`, `owes`, the face's
+`written` and `drained` and `batch_written` are that lane's to delete and are in no step here.
+
+A pair is nostd / api (`pico-client-coop-nostd`, `pico-api-coop-nostd`). wz bytes are whole symbols
+of the size receipts of `04b3e7db12`. zenoh-pico bytes are its symbols in the explain reports, pin
+`6a881c21dad1`. Figures under "measured" come from receipts; every target is an estimate until its
+step has a probe.
+
+## 1. What zenoh-pico does, function by function
+
+| function | B | what it does |
+|---|---:|---|
+| `_z_write` (`net/primitives.c`) | 295 / 295 | the QoS made, the locality judged, the Push made, `_z_send_n_msg`, then the local delivery |
+| `_z_publisher_put_impl`, `_delete_impl` | 446 / 953, 233 / 568 | the options over the publisher's, the write filter asked, `_z_write` |
+| `_z_send_n_msg` (`common/tx.c`) | 443 / 397 | the transport chosen; a client has one link, a peer takes the peer lock and hands its list on |
+| `_z_transport_tx_send_n_msg` and its inner | 1,272 / 1,328 | the transmit lock taken, or tried for a message that may be dropped; a frame opened unless the batch holds data (length bytes, number, header); the message encoded once; flushed when express or not batching, else counted; past the buffer, the batch flushed and the message encoded again, or fragmented when it was alone |
+| `_z_transport_tx_send_fragment`, `__unsafe_z_serialize_zenoh_fragment` | 396, 194 | the message encoded into a buffer of its own, then fragment by fragment into the link's, each flushed |
+| `__unsafe_z_prepare_wbuf`, `__unsafe_z_finalize_wbuf`, `_z_link_send_wbuf` | 78, 72, 252 | the length reserved, the length written, the buffer written whole |
+| `_z_sn_increment`, `_z_sn_half` (`transport/utils.c`) | 8, 7 | the next number |
+| `_z_transport_tx_send_t_msg`, `_z_send_t_msg`, `_z_link_send_t_msg` | 408 / 424, 46, 247 | a transport message through the same buffer; the last before a transport stands |
+| `_z_send_close`, `_zp_unicast_send_keep_alive` | 60, 46 | the message made, `_z_send_t_msg` |
+| `_z_send_n_batch`, `_z_transport_start_batching`, `_stop_batching`, `zp_batch_start`, `_flush`, `_stop` | 260 / 514, 62, 35, 25, 29, 53 | the flag set, the flush of the one buffer |
+| `_z_transport_common_clear` (`common/transport.c`) | 33 | the buffers and locks freed |
+
+One record is written to (`_wbuf`), under one lock (`_mutex_tx`), by one encode. The send reads no
+clock. No function asks for room, keeps a chain for later or tries a link twice.
+
+## 2. Where wz does the same work
+
+| work | bodies of wz | wz | after `LNK`, measured | zenoh-pico |
+|---|---|---:|---:|---:|
+| the session's half | `put_on_links` 629 / 1,154, `decide_put` 1,814 / 1,619, `put_on_dial` 2,183 / 0, `put_on_faces` 0 / 2,620, `write_lane` 0 / 1,112, `FaceSite::lend` of its step 0 / 1,133, `send_to_publish` 0 / 154, `leg_outcome` 131 / 0 | 4,757 / 7,792 | 4,757 / 7,637 | 1,417 / 2,213 |
+| a message into a frame, the frame out | `dispatch_network_message_in` 659 / 891, `TxRoute::write` 3,285 / 512, `push_within` 0 / 1,715, `chain_from` 0 / 1,838, `RingLend::lend` 663 / 682, `count` 30, `send_batch` 306 / 368, `emit_on_link` 190 / 191, `batch_from` 61 / 69, `release` 87 / 34, `offer_held` 0 / 180, `room_behind_held` 0 / 170, the calls of `PlaceIo`, `PushIo` and `TxNumbers` 0 / 1,182 | 5,281 / 7,862 | 5,276 / 7,863 | 2,279 / 2,335 |
+| a transport message | `send_lent_on` 1,019 / 302, `send_control_lent` 55 / 67 with its writer 0 / 492, `send_keep_alive` 135, `hand_close` 234, `write_close_on_this_link` 0 / 70 | 1,443 / 1,300 | the same | 807 / 823 |
+| the batch window | `batch_door` 1,658 / 2,781, `batch_link` 205 / 227, `drain_conduits` 52 / 89, `flush_conduit` 56 / 82, `set_window` 14 / 19, `begin_drain` 15 / 22 | 2,000 / 3,220 | 907 / 1,652 | 464 / 718 |
+| a wait spent | `settle_blocking_expiry` | 85 / 119 | the same | 0 |
+| the send | | 13,566 / 20,293 | 12,468 / 18,571 | 4,967 / 6,089 |
+
+The encoders (`write_publication`, `lay_push`, `PushWire`, `EncodeBuf::append`) are the codec job's,
+which wz holds even, and the C doors (`write_family`, `SendParts`) are the doors job's: neither is
+counted here. The "after `LNK`" column is the probe `probe/put-write-in-call` (`8e5a71833f`), which only
+stubs the owed write out: the probe as a whole is -2,037 / -3,891 B, RAM 0. It has no bound on the
+wait and drops nothing for room, so `LNK` itself will give some of that back.
+
+## 3. The first question: what `LNK` leaves without a use
+
+| file | what loses its use | what does not |
+|---|---|---|
+| `link_life.rs` (2,249 in the nostd job) | one question, `read_departure`'s `owes` | the rest. It is the automaton of the dial, the handshake and the departure. It holds no state of the send and asks for no room, so this replacement takes nothing out of it |
+| `drive.rs` (2,285) | nothing | it reads. Its one send, the owed KeepAlive, is the lease lane's |
+| `session_actions.rs` (5,272) | where a send ends in its call: the answers `Dispatched::NoRoom` and `Chain` with the loop of `put_by` over them, `asked_pass`, `refused_for_room`, `room_refused`, `chain_sender`, the stages `Probe`, `Spent` and `ToEnd` with `HeldRoom`, `tx_slot_claimable` | `settle_blocking_expiry`: the policy that keeps a session past a spent wait (`tx-expiry-keeps-session`) is a capability |
+| `transport_tx.rs`, `send_place.rs` | `RingLend`, `LentFrame`, `RingFrame`, `batch_slots`, `Handover`, `Reserved`, the room asked inside the place | the batch, its number, the chain |
+| `tx_deadline.rs` (288 / 548 by line) | the arithmetic of fragments and probes | the one bound of the wait |
+| `engine/room_wait.rs` | in the images nothing is left to delete but 301 B of api, the answer kept in `SendWait`: every body of the wait is already out of a build whose sends end in their call | see 3.1 |
+
+### 3.1 `room_wait.rs`
+
+| body | nostd, api | the package profile (`host-peer-ext-admin`) |
+|---|---:|---:|
+| the pass over a send's faces (`SendPass`) | 0 | 1,419 |
+| `passes_until_room` | 0 | 1,190 |
+| `spend_at_links`: the deadline of each link, two clock reads a pass | 0 | 800 |
+| `write_owed_now`, called by it | 0 | 478 |
+| `wait_owed`, the wait itself | 0 | 265 |
+| `LaterPass` | 0 | 18 |
+| together | 0 | 4,170 |
+
+They stand only where the profile names `reader-never-waits`. Waiting at the one lock of a link's
+send place deletes all six, the lines a send stands in, the deadline spent per link beside the
+session's, and the look of 1 ms (`ROOM_LOOK_MS`, `LOOK_US`). The look `da38f7563f` has just fixed is
+the app link's own and stays.
+
+The condition that one blocked link stops no other link's send holds so: the lock is the link's, not
+the session's. A send to several faces first writes each face whose lock is free and whose socket
+takes bytes, then waits in place for the others, one after the other. A send to another link alone
+never meets the blocked one's lock.
+
+What a program loses is `reader-never-waits` itself: the read that answers on a blocked link waits for
+that link's lock, so two sessions whose reads fill each other's streams stop until the bound
+(clause 6 of `docs/design/reader-stops-for-room.md` section 7). That is a capability, so it is
+question 1 of section 7 and no step.
+
+## 4. Locks and clocks of a put
+
+| taken on the way of one put | where | images | after |
+|---|---|---|---|
+| the send lock of the session | `send_to_publish`, the kept put | api, once | stays: zenoh-pico's `_mutex_tx` |
+| the session's lock | `Fresh::live`, a put that is not a kept one | once | stays for a put whose row moved; a kept put takes none |
+| the place of the face | `FaceSite::lend` of `write_face`; `on_dial` in nostd | once a face | stays, as zenoh-pico's peer lock |
+| the conduit | `TxRoute::push`, with the flag of its sender (`SenderInside`) | once a face | deleted where the send lock or the place is held: every sender has it already (SND-3) |
+| the link's send half | `TxHalf::hold` in the room asked, the record lent and the hand-over | three a face | `LNK` |
+
+| clock read | where | images | after |
+|---|---|---|---|
+| the wait for room | `PosixTcpSocket::wait_writable`, before and after its poll | only when the socket is full | `LNK` |
+| the wait of a pass | `spend_at_links` | package: two a pass | question 1 |
+| the stamp of the last send | `TxRoute::emit` (`stamp_sent`) | package | with `emit` (SND-1): stamped where the frame is written, once a frame and not once a put of a window |
+| the gate of a link's history | `key_of` (`gated_by`) | package | stays, its feature's |
+| the pace of a datagram link | `TxRoute::tell_time` | package | stays, its feature's |
+
+A put of the images reads no clock while its link has room. The package's counts per put (locks,
+clocks, table lookups) are not split by body here: no run of the opcount names them by caller yet.
+
+## 5. What a publisher's row holds, and what each put makes again
+
+| | in the row since the declaration | made again at each put |
+|---|---|---|
+| the key | its text, its row in the key table | looked up by `leg_of` (`named_at`) and asked whether every link knows its id (`names_everywhere`); a kept put has it |
+| the head | `PutHead`: the Push header, the id, the QoS extension and the Put header, at most 8 bytes | compared with the key (`names`) in `push_on` |
+| how it rides | the levels, packed in one word | unpacked to `QosLevels`, to `PlainPutParams`, to `SendAs` with `PushMetadata`, to `Conduit` with `QosLevel`, to `Lane` with `FrameHead`: five forms of one value |
+| whether it is dropped | the same word | asked of `drops_put`, of `Outbound::droppable` and of `PushDeadline` |
+| the encoding | id and schema | laid by `FilterFacts::options` for a put with any option |
+| the faces it reaches | a kept put's set (api); nothing in nostd | `faces_reached`, `up_alone` |
+
+The row already holds all zenoh-pico computes at a declaration. What is made again is the five
+forms. SND-4 hands the row's `SendAs` and head to the place as they are and deletes the forms between.
+
+## 6. The structure
+
+A put takes the send lock, reads its row, and for each face writes length, frame, head and value
+into the link's one record, then writes the record out unless the window is open. One body for each of
+zenoh-pico's:
+
+| body that stays | zenoh-pico's | now | target | why it stays larger |
+|---|---|---:|---:|---|
+| `put_on_links`, with `put_on_dial` or `put_on_faces` and `write_lane` behind it, and `decide_put` | `_z_publisher_put_impl`, `_z_write`, `_z_send_n_msg` | 4,757 / 7,792 | 2,400 / 3,600 | a key's id is used only where every link knows it; api: the groups beside the faces |
+| `TxRoute::write`, with `push_within` | `_z_transport_tx_send_n_msg`, `__unsafe_z_prepare_wbuf` | | 1,450 / 1,600 | the budget of a frame, the ring of numbers and the peer's reassembly cap read for each link, and the loss told to the sender |
+| `PlaceState::chain_from` | `_z_transport_tx_send_fragment`, `__unsafe_z_serialize_zenoh_fragment` | | 700 / 800 | a chain cut short is ended with its drop marker |
+| `send_batch`, with the sender's loop of `LNK` | `__unsafe_z_finalize_wbuf`, `_z_link_send_wbuf` | | 450 / 500 | the bound of the wait, and the message dropped without room |
+| (the three above together) | | 5,281 / 7,862 | 2,600 / 2,900 | |
+| `send_lent_on`, with its three makers | `_z_transport_tx_send_t_msg`, `_z_link_send_t_msg`, `_z_send_close`, `_zp_unicast_send_keep_alive` | 1,443 / 1,300 | 850 / 950 | a KeepAlive and a Close wait for no window |
+| `batch_door`, with `flush_conduit` | `_z_send_n_batch` and the five doors | 2,000 / 3,220 | 500 / 900 | api: the groups' windows |
+| `settle_blocking_expiry` | | 85 / 119 | 85 / 119 | the policy |
+| the send | | 13,566 / 20,293 | 6,435 / 8,469 | zenoh-pico 4,967 / 6,089 |
+
+The targets above zenoh-pico's bytes are the reasons of the last column and no more: a step that ends
+over its row's target says which line of it is over before it lands.
+
+RAM: `LinkTx::batch_slots`, `PlaceState::claimed` and the conduit's sender flags go; nothing is added.
+Instructions: each step deletes calls and questions of a put and adds none. The put stands at 2,275.8
+against 2,072.3, and no step may raise it.
+
+### Steps
+
+One replacement, each step measured on its own and recorded in the row `SND-1`. A step whose probe
+does not show its body leaving the image is not built.
+
+| step | what changes | deletes | its probe |
+|---|---|---|---|
+| SND-1 | the frame is written in the link's record, reached by the link's `lend_in`, and handed on by `send_batch` | `RingLend` (`lend`, `hand_on`, `count`), `LentFrame`, `RingFrame`, `emit`, `emit_on_link`, `Handover`, `batch_slots`, `PlaceIo::offer_lent`, `offer`, `release`, `wait_room`, `PushIo::claim`, `reserve`, `holds_claim`, `unlent`, `reopened`: 883 / 1,574 B by symbol | `probe/put-record` |
+| SND-2 | one encode. A frame is opened if the batch is empty, the message written, and past the room the batch leaves and the message is written again, or goes as a chain when it was alone | the second encode of `push_within`, `push_whole`, the room asked twice there, `offer_held`, `room_behind_held`, `admit_chain` | `probe/put-one-encode` |
+| SND-3 | one dispatch. The conduit's number and batch are reached under the lock the sender holds | `put_by`, `asked_pass`, the stages and answers of section 3, the conduit's lock and `SenderInside` | `probe/put-one-dispatch` |
+| SND-4 | the row's `SendAs` and head go to the place as they are | `PutFacts`, `Decided`, `Publication`, `PushParts`, `PlainPutParams` on this path, the second and third question whether a put is dropped | `probe/put-row-form` |
+| SND-5 | a transport message is written by `send_lent_on` alone | `send_unframed`, `hand_close`'s and `write_close_on_this_link`'s own path, `send_control_lent` as a layer | `probe/put-one-control` |
+| SND-6 | the window is one flag and one flush | `batch_link`, `BatchSteps`, `WindowStepped`, `begin_drain` | `probe/put-window` |
+
+SND-1 waits for `LNK` step 1. The others are probed now, on the tree as it is. Each names the same
+files as the one before it, so they land in this order.
+
+The branches taken over: of `put-one-record-1220` the put's content recorded once and lent to each
+link (`4baab99628`, `774fcb4017`) is SND-4's shape and is read there first. `put-send-1220` and
+`tx-actions-1219-14` are read commit by commit at the step that deletes the body they touch; nothing
+of them is taken as it is.
+
+### Tests
+
+Those that hold the contract stay as they are: `ends_in_the_call.rs` (a put that waits holds no
+reader; a blocking put waits no longer than the bound), `send_place.rs` (a push without room is
+answered before it is numbered), `listen.rs` (a put held behind a send on one face is kept for the
+other). Added red before their step: a message past the batch leaves the batch first and is written
+once more under the next number; a chain ended short is followed by a frame the peer takes; a Close
+in an open window leaves after what the window holds.
+
+## 7. What the coordinator decides before code
+
+1. **The ring of a build that names `reader-never-waits`.** `LNK` keeps it there (its section 6, 2), so
+   SND-1 and SND-3 take `RingLend` and the stages out of the images while the source still holds them
+   for the package profile. One body in the source needs that profile to leave the capability:
+   `face-send-places`, which now implies it, would stand alone, and the 4,170 B of section 3.1 go.
+   Recommended, if the package can do without a read that never waits. If it cannot, the two forms
+   stay and the images alone gain.
+2. **The send lock of api.** It is one for the session, as zenoh-pico's, so in api a link that is
+   blocked holds every other link's send up to the bound today (clause 5 of the contract). The
+   condition of section 3.1 holds only where each face has its own lock. Recommended: api keeps the one
+   lock, as the reference does, and the condition is the package form's.
+3. **A droppable message.** zenoh-pico drops it only where the lock is held, and then blocks on a full
+   socket. wz drops it after `wait_before_drop` too. Recommended: kept, as one wait before the frame
+   is numbered, in `send_batch`'s loop.

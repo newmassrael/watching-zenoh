@@ -1,0 +1,12 @@
+title = "a put written as one frame under one lock into the link's record, by one body a job"
+design = "docs/size/steps/send-pico.md"
+section = "6"
+status = "not-started"
+families = ["transport", "sessions"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# Estimated: the targets of the design's section 6 against the symbols after LNK-1, which its first
+# step waits for (nostd 12,468 to 6,435, api 18,571 to 8,469). No step of it has a probe yet.
+estimate = [6000, 10100]
+deletes = ["RingLend::lend", "RingLend::count", "TransportTx::emit_on_link", "PlaceState::offer_held", "PlaceState::room_behind_held", "SessionLinkActions::put_by", "SessionLinkActions::asked_pass", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::send_control_lent", "engine::batch_link", "BatchSteps", "SenderInside"]
+after = []
