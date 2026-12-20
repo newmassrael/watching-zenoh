@@ -1195,6 +1195,11 @@ pub const Z_KEYEXPR_INTERSECTION_LEVEL_INCLUDES: z_keyexpr_intersection_level_t 
 /// They are equal.
 pub const Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS: z_keyexpr_intersection_level_t = 3;
 
+/// The bytes of a key past its row: padding, which a typed write of the key leaves uninitialized.
+const PAST_ROW: core::ops::Range<usize> = core::mem::offset_of!(DeclaredKeyexpr, row)
+    + core::mem::size_of::<Option<wz_session_core::session_tables::KeyexprHandle>>()
+    ..core::mem::size_of::<DeclaredKeyexpr>();
+
 /// Write `key` where the program holds it, `dst`, replacing whatever `dst` held: its first five
 /// words are the key ([`DeclaredKeyexpr`]), which the program owns from here on, and its sixth is
 /// written zero, so a program that copies or compares the struct whole reads no word left
@@ -1210,14 +1215,11 @@ unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr) {
     // assertions beside `DeclaredKeyexpr`), and holds nothing to let go of.
     unsafe {
         at.write(key);
-        // The key's bytes past its row are padding, which the write leaves uninitialized: they
-        // lie in the first word of `_pad`, which the program copies and reads as the word it
-        // declares, so they are written zero as the word past the key is.
-        let end = core::mem::offset_of!(DeclaredKeyexpr, row)
-            + core::mem::size_of::<Option<wz_session_core::session_tables::KeyexprHandle>>();
+        // The key's bytes past its row lie in the first word of `_pad`, which the program copies
+        // and reads as the word it declares, so they are written zero as the word past the key is.
         dst.cast::<u8>()
-            .add(end)
-            .write_bytes(0, core::mem::size_of::<DeclaredKeyexpr>() - end);
+            .add(PAST_ROW.start)
+            .write_bytes(0, PAST_ROW.len());
         core::ptr::addr_of_mut!((*dst)._pad[1]).write(0);
     }
 }
