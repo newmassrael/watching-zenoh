@@ -9259,6 +9259,8 @@ mod searches {
         every_schedule(|_| {
             let network = Arc::new(Network::default());
             let member = open_member(&network, 1, member_config(1, GROUP)).expect("it joins");
+            #[cfg(wz_owners)]
+            crate::tests::sim::owned_in_the_search(&member);
             let filter = member
                 .declare_write_filter(
                     FilterPlane::Subscribers,

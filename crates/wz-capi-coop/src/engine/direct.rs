@@ -9543,7 +9543,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The pool of owners the session gives its faces to: the process's, or one a test gave it
     /// (`Self::use_pool`).
     #[cfg(wz_owners)]
-    pub(super) fn pool(&self) -> &'static super::owners::OwnerPool {
+    pub(crate) fn pool(&self) -> &'static super::owners::OwnerPool {
         #[cfg(test)]
         {
             let given = self.test_pool.load(Ordering::Acquire);
@@ -9568,7 +9568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     feature = "driven-reader"
                 )
             ),
-            all(feature = "group-host", target_os = "linux")
+            all(feature = "group-host", target_os = "linux"),
+            all(feature = "threads", feature = "model")
         )
     ))]
     pub(crate) fn use_pool(&self, pool: &'static super::owners::OwnerPool) {
