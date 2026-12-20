@@ -16743,6 +16743,16 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a mode prints what its function gives",
            mode("--build-cargo-args", "coop", "app-transport")
            == (0, build_cargo_args("coop", ["app-transport"], pico_table) + "\n"))
+    # Red if a run ends its lines as the host's python does: the run is given a stdout that writes
+    # CRLF, as a Windows one does, before this file is its program.
+    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
+                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--build-cargo-args", "coop", "app-transport"],
+                          capture_output=True, check=False)
+    expect("a mode ends its lines with LF where the host's python writes CRLF",
+           (done.returncode, done.stdout)
+           == (0, (build_cargo_args("coop", ["app-transport"], pico_table) + "\n").encode("utf-8")))
     try:
         coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
                                              dict(os.environ)))
@@ -17226,8 +17236,15 @@ def main() -> int:
         return 0
 
 
+def end_lines_with_lf() -> None:
+    """Print LF line ends on every host. A shell reads a mode's answer by lines, and python ends them
+    with CRLF on Windows, where the CR stays on the value the reader takes."""
+    sys.stdout.reconfigure(newline="\n")
+
+
 if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
+    end_lines_with_lf()
     sys.exit(main())
