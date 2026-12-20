@@ -37,6 +37,10 @@ const CASES: [(WireDialect, WhatAmI); 4] = [
     (WireDialect::Pico, WhatAmI::Peer),
 ];
 
+/// Whether a link keeps what its stream did not take of a put and writes it at a later step, or at
+/// its close. Where none does a put is written whole in its own call, or refused there.
+const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
+
 /// The reliable, blocking put of the `n`th value to the session's remote faces.
 fn put(engine: &IpEngine, n: usize) -> Result<usize, FanoutError> {
     let value = [u8::try_from(n).expect("a few puts")];
@@ -76,9 +80,10 @@ fn heard(router: &StandIn) -> usize {
 }
 
 /// Reliable puts made to a peer that reads one message each time a sender waits for its room all
-/// reach it, the last of them, which the stream still owes when the session closes, written by
-/// the close once the peer reads again: in zenoh-pico's dialect, whose close writes no Close, as
-/// in zenoh's. The CONTROL is the peer before the close, which read every put but the owed one.
+/// reach it, the last of them, which a link that keeps a rest still owes when the session closes,
+/// written by the close once the peer reads again: in zenoh-pico's dialect, whose close writes no
+/// Close, as in zenoh's. The CONTROL is the peer before the close, which read every put but the
+/// owed one.
 /// Turned red by a close that lets a link go without writing what it holds where its peer is told
 /// nothing (`LinkSupervisor::end_faces` in `wz-runtime-coop`), which loses the last put.
 #[test]
@@ -96,14 +101,15 @@ fn a_close_writes_the_puts_it_accepted_in_either_dialect() {
                     "CONTROL {dialect:?} as {whatami:?}: put {n} accepted"
                 );
             }
-            assert!(
+            assert_eq!(
                 engine.owes_write(),
-                "CONTROL {dialect:?} as {whatami:?}: the stream owes the last put"
+                KEEPS_REST,
+                "CONTROL {dialect:?} as {whatami:?}: whether the stream owes the last put"
             );
             sim.turns_to_rest();
             assert_eq!(
                 heard(&router),
-                PUTS - 1,
+                PUTS - usize::from(KEEPS_REST),
                 "CONTROL {dialect:?} as {whatami:?}: the peer read every put but the owed one"
             );
             // The peer reads again while the close waits for the stream's room.
@@ -121,8 +127,9 @@ fn a_close_writes_the_puts_it_accepted_in_either_dialect() {
 
 /// A close whose stream never has room again ends within the link's close window, which is below
 /// the session's lease, in either dialect: the close waits for a slow peer and not for one that
-/// reads nothing, and what the stream did not take is not written. The CONTROL is the put the
-/// stream owes before the close. Turned red by a close that waits without bound on a stream that
+/// reads nothing, and what the stream did not take is not written. A close with nothing to write, no
+/// put owed and no Close of its dialect's, waits for no room. The CONTROL is the put the stream owes
+/// before the close, where a link keeps a rest. Turned red by a close that waits without bound on a stream that
 /// takes nothing, or by one that does not wait at all where its peer is told nothing
 /// (`LinkSupervisor::end_faces`).
 #[test]
@@ -133,17 +140,21 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
             let lease_us = sim.config().lease_ms * 1000;
             let (router, engine) = opened(&sim, dialect, whatami);
             sim.withhold_room(STAND_IN_AT);
-            assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
-            assert!(
+            if KEEPS_REST {
+                assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+            }
+            assert_eq!(
                 engine.owes_write(),
-                "CONTROL {dialect:?} as {whatami:?}: the stream owes the put"
+                KEEPS_REST,
+                "CONTROL {dialect:?} as {whatami:?}: whether the stream owes the put"
             );
             let before_us = sim.clock().now_us();
             SessionDrive::close(&*engine);
             let waited_us = sim.clock().now_us() - before_us;
-            assert!(
+            assert_eq!(
                 waited_us > 0,
-                "{dialect:?} as {whatami:?}: the close waited for the stream's room"
+                KEEPS_REST || dialect.tells_peers_of_a_close(),
+                "{dialect:?} as {whatami:?}: whether the close waited for the stream's room"
             );
             assert!(
                 waited_us < lease_us,
@@ -205,7 +216,8 @@ fn a_put_its_door_took_before_the_close_began_is_sent() {
 /// either dialect: a peer that is gone holds no read of the session, and so none of the session's
 /// other faces, for the close's window, which a live peer's close is given. The clock moves past
 /// the lease at once, as on a host that slept, and the next read finds the end. The CONTROL is the
-/// put the stream owes when the lease runs out. Turned red by a close of a link lost to its lease
+/// put the stream owes when the lease runs out, where a link keeps a rest; where none does the Close
+/// alone finds the stream full. Turned red by a close of a link lost to its lease
 /// that waits for its stream's room (`SessionLinkActions::lease_lost`).
 #[test]
 fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
@@ -219,10 +231,13 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
             let lease_ms = sim.config().lease_ms;
             let (router, engine) = opened(&sim, dialect, whatami);
             sim.withhold_room(STAND_IN_AT);
-            assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
-            assert!(
+            if KEEPS_REST {
+                assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+            }
+            assert_eq!(
                 engine.owes_write(),
-                "CONTROL {dialect:?} as {whatami:?}: the stream owes the put"
+                KEEPS_REST,
+                "CONTROL {dialect:?} as {whatami:?}: whether the stream owes the put"
             );
             router.freeze();
             sim.advance_ms(lease_ms + 1);
