@@ -466,7 +466,7 @@ impl Parts {
 fn a_record_is_read_back_as_its_sample() {
     let source = SourceInfo::new(&[1, 2, 3], 7, 42);
     let longest = SourceInfo::new(&[6; 16], u32::MAX, u32::MAX);
-    let (mut written, mut keys) = (0, Vec::new());
+    let mut written = 0;
     for key in ["", "demo/a"] {
         for (kind, reliability) in [
             (SampleKind::Put, Reliability::Reliable),
@@ -500,9 +500,9 @@ fn a_record_is_read_back_as_its_sample() {
                                 let record = NonNull::new(at.as_mut_ptr().cast::<Record>())
                                     .expect("a vector's buffer");
                                 // SAFETY: the vector is as long as the record and on its alignment.
-                                let (read, read_keys) = unsafe {
+                                let read = unsafe {
                                     Record::write(record, &sample, 0);
-                                    (Parts::of(&Record::view(record)), Record::keys(record))
+                                    Parts::of(&Record::view(record))
                                 };
                                 assert_eq!(read, Parts::of(&sample));
                                 assert_eq!(
@@ -515,9 +515,10 @@ fn a_record_is_read_back_as_its_sample() {
                                     spare.into_iter().all(|byte| byte == 0xEE),
                                     "nothing past it"
                                 );
-                                keys.push(read_keys);
+                                #[cfg(feature = "advanced-recovery")]
                                 assert_eq!(
-                                    read_keys,
+                                    // SAFETY: the record written above.
+                                    unsafe { Record::keys(record) },
                                     (
                                         source_info.map_or(0, |by| by.sn),
                                         timestamp.map_or(0, |(time, _)| time)
