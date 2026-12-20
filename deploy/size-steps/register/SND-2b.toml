@@ -8,5 +8,7 @@ families = ["transport", "publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "fold-codec"
 # A lock a put, not bytes: the put's send locks go from three to two with it, as zenoh-pico's.
+# Measured with the read's bounded wait, fe5dcfb5c7 (b049131ccd over main 5a0250d50b): nostd -1,024,
+# pdef -1,448, api -1,592, ship -1,912, RAM 0.
 deletes = []
 after = ["LNK-2a"]
