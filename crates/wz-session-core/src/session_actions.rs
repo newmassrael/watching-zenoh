@@ -20180,7 +20180,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         // Under `session-slot` the bundle holds its own link and there is no
         // aggregation set to leave (a slot holds exactly one link).
         #[cfg(all(feature = "transport-multilink", not(feature = "session-slot")))]
-        a.del_link(&a.link);
+        let alone = a.del_link(&a.link) == 0;
+        #[cfg(not(all(feature = "transport-multilink", not(feature = "session-slot"))))]
+        let alone = true;
+        // What a batch window holds when the session's last link goes leaves with that link, as
+        // the Close a failing link owes drains it (`Self::write_close_on_this_link`): a frame the
+        // link no longer writes is counted lost in its life (`SendPlace::settle`), not forgotten
+        // uncounted with the session, nor carried to the next life's peer. Only conduits no
+        // sender holds: one may be waiting for room under its lock, and its own push settles
+        // what it holds. A link that leaves an aggregate leaves the window to the links that stay.
+        #[cfg(feature = "transport-batching")]
+        if alone {
+            let _ = a.route().drain_conduits(&|_| true, false);
+        }
+        #[cfg(not(feature = "transport-batching"))]
+        let _ = alone;
         // An intent of the step: the holder closes the link after it (`carry_link_intents`).
         self.link()
             .intents
