@@ -2448,7 +2448,7 @@ fn a_step_that_found_nothing_ends_at_its_wait() {
 /// A link that owes its stack a write has its row turned by each step, whatever the step's wait
 /// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
 /// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
-/// write owed (`Session::face_entries` leaving `SiteFacts::owes_write` out of what it owes).
+/// write owed (`Session::face_entries` owing nothing to a row that waits for its room).
 #[cfg(all(feature = "threads", feature = "push", feature = "listen"))]
 #[test]
 fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
@@ -2494,9 +2494,8 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
 /// asked to end have their rows turned by the next step though its wait finds nothing: no input of
 /// the link's own ends that wait, so a step that ended there would leave the message, or the close,
 /// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
-/// that ends at its wait with one of them owed (`Session::step_unwaited` without
-/// `ReadFacts::waits_for_buffer` or the entry that is none, `Session::look_unwaited` without
-/// `EndFlags::over`, or `Session::face_entries` reading either no more).
+/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row that
+/// gives no entry or is left unnamed, or `Session::look_unwaited` without `EndFlags::over`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {

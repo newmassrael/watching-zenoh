@@ -12178,22 +12178,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read = facts.read();
         pass.every
             || pass.ready.contains(face.words.row)
+            || facts.wait().is_none()
             || read.holds_input
-            || Self::step_unwaited(facts, read)
+            || read.waits_for_buffer
+            || facts.owes_write()
             || due
-    }
-
-    /// Whether a row of `facts`, `read` what they say its read told, is owed a step that no entry
-    /// of a wait brings: it gives none a wait could find, waits for another link's buffer, or owes
-    /// its stack a write. A wait that found nothing leaves such a row to the pass after it
-    /// (`Self::face_entries`).
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    #[inline(always)]
-    fn step_unwaited(
-        facts: &wz_runtime_coop::faces::SiteFacts,
-        read: wz_runtime_coop::faces::ReadFacts,
-    ) -> bool {
-        facts.wait().is_none() || read.waits_for_buffer || facts.owes_write()
     }
 
     /// Whether `face`'s row is owed a look that no entry of a wait and no time of its life bring:
@@ -12683,8 +12672,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// rows' dues (`Self::row_due_us`), each link's word read anew first where its link left it so,
     /// and sets `dials` where a face gives no entry and the stack's dials name their answers: its
     /// dial may be under way, whose entry the session's half puts (`Timing::own_waits`). It sets
-    /// `owes` where the next pass owes a face a turn whatever the wait finds, as the turn itself
-    /// reads it (`Self::row_turn`).
+    /// `owes` where the next pass may owe a face a turn whatever the wait finds, as the turn itself
+    /// reads it (`Self::row_turn`): the life ended or left a placing, or the row gives the wait
+    /// more or less than an entry for the link's input (none, or its room too).
     #[cfg(not(wz_one_face_read))]
     #[inline(always)]
     fn face_entries<'s>(
@@ -12705,13 +12695,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "listen", feature = "group"))]
                 face.hold_word();
                 *due_us = (*due_us).min(self.row_due_us(face));
+                let entry = wz_runtime_coop::faces::row_wait(face, face.at());
+                // An entry for the link's input alone tells the read all a step of it waits for.
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 {
+                    use wz_runtime_coop::faces::FaceEntry;
                     *owes |= !face.words.read.marks.rests()
                         && (Self::look_unwaited(face)
-                            || Self::step_unwaited(face.site.facts(), face.site.facts().read()));
+                            || !matches!(entry, Some(FaceEntry::Wait { on, .. }) if !on.room));
                 }
-                let entry = wz_runtime_coop::faces::row_wait(face, face.at());
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
                     *dials |= Self::DIALS_ANSWER && entry.is_none();
