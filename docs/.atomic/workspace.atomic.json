@@ -7664,6 +7664,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6688": {
+      "decision_summary": "No queued item is judged alone beside the round until bx makes that judgement's commits as the repository's identity.",
+      "changes_bullets": [
+        "[land] alone is false again in bx.toml, with the reason."
+      ],
+      "verification_bullets": [
+        "The account of returned item 3249 shows gate 0c of the pre-push hook refusing a commit by bx-land@localhost that the judgement made; the commits of the item carry the identity of the repository."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx is asked to give the judgement the identity of the round; the setting comes on again after that."
+      ]
     }
   },
   "inventory_entries": {
