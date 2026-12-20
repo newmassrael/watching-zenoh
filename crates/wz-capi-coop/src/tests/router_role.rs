@@ -17,6 +17,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+#[cfg(feature = "publish-target")]
 use wz_session_core::session_tables::own_key::{Asking, RowAsk};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
