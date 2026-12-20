@@ -20711,6 +20711,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None
         };
         while unsettled {
+            // Run between the rounds and after the last, never in one: a round holds its row's place
+            // and what it was taken after, the session's lock in the one-lock form, to its end.
+            #[cfg(test)]
+            self.hand_out_mid_issue(ended);
             #[cfg(feature = "group")]
             let mut turn = self.place_turn();
             #[cfg(feature = "group")]
@@ -20871,9 +20875,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 refuses(&get_outcome(issued, unsent)),
             );
             drop(guard);
-            #[cfg(test)]
-            self.hand_out_mid_issue(ended);
         }
+        #[cfg(test)]
+        self.hand_out_mid_issue(ended);
         // And the session's own queryables, which a query alone asks, their leg held under the first
         // hold: asked once the legs to the peers were, as zenoh-pico asks them only once the send
         // succeeded. A get whose row no longer holds the leg (cancelled since) asks none.

@@ -17553,7 +17553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "queryable", wz_one_lock))]
     pub(crate) fn keeps_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         let face = self.direct.get(to.place()).expect("the Final's row");
-        self.answers_owed.keep_refused(&face.owes, to, false);
+        self.answers_owed.keep_refused(&face.words.owes, to, false);
     }
 
     /// How many faces' send places another holder has now, as a try of each finds them: none once
