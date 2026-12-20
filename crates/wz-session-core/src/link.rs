@@ -945,6 +945,11 @@ pub struct TxPipeline {
     /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `keep_alive_tracker.timeout(),`).
     pub close_wait_us: u64,
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds: how
+    /// long a link that writes each frame whole in the call that sends it waits with its stack
+    /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
+    /// found no room for that long is let go of.
+    pub write_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -953,6 +958,7 @@ impl TxPipeline {
         batching_time_limit_us: BATCHING_TIME_LIMIT_US,
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
+        write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 
