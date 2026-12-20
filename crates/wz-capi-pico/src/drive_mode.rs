@@ -1096,8 +1096,6 @@ mod world_tests {
     #[cfg(feature = "config-limits")]
     #[test]
     fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
-        /// The puts of the chain refused past which it never went on.
-        const PUTS: usize = 16;
         // One put places at most the link's transmit slots and one send of the program; a chain
         // twice that is cut on its first put whatever the build's batch, where a host profile's
         // batch of 65535 takes a chain of 70,000 whole.
@@ -1108,6 +1106,9 @@ mod world_tests {
             Box::leak(vec![0xa5; 2 * placed].into_boxed_slice())
         };
         let chain = payload.len();
+        // The puts of the chain refused past which it never went on: each put places a fragment
+        // in each slot of the link's send ring at the least, each fragment past half a frame.
+        let puts = chain.div_ceil(wz_capi_coop::arena::LINK_TX_SLOTS * FRAME / 2) + 1;
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let world = World::new();
@@ -1132,7 +1133,7 @@ mod world_tests {
                     other => panic!("a put of the chain under {congestion:?} answered {other}"),
                 }
                 assert!(
-                    refused < PUTS,
+                    refused < puts,
                     "under {congestion:?} {refused} puts of the chain refused, each made with the \
                      world at rest: the chain never went on where it was cut"
                 );
