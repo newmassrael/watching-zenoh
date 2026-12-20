@@ -454,6 +454,22 @@ path = "docs/size/steps/adv-doors.md"
 about = "ADV-1 to ADV-3 and WS-4: the advanced doors paired with zenoh-pico's job by job, the cache with them"
 
 [[document]]
+path = "docs/size/steps/adv-kept-sample.md"
+about = "ADV-K1 to ADV-K3: a sample the advanced plane keeps as one block, read as the sample it is, paired with zenoh-pico's kept sample"
+
+[[document]]
+path = "docs/size/steps/doors-paired.md"
+about = "the api image's doors, each paired with zenoh-pico's door of the same name, at 189f264aa9"
+
+[[document]]
+path = "docs/size/steps/query-object.md"
+about = "the query a session answers, its state in the query's object, measured under both stop lines and not taken"
+
+[[document]]
+path = "docs/size/steps/session-holds.md"
+about = "the holds of the session an operation takes, against zenoh-pico's locks; not taken as a structure"
+
+[[document]]
 path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
 

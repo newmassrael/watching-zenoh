@@ -1,0 +1,12 @@
+title = "the arena taken from and given to through one body, and no chain of chunks beside it"
+design = "docs/size/steps/adv-kept-sample.md"
+section = "4"
+status = "branch"
+branch = "adv-kept-sample-1220"
+change = "I9a069ae0f74c2b205492b06ec0ac7d6ec40fea28"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner"
+# Measured at 2e4f634287 over 4bb475517a: nostd 0, pdef -16, api -2,192. RAM +0.
+deletes = ["ChunkPool::take_chain", "ChunkPool::give_chain", "ChunkPool::reserve", "ChunkPool::release", "ChunkSpan"]
+after = ["ADV-K2"]

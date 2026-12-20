@@ -3664,21 +3664,18 @@ pub(crate) const fn table_rows(limits: &SessionLimits) -> Result<TableRows, Aren
 
 /// What counts the ABI's places of a session of `limits` ([`PlaceRow::count`]): the rows of each
 /// kind of the session's entities, and, in a build with the advanced plane, the bytes of the
-/// chunks its advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` held to
-/// whole chunks) and its advanced subscribers hold samples back in, a share for each it holds at
-/// once (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
+/// arena its advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole
+/// granules) and its advanced subscribers hold samples back in, a share for each it holds at once
+/// (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
 /// takes it.
 pub(crate) const fn abi_rows(limits: &SessionLimits) -> Result<KindRows, ArenaRefused> {
     let entities = tried!(entity_rows(limits));
     let rows = KindRows::new(entities.kinds);
     #[cfg(feature = "advanced")]
-    let rows = rows.holding_cache(
-        wz_session_core::cache_chunk::table_bytes(caps::ADVANCED_CACHE_BYTES).saturating_add(
-            entities
-                .of_kind(EntityKind::AdvancedSubscriber)
-                .saturating_mul(wz_session_core::cache_chunk::HOLD_BACK_BYTES),
-        ),
-    );
+    let rows = rows.holding_cache(wz_session_core::cache_arena::session_bytes(
+        caps::ADVANCED_CACHE_BYTES,
+        entities.of_kind(EntityKind::AdvancedSubscriber),
+    ));
     Ok(rows)
 }
 

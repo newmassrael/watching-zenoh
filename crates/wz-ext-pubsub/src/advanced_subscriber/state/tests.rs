@@ -16,6 +16,9 @@ use std::time::Duration;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::sample::SourceInfo;
 
+#[cfg(feature = "engine-host")]
+use crate::advanced_cache::records::tests::bytes_of_records;
+
 /// The host's reading of the clock, for a test that does not care when.
 #[cfg(feature = "advanced-recovery")]
 const NOW: u64 = 1_000;
@@ -261,7 +264,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let d = Arc::clone(&delivered);
     // Declared before the state's place, so they stand until the state is dropped.
     let mut span = Box::new(PendingSpan::empty());
-    let mut share = Box::new(CacheTable::none());
+    let mut share = Box::new(None);
     // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
     // while the state does.
     let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
@@ -1151,11 +1154,7 @@ fn recovery_completing_mid_history_defers_flush() {
         .unwrap();
     let mut held = state.held.expect("the state's own hold-back");
     assert!(
-        held.hold_in(
-            &mut row.held,
-            Order::Sn,
-            &WalkedSample::of(&sequenced(1, 0xA1).record())
-        ),
+        held.hold_in(&mut row.held, Order::Sn, &sequenced(1, 0xA1).record()),
         "the hold-back holds sn 1"
     );
     let tag = state.sources.tag(slot);
@@ -1235,16 +1234,33 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
-/// What the machine hands its callback, recorded as whether its payload is read in one slice where
-/// it lies and its payload's first byte, read with no copy of the sample.
+/// What the machine hands its callback, recorded as where its payload lies and its first byte, read
+/// with no copy of the sample.
 #[cfg(feature = "advanced-recovery")]
-fn lent_recording(record: Arc<Mutex<Vec<(bool, u8)>>>) -> Box<dyn FnMut(Delivery<'_>) + Send> {
+fn lent_recording(record: Arc<Mutex<Vec<(usize, u8)>>>) -> Box<dyn FnMut(Delivery<'_>) + Send> {
     Box::new(move |delivery: Delivery<'_>| {
-        let lent = delivery.walked().payload.flat().is_some();
-        let mut byte = [0u8; 1];
-        delivery.walked().payload.copy_into(&mut byte);
-        record.lock().unwrap().push((lent, byte[0]));
+        delivery.with_view(|view| {
+            let at = view.payload.as_ptr() as usize;
+            record.lock().unwrap().push((at, view.payload[0]));
+        });
     })
+}
+
+/// Where the payload of `sample` lies, and its first byte: what [`lent_recording`] records of one
+/// handed on where it came.
+#[cfg(feature = "advanced-recovery")]
+fn lies(sample: &Sample) -> (usize, u8) {
+    let payload = sample.payload.as_slice();
+    (payload.as_ptr() as usize, payload[0])
+}
+
+/// Whether each payload [`lent_recording`] recorded lies in the share `state` holds samples back
+/// in, and its first byte.
+#[cfg(feature = "advanced-recovery")]
+fn from_the_share(state: &State, record: &[(usize, u8)]) -> Vec<(bool, u8)> {
+    let held = state.held.expect("a share");
+    let held = |&(at, byte): &(usize, u8)| (held.holds(at), byte);
+    record.iter().map(held).collect()
 }
 
 /// A live sample the machine delivers as it arrives is handed on as the view the session lent,
@@ -1254,18 +1270,15 @@ fn lent_recording(record: Arc<Mutex<Vec<(bool, u8)>>>) -> Box<dyn FnMut(Delivery
 fn a_live_sample_delivered_as_it_arrives_is_lent_not_copied() {
     let record = Arc::new(Mutex::new(Vec::new()));
     let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default());
-    let plain = Sample::new_put("demo/data", vec![0xA0]);
-    assert!(state.handle_live(&plain.record(), NOW).is_none());
-    assert!(state
-        .handle_live(&sequenced(0, 0xA1).record(), NOW)
-        .is_none());
-    assert!(state
-        .handle_live(&sequenced(1, 0xA2).record(), NOW)
-        .is_none());
-    assert_eq!(
-        *record.lock().unwrap(),
-        vec![(true, 0xA0), (true, 0xA1), (true, 0xA2)]
-    );
+    let samples = [
+        Sample::new_put("demo/data", vec![0xA0]),
+        sequenced(0, 0xA1),
+        sequenced(1, 0xA2),
+    ];
+    for sample in &samples {
+        assert!(state.handle_live(&sample.record(), NOW).is_none());
+    }
+    assert_eq!(*record.lock().unwrap(), samples.each_ref().map(lies));
 }
 
 /// A live sample the machine must keep past the call (a history get is in flight) is written
@@ -1285,7 +1298,8 @@ fn a_sample_the_machine_held_is_handed_on_lent_from_its_ring() {
         "held while the history get is in flight"
     );
     state.finish_history();
-    assert_eq!(*record.lock().unwrap(), vec![(true, 0xB0)]);
+    let handed = from_the_share(&state, &record.lock().unwrap());
+    assert_eq!(handed, [(true, 0xB0)]);
 }
 
 /// A recovered sample the machine hands on at once is read where its reply lies, not copied.
@@ -1294,10 +1308,9 @@ fn a_sample_the_machine_held_is_handed_on_lent_from_its_ring() {
 fn a_recovered_sample_handed_on_at_once_is_lent() {
     let record = Arc::new(Mutex::new(Vec::new()));
     let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default());
-    assert!(state
-        .handle_recovered(&sequenced(0, 0xC0).record(), NOW)
-        .is_none());
-    assert_eq!(*record.lock().unwrap(), vec![(true, 0xC0)]);
+    let sample = sequenced(0, 0xC0);
+    assert!(state.handle_recovered(&sample.record(), NOW).is_none());
+    assert_eq!(*record.lock().unwrap(), [lies(&sample)]);
 }
 
 /// A put on `demo/data` from the publisher `eid` of zid `0x02`, numbered `sn`, carrying
@@ -1445,8 +1458,8 @@ fn a_new_source_and_the_samples_it_holds_back_take_no_memory() {
     let during = crate::test_alloc::allocations() - before;
 
     assert_eq!(
-        *record.lock().unwrap(),
-        vec![(true, 0), (true, 1), (true, 2), (true, 3)],
+        from_the_share(&state, &record.lock().unwrap()),
+        [(false, 0), (false, 1), (true, 2), (true, 3)],
         "sn 2 and 3 waited for sn 1, and went on lent from the ring"
     );
     assert_eq!(during, 0, "the row and the held samples took no memory");
@@ -1473,7 +1486,8 @@ fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
     state.finish_history();
     let during = crate::test_alloc::allocations() - before;
 
-    assert_eq!(*record.lock().unwrap(), vec![(true, 0xC1), (true, 0xC3)]);
+    let handed = from_the_share(&state, &record.lock().unwrap());
+    assert_eq!(handed, [(true, 0xC1), (true, 0xC3)]);
     assert_eq!(during, 0, "the row and the held samples took no memory");
 }
 
@@ -1523,9 +1537,8 @@ fn a_boxed_closure_is_called_through_the_lent_form_and_dropped_once() {
     }));
     let sample = Sample::new_del(std::string::String::from("demo/k"));
     let record = sample.record();
-    let walked = WalkedSample::of(&record);
-    on_sample.call(Delivery(&walked));
-    on_sample.call(Delivery(&walked));
+    on_sample.call(Delivery(&record));
+    on_sample.call(Delivery(&record));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         dropped.load(Ordering::SeqCst),
@@ -1587,7 +1600,7 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut span = PendingSpan::empty();
-    let mut share = CacheTable::none();
+    let mut share = None;
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
     let mut on_job: OnJob = None;
@@ -1616,12 +1629,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             &mut other
         };
         assert!(
-            out.hold(
-                chain,
-                Order::Sn,
-                &Delivery(&WalkedSample::of(&sample.record()))
-            ),
-            "the span has chunks free"
+            out.hold(chain, Order::Sn, &Delivery(&sample.record())),
+            "the span has room"
         );
     }
     let mut held = held.expect("the test's hold-back");
@@ -1629,8 +1638,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut how = How::All;
     while let Some(Out { miss, kept }) = next_of(&mut held, &source, &mut drained, &mut how) {
         holes.push(miss.map(|miss| miss.nb()));
-        let runs = held.read(&kept).expect("the record");
-        handed.push(Delivery(&runs.sample()).with_view(|view| view.payload[0]));
+        handed.push(held.read(&kept).payload[0]);
         held.let_go(kept);
     }
     assert_eq!(
@@ -1784,24 +1792,20 @@ fn a_sample_under_a_held_key_replaces_it_by_number_and_waits_behind_it_by_instan
     );
 }
 
-/// The hold-back over every chunk of the zeroed `span`, its share kept in `share`, as a host keeps
-/// it beside the state.
+/// The hold-back over the whole of `span`, its share kept in `share`, as a host keeps it beside the
+/// state.
 ///
 /// # Safety
-/// The span is zero; it and `share` stand where they are, reached by nothing but the hold-back,
+/// The span and `share` stand where they are, reached by nothing but the hold-back,
 /// while it does.
 #[cfg(feature = "advanced-recovery")]
-unsafe fn held_over(span: NonNull<[u8]>, share: &mut CacheTable) -> Option<Held> {
+unsafe fn held_over(span: NonNull<[u8]>, share: &mut Option<CacheTable>) -> Option<Held> {
     // SAFETY: the caller's.
     unsafe {
-        *share = span_table(span).unwrap_or_else(CacheTable::none);
-        Held::over(NonNull::from(share))
+        *share = lent_table(span);
+        Held::over(share)
     }
 }
-
-/// The bytes of key and payload a sample [`sequenced`] makes takes: `demo/data` and one byte.
-#[cfg(feature = "engine-host")]
-const SAMPLE_BYTES: usize = "demo/data".len() + 1;
 
 /// `words`' first `bytes` bytes, on the hold-back alignment as a vector of words is.
 #[cfg(feature = "engine-host")]
@@ -1820,18 +1824,15 @@ fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
 #[cfg(feature = "engine-host")]
 unsafe fn over_lent<'p>(
     place: &'p mut core::mem::MaybeUninit<State>,
-    share: &mut CacheTable,
+    share: &mut Option<CacheTable>,
     span: NonNull<[u8]>,
     overflow: Overflow,
     delivered: &Arc<Mutex<Vec<u32>>>,
     misses: &Arc<Mutex<Vec<Miss>>>,
 ) -> &'p mut State {
     let d = Arc::clone(delivered);
-    // SAFETY: the caller's: the span is zeroed whole once, then shared, as a host does.
-    let held = unsafe {
-        span.cast::<u8>().as_ptr().write_bytes(0, span.len());
-        held_over(span, share)
-    };
+    // SAFETY: the caller's.
+    let held = unsafe { held_over(span, share) };
     // SAFETY: as above.
     let state = unsafe {
         State::write_in(
@@ -1854,19 +1855,18 @@ unsafe fn over_lent<'p>(
 
 /// A machine over a span its host lends holds samples back in that span, and a sample its ring
 /// has no room for under `Overflow::EvictOldest` gives up the wait: what the source holds goes on,
-/// its hole a miss, and then it. The span takes two samples of the ten bytes each sample here
-/// takes. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
+/// its hole a miss, and then it. The span takes two of the samples here. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
-    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
+    let bytes = bytes_of_records(2, &sequenced(0, 0).record());
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = CacheTable::none();
+    let mut share = None;
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
     let state = unsafe {
@@ -1880,9 +1880,11 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
         )
     };
     assert_eq!(
-        state.held.map(|held| held.first_chunk_address()),
-        Some(words.as_ptr() as usize),
-        "the hold-back's chunks are the lent bytes, from their first"
+        state.held.map(|held| words
+            .as_ptr_range()
+            .contains(&(held.first_block_address() as *const u64))),
+        Some(true),
+        "the hold-back's blocks lie in the lent bytes"
     );
 
     assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
@@ -1909,14 +1911,14 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
-    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
+    let bytes = bytes_of_records(2, &sequenced(0, 0).record());
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = CacheTable::none();
+    let mut share = None;
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: as the test above's.
     let state = unsafe {
@@ -1957,25 +1959,23 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
-/// A recovered reply that fills the hole a full ring waits on is handed on where it lies, its
-/// parts along a chain of its answerer's chunks and read whole, taking no room of the ring; what the
-/// ring held goes on after it, and a walked reply in order after them goes on where it lies too.
-/// Turned red by a reply in order copied into the ring first (refused while it is full), or a
-/// chained one read as its first slice alone.
+/// A recovered reply that fills the hole a full ring waits on is handed on where it lies, taking
+/// no room of the ring; what the ring held goes on after it, and a reply in order after them goes
+/// on where it lies too. Turned red by a reply in order copied into the ring first (refused while
+/// it is full).
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
-    use wz_session_core::byte_run::laid_in_chunks;
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
-    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
+    let bytes = bytes_of_records(2, &sequenced(0, 0).record());
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = CacheTable::none();
+    let mut share = None;
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: as `a_lent_hold_back_that_evicts_gives_up_the_wait_when_full`'s.
     let state = unsafe {
@@ -2009,44 +2009,39 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     assert_eq!(sns(), [0], "sn 2 and 3 fill the ring, waiting for sn 1");
 
     let one = SourceInfo::new(&[0x02], 7, 1);
-    let mut walked = [0u8; 32];
-    let walked = laid_in_chunks(&mut walked, 2, b"\x01one").expect("a chain");
-    let walked_one = ReplyRef {
-        payload: walked.run(),
+    let reply_one = ReplyRef {
         source_info: Some(&one),
-        ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &[])
+        ..ReplyRef::new(1, "demo/data", ReplyKind::Put, b"\x01one")
     };
     // As an engine's host walks a reply, each step's run handed on here.
     let recover = |state: &mut State, reply: &ReplyRef<'_>| {
-        let walked = WalkedSample::of_reply(reply).expect("a put reply");
-        let run = state.admit(Delivery(&walked), false, NOW);
-        let _ = state.run_here(run, Some(Delivery(&walked)));
+        let record = crate::advanced_subscriber::plans::recovered_record(reply);
+        let record = record.expect("a put reply");
+        let run = state.admit(Delivery(&record), false, NOW);
+        let _ = state.run_here(run, Some(Delivery(&record)));
     };
-    recover(state, &walked_one);
+    recover(state, &reply_one);
     assert_eq!(
         sns(),
         [0, 1, 2, 3],
-        "the walked reply needs no room of the full ring"
+        "the reply needs no room of the full ring"
     );
     assert_eq!(
         seen.lock().unwrap()[1],
         (1, b"\x01one".to_vec()),
-        "read whole across its slices"
+        "read whole"
     );
 
     let four = SourceInfo::new(&[0x02], 7, 4);
-    let mut walked = [0u8; 32];
-    let walked = laid_in_chunks(&mut walked, 2, b"\x04four").expect("a chain");
-    let walked_four = ReplyRef {
-        payload: walked.run(),
+    let reply_four = ReplyRef {
         source_info: Some(&four),
-        ..ReplyRef::new(4, "demo/data", ReplyKind::Put, &[])
+        ..ReplyRef::new(4, "demo/data", ReplyKind::Put, b"\x04four")
     };
-    recover(state, &walked_four);
+    recover(state, &reply_four);
     assert_eq!(
         seen.lock().unwrap().last(),
         Some(&(4, b"\x04four".to_vec())),
-        "a walked reply in order goes on whole"
+        "a reply in order goes on whole"
     );
     assert!(misses.lock().unwrap().is_empty());
     // SAFETY: as the test above's.
@@ -2060,14 +2055,14 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
-    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
+    let bytes = bytes_of_records(2, &timestamped(0, 0).record());
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = CacheTable::none();
+    let mut share = None;
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: as the test above's.
     let state = unsafe {
@@ -2124,34 +2119,46 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
     assert_eq!(HOLD_BACK_ALIGN, 8);
 }
 
-/// A hold-back span is its chunks, whole: the build's span is the build's bytes on the span's
-/// alignment, a span sized for some samples is the chunks those samples take, and one record of
-/// no sample takes one chunk, no table beside it. Turned red by a span that sets bytes aside
-/// beside the chunks, or one sized short.
+/// The build's span is the build's bytes on the span's alignment, and a span sized for some samples
+/// holds them whatever each has beside its bytes. Turned red by a span sized short.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_hold_back_span_is_its_chunks_alone() {
-    assert_eq!(
-        hold_back_bytes(1, 0),
-        Some(crate::advanced_cache::chunks::CHUNK_BYTES)
-    );
+fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
     let mut inline = Box::new(PendingSpan::empty());
     let span = PendingSpan::at(NonNull::from(&mut *inline));
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
     assert_eq!(Some(span.len()), span_aligned(built));
-    assert_eq!(
-        State::inline_span_records(),
-        crate::advanced_subscriber::held::most_records(span.len())
-    );
-    for (samples, sample_bytes) in [(1, 0), (2, 32), (16, 200)] {
-        let held = crate::advanced_subscriber::held::span_for(samples, sample_bytes)
-            .expect("a table of the samples");
-        assert_eq!(
-            hold_back_bytes(samples, sample_bytes),
-            span_aligned(held),
-            "the span of {samples} samples of {sample_bytes} bytes"
-        );
+    let zid = [6; 16];
+    let source = SourceInfo::new(&[7; 16], 1, 1);
+    for (samples, payload) in [(1, 0), (2, 32), (16, 200)] {
+        let payload = vec![1; payload];
+        let sample = SampleRef {
+            source_info: Some(&source),
+            timestamp: Some((1, &zid)),
+            encoding: Some((5, Some(b"schema"))),
+            attachment: Some(b"att"),
+            ..SampleRef::new(
+                "demo/data",
+                &payload,
+                wz_session_core::sample::SampleKind::Put,
+                wz_session_core::reliability::Reliability::Reliable,
+            )
+        };
+        let beside = "demo/data".len() + "schema".len() + "att".len();
+        let bytes = hold_back_bytes(samples, beside + payload.len()).expect("a span");
+        let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+        let mut share = None;
+        // SAFETY: the words and the share outlive the hold-back, which alone reaches them.
+        let held = unsafe { held_over(span_of(&mut words, bytes), &mut share) };
+        let (mut held, mut chain) = (held.expect("a share"), Chain::default());
+        for k in 0..samples {
+            assert!(
+                held.hold_in(&mut chain, Order::Sn, &sample),
+                "sample {k} of {samples}"
+            );
+        }
     }
+    assert_eq!(hold_back_bytes(usize::MAX, 8), None);
 }
 
 /// A source's count goes on past `u32::MAX`: a gap across it is a hole of its size, and a

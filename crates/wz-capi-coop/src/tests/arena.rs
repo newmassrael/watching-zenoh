@@ -4799,19 +4799,19 @@ fn a_plan_taken_on_is_the_laid_plan_whatever_it_held() {
     assert_eq!(taken, laid);
 }
 
-/// The bytes a session's plan gives its advanced caches are the chunks `ADVANCED_CACHE_BYTES`
-/// holds whole and a share for each advanced subscriber the session holds at once, as an ABI's
+/// The bytes a session's plan gives its advanced caches are `ADVANCED_CACHE_BYTES` in whole
+/// granules and a share for each advanced subscriber the session holds at once, as an ABI's
 /// place for them is counted, and the plan itself lays no row out for them. Turned red by a count
 /// that leaves a subscriber's share out, or a row of the engine's own for the caches.
 #[cfg(feature = "advanced")]
 #[test]
 fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
-    use wz_session_core::cache_chunk::{table_bytes, HOLD_BACK_BYTES};
+    use wz_session_core::cache_arena::{table_bytes, HOLD_BACK_BYTES};
     let limits = SessionLimits::defaults();
     let plan = client_config().plan(&limits).expect("a plan");
     let bytes =
         table_bytes(caps::ADVANCED_CACHE_BYTES) + caps::MAX_ADVANCED_SUBSCRIBERS * HOLD_BACK_BYTES;
-    assert!(bytes != 0, "the build's default holds a chunk");
+    assert!(bytes != 0, "the build's default holds a sample");
     let counted = crate::arena::abi_rows(&limits).expect("the build's own");
     assert_eq!(counted.cache_bytes(), bytes);
     assert!(plan
