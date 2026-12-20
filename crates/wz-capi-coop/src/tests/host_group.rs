@@ -383,6 +383,9 @@ mod counted_when_lost {
     use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
     use wz_session_core::transport_refusal::LinkOpenError;
 
+    #[cfg(wz_links_lent)]
+    use crate::tests::redial_heap::longest_taken;
+    use crate::tests::redial_heap::uncounted;
     use crate::tests::sim::{SeededEntropy, Sim};
 
     /// How long after its loss the group is joined again, in milliseconds.
@@ -462,8 +465,11 @@ mod counted_when_lost {
             _options: GroupOptions,
             _rx: GroupBuffer<L>,
         ) -> Result<GroupHalves<Sender>, LinkOpenError> {
-            let carrier = Arc::new(AtomicBool::new(true));
-            self.0.lock().unwrap().push(Arc::clone(&carrier));
+            let carrier = uncounted(|| {
+                let carrier = Arc::new(AtomicBool::new(true));
+                self.0.lock().unwrap().push(Arc::clone(&carrier));
+                carrier
+            });
             Ok(GroupHalves {
                 transport: Sender(Arc::clone(&carrier), *self.1.lock().unwrap()),
                 receive: Receiver(carrier),
@@ -481,16 +487,29 @@ mod counted_when_lost {
 
     type Member = EngineHold<Session<InMemoryLinks, crate::tests::sim::SetClock>>;
 
-    /// A peer whose one transport is its group, joined by `joins`.
+    /// A peer whose one transport is its group, joined by `joins`, keeping its registry.
     fn member(sim: &Sim, joins: &InMemory) -> Result<Member, crate::OpenError> {
+        member_counting(
+            sim,
+            joins,
+            Some(crate::SessionStats {
+                filters: Default::default(),
+                registry: true,
+            }),
+        )
+    }
+
+    /// [`member`], counting what `stats` asks for.
+    fn member_counting(
+        sim: &Sim,
+        joins: &InMemory,
+        stats: Option<crate::SessionStats>,
+    ) -> Result<Member, crate::OpenError> {
         let config = client_config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
             limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
-            stats: Some(crate::SessionStats {
-                filters: Default::default(),
-                registry: true,
-            }),
+            stats,
             groups: vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: profile(),
@@ -539,6 +558,39 @@ mod counted_when_lost {
         let held = member(&Sim::new(0x5eed_9058), &joins).expect("CONTROL: the member joins");
         assert!(holders(&joins)[0] > 1, "CONTROL: a join held is held here");
         wz_capi_port::SessionDrive::close(&*held);
+    }
+
+    /// A group lost and joined again takes no buffer of the heap: its frames are written in the ring
+    /// the open laid out for its link, which the join before gave back, as a link dialled again
+    /// writes in its own. A build whose links keep a cookie's key or a chain of extensions on the
+    /// heap takes those few bytes for each link, so a block is told from a buffer by its length. The
+    /// CONTROL is that the group was joined a second time while the count ran. Turned red by a join
+    /// that makes a buffer, a link's record or a member table of its own. The session keeps no
+    /// registry, which makes a partition for each transport.
+    #[cfg(wz_links_lent)]
+    #[test]
+    fn a_group_joined_again_takes_no_buffer_of_the_heap() {
+        let sim = Sim::new(0x5eed_9059);
+        let joins = InMemory::default();
+        let member = member_counting(&sim, &joins, None).expect("the member joins in memory");
+        let step = || {
+            uncounted(|| sim.advance_ms(50));
+            wz_capi_port::SessionDrive::step_once(&*member, 0).expect("the session goes on");
+        };
+        step();
+        assert_eq!(joins.0.lock().unwrap().len(), 1, "CONTROL: joined once");
+        joins.0.lock().unwrap()[0].store(false, Ordering::SeqCst);
+        let longest = longest_taken(|| {
+            for _ in 0..4 {
+                step();
+            }
+        });
+        assert_eq!(joins.0.lock().unwrap().len(), 2, "CONTROL: joined again");
+        assert!(
+            longest < 64,
+            "the join made again takes {longest} bytes in one"
+        );
+        wz_capi_port::SessionDrive::close(&*member);
     }
 
     /// The transports `registry` counts as open, and whether it keeps one marked disconnected.

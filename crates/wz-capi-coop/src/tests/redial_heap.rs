@@ -45,6 +45,8 @@ thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     /// The bytes the thread's allocations took while it counted, less those it gave back.
     static HELD_BYTES: Cell<i64> = const { Cell::new(0) };
+    /// The longest block the thread took while it counted.
+    static LONGEST: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(wz_link_pipeline)]
@@ -79,11 +81,12 @@ impl Blocks {
 struct Counting;
 
 impl Counting {
-    /// Count one allocation, on a thread that counts.
-    fn note() {
+    /// Count one allocation of `len` bytes, on a thread that counts.
+    fn note(len: usize) {
         let _ = COUNTING.try_with(|on| {
             if on.get() {
                 let _ = ALLOCATIONS.try_with(|count| count.set(count.get().saturating_add(1)));
+                let _ = LONGEST.try_with(|longest| longest.set(longest.get().max(len)));
             }
         });
     }
@@ -136,7 +139,7 @@ impl Counting {
 // thread's own cells and allocates nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        Self::note();
+        Self::note(layout.size());
         // SAFETY: the caller's contract of `GlobalAlloc::alloc`, handed on.
         let place = unsafe { System.alloc(layout) };
         if !place.is_null() {
@@ -147,7 +150,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        Self::note();
+        Self::note(layout.size());
         // SAFETY: the caller's contract of `GlobalAlloc::alloc_zeroed`, handed on.
         let place = unsafe { System.alloc_zeroed(layout) };
         if !place.is_null() {
@@ -158,7 +161,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        Self::note();
+        Self::note(new_size);
         // SAFETY: the caller's contract of `GlobalAlloc::realloc`, handed on.
         let place = unsafe { System.realloc(ptr, layout, new_size) };
         if !place.is_null() {
@@ -188,6 +191,19 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     f();
     COUNTING.with(|on| on.set(false));
     ALLOCATIONS.with(Cell::get)
+}
+
+/// The longest block of the heap this thread takes while `f` runs, 0 where it takes none.
+#[cfg(all(
+    wz_links_lent,
+    feature = "group-host",
+    feature = "transport-stats",
+    feature = "admin-space"
+))]
+pub(crate) fn longest_taken(f: impl FnOnce()) -> usize {
+    LONGEST.with(|longest| longest.set(0));
+    counted(f);
+    LONGEST.with(Cell::get)
 }
 
 /// The bytes of the heap this thread holds once `f` has run that it did not hold before: what the
