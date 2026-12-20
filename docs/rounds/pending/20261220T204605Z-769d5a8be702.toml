@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put of a promise table takes no block of the heap, and a test asks no zero of the heap where its feature builds rows on use.
+'''
+changes = '''
+RowsOnUse, PromiseRows and PlacedRows are deleted, as MAX_FACE_SETS is a constant on every build: one Promises is left. The heap tests of listeners and ports judge zero only where no row is built on use. A test of link sets reads its key id from the session.
+'''
+verification = '''
+nostd, pdef and api are unchanged in bytes. The 30 forms of gate 1l pass. Nine of the 15 reds of wz-capi-coop with every feature turn green and no test turns red.
+'''
+carry = '''
+Six reds of that run are left: four CONTROL, one of QUIC datagrams and one of on_use.
+'''
