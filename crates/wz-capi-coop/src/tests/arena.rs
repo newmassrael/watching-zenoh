@@ -2878,7 +2878,7 @@ fn a_session_held_to_two_liveliness_subscribers_holds_an_advanced_subscribers_tw
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(false, sink()),
+                wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink()),
             )
         };
         assert!(

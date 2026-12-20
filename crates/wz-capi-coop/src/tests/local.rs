@@ -38,7 +38,7 @@ fn subscribe(engine: &IpEngine, key: &str, origin: Locality) -> (EntityRow, Arc<
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(origin, {
+            wz_capi_port::ListenerAsk::subscriber(origin, {
                 let into = into.clone();
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     into.fetch_add(1, Ordering::SeqCst);
@@ -643,7 +643,7 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
                 "demo/l/deep",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let depth = sample.payload.first().copied().unwrap_or(0);
@@ -664,7 +664,7 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
                 "demo/l/*",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push((1, sample.payload.to_vec()));
@@ -749,7 +749,7 @@ fn subscribe_putting(
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         handed
@@ -804,7 +804,7 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
                 "demo/self/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (calls, own) = (Arc::clone(&calls), Arc::clone(&own));
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let _held = &guard;
@@ -872,7 +872,7 @@ fn an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call() {
                 "demo/own/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (own, seen, dropped_on) = (
                         Arc::clone(&own),
                         Arc::clone(&seen_at_return),
@@ -930,7 +930,7 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
                 "demo/snap/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (first, late, declared) = (first.clone(), late.clone(), declared.clone());
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         first.fetch_add(1, Ordering::SeqCst);
@@ -945,7 +945,7 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
                                     "demo/snap/**",
                                     WireKey::literal(),
                                     None,
-                                    wz_capi_port::EntityOrder::subscriber(
+                                    wz_capi_port::ListenerAsk::subscriber(
                                         Locality::Any,
                                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                             late.fetch_add(1, Ordering::SeqCst);
@@ -1011,7 +1011,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
                 "demo/slot/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (first, late, undeclared) =
                         (first.clone(), late.clone(), undeclared.clone());
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
@@ -1027,7 +1027,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
                                     "demo/slot/**",
                                     WireKey::literal(),
                                     None,
-                                    wz_capi_port::EntityOrder::subscriber(
+                                    wz_capi_port::ListenerAsk::subscriber(
                                         Locality::Any,
                                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                             late.fetch_add(1, Ordering::SeqCst);
@@ -1046,7 +1046,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
                 "demo/slot/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let gone = gone.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let _held = &guard;
@@ -1149,7 +1149,7 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
                 "demo/close/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let closing = closing.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         closing.fetch_add(1, Ordering::SeqCst);
@@ -1200,7 +1200,7 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
                     "demo/both/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             into.lock().unwrap().push((index, sample.payload.to_vec()));
@@ -1263,7 +1263,7 @@ fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
@@ -1333,7 +1333,7 @@ fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let unique = sample
@@ -1637,7 +1637,7 @@ mod searches {
                     "demo/wait/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
                 )
                 .expect("declared")
                 .id;
@@ -1697,7 +1697,7 @@ mod searches {
                     "demo/deferred/held/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
                 )
                 .expect("declared");
             let row = engine
@@ -1705,7 +1705,7 @@ mod searches {
                     "demo/deferred/column",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     ),
@@ -1776,7 +1776,7 @@ mod searches {
                     "demo/across/sub",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
                 )
                 .expect("declared")
                 .id;
@@ -1789,7 +1789,7 @@ mod searches {
                     "demo/across/other",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             if let Some(engine) = session.upgrade() {

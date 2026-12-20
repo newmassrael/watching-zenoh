@@ -108,7 +108,7 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());

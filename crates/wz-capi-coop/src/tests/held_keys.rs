@@ -12,15 +12,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    DeclareRefusal, DeclareRequest, EntityOrder, FilterPlane, FilteredRequest, HeldDeclaration,
-    HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionApi,
-    SessionDrive, SessionKeys, SubscriberSink, WireKey,
+    DeclareRefusal, EntityRow, FilterId, FilterPlane, HeldDeclaration, HeldKey, KeyAsk, KeyHold,
+    KeyNotHeld, OwnPrefix, Refusal, SessionApi, SessionDrive, SessionKeys, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limit_binding::Quota;
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
-use wz_session_core::session_tables::{KeyexprRef, RowHoldRefused};
+use wz_session_core::qos::QosLevels;
+use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+use wz_session_core::session_tables::{FilterFacts, KeyexprRef, ListenerAsk, RowHoldRefused};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
@@ -216,7 +218,7 @@ fn holds_and_declarations_past_the_arena_leave_it_as_they_found_it() {
                     &key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
                 )
                 .expect("the room given back takes the subscriber")
                 .id;
@@ -352,7 +354,7 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
                 "demo/handed/**",
                 wire,
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -398,7 +400,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/a",
                 WireKey::aliased_tail(id, "/a".len()),
                 Some(RetractionKey::declared(id, "/a")),
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -407,7 +409,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/b",
                 WireKey::literal(),
                 Some(RetractionKey::declared(id, "/b")),
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -416,7 +418,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/o",
                 WireKey::literal().with_own(KeyexprRef::by_id(id)),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -454,7 +456,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/c",
                 WireKey::aliased_tail(again, "/c".len()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared");
         assert_eq!(
@@ -493,7 +495,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
                 "demo/named/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -544,7 +546,7 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
                 "demo/alive/**",
                 WireKey::aliased_tail(id, "/**".len()),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
                 ),
@@ -608,7 +610,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                     &format!("demo/named{rest}"),
                     WireKey::aliased_tail(id, rest.len()),
                     None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink()),
+                    wz_capi_port::ListenerAsk::queryable(Locality::Any, false, false, sink()),
                 )
                 .map(|declared| declared.id)
         };
@@ -848,24 +850,59 @@ fn a_copy_of_a_hold_made_after_the_close_holds_no_count() {
     });
 }
 
-/// A subscriber's request on `keyexpr` with `own` as its own declaration's cover and `held` as
-/// the caller's declaration, announced on its literal and retracted naming its key, its callback
+/// Where a row lends the key of its entity.
+type Loan = core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>;
+
+/// Declare a subscriber on `keyexpr` with `own` as its own declaration's cover and `held` as the
+/// caller's declaration, announced on its literal and retracted naming its key, its callback
 /// counting its drop in `dropped`.
-fn subscriber_request<'a>(
-    keyexpr: &'a str,
+fn subscribe(
+    engine: &SimEngine,
+    keyexpr: &str,
     own: OwnPrefix,
     held: Option<HeldDeclaration>,
     dropped: &Arc<AtomicUsize>,
-) -> DeclareRequest<'a> {
-    DeclareRequest {
+) -> Result<(EntityRow, Loan), DeclareRefusal> {
+    let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink(dropped)));
+    engine.declare_row(
         keyexpr,
-        own,
+        super::own_key(own, held),
+        EntityLinks::ANY,
+        RowAsk::Listener(&mut order),
+    )
+}
+
+/// Declare a client's publisher on `keyexpr`, `held` being the caller's declaration: its write
+/// filter's name and where its row lends its key.
+fn publish_on(
+    engine: &SimEngine,
+    keyexpr: &str,
+    held: Option<HeldDeclaration>,
+) -> Result<(FilterId, Loan), DeclareRefusal> {
+    publish_asking(
+        engine,
+        keyexpr,
         held,
-        announced: true,
-        retracts_naming_key: true,
-        links: wz_session_core::link_restriction::EntityLinks::ANY,
-        order: EntityOrder::subscriber(Locality::Any, sink(dropped)),
-    }
+        super::publisher_ask(super::levels_to(Locality::Remote), false),
+    )
+}
+
+/// [`publish_on`], its row asked for `ask`.
+fn publish_asking(
+    engine: &SimEngine,
+    keyexpr: &str,
+    held: Option<HeldDeclaration>,
+    ask: RowAsk<'_, '_, crate::BuiltCallback<wz_capi_port::PortCallbacks>>,
+) -> Result<(FilterId, Loan), DeclareRefusal> {
+    engine
+        .declare_row(keyexpr, super::filter_key(held), EntityLinks::ANY, ask)
+        .map(|(row, loan)| (row.row_id(), loan))
+}
+
+/// The entity id the row that lends `loan` keeps beside it.
+fn entity_of(loan: Loan) -> wz_session_core::wire_id::EntityId {
+    // SAFETY: the loan is a standing filter's row's.
+    unsafe { FilterFacts::beside_loan(loan) }.entity()
 }
 
 /// One request declares the entity's own key up to its non-wild prefix and the entity on it, and
@@ -884,30 +921,21 @@ fn a_request_declares_the_entitys_own_key_and_its_row_takes_over_the_hold() {
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         let dropped = Arc::new(AtomicUsize::new(0));
-        let declared = engine
-            .declare_entity(subscriber_request(
-                "demo/req/**",
-                OwnPrefix::NonWild,
-                None,
-                &dropped,
-            ))
+        let declared = subscribe(&engine, "demo/req/**", OwnPrefix::NonWild, None, &dropped)
             .expect("declared");
         let declarations = engine.keyexpr_declarations();
         assert_eq!(declarations.len(), 1, "the own key's one declaration");
         let (id, text) = &declarations[0];
         assert_eq!(text, "demo/req", "up to the non-wild prefix");
         assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
-        let (_, mapping, covers) = crate::tests::lent_of(
-            engine
-                .entity_key_loan(declared.id)
-                .expect("the row's words"),
-        );
+        let (_, mapping, covers) =
+            crate::tests::lent_of(engine.entity_key_loan(declared.0).expect("the row's words"));
         assert_eq!(
             (mapping, covers),
             (*id, "demo/req".len()),
             "the key is lent with its own declaration"
         );
-        engine.undeclare_entity(declared.id);
+        engine.undeclare_entity(declared.0);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "the declaration goes with the subscriber"
@@ -944,15 +972,15 @@ fn a_callers_declaration_that_covers_the_prefix_is_the_entitys_own() {
             prefix_len: "demo/own".len(),
         };
         let dropped = Arc::new(AtomicUsize::new(0));
-        let named = engine
-            .declare_entity(subscriber_request(
-                "demo/own/**",
-                OwnPrefix::NonWild,
-                Some(held),
-                &dropped,
-            ))
-            .expect("declared")
-            .id;
+        let named = subscribe(
+            &engine,
+            "demo/own/**",
+            OwnPrefix::NonWild,
+            Some(held),
+            &dropped,
+        )
+        .expect("declared")
+        .0;
         assert_eq!(
             engine.keyexpr_declarations(),
             vec![(id, "demo/own".to_owned())],
@@ -966,15 +994,15 @@ fn a_callers_declaration_that_covers_the_prefix_is_the_entitys_own() {
             "the row holds it past the caller's release"
         );
 
-        let whole = engine
-            .declare_entity(subscriber_request(
-                "demo/own/x",
-                OwnPrefix::Whole,
-                Some(held),
-                &dropped,
-            ))
-            .expect("declared")
-            .id;
+        let whole = subscribe(
+            &engine,
+            "demo/own/x",
+            OwnPrefix::Whole,
+            Some(held),
+            &dropped,
+        )
+        .expect("declared")
+        .0;
         let texts: Vec<String> = engine
             .keyexpr_declarations()
             .into_iter()
@@ -1005,26 +1033,17 @@ fn a_request_whose_key_opens_wild_declares_no_key() {
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         let dropped = Arc::new(AtomicUsize::new(0));
-        let declared = engine
-            .declare_entity(subscriber_request(
-                "**/x",
-                OwnPrefix::NonWild,
-                None,
-                &dropped,
-            ))
-            .expect("declared");
+        let declared =
+            subscribe(&engine, "**/x", OwnPrefix::NonWild, None, &dropped).expect("declared");
         assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
-        let (text, mapping, covers) = crate::tests::lent_of(
-            engine
-                .entity_key_loan(declared.id)
-                .expect("the row's words"),
-        );
+        let (text, mapping, covers) =
+            crate::tests::lent_of(engine.entity_key_loan(declared.0).expect("the row's words"));
         assert_eq!(
             (text.as_str(), mapping, covers),
             ("**/x", 0, 0),
             "no declaration names the key"
         );
-        engine.undeclare_entity(declared.id);
+        engine.undeclare_entity(declared.0);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     });
 }
@@ -1051,34 +1070,16 @@ fn a_refused_request_holds_nothing_and_names_the_step_that_refused_it() {
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
         let too_long = "k".repeat(longest + 1);
         assert_eq!(
-            engine
-                .declare_entity(subscriber_request(
-                    &too_long,
-                    OwnPrefix::Whole,
-                    None,
-                    &dropped
-                ))
-                .err(),
+            subscribe(&engine, &too_long, OwnPrefix::Whole, None, &dropped).err(),
             Some(DeclareRefusal::Key(Refusal::KeyTooLong))
         );
         assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "its sink let go of");
 
-        let first = engine
-            .declare_entity(subscriber_request(
-                "demo/one/**",
-                OwnPrefix::NonWild,
-                None,
-                &dropped,
-            ))
+        let first = subscribe(&engine, "demo/one/**", OwnPrefix::NonWild, None, &dropped)
             .expect("the one row")
-            .id;
-        let refused = engine.declare_entity(subscriber_request(
-            "demo/two/**",
-            OwnPrefix::NonWild,
-            None,
-            &dropped,
-        ));
+            .0;
+        let refused = subscribe(&engine, "demo/two/**", OwnPrefix::NonWild, None, &dropped);
         assert!(
             matches!(refused, Err(DeclareRefusal::Entity(_))),
             "the table refused the entity: {refused:?}"
@@ -1108,14 +1109,14 @@ fn a_refused_request_holds_nothing_and_names_the_step_that_refused_it() {
 
         SessionDrive::close(&*engine);
         assert_eq!(
-            engine
-                .declare_entity(subscriber_request(
-                    "demo/closed/**",
-                    OwnPrefix::NonWild,
-                    None,
-                    &dropped
-                ))
-                .err(),
+            subscribe(
+                &engine,
+                "demo/closed/**",
+                OwnPrefix::NonWild,
+                None,
+                &dropped
+            )
+            .err(),
             Some(DeclareRefusal::Key(Refusal::Closed))
         );
         assert_eq!(dropped.load(Ordering::SeqCst), 4, "every sink let go of");
@@ -1141,14 +1142,14 @@ fn a_key_past_the_sessions_bound_is_refused_before_its_prefix_is_declared() {
         let before = router.seen(|s| s.declares);
 
         assert_eq!(
-            engine
-                .declare_entity(subscriber_request(
-                    "demo/*/123456789",
-                    OwnPrefix::NonWild,
-                    None,
-                    &dropped
-                ))
-                .err(),
+            subscribe(
+                &engine,
+                "demo/*/123456789",
+                OwnPrefix::NonWild,
+                None,
+                &dropped
+            )
+            .err(),
             Some(DeclareRefusal::Key(Refusal::KeyTooLong))
         );
         sim.rest(&engine);
@@ -1157,15 +1158,9 @@ fn a_key_past_the_sessions_bound_is_refused_before_its_prefix_is_declared() {
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "its sink let go of");
         assert_eq!(live_holds(&engine), 0, "no hold is live");
 
-        let at = engine
-            .declare_entity(subscriber_request(
-                "demo/*/1",
-                OwnPrefix::NonWild,
-                None,
-                &dropped,
-            ))
+        let at = subscribe(&engine, "demo/*/1", OwnPrefix::NonWild, None, &dropped)
             .expect("CONTROL: a key of the session's bound is declared");
-        engine.undeclare_entity(at.id);
+        engine.undeclare_entity(at.0);
     });
 }
 
@@ -1182,36 +1177,30 @@ fn a_key_past_the_sessions_bound_is_refused_before_its_prefix_is_declared() {
 fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
     use wz_capi_port::LivelinessSink;
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::session_tables::own_key::KeyStated;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let token = engine
-            .declare_entity(DeclareRequest {
-                keyexpr: "demo/tok/*",
-                own: OwnPrefix::Whole,
+        let declare = |keyexpr, retracts, mut order| {
+            let key = KeyStated::Own {
+                cut: OwnPrefix::Whole,
                 held: None,
+                retracts,
                 announced: false,
-                retracts_naming_key: true,
-                links: wz_session_core::link_restriction::EntityLinks::ANY,
-                order: EntityOrder::token(),
-            })
+            };
+            engine.declare_row(keyexpr, key, EntityLinks::ANY, RowAsk::Listener(&mut order))
+        };
+        let token = declare("demo/tok/*", true, Some(ListenerAsk::token(())))
             .expect("the engine has liveliness");
-        let subscriber = engine
-            .declare_entity(DeclareRequest {
-                keyexpr: "demo/ls/**",
-                own: OwnPrefix::Whole,
-                held: None,
-                announced: false,
-                retracts_naming_key: false,
-                links: wz_session_core::link_restriction::EntityLinks::ANY,
-                order: EntityOrder::liveliness_subscriber(
-                    false,
-                    LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                ),
-            })
-            .expect("the engine has liveliness");
+        let sink = LivelinessSink::shared(|_: LivelinessSample<'_>| {});
+        let subscriber = declare(
+            "demo/ls/**",
+            false,
+            Some(ListenerAsk::liveliness_subscriber(false, sink)),
+        )
+        .expect("the engine has liveliness");
         let texts: Vec<String> = engine
             .keyexpr_declarations()
             .into_iter()
@@ -1219,8 +1208,8 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
             .collect();
         assert_eq!(texts, ["demo/tok/*", "demo/ls/**"], "each whole key");
         assert_eq!(live_holds(&engine), 0, "each row took its key's hold");
-        engine.undeclare_entity(token.id);
-        engine.undeclare_entity(subscriber.id);
+        engine.undeclare_entity(token.0);
+        engine.undeclare_entity(subscriber.0);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "each declaration went with its entity"
@@ -1240,30 +1229,31 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
 fn a_queryables_request_declares_its_non_wild_prefix() {
     use wz_capi_port::QueryableSink;
     use wz_session_core::query_sink::QueryRef;
+    use wz_session_core::session_tables::own_key::KeyStated;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
+        let key = KeyStated::Own {
+            cut: OwnPrefix::NonWild,
+            held: None,
+            retracts: true,
+            announced: false,
+        };
+        let sink = QueryableSink::shared(
+            |_query: &QueryRef<'_>,
+             _row: wz_capi_port::QueryRow,
+             _queryable: wz_capi_port::QblId| {},
+        );
+        let mut order = Some(ListenerAsk::queryable(Locality::Any, false, false, sink));
         let queryable = engine
-            .declare_entity(DeclareRequest {
-                keyexpr: "demo/qr/*/x",
-                own: OwnPrefix::NonWild,
-                held: None,
-                announced: false,
-                retracts_naming_key: true,
-                links: wz_session_core::link_restriction::EntityLinks::ANY,
-                order: EntityOrder::queryable(
-                    Locality::Any,
-                    false,
-                    false,
-                    QueryableSink::shared(
-                        |_query: &QueryRef<'_>,
-                         _row: wz_capi_port::QueryRow,
-                         _queryable: wz_capi_port::QblId| {},
-                    ),
-                ),
-            })
+            .declare_row(
+                "demo/qr/*/x",
+                key,
+                EntityLinks::ANY,
+                RowAsk::Listener(&mut order),
+            )
             .expect("the engine has queryables");
         let texts: Vec<String> = engine
             .keyexpr_declarations()
@@ -1272,7 +1262,7 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
             .collect();
         assert_eq!(texts, ["demo/qr"], "up to the non-wild prefix");
         assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
-        engine.undeclare_entity(queryable.id);
+        engine.undeclare_entity(queryable.0);
         assert!(engine.keyexpr_declarations().is_empty());
     });
 }
@@ -1294,9 +1284,7 @@ fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold(
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         let key = "demo/pub/*";
-        let declared = engine
-            .declare_filtered(publisher_request(key, None))
-            .expect("declared");
+        let declared = publish_on(&engine, key, None).expect("declared");
         let declarations = engine.keyexpr_declarations();
         assert_eq!(declarations.len(), 1, "the own key's one declaration");
         let (id, text) = &declarations[0];
@@ -1306,8 +1294,8 @@ fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold(
             0,
             "the filter's row took the key step's hold"
         );
-        assert_eq!(declared.own.id, *id);
-        let (_, mapping, covers) = crate::tests::lent_of(declared.loan);
+        assert_eq!(crate::tests::lent_id(declared.1), *id);
+        let (_, mapping, covers) = crate::tests::lent_of(declared.1);
         assert_eq!(
             (mapping, covers),
             (*id, key.len()),
@@ -1315,14 +1303,14 @@ fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold(
         );
         let next = engine.next_entity_id().expect("ids left");
         assert!(
-            next > declared.entity + 1,
+            next > entity_of(declared.1) + 1,
             "the entity's id was taken before its filter's Interest"
         );
         assert!(
-            engine.write_filter_active(declared.filter),
+            engine.write_filter_active(declared.0),
             "nothing matches yet"
         );
-        engine.undeclare_write_filter(declared.filter);
+        engine.undeclare_write_filter(declared.0);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "the declaration goes with the filter"
@@ -1356,22 +1344,20 @@ fn a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own() {
             },
             prefix_len: "demo/pub/own".len(),
         };
-        let declared = engine
-            .declare_filtered(publisher_request("demo/pub/own", Some(held)))
-            .expect("declared");
+        let declared = publish_on(&engine, "demo/pub/own", Some(held)).expect("declared");
         assert_eq!(
             engine.keyexpr_declarations(),
             vec![(id, "demo/pub/own".to_owned())],
             "nothing declared beside the caller's"
         );
-        assert_eq!(declared.own.id, id);
+        assert_eq!(crate::tests::lent_id(declared.1), id);
         program.release(&*engine);
         assert_eq!(
             engine.keyexpr_declarations(),
             vec![(id, "demo/pub/own".to_owned())],
             "the row holds it past the caller's release"
         );
-        engine.undeclare_write_filter(declared.filter);
+        engine.undeclare_write_filter(declared.0);
         assert!(engine.keyexpr_declarations().is_empty());
         assert_eq!(live_holds(&engine), 0, "no hold is live");
     });
@@ -1391,16 +1377,16 @@ fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let local = |keyexpr| FilteredRequest {
-            destination: Locality::SessionLocal,
-            ..publisher_request(keyexpr, None)
+        let local = |keyexpr| {
+            let levels = super::levels_to(Locality::SessionLocal);
+            publish_asking(&engine, keyexpr, None, super::publisher_ask(levels, false))
         };
         let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
         assert_eq!(
-            engine.declare_filtered(local(&too_long)).err(),
+            local(&too_long).err(),
             Some(DeclareRefusal::Key(Refusal::KeyTooLong))
         );
-        let held = engine.declare_filtered(local("demo/pub/local"));
+        let held = local("demo/pub/local");
         if wz_session_core::session_tables::WRITE_FILTERS_KEEP_PEERS {
             assert!(
                 held.is_ok(),
@@ -1411,66 +1397,6 @@ fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
             assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
         }
     });
-}
-
-/// A request's key is refused before its entity of a kind this build keeps no row of: a key past
-/// a row of the session is the key's refusal, which a key the session holds meets next as the
-/// entity's, by name, with nothing declared and each callback let go of with its refusal.
-///
-/// # Control
-///
-/// The entity's kind read before the key reds the first match with the entity's refusal.
-#[cfg(not(feature = "queryable"))]
-#[test]
-fn a_requests_key_is_refused_before_its_unbuilt_kind() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
-        assert_eq!(
-            engine
-                .declare_entity(unbuilt_queryable(&too_long, &dropped))
-                .err(),
-            Some(DeclareRefusal::Key(Refusal::KeyTooLong))
-        );
-        assert_eq!(
-            engine
-                .declare_entity(unbuilt_queryable("demo/nq", &dropped))
-                .err(),
-            Some(DeclareRefusal::Entity(Refusal::NotBuilt))
-        );
-        assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            2,
-            "each callback goes with its refusal"
-        );
-    });
-}
-
-/// A queryable's request on `keyexpr` with its own declaration of the key's non-wild prefix,
-/// its callback counting its drop in `dropped`: a kind a build without queryables keeps no row of.
-#[cfg(not(feature = "queryable"))]
-fn unbuilt_queryable<'a>(keyexpr: &'a str, dropped: &Arc<AtomicUsize>) -> DeclareRequest<'a> {
-    let guard = Dropped(dropped.clone());
-    let sink = wz_capi_port::QueryableSink::shared(
-        move |_query: &wz_session_core::query_sink::QueryRef<'_>,
-              _row: wz_capi_port::QueryRow,
-              _queryable: wz_capi_port::QblId| {
-            let _held = &guard;
-        },
-    );
-    DeclareRequest {
-        keyexpr,
-        own: OwnPrefix::NonWild,
-        held: None,
-        announced: false,
-        retracts_naming_key: true,
-        links: wz_session_core::link_restriction::EntityLinks::ANY,
-        order: EntityOrder::queryable(Locality::Remote, false, false, sink),
-    }
 }
 
 /// A refused filtered request holds nothing and leaves nothing declared, and says which step
@@ -1493,18 +1419,14 @@ fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it()
 
         let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
         assert_eq!(
-            engine
-                .declare_filtered(publisher_request(&too_long, None))
-                .err(),
+            publish_on(&engine, &too_long, None).err(),
             Some(DeclareRefusal::Key(Refusal::KeyTooLong))
         );
         assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
 
         engine.entity_ids_from(None);
         assert_eq!(
-            engine
-                .declare_filtered(publisher_request("demo/pub/id", None))
-                .err(),
+            publish_on(&engine, "demo/pub/id", None).err(),
             Some(DeclareRefusal::Id)
         );
         assert!(
@@ -1513,10 +1435,8 @@ fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it()
         );
         engine.entity_ids_from(Some(7));
 
-        let first = engine
-            .declare_filtered(publisher_request("demo/pub/one", None))
-            .expect("the one filter");
-        let refused = engine.declare_filtered(publisher_request("demo/pub/two", None));
+        let first = publish_on(&engine, "demo/pub/one", None).expect("the one filter");
+        let refused = publish_on(&engine, "demo/pub/two", None);
         assert_eq!(
             refused.err(),
             Some(DeclareRefusal::Entity(Refusal::TableFull)),
@@ -1533,7 +1453,7 @@ fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it()
             "the refused key's declaration went back"
         );
         assert_eq!(live_holds(&engine), 0, "no hold is live");
-        engine.undeclare_write_filter(first.filter);
+        engine.undeclare_write_filter(first.0);
         assert_eq!(
             held_rows(&engine),
             [],
@@ -1542,9 +1462,7 @@ fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it()
 
         SessionDrive::close(&*engine);
         assert_eq!(
-            engine
-                .declare_filtered(publisher_request("demo/pub/closed", None))
-                .err(),
+            publish_on(&engine, "demo/pub/closed", None).err(),
             Some(DeclareRefusal::Key(Refusal::Closed))
         );
     });
@@ -1609,9 +1527,20 @@ fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
     use super::ROUTER_ZID;
     use wz_session_core::WhatAmI;
 
-    let request = |keyexpr, interest| FilteredRequest {
-        interest,
-        ..publisher_request(keyexpr, None)
+    let asking = |asks| match super::publisher_ask(super::levels_to(Locality::Remote), false) {
+        RowAsk::WriteFilter {
+            plane, word, plain, ..
+        } => RowAsk::WriteFilter {
+            plane,
+            word,
+            timeout_ms: 0,
+            node: None,
+            aggregate: false,
+            asks,
+            schema: None,
+            plain,
+        },
+        listener => listener,
     };
     for (whatami, routed) in [(WhatAmI::Router, true), (WhatAmI::Peer, false)] {
         each_seed(|seed| {
@@ -1620,11 +1549,9 @@ fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
             let engine = sim.open(sim.config());
             sim.rest(&engine);
             let before = peer.seen(|s| s.interests);
-            engine
-                .declare_filtered(request("demo/w/r", InterestRule::WhileRouterPeer))
+            publish_asking(&engine, "demo/w/r", None, asking(Asking::WhileRouterPeer))
                 .expect("a filter with room");
-            engine
-                .declare_filtered(request("demo/w/a", InterestRule::Aggregated))
+            publish_asking(&engine, "demo/w/a", None, asking(Asking::Always))
                 .expect("a filter with room");
             sim.rest(&engine);
             assert_eq!(
@@ -1640,7 +1567,7 @@ fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
 /// answers: the entity's id in the row's facts, the plain way the request states, and the words
 /// the key is lent in, which the answer names. A request stating no way leaves the row the general
 /// one, which is the CONTROL that the way kept is the request's. Turned red by a
-/// `Session::declare_filtered` that writes no id, keeps no way, or names other words.
+/// `Session::declare_row` that writes no id, keeps no way, or names other words.
 #[test]
 fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
     use wz_session_core::publish_options::PublishOptions;
@@ -1652,22 +1579,16 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a put with no options of its own is plain");
-        let stated = engine
-            .declare_filtered(FilteredRequest {
-                plain: Some(wz_session_core::publish_options::QosLevels::of_plain(
-                    &params,
-                )),
-                ..publisher_request("demo/plain/stated", None)
-            })
-            .expect("a filter with room");
-        let general = engine
-            .declare_filtered(publisher_request("demo/plain/general", None))
-            .expect("a filter with room");
-        assert_eq!(engine.filter_key_loan(stated.filter), Some(stated.loan));
-        // SAFETY: the loan is the filter's row's, which stands.
-        let facts =
-            unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(stated.loan) };
-        assert_eq!(facts.entity(), stated.entity, "the entity's id");
+        let stated = publish_asking(
+            &engine,
+            "demo/plain/stated",
+            None,
+            super::publisher_ask(QosLevels::of_plain(&params), true),
+        )
+        .expect("a filter with room");
+        let general = publish_on(&engine, "demo/plain/general", None).expect("a filter with room");
+        assert_eq!(engine.filter_key_loan(stated.0), Some(stated.1));
+        assert_ne!(entity_of(stated.1), 0, "the entity's id");
         let kept = |filter: wz_capi_port::FilterId| {
             engine.read_tables(|tables| {
                 core::num::NonZeroU32::new(filter)
@@ -1677,20 +1598,18 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             })
         };
         assert_eq!(
-            kept(stated.filter),
-            Some(wz_session_core::publish_options::QosLevels::of_plain(
-                &params
-            )),
+            kept(stated.0),
+            Some(QosLevels::of_plain(&params)),
             "the stated way"
         );
-        assert_eq!(kept(general.filter), None, "CONTROL: none stated");
+        assert_eq!(kept(general.0), None, "CONTROL: none stated");
     });
 }
 
 /// A filtered declaration stating a plain way takes the session's lock as often as a subscriber's
 /// declaration: the row's id, its plain way and the words its key is lent in are written as the
 /// tables put the row, under the one take that declares it. The CONTROL is the plain way read back,
-/// so the take counted is one that kept it. Turned red by a `Session::declare_filtered` that keeps
+/// so the take counted is one that kept it. Turned red by a `Session::declare_row` that keeps
 /// any of them under a take of its own.
 #[test]
 fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
@@ -1705,56 +1624,34 @@ fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
             .plain_put_params()
             .expect("a put with no options of its own is plain");
         let (subscribing, subscriber) = takes_of(&engine, || {
-            engine.declare_entity(subscriber_request(
-                "demo/take/s",
-                OwnPrefix::Whole,
-                None,
-                &dropped,
-            ))
+            subscribe(&engine, "demo/take/s", OwnPrefix::Whole, None, &dropped)
         });
-        let subscriber = subscriber.expect("declared").id;
+        let subscriber = subscriber.expect("declared").0;
         let (publishing, publisher) = takes_of(&engine, || {
-            engine.declare_filtered(FilteredRequest {
-                plain: Some(wz_session_core::publish_options::QosLevels::of_plain(
-                    &params,
-                )),
-                ..publisher_request("demo/take/p", None)
-            })
+            publish_asking(
+                &engine,
+                "demo/take/p",
+                None,
+                super::publisher_ask(QosLevels::of_plain(&params), true),
+            )
         });
         let publisher = publisher.expect("a filter with room");
         let kept = engine.read_tables(|tables| {
-            core::num::NonZeroU32::new(publisher.filter)
+            core::num::NonZeroU32::new(publisher.0)
                 .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
                 .and_then(|handle| tables.write_filter(handle))
                 .and_then(|row| row.plain().map(|_| row.filter_facts().levels()))
         });
         assert_eq!(
             kept,
-            Some(wz_session_core::publish_options::QosLevels::of_plain(
-                &params
-            )),
+            Some(QosLevels::of_plain(&params)),
             "CONTROL: the way kept"
         );
         assert_eq!(publishing, subscribing, "no take of its own for the row");
-        engine.undeclare_write_filter(publisher.filter);
+        engine.undeclare_write_filter(publisher.0);
         engine.undeclare_entity(subscriber);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     });
-}
-
-/// A publisher's request on `keyexpr`, a client's: it always asks, for an aggregated answer.
-fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRequest<'_> {
-    FilteredRequest {
-        keyexpr,
-        held,
-        plane: FilterPlane::Subscribers,
-        interest: InterestRule::Aggregated,
-        destination: Locality::Remote,
-        schema: None,
-        links: wz_session_core::link_restriction::EntityLinks::ANY,
-        node: None,
-        plain: None,
-    }
 }
 
 /// How often `declare` took the session's lock, and what it answered.
@@ -1771,7 +1668,7 @@ fn takes_of<T>(engine: &SimEngine, declare: impl FnOnce() -> T) -> (usize, T) {
 /// # Control
 ///
 /// The request on the caller's declaration declares no key, which the list shows. A key step made
-/// under a take of its own (the port's two-take body, `declare_request::declare`) reds the
+/// under a take of its own reds the
 /// equality.
 #[test]
 fn a_request_declares_its_key_and_its_entity_under_one_take_of_the_session() {
@@ -1791,28 +1688,24 @@ fn a_request_declares_its_key_and_its_entity_under_one_take_of_the_session() {
             prefix_len: "demo/named".len(),
         };
         let (named, on_held) = takes_of(&engine, || {
-            engine.declare_entity(subscriber_request(
+            subscribe(
+                &engine,
                 "demo/named/**",
                 OwnPrefix::NonWild,
                 Some(held),
                 &dropped,
-            ))
+            )
         });
-        let on_held = on_held.expect("declared").id;
+        let on_held = on_held.expect("declared").0;
         assert_eq!(
             engine.keyexpr_declarations().len(),
             1,
             "CONTROL: nothing declared beside the caller's"
         );
         let (declaring, on_own) = takes_of(&engine, || {
-            engine.declare_entity(subscriber_request(
-                "demo/own/**",
-                OwnPrefix::NonWild,
-                None,
-                &dropped,
-            ))
+            subscribe(&engine, "demo/own/**", OwnPrefix::NonWild, None, &dropped)
         });
-        let on_own = on_own.expect("declared").id;
+        let on_own = on_own.expect("declared").0;
         let texts: Vec<String> = engine
             .keyexpr_declarations()
             .into_iter()
@@ -1854,12 +1747,10 @@ fn a_filtered_request_declares_its_key_its_id_and_its_filter_under_one_take() {
             prefix_len: "demo/pub/named".len(),
         };
         let (named, on_held) = takes_of(&engine, || {
-            engine.declare_filtered(publisher_request("demo/pub/named", Some(held)))
+            publish_on(&engine, "demo/pub/named", Some(held))
         });
         let on_held = on_held.expect("declared");
-        let (declaring, on_own) = takes_of(&engine, || {
-            engine.declare_filtered(publisher_request("demo/pub/own", None))
-        });
+        let (declaring, on_own) = takes_of(&engine, || publish_on(&engine, "demo/pub/own", None));
         let on_own = on_own.expect("declared");
         assert_eq!(declaring, named, "the key step took no take of its own");
         assert_eq!(
@@ -1869,11 +1760,11 @@ fn a_filtered_request_declares_its_key_its_id_and_its_filter_under_one_take() {
         );
         let next = engine.next_entity_id().expect("ids left");
         assert!(
-            next > on_own.entity + 1,
+            next > entity_of(on_own.1) + 1,
             "the entity's id was taken before its filter's Interest"
         );
-        engine.undeclare_write_filter(on_own.filter);
-        engine.undeclare_write_filter(on_held.filter);
+        engine.undeclare_write_filter(on_own.0);
+        engine.undeclare_write_filter(on_held.0);
         program.release(&*engine);
         assert!(engine.keyexpr_declarations().is_empty());
         assert_eq!(live_holds(&engine), 0, "no hold is live");
@@ -1896,24 +1787,13 @@ fn a_refused_entity_gives_back_only_the_hold_its_key_step_took() {
         let _router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);
         let dropped = Arc::new(AtomicUsize::new(0));
-        let first = engine
-            .declare_entity(subscriber_request(
-                "demo/one/**",
-                OwnPrefix::NonWild,
-                None,
-                &dropped,
-            ))
+        let first = subscribe(&engine, "demo/one/**", OwnPrefix::NonWild, None, &dropped)
             .expect("the one row")
-            .id;
+            .0;
         let program = engine
             .acquire_keyexpr("demo/two")
             .expect("room for a declaration");
-        let refused = engine.declare_entity(subscriber_request(
-            "demo/two/**",
-            OwnPrefix::NonWild,
-            None,
-            &dropped,
-        ));
+        let refused = subscribe(&engine, "demo/two/**", OwnPrefix::NonWild, None, &dropped);
         assert!(
             matches!(refused, Err(DeclareRefusal::Entity(_))),
             "the table refused the entity: {refused:?}"

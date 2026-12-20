@@ -23,7 +23,7 @@ fn answering(session: &HandedSession, key: &'static str) {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,

@@ -17287,8 +17287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many legs the walk of the faces a take read as `reached` hands out now where every
-    /// face shares the session's send lock: one pass of [`Self::legs_after_take`] under that lock,
-    /// as a put's first pass after its take makes it.
+    /// face shares the session's send lock: the walk a put's legs are sent by after its take, or
+    /// its first pass where they are sent by passes.
     #[cfg(all(
         wz_reached_faces,
         wz_send_legs,
@@ -17310,9 +17310,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let legs = core::cell::Cell::new(0);
-        let _send = self.send_held();
+        let send = self.send_held();
         #[cfg(wz_in_place)]
-        let _ = self.legs_after_take(&Counted(&legs), reached, &SendWait::of(false));
+        let _ = self.write_lane(&Counted(&legs), reached, &SendWait::of(false), send);
         #[cfg(not(wz_in_place))]
         let fan = Fan {
             how: wz_session_core::face_send::FaceSend::Probe,
@@ -17325,6 +17325,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_in_place))]
         let _ = self.legs_after_take(&Counted(&legs), fan, reached);
+        #[cfg(not(wz_in_place))]
+        drop(send);
         legs.get()
     }
 

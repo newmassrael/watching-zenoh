@@ -39,7 +39,7 @@ fn counted(engine: &SimEngine) -> Arc<AtomicUsize> {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);

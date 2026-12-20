@@ -285,7 +285,7 @@ fn an_app_listener_s_read_waits_past_a_look_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -402,7 +402,7 @@ mod beside_a_group {
                 "shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let shm = sample
@@ -577,7 +577,7 @@ mod puts_beside_a_group {
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
@@ -675,7 +675,7 @@ mod puts_beside_a_group {
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);

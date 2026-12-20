@@ -101,7 +101,7 @@ owned-key-rests = []
 # column, by the route its engine's form has, and no callback is called. An engine whose ABI hosts
 # the advanced plane names it; a build without it keeps each sink to its callback forms.
 column-sides = []
-# The kinds of entity a declaration orders beside the subscriber (`EntityOrder`), each named for
+# The kinds of entity a declaration asks beside the subscriber (`OrderCallbacks`), each named for
 # the capability that serves it: the queryable (`queryable`), and the liveliness token and
 # subscriber (`liveliness`). The crates that compile a door or an engine of the kind turn it on,
 # so a build without it cannot state such an order, and no engine of it carries the refusal of one

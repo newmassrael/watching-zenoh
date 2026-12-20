@@ -57,9 +57,9 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, LinkHandle, LinkInterest, OpenProgress,
-    StreamRead, DATAGRAM_MAX,
+    ReadyRows, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, RowsLease, Sent, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, ReadyAt, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -1230,6 +1230,11 @@ fn until(
 pub struct AppWaits {
     transport: Arc<AppTransport>,
     wake: wait::Waits,
+    /// The word the session's lent rows are marked in (`SessionLinks::lend_program_queues`):
+    /// `None` where it lent none, each of its links then in a row of the heap. It lies in the
+    /// storage the session lent its rows of, in the session's block, and every holder of the
+    /// session's waits lies in that block too, so it stands for as long as they reach it.
+    ready: Option<ReadyAt>,
 }
 
 impl AppWaits {
@@ -1240,6 +1245,7 @@ impl AppWaits {
         Self {
             transport,
             wake: wait::Waits::heap(),
+            ready: None,
         }
     }
 
@@ -1249,6 +1255,28 @@ impl AppWaits {
         Self {
             transport,
             wake: wait::Waits::new(),
+            ready: None,
+        }
+    }
+
+    /// The faces whose link had something come since the session last took them: input, room, a
+    /// link accepted, the answer to an open or the end, each told by the row of its link
+    /// (`ReadyRows::holds`). Every face where the session lent the transport no rows, whose
+    /// links no word marks. Taken before the step reads its links, with no hold of the session's;
+    /// what comes with time alone is not in it.
+    pub fn take_ready(&self) -> ReadyRows {
+        self.ready.map_or(ReadyRows::ALL, |at| {
+            // SAFETY: the word stands while these waits reach it (`Self::ready`).
+            unsafe { at.take() }
+        })
+    }
+
+    /// Mark `ready` again: faces the step took ([`Self::take_ready`]) and did not read, so its
+    /// next step reads them.
+    pub fn ready_again(&self, ready: ReadyRows) {
+        if let Some(at) = self.ready {
+            // SAFETY: as in `Self::take_ready`.
+            unsafe { at.ready_again(ready) };
         }
     }
 
@@ -1499,6 +1527,18 @@ impl StreamSocket for AppStreamSocket {
 /// A dial of [`AppLinks`] ([`SessionLinks::begin_initiator`]): a link the program was asked to
 /// open and has not reported up.
 pub struct AppDial<N: CountKind = OneTask, P: PlacedSockets = AppSockets>(PendingAppLink<N, P>);
+
+impl<N: CountKind, P: PlacedSockets> AppDial<N, P> {
+    /// Whether the program answered the dial since its session took `ready`
+    /// ([`AppWaits::take_ready`]): up, refused or closed, each marks the link's row, so its step
+    /// asks the dial then and passes it over otherwise. A dial already answered is in none.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        self.0
+            .asked
+            .as_ref()
+            .is_some_and(|(held, _)| ready.holds(held.handle))
+    }
+}
 
 /// A link of [`AppLinks`] as its session's pump reads it: a reference that counts nothing on the
 /// link its session's sink owns, the type of a host's links that hold their sockets in the place
@@ -2349,10 +2389,12 @@ where
     /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
     /// heap; the rows go back as the links are dropped.
     fn lend_program_queues(&mut self, queues: LentRows) {
-        // The rows a lend before took go back first: the table holds one lend of the session's.
+        // The rows a lend before took go back first, and with them the word the waits read: the
+        // table holds one lend of the session's. The session takes its waits after this.
         self.rows = None;
         self.transport.rows = None;
         self.rows = self.transport.lend_rows(queues);
+        self.waits.ready = self.rows.as_ref().map(RowsLease::ready);
     }
 
     // The links' one wake, which every link they open and every waiter on them waits on.
@@ -2451,6 +2493,14 @@ pub struct AppListener<N: CountKind, P> {
     place: LinkPlace<N>,
     /// The place each accepted link holds its socket in, as its links' do.
     sockets: PhantomData<fn() -> P>,
+}
+
+impl<N: CountKind, P> AppListener<N, P> {
+    /// Whether the port is among `ready`, the rows its session took ([`AppWaits::take_ready`]):
+    /// a link the program accepted on it, its open's answer or its end came, so its step asks it.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.port.held.handle)
+    }
 }
 
 impl<N: CountKind, P: PlacedSockets> LinkListener<BodyOf<N, P>, N> for AppListener<N, P>
@@ -4363,6 +4413,82 @@ mod tests {
         waker.wake();
         assert_eq!(holders(), 1, "the last waker gives the memory's count back");
         drop(hold);
+    }
+
+    /// Storage a test lends a session's rows in, aligned as an arena's span.
+    #[cfg(any(unix, windows))]
+    #[repr(C, align(16))]
+    struct RowRoom([u8; 16]);
+
+    /// Zero storage for `rows` rows of queues held to `queue`, and its lend, keeping a count of a
+    /// memory of the test's: the storage stands while the caller keeps it, past every table lent it.
+    #[cfg(any(unix, windows))]
+    fn lent_rows(
+        rows: usize,
+        queue: wz_session_core::limit_binding::Quota,
+    ) -> (Vec<RowRoom>, LentRows) {
+        use wz_session_core::app_link_table::LentQueues;
+        const { assert!(core::mem::align_of::<RowRoom>() >= wz_session_core::bounded::ARENA_ALIGN) };
+        let bytes = LentQueues::bytes(rows, 0, queue).expect("within the address space");
+        let mut room: Vec<RowRoom> = (0..bytes.div_ceil(16).max(1))
+            .map(|_| RowRoom([0; 16]))
+            .collect();
+        let memory = NonNull::from(Box::leak(Box::new(crate::kept::Kept::new(memory_kept))));
+        // SAFETY: the count of one holder made just above is the test's, handed over once.
+        let hold = unsafe { crate::kept::KeptHold::of(memory) };
+        let at = NonNull::from(room.as_mut_slice()).cast::<u8>();
+        // SAFETY: the storage is aligned as an arena's, of the bytes the lend reaches, zero, and
+        // kept by the caller past every table it is lent to; its heap block does not move with it.
+        let lent = unsafe { LentQueues::over(at, rows, 0, queue).kept_by(hold) };
+        (room, lent)
+    }
+
+    /// The session's waits, taken after its rows are lent, take the rows of its links that had
+    /// something come, with no hold of the session's, and mark again what the step left; a lend
+    /// again that lends nothing leaves waits that take every face, as links that lent none do.
+    /// Turned red by waits that do not carry the lend's word (`AppLinks::lend_program_queues`),
+    /// by a lend again that leaves the word of the rows it gave back, or by a take that does not
+    /// clear the word or a mark again that is lost (`AppWaits::take_ready`, `ready_again`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_session_waits_take_the_rows_of_its_lend_and_every_face_without_one() {
+        let queue = wz_session_core::limit_binding::Quota::at_most(64);
+        let (_first_room, first) = lent_rows(2, queue);
+        let (_none_room, none) = lent_rows(0, queue);
+        let (_script, transport) = transport();
+        let mut links = AppLinks::new(session(&transport, 64)).woken();
+        assert_eq!(
+            links.waits().take_ready(),
+            ReadyRows::ALL,
+            "no rows lent: every face"
+        );
+        links.lend_program_queues(first);
+        let waits = links.waits();
+        let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
+        let listening = listener.port.held.handle;
+        let _ = waits.take_ready();
+        assert_eq!(waits.take_ready(), ReadyRows::NONE, "nothing came");
+        transport
+            .accepted(listening, "tcp/198.51.100.3:50000")
+            .expect("accepted");
+        let ready = waits.take_ready();
+        assert!(ready.holds(listening), "{ready:?}");
+        assert_ne!(ready, ReadyRows::ALL, "the row alone");
+        assert_eq!(waits.take_ready(), ReadyRows::NONE, "the take cleared it");
+        waits.ready_again(ready);
+        assert_eq!(
+            links.waits().take_ready(),
+            ready,
+            "left unread, taken again"
+        );
+
+        links.lend_program_queues(none);
+        assert_eq!(
+            links.waits().take_ready(),
+            ReadyRows::ALL,
+            "a lend of none: every face"
+        );
+        drop(listener);
     }
 
     /// The links open each link held by its session's sink, the one owner, and read by its pump

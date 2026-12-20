@@ -133,7 +133,7 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let received = received.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     assert_eq!(sample.payload, b"hello");
@@ -333,7 +333,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 #[cfg(not(wz_link_pipeline))]
 #[test]
 fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
-    use crate::arena::{link_buffers, ArenaPlan, PlanShape, LINK_RX_BATCHES, LINK_TX_SLOTS};
+    use crate::arena::{link_buffers, LINK_RX_BATCHES, LINK_TX_SLOTS};
     use wz_runtime_coop::link_storage::HeapBuffers;
 
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
