@@ -1028,6 +1028,10 @@ mod tests {
     /// kind is not claimed then, as the waiting writer has taken the writer bit); and free again
     /// with no writer once both have gone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue pointer in an integer, which strict provenance refuses"
+    )]
     fn contention_reads_the_holder_and_the_writer_that_waits() {
         let lock = Arc::new(PlainRwLock::new(0u64));
         assert_eq!(
