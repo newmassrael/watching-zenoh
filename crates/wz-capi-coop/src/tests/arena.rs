@@ -1384,12 +1384,13 @@ fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_boun
 #[test]
 fn a_links_slot_holds_a_datagram_of_the_groups_batch() {
     let slot = |groups: Vec<wz_capi_port::group::GroupJoin>| {
-        let config = client_config().with(|config| CoopConfig {
-            batch_size: 1_024,
-            groups,
-            ..config
-        });
-        ArenaPlan::of(&config, &SessionLimits::defaults())
+        client_config()
+            .with(|config| CoopConfig {
+                batch_size: 1_024,
+                ..config
+            })
+            .joining(groups)
+            .plan(&SessionLimits::defaults())
             .expect("lays an arena out")
             .slot_bytes()
     };

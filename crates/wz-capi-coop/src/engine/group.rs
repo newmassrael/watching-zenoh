@@ -1789,7 +1789,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         #[cfg(feature = "link-times")]
         let keep_alives = plan.stated().group_keep_alive();
         #[cfg(feature = "transport-shm")]
-        let shm = self.engine.group_shm(row).is_some();
+        let shm = self.group_shm(row).is_some();
         let actions = match seat(self, slot, transport, session) {
             Ok(actions) => actions,
             Err(why) => {

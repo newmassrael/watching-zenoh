@@ -507,21 +507,22 @@ mod counted_when_lost {
         joins: &InMemory,
         stats: Option<crate::SessionStats>,
     ) -> Result<Member, crate::OpenError> {
-        let config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
-            stats,
-            groups: vec![GroupJoin {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(1),
+                limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
+                stats,
+                ..config
+            })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: profile(),
                 is_shm: false,
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            ..config
-        });
+            }]);
         let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(joins.clone())
