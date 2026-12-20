@@ -96,13 +96,20 @@ mod host {
     type Made = wz_runtime_posix::host::Links;
     #[cfg(not(feature = "transport_udp"))]
     type Made = wz_runtime_posix::host::StreamLinks;
-    /// [`Made`], counted as the engine's sessions count the parts of a link.
+    /// [`Made`], counted as the engine's sessions count the parts of a link, and drawing from the
+    /// host's source.
     #[cfg(feature = "transport_udp")]
-    pub(super) type Counted = wz_runtime_posix::host::Links<wz_capi_coop::LinkCount>;
+    pub(super) type Counted =
+        <wz_runtime_posix::host::Links<wz_capi_coop::LinkCount> as ComposedLinks>::Drawing<Entropy>;
     #[cfg(not(feature = "transport_udp"))]
-    pub(super) type Counted = wz_runtime_posix::host::StreamLinks<wz_capi_coop::LinkCount>;
+    pub(super) type Counted =
+        <wz_runtime_posix::host::StreamLinks<wz_capi_coop::LinkCount> as ComposedLinks>::Drawing<
+            Entropy,
+        >;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::host::Clock;
+    /// The host's random source, which the session's links draw from.
+    pub(super) type Entropy = wz_runtime_posix::host::Entropy;
     /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::host::UdpSocket;
 
@@ -118,7 +125,8 @@ mod host {
             wz_runtime_posix::host::TcpDial::of_layer(layer).keeping_alive(policy.tcp_keepalive()),
         )
         .binding_interfaces(policy.udp_interface_bind())
-        .counted_by::<wz_capi_coop::LinkCount>();
+        .counted_by::<wz_capi_coop::LinkCount>()
+        .drawing::<Entropy>();
         super::group::joined(counted, policy)
             .closed()
             .waited_by_owner()
@@ -128,7 +136,7 @@ mod host {
         wz_runtime_posix::host::Clock
     }
 
-    pub(super) fn entropy() -> wz_runtime_posix::host::Entropy {
+    pub(super) fn entropy() -> Entropy {
         wz_runtime_posix::host::Entropy
     }
 }

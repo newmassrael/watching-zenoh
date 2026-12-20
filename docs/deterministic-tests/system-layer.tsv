@@ -305,6 +305,7 @@ crates/wz-router-core/src/router_forward/face_watch_tests.rs	pending	thread	cens
 crates/wz-router-core/src/routing_spans.rs::tests	pending	process	owed a move to the simulated world (census 2026-12-10): the subject called in its own process, or kind system where the child process is the subject
 crates/wz-router-core/src/router_forward/table_sharing_pair_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/table_sharing_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-coop/src/session_runtime.rs::drawn_beside_host_tests	system	thread	handles on one entropy source that takes no lock, drawn from two host threads at once: the draws meeting across host threads with no lock between them is its subject; the cells and the refused heap are read on one thread beside it; runs threads of its own
 crates/wz-runtime-posix/src/lib.rs::tests	pending	clock,random	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); entropy from a seed the test names
 crates/wz-runtime-posix/src/links.rs::tests	pending	socket	owed a move to the simulated world (census 2026-12-10): links from the simulated world's transport, no host socket
 crates/wz-runtime-posix/src/multicast.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)

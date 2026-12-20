@@ -173,7 +173,11 @@ type HostLinks = Pipe;
 /// The program's transport as a session's links (`Config::set_transport`), counted as the
 /// engine's sessions count a link's parts.
 #[cfg(feature = "app-transport")]
-type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, Place>;
+type AppLinks = wz_capi_coop::app_link::AppLinks<
+    wz_capi_coop::LinkCount,
+    Place,
+    wz_runtime_posix::host::Entropy,
+>;
 
 /// The links a session reads: the host's, or with `app-transport` whichever of the host's and the
 /// program's transport its configuration chose. One type either way, so the engine over them is
@@ -206,6 +210,7 @@ pub(super) fn made(
         )
         .counted_by::<wz_capi_coop::LinkCount>()
         .placed_in::<Place>()
+        .drawing::<wz_runtime_posix::host::Entropy>()
         .waited_by_owner();
         // An open over the program's transport waits on the session's clock: the program's time
         // where the configuration hands a time base, which the host's clock does not move.
