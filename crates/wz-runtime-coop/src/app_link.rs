@@ -1637,20 +1637,7 @@ pub struct AppDatagramSocket {
     reads_sources: bool,
 }
 
-impl AppStreamSocket {
-    /// Whether the link is among `ready`, the rows its session took ([`AppLinks::take_ready`]):
-    /// its step reads it then, and passes it over otherwise.
-    pub fn ready_in(&self, ready: ReadyRows) -> bool {
-        ready.holds(self.held.handle)
-    }
-}
-
 impl AppDatagramSocket {
-    /// Whether the link is among `ready`, as [`AppStreamSocket::ready_in`] tells of a stream.
-    pub fn ready_in(&self, ready: ReadyRows) -> bool {
-        ready.holds(self.held.handle)
-    }
-
     /// Take the next datagram into `buf`: its length and source, told cut where it was longer than
     /// `buf`.
     fn take(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
@@ -2083,7 +2070,7 @@ impl AppLinks {
 impl<N: CountKind, P, E> AppLinks<N, P, E> {
     /// The faces whose link had something come since the session last took them: input, room, a
     /// link accepted, the answer to an open or the end, each told by the row of its link
-    /// ([`AppStreamSocket::ready_in`]). Every face where the session lent the transport no rows,
+    /// (`ReadyRows::holds`). Every face where the session lent the transport no rows,
     /// whose links no word marks. Taken before the step reads its links; what comes with time alone
     /// is not in it.
     pub fn take_ready(&self) -> ReadyRows {
