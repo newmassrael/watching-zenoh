@@ -99,7 +99,11 @@ in place and parks none. How the 101 divide is **not measured**.
 
 **5. `<ChainAdmission>::show`, +34, wz, 88 B.** One test, of a Request's target past 2
 (`crates/wz-session-core/src/ext_admit/chain.rs` @ `is_some_and(|target| target > 2)`), asked of every entry of
-every chain. It goes when the document can state the range (request SR16 of `codec-parity.md`).
+every chain. It goes when the document can state the range (request SR16 of `codec-parity.md`). A build with
+no rule of its own (`ext-body-rules` off) calls `show` for this test and for one more duty, the patch level an
+Init's chain announces (`ChainAnswers::note_shown`), which is asked of a Request's entries too and answers
+nothing there. The second could be a `keep` in `transport_init.scxml`; the first has no other place that
+refuses a bad target followed by a good one, which zenoh-pico refuses. So no body of wz's part goes today.
 
 **wz's own part is at most 135 of the 578.** The other 611 of the bodies above zenoh-pico's are SCE's: 427 the
 runtime's, 184 the generated view's. The reads below zenoh-pico's give 168 back.
