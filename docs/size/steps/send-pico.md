@@ -1,7 +1,7 @@
 # The send as zenoh-pico's: one lock, one frame, one write
 
 Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. SND-1 landed and
-SND-2a is built and measured. The probes of the other steps are in section 8, which replaces the
+SND-2a and SND-2c are built and measured. The probes of the other steps are in section 8, which replaces the
 order of section 6.
 
 It stands on the link replacement `LNK` (`links-pico.md`, approved): a link's `write` answers how
@@ -219,6 +219,7 @@ put deleted. So the plan stays, and the list is cut in two:
 |---|---|---|
 | SND-2a | a get's own walk of the faces (the put's `write_lane` is the one), `TxRoute::write` apart from the push, the flush of a frame the place sends itself, the second claim of a chain's first fragment, the drain of an express message in a build of one conduit | the conduit's lock and the plan |
 | SND-2b | the conduit's lock and its sender flag | closed, not built: without the lock 0 / -128, before what the read needs to take the send lock |
+| SND-2c | the buffers between the place and a message's writer, and the bytes kept apart to be copied in (section 9) | the copies of the batch's end that the link owns |
 
 The plan is read under the send lock alone where the faces share one. The lock of its own
 (`prepared_lock`) is in the form of a place a face, which has no lock its puts share.
@@ -303,19 +304,40 @@ the sink of a layout in turn, which exists. A VLE is written where it goes while
 | together | 1,917 | 1,038 |
 
 What comes in is the identity laid in place, the layout's end at each of the place's writes, and the
-test of nine bytes: about 320 / 290 B. Estimated, and to be held by one probe, `probe/one-buffer`:
+test of nine bytes.
 
-| | deleted | comes in | net |
-|---|---:|---:|---:|
-| api / nostd, B | 1,917 / 1,038 | 320 / 290 | -1,600 / -750 |
-| asking, instructions | 698 | 336 | -360 |
-| answering, instructions | 1,344 | 547 | -800 |
-| a put | | | not above 2,061; about -50 |
+### SND-2c as built
 
-The estimate of a VLE in place is 42. If it stays at 76 the two sides are about -120 and -460. The
-probe is dropped where neither side falls by 300 and api falls by less than 1,000 B.
+Deleted with the table's bodies: `CountTxBuf`, the encoders handed a buffer beside the ones handed a
+sink (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, `store_push`, `encode_close_into`), the
+frame's header laid in an array (`frame_head`), and `as_encoder`. No type came in.
+
+| | nostd | api | pdef | RAM |
+|---|---:|---:|---:|---:|
+| SND-2a and SND-2c, `9bc8e731b7` against main `8b63f26613`, B | -3,296 | -5,360 | -5,136 | 0 |
+| SND-2a alone, against main `fa9e07fbbd`, B | -1,104 | -2,112 | -2,032 | 0 |
+
+The first part alone, a VLE written where it goes (`45464f6610`), counted: asking 12,162.6 to 11,957.1,
+answering 10,510.1 to 10,235.5, a put 2,061.0 as before. It is about 29 a VLE, where 34 was estimated.
+
+**The store apart stays** (`Layout::vle_apart`, 59 B). A message that fills its batch to the byte can
+have a VLE in the last eight bytes of it. Refused there, it would leave as two fragments and not one
+frame, so the wire would change. A layout in turn and a count have no window, and write every VLE so.
+
+### What held the end of the bytes, and what holds it now
+
+| the end | held before by | held now by |
+|---|---|---|
+| the link's record | `RingLend::lend` claims it and lends its bytes | the same; the layout is made over those bytes |
+| the batch | `SliceTxBuf::hold_to`, each `reserve` and `append` through `EncodeBuf`, and `batch_from` | `write_at`: the window ends where the batch does, and `over_slice` asks once whether the message fitted |
+| the turn to fragments | `BufferOverflow` out of the sink | `BufferOverflow` out of `over_slice`, read by `push_within` as before |
+| a refused message | the buffer truncated to where it began | nothing to take back: the batch's length moves only when the message was written |
+
+`a_batch_one_byte_short_of_its_message_does_not_hold_it` holds the batch's end to the byte, for a frame
+and for a message that joins one. With `over_slice` answering the bytes counted and not the bytes
+stored it fails.
 
 Not in it: the claim and the handing over. What of them is the place's is about 80 and 105 a message
 and 570 B of api (`RingLend`, `claimed` and the calls of `PushIo` that read one record three ways).
 Until the link owes nothing after a call (`LNK` step 2) the claim has an answer to wait for, so it
-goes after that step.
+goes after that step. This lane holds it: the place's 185 of a message, after `LNK` step 2.
