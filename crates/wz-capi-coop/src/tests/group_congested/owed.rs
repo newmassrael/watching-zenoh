@@ -28,7 +28,7 @@ use crate::tests::group_said::{
 use crate::tests::group_said::{beacon, walk_datagram};
 #[cfg(any(feature = "queryable", feature = "group-answer-resume"))]
 use crate::tests::group_said::{hand_in, ASKING};
-use crate::tests::group_stack::{member_config, Engine, MemberStack, Network, Table, GROUP};
+use crate::tests::group_stack::{member_config, Engine, MemberStack, Network, GROUP};
 use crate::EngineHold;
 
 /// The group socket of member 1's stack: it takes every datagram until the one that
@@ -93,7 +93,7 @@ fn open_refusing(
 ) -> (EngineHold<Engine>, Arc<AppTransport>) {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(Refusing {
             stack: MemberStack {
                 network: Arc::clone(network),
