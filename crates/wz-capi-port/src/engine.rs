@@ -1476,7 +1476,6 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod filter_links_tests {
     use super::{FilterLinks, TokenState};
     use wz_session_core::link_restriction::LinkSlot;
