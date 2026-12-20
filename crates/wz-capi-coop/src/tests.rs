@@ -8309,6 +8309,14 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
+// What the tests beside it hand a group's member and read it say: those a read task steps, and
+// those of an answer the full socket refuses, in either form of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    any(feature = "threads", feature = "multicast-send-hold")
+))]
+mod group_said;
 // A build that holds one group refuses a second, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",

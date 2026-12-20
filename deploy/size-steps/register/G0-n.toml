@@ -1,0 +1,13 @@
+title = "what a group is told named by the link's one declaration"
+design = "docs/size/steps/group-one-face.md"
+section = "2.11"
+status = "branch"
+branch = "one-declaration-1220"
+change = "Ib47de6040fd28f447a77aff0102996320ae66b9b"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-join-open-1219"
+# Read against the tip of G0-j.
+measured = ["pico-api-coop-nostd=-492"]
+deletes = ["GroupDeclare::parts"]
+after = ["G0-j"]

@@ -31,6 +31,9 @@ use super::group_stack::{member_config, Engine, GROUP};
 use crate::tests::app_links;
 use crate::{CoopConfig, EngineHold};
 
+#[cfg(feature = "multicast-send-hold")]
+mod owed;
+
 /// What a droppable put waits for room, at most.
 const DROP_WAIT: Duration = Duration::from_millis(20);
 /// What a blocking put waits for room, at most.
@@ -572,7 +575,7 @@ fn lose_the_link(stack: &Filling, transport: &AppTransport) {
 /// send half with the row's send place taken before the lock where another thread's send may hold
 /// it, and under the lock on one thread, never by letting the lock go and taking it again.
 /// CONTROL: the end was read, and a look was made. Turned red by a look that lets the session's
-/// lock go to take the row's send place (`Session::group_input`).
+/// lock go to take the row's send place (`Session::group_look`).
 #[test]
 fn a_lost_groups_end_is_read_by_looks_that_take_the_session_once() {
     let (member, stack, transport) = open_filling_with(false, |config| {
@@ -596,7 +599,7 @@ fn a_lost_groups_end_is_read_by_looks_that_take_the_session_once() {
 /// join's send part in the row takes the row's send place before the lock where another thread's
 /// send may hold it, and under the lock on one thread. CONTROL: the stack was asked to join the
 /// group again. Turned red by a look that lets the session's lock go to take the row's send place
-/// (`Session::group_input`), or by a look that leaves the place owed and is not made again.
+/// (`Session::group_look`), or by a join's answer that a second look of the turn opens.
 #[test]
 fn a_lost_group_is_joined_again_by_looks_that_take_the_session_once() {
     let (member, stack, transport) = open_filling_with(false, |config| {
