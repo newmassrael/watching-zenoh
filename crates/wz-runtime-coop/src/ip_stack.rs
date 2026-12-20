@@ -52,8 +52,6 @@ use crate::link_storage::{RxRegion, TxRegion};
     not(feature = "dial-in-flight")
 ))]
 use crate::session_drive::Dialled;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::session_drive::IpLocator;
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
@@ -318,7 +316,7 @@ struct LinkShape<N: CountKind> {
     reads_dial_addresses: bool,
     /// The longest a stream dial made in the call that begins it waits for its connection
     /// ([`SessionLinks::hold_dials_to`]); `u64::MAX`, no bound, where the session told none.
-    /// Every such dial goes through [`StreamDial::dial_within_for`], so an image carries one
+    /// Every such dial goes through [`StreamDial::dial_for`], so an image carries one
     /// connect of the dial and not a bounded and a blocking one.
     dial_wait_ms: u64,
     /// Where a `udp/` socket whose endpoint names a NIC is bound ([`IpLinks::binding_interfaces`]).
@@ -824,38 +822,37 @@ where
         peer: DialPeer<'_>,
         place: &mut dyn BodyPlace<IpLink<N, P, X>>,
     ) -> Result<(), LinkOpenError> {
+        self.begin_by(to, peer, false, place).map(|_| ())
+    }
+
+    /// Begin a dial of `to` as one address of `peer`: the link made in `place`, its stream's
+    /// connection waited for no longer than the session told the links
+    /// ([`SessionLinks::hold_dials_to`]), or, for a stream `left` under way, the dial that is asked
+    /// for it (`PendingStream`); a datagram link has no connection to wait for. The one body every dial of these links begins by, of every protocol and
+    /// whether the build leaves stream dials under way or not: a protocol the links do not carry
+    /// is refused before any buffer is claimed, and the buffers are claimed at one site, before the
+    /// socket is opened, and given back by a refused or abandoned dial. Out of line: every address
+    /// a dial begins at, the one an endpoint's text names and each of a host's (`crate::dial`),
+    /// calls it.
+    #[inline(never)]
+    fn begin_by(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        left: bool,
+        place: &mut dyn BodyPlace<IpLink<N, P, X>>,
+    ) -> Result<DialBegun<<Self as SessionLinks<N>>::Dial>, LinkOpenError> {
+        let wait = (!left).then_some(self.shape.dial_wait_ms);
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        let buffers = self.dial_buffers(ip.proto)?;
-        self.made_now(ip, peer, buffers, place)
-    }
-
-    /// The buffers of a dial of `proto`, claimed at this one site for every protocol and every
-    /// dial, made now or left under way: refused as unsupported before any claim when the links
-    /// do not carry `proto`.
-    fn dial_buffers(&self, proto: LinkProto) -> Result<LinkBuffers<N>, LinkOpenError> {
-        if !Self::carries(proto) {
+        if !Self::carries(ip.proto) {
             return Err(LinkOpenError::Unsupported);
         }
-        let rx = match proto {
+        let (rx, tx) = self.shape.claim(match ip.proto {
             LinkProto::Udp => self.shape.datagram_rx_ask::<U>(),
             LinkProto::Tcp | LinkProto::Tls => RxAsk::Own(STREAM_RX_CAPACITY),
-        };
-        self.shape.claim(rx)
-    }
-
-    /// The link of a dial to `ip` over the buffers claimed for it, made before this returns: a
-    /// `udp/` socket bound, a `tcp/` or `tls/` stream connected and waited for. Every link a
-    /// dial makes in its call is made by this one body, whether the build leaves stream dials under
-    /// way or not.
-    fn made_now(
-        &self,
-        ip: IpLocator,
-        peer: DialPeer<'_>,
-        (rx, tx): LinkBuffers<N>,
-        place: &mut dyn BodyPlace<IpLink<N, P, X>>,
-    ) -> Result<(), LinkOpenError> {
+        })?;
         let over = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
@@ -868,22 +865,35 @@ where
                 )?;
                 over_own::<U, N, P>(socket, Some(ip.at))
             }
-            LinkProto::Tcp => Opening::stream(self.stream_now(&self.dial, ip.at, peer)?),
-            LinkProto::Tls => Opening::stream(self.stream_now(&self.tls, ip.at, peer)?),
+            LinkProto::Tcp => {
+                let socket = self.dial.dial_for(ip.at, peer, wait)?;
+                #[cfg(feature = "dial-in-flight")]
+                if left {
+                    return Ok(DialBegun::Pending(LinkDial(Dialing::Tcp(PendingStream {
+                        socket: Some(socket),
+                        buffers: Some((rx, tx)),
+                        place: self.shape.place,
+                    }))));
+                }
+                Opening::stream(socket)
+            }
+            LinkProto::Tls => {
+                let socket = self.tls.dial_for(ip.at, peer, wait)?;
+                #[cfg(feature = "dial-in-flight")]
+                if left {
+                    return Ok(DialBegun::Pending(LinkDial(Dialing::Tls(PendingStream {
+                        socket: Some(socket),
+                        buffers: Some((rx, tx)),
+                        place: self.shape.place,
+                    }))));
+                }
+                Opening::stream(socket)
+            }
         };
-        self.shape.place.link::<P, X>(over, rx, tx, place)
-    }
-
-    /// The stream `dial` makes to `at` before this returns: its connection waited for no longer
-    /// than the session told the links ([`SessionLinks::hold_dials_to`]), and as long as the dial
-    /// waits where it told none.
-    fn stream_now<S: StreamDial>(
-        &self,
-        dial: &S,
-        at: SocketAddr,
-        peer: DialPeer<'_>,
-    ) -> Result<S::Stream, LinkOpenError> {
-        dial.dial_within_for(at, peer, self.shape.dial_wait_ms)
+        self.shape
+            .place
+            .link::<P, X>(over, rx, tx, place)
+            .map(|()| DialBegun::Made)
     }
 }
 
@@ -1091,68 +1101,22 @@ where
         self.group_rx = groups;
     }
 
-    /// A `tcp/` dial begins its connection and a `tls/` one its channel's (the connection under
-    /// it, then its handshake), and each is asked for its stream later (`PendingStream`); a
-    /// datagram link has no connection to wait for. Links told to make their dials in the call
-    /// ([`SessionLinks::dial_in_flight`]) make each as a build without `dial-in-flight` does,
-    /// waiting for its connection here, so a refused one is refused here and the walk over a
-    /// host's addresses passes on at once. A protocol the links do not carry is refused
-    /// before any buffer is claimed, and every protocol's buffers are claimed in one place
-    /// (`IpLinks::dial_buffers`), before its socket is opened, and held by a stream's dial until
-    /// its link is made: a refused or abandoned dial gives them back. Out of line: every address a
-    /// dial begins at, the one an endpoint's text names and each of a host's (`crate::dial`), is
-    /// begun by this one body, and a link it makes in the call is made by `IpLinks::made_now`,
-    /// the body of the dial that waits, so the datagram link and the claim have one copy here and
-    /// only the stream's wait is chosen by the policy.
-    #[cfg(feature = "dial-in-flight")]
-    #[inline(never)]
+    /// A stream dial is left under way or waited for as these links were told
+    /// ([`SessionLinks::dial_in_flight`], [`SessionLinks::hold_dials_to`]), by the one body of
+    /// every dial of theirs (`IpLinks::begin_by`). One waited for, as every dial of a build without
+    /// `dial-in-flight` is and as zenoh-pico's open waits for its connect, is refused here when the
+    /// other end refuses it, so the walk over a host's addresses passes on at once.
     fn begin_initiator_for(
         &self,
         to: Locator,
         peer: DialPeer<'_>,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        let Some(ip) = to.as_ip() else {
-            return Err(LinkOpenError::Unsupported);
-        };
-        let buffers = self.dial_buffers(ip.proto)?;
-        if self.shape.dials_in_flight {
-            match ip.proto {
-                LinkProto::Tcp => {
-                    return Ok(DialBegun::Pending(LinkDial(Dialing::Tcp(PendingStream {
-                        socket: Some(self.dial.dial_started_for(ip.at, peer)?),
-                        buffers: Some(buffers),
-                        place: self.shape.place,
-                    }))))
-                }
-                LinkProto::Tls => {
-                    return Ok(DialBegun::Pending(LinkDial(Dialing::Tls(PendingStream {
-                        socket: Some(self.tls.dial_started_for(ip.at, peer)?),
-                        buffers: Some(buffers),
-                        place: self.shape.place,
-                    }))))
-                }
-                LinkProto::Udp => {}
-            }
-        }
-        self.made_now(ip, peer, buffers, place)
-            .map(|()| DialBegun::Made)
-    }
-
-    /// The link of a dial to `to`, made before this returns (`Self::dial`): a `tcp/` or `tls/`
-    /// stream connects and waits for its connection (`StreamDial::dial`), as zenoh-pico's open
-    /// does, so a connection the other end refuses is refused here, and the walk over a host's
-    /// addresses (`crate::dial`) passes to the next one at once. Out of line: every address a dial
-    /// begins at, the one an endpoint's text names and each of a host's, is begun by this one body.
-    #[cfg(not(feature = "dial-in-flight"))]
-    #[inline(never)]
-    fn begin_initiator_for(
-        &self,
-        to: Locator,
-        peer: DialPeer<'_>,
-        place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.dial(to, peer, place).map(|()| DialBegun::Made)
+        #[cfg(feature = "dial-in-flight")]
+        let left = self.shape.dials_in_flight;
+        #[cfg(not(feature = "dial-in-flight"))]
+        let left = false;
+        self.begin_by(to, peer, left, place)
     }
 
     /// A dial of `to` that no endpoint names: the one body of [`Self::begin_initiator_for`], with
@@ -1965,7 +1929,7 @@ where
     }
 
     /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a
-    /// stream is dialled as an address of `peer` (`StreamDial::dial_within_for`), as the heap
+    /// stream is dialled as an address of `peer` (`StreamDial::dial_for`), as the heap
     /// profile dials it, so a secure channel knows its server by the name the endpoint writes, and
     /// held to the time its dialler gives a link to open ([`Bind::hold_dials_to`]).
     pub fn bind_initiator_in_for(
@@ -2013,13 +1977,13 @@ where
             LinkProto::Tcp if !D::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
-                let socket = named(self.dial.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
+                let socket = named(self.dial.dial_for(ip.at, peer, Some(self.dial_wait_ms))?)?;
                 LinkBody::flow_in(out, |place| link_over_in(place, socket, rx, tx));
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
-                let channel = named(self.tls.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
+                let channel = named(self.tls.dial_for(ip.at, peer, Some(self.dial_wait_ms))?)?;
                 LinkBody::flow_in(out, |place| link_over_in(place, channel, rx, tx));
             }
         }
@@ -2775,9 +2739,14 @@ mod tests {
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         type Listener = crate::stream_link::NoListen<Channel>;
         fn dial(&self, to: SocketAddr) -> Result<Channel, LinkOpenError> {
-            self.dial_for(to, DialPeer::NONE)
+            self.dial_for(to, DialPeer::NONE, Some(u64::MAX))
         }
-        fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Channel, LinkOpenError> {
+        fn dial_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+            _wait: Option<u64>,
+        ) -> Result<Channel, LinkOpenError> {
             if peer.endpoint() == self.endpoint {
                 self.handed.set(self.handed.get() + 1);
             }
@@ -2832,14 +2801,14 @@ mod tests {
         fn dial(&self, to: SocketAddr) -> Result<D::Stream, LinkOpenError> {
             self.0.dial(to)
         }
-        fn dial_within_for(
+        fn dial_for(
             &self,
             to: SocketAddr,
             peer: DialPeer<'_>,
-            wait_ms: u64,
+            wait: Option<u64>,
         ) -> Result<D::Stream, LinkOpenError> {
-            self.1.set(Some(wait_ms));
-            self.0.dial_for(to, peer)
+            self.1.set(wait);
+            self.0.dial_for(to, peer, wait)
         }
     }
 
@@ -2851,7 +2820,7 @@ mod tests {
     /// A slot dial of a stream, plain or secure, waits for its connection no longer than its
     /// dialler gave a link to open (`Bind::hold_dials_to`), and as long as the stack's dial waits
     /// where it was given none (`u64::MAX`). Turned red by `IpStack::bind_initiator_in_for`
-    /// dialling through `StreamDial::dial_for`, which waits out the stack's own time to give up.
+    /// dialling with no bound (`StreamDial::dial_for` handed `u64::MAX`).
     #[cfg(feature = "session-slot")]
     #[test]
     fn a_slot_dial_is_held_to_the_time_its_dialler_gives() {

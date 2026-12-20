@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The delivery of a peer's query to the session's queryables one at a time, in a session whose
-//! read steps its one link itself (`direct`): a Request read where its frame lies.
+//! The delivery of a query to the session's queryables one at a time, in a session whose read steps
+//! its one link itself (`direct`): a Request read where its frame lies, and the session's own get
+//! (`Session::hand_own_get`) read where its options lie.
 //!
 //! The query is read off its Request under the session's lock into the read's own frame
 //! (`PinnedQuery`), nothing of it copied: its key is the frame's, the face's peer's literal, or
@@ -343,5 +344,80 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Ask the session's own queryables the get of this session `own` holds a row for, inside the get
+    /// and with no lock held while one answers, as zenoh-pico's `_z_session_deliver_query_locally`
+    /// does after the query went out: pinned and called by the one walk a peer's query takes
+    /// ([`Self::hand_query`]), each on the caller's thread, one whose callback this thread is inside of
+    /// as well (`vendor/zenoh-pico/src/session/queryable.c` @
+    /// `qle_info->_callback(&query, qle_info->_arg);`). The Final is owed once the last of them
+    /// returned, at once when none matched, so it reaches the get after their answers; a kept
+    /// query holds it longer. `query` is read where it lies. Whether the get still stood to be
+    /// asked (one cancelled since asks none), and `None` on a session closed meanwhile. A query
+    /// whose value lies in a buffer of shared memory (`shm`) hands it as the range of the page a
+    /// receiver of this session views, which a queryable that keeps the value takes a share of, as
+    /// the session's own subscriber is handed a put's buffer; a buffer that gives no view is handed
+    /// its bytes.
+    // Out of line: the room of the pinned calls lies in this frame and not in the issue's.
+    #[cfg(feature = "local-queryable")]
+    #[inline(never)]
+    pub(super) fn hand_own_get(
+        &self,
+        own: query::OwnFinalHold<'_, Abi>,
+        query: &QueryAsk<'_>,
+        keyexpr: &str,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
+        ended: &core::cell::Cell<Option<EndedGets>>,
+    ) -> Option<bool> {
+        let (rid, qos) = (own.rid(), query.parts.qos);
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        #[cfg(feature = "transport-shm")]
+        let shared = view.as_ref();
+        #[cfg(not(feature = "transport-shm"))]
+        let shared = None;
+        let mut joined = alloc::vec::Vec::new();
+        // A get whose Query the wire refuses is one no link could carry either: it asks no
+        // queryable, and its Final is owed as one that matched none.
+        let mut get = query.own_query(rid, keyexpr, shared, &mut joined).ok();
+        let accept = self.accepts(get.as_ref().and_then(|get| get.record().parameters));
+        let mut held = self.live()?;
+        if registry::own_get_of(tables(&held.0.app), rid).is_none() {
+            return Some(false);
+        }
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let mut walk = get.as_mut().map(|get| {
+            let from = QueryFrom {
+                generation: query::LOCAL_QUERY,
+                #[cfg(feature = "link-peer")]
+                link_peer: None,
+            };
+            Walk::Query(get, from)
+        });
+        let whole = walk
+            .as_mut()
+            .is_none_or(|walk| self.pin_walk(&mut held, walk, &mut calls));
+        // The session's own leg is the last the issue asks, so its Final owed now may end the get,
+        // which the delivery after the issue hands out.
+        let end = |core: &mut EngineState<L, C, Abi>| {
+            self.plane
+                .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, qos));
+            if own.release().is_some() {
+                core.hand().end_local_leg(rid);
+                self.note_ended_gets(core, ended);
+            }
+        };
+        match walk {
+            Some(walk) if !whole || !calls.is_empty() => {
+                drop(held);
+                self.answering(query::LOCAL_QUERY, rid, accept, qos);
+                self.call_pinned(Some(&mut calls), whole, walk, false);
+                // A callback may have closed the session, whose close then ends the get.
+                let _ = self.live_or_unreleased(end);
+            }
+            _ => end(&mut held.0),
+        }
+        Some(true)
     }
 }

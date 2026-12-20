@@ -475,7 +475,7 @@ of capacity, not a control loop.
 | per-unit `inputs` declarations honoured by the check planner; a unit with undeclared reads reported | partly built | 0020 (section 10), 0046 (section 1, item 4) |
 | prefix candidates, longest green prefix, culprit only when all prefixes containing it failed, co-landing, moving an item to the front | built | 0024 4.7b |
 | a digest-attributed culprit report and a bisection order for prefixes beyond the window (6.3, items 1 and 2) | to be proposed to bx | an amendment of 0024 4.7b, numbered by bx |
-| the hook reads which lines the integrator already judged | built in bx; this tree does not read it yet | 0024 4.6a and 12 (`BX_LAND_PRE_PUSH_VERDICT`) |
+| the hook reads which lines the integrator already judged | built in bx; read by the hook (`_prepush_passed_before` of scripts/lib/push-verdict.sh) | 0024 4.6a and 12 (`BX_LAND_PRE_PUSH_VERDICT`) |
 | a set loses only what failed; the fleet shared fairly between speculative and other runs | built | 0046 |
 | a test's verdict is a function of code and declared inputs; only unmeasured is retried | adopted | 0037 |
 
@@ -500,8 +500,11 @@ stage becomes a column of that table. Two re-executions remain, and neither is a
 
 - The integrator judges a candidate by running the hook (`git hook run`), and the landing push runs the
   hook again. The second run reads the verdict file of the first (`BX_LAND_PRE_PUSH_VERDICT`, bx RFC 0024
-  4.6a) and skips each line already judged. Until this tree reads that file (stage M6), the lane step of
-  the second run is all cache hits: the same answer, at the price of a lookup.
+  4.6a) and, when main's line is in it, runs the public gates and ends: what they refuse cannot be taken
+  back. Only the integrator's clone is believed. A check whose answer is the tree's and takes long keeps
+  its passes by what it read, so the second run of one tree starts none of it whatever the file says:
+  `validate-workspace` by `scripts/lib/validate_once.py`, a set of checks by bx's verdicts
+  (`cache = true`).
 - Post-merge re-runs on other machines. Its result does not decide admission; it measures whether the key
   is complete (4.4) and judges what the fleet cannot run. As the fleet takes legs over, the per-push
   hosted jobs give way to the scheduled clean-room run (`docs/verdicts-in-the-fleet.md:129-131`).
@@ -622,7 +625,7 @@ undoing the stage leaves.
 | **M3** | the post-merge run: after a landing, `verify-once.sh --base <main before it>` on the new `main` runs Sel(main) once into receipts, and `--only-red` re-runs a red lane alone; `land.sh` runs no lane before it submits (7) | land three units (a crate change, a script change, a docs change), compare each selection with `--explain`, and see a red re-run alone | stop the run; hosted CI still audits every landing |
 | **M4** | unit bounds in `scripts/lib/land_unit.toml`, refused by `land.sh` with the computed split (3.4); `land.sh --split` producing the prefix chain; one descriptor per unit mandatory; the change of the `CLAUDE.md` rule "merges into ONE integration branch" (the owner's decision) | a week of landings: the share of units within the bounds, the queue's wait (`bx --land-queue --stats`), integration branches made (target: none) | set the bounds to no limit; the descriptor rule stays (it is the ledger's) |
 | **M5** | the image (bx RFC 0034 stage 2, 0033 stage 3); `[checks.ci] cache = true`, each unit carrying its `inputs` from `lane_digest.py`; E lanes move to D | sampled agreement: on 50 digests the fleet verdict equals a fresh execution on another machine (bx RFC 0048's judgment from a sample), and the hosted audit shows no key defect for two weeks | `cache = false`: every unit runs, and verdicts are correct and slow |
-| **M6** | the hook's lane step: a push to `main` asks `bx --checks ci` (the form `docs/verdicts-in-the-fleet.md:117-128` chose); the hook reads `BX_LAND_PRE_PUSH_VERDICT`; `window_max` raised from the measured ρ | ρ < 1 on the busiest day of a week; no `hook-refused` that the judgment passed; the landing push's hook adds no lane run | `window_max = 1` and the hook's lane step off, one line each |
+| **M6** | the hook's lane step: a push to `main` asks `bx --checks ci` (the form `docs/verdicts-in-the-fleet.md:117-128` chose); `window_max` raised from the measured ρ | ρ < 1 on the busiest day of a week; no `hook-refused` that the judgment passed; the landing push's hook adds no lane run | `window_max = 1` and the hook's lane step off, one line each |
 | **M7** | `deploy/quarantine.json` and its gate; classification (8.2) in `verify-once.sh` and in the integrator's reading; the observation log | selftests of the gate (EXPIRED, the release conditions); a synthetic flaky lane (failing one run in four at one digest) is classified pre-existing on a base that shares it and as the unit's defect on a base that does not | empty the list; failures are failures, as today |
 | **M8** | bx's amendment for digest-attributed culprits and the bisection order beyond the window (6.3, 6.5) | bx's tests; here, a queue of synthetic units whose culprit is named without a run | bx's switch |
 | **M9** | the server's rule that only the integrator's identity moves `main` (bx RFC 0024 4.12), after a week of a single writer with ρ < 1 (`docs/verdicts-in-the-fleet.md:136-139`); the per-push hosted Linux jobs narrowed to the scheduled clean-room run (stage 5 of that document) | a `git push` to `main` from a session is refused by the server; the hosted audit still reads the platform legs | remove the ruleset; restore the workflow trigger |

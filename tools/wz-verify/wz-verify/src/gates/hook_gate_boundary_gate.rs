@@ -106,7 +106,7 @@ static WORKTREE_CMD: LazyLock<Vec<Re>> = LazyLock::new(|| {
     [
         r"cargo\s+(test|build|check|clippy|fmt)",
         r"run-ci\.sh",
-        r"(python3|bash)\s+scripts/",
+        r"(python3|bash)\s+(-\S+\s+)*scripts/",
         r"mnemosyne-cli",
         r"--show-toplevel",
     ]
@@ -395,6 +395,7 @@ fn cases() -> Vec<Case> {
     let unmarked = "if ! cargo test; then\n    echo \"pre-push: changed-crate tests failed.\" >&2\n    exit 1\nfi\n";
     let range_verdict = "for sha in \"@@{push_shas[@]}\"; do\n    if ! wz_schema_pin_gate \"@@{sha}:\"; then\n        echo \"pre-push: [gate 1] the pin refused a commit.\" >&2\n        exit 1\n    fi\ndone\n";
     let hosted_verdict = "if ! gh run view \"$rid\" --json jobs; then\n    echo \"pre-push: [gate 2c] the previous run is red.\" >&2\n    exit 1\nfi\n";
+    let script_verdict = "if ! python3 -I -B scripts/lib/x.py --check; then\n    echo \"pre-push: [gate 5] x is refused.\" >&2\n    exit 1\nfi\n";
     let w = Some("worktree");
     let s = |n: &str| Some(n.to_string());
     vec![
@@ -508,6 +509,18 @@ fn cases() -> Vec<Case> {
                 &verdict("2c"),
                 Some("not-a-file"),
             ),
+            s("touches a file surface"),
+        ),
+        (
+            "worktree declared, read by a script run under its interpreter's options",
+            true,
+            sec("gate 5 — x", script_verdict, w),
+            None,
+        ),
+        (
+            "not-a-file while running a script under its interpreter's options",
+            false,
+            sec("gate 5 — x", script_verdict, Some("not-a-file")),
             s("touches a file surface"),
         ),
         (
@@ -761,7 +774,7 @@ mod tests {
     #[test]
     fn hook_gate_boundary_gate_every_selftest_case_holds() {
         assert_eq!(selftest_failures(), Vec::<Vec<String>>::new());
-        assert_eq!(cases().len(), 27);
+        assert_eq!(cases().len(), 29);
     }
 
     #[test]

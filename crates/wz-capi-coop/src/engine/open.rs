@@ -369,12 +369,12 @@ fn look_up(
 }
 
 /// The parts of the session's state the open makes the same way in either form, each over the
-/// places of the state (`StatePlaces`): the queryables' plane, the delivery of the plane's
-/// queries and the program's declaration watches.
+/// places of the state (`StatePlaces`): the queryables' plane, the delivery a
+/// dispatch names and the program's declaration watches.
 struct StateParts<Abi: EngineCallbacks> {
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane<Abi>>,
-    delivery: OwnGetDelivery<Abi>,
+    delivery: DispatchDelivery<Abi>,
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -432,12 +432,8 @@ unsafe fn state_parts<
     // SAFETY: the caller's contract, for the queryables' field.
     #[cfg(feature = "queryable")]
     let plane = unsafe { StatePlaces::queries(places, final_holds) };
-    let delivery = OwnGetDelivery {
+    let delivery = DispatchDelivery {
         abi: core::marker::PhantomData,
-        // SAFETY: the delivery is dropped before the plane wherever both are held: in
-        // the session's state, which holds the plane in a field after it.
-        #[cfg(feature = "local-queryable")]
-        plane: unsafe { plane.share() },
         #[cfg(test)]
         counts: registry::DispatchCounts::default(),
     };
