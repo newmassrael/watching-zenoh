@@ -8,5 +8,8 @@ families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
 owner = "one-owner"
 # Measured with ADV-K2 at 4bb475517a over e5f68c8d78: nostd -584, pdef -912, api -4,192. RAM +0.
+# e0867f25cc writes the record in one walk: adv-put 5,637.8 to 5,126.7 instructions, f1b8d6f62c's 5,411.8.
+# The three steps and ONE-decl-body-1 at a2edbbc2db over main 8b63f26613: nostd -1,976, pdef -3,720,
+# api -8,672. RAM +0.
 deletes = ["sample_head::write_head", "sample_head::read_head", "HeadIn", "chunks::Stream::put", "RecordRuns", "chunks::write_record", "chunks::read_record", "ChunkQueue", "WalkedSample", "Held::place"]
-adds = ["RecordQueue::admit", "records::lay", "records::gather", "Record::view", "Record::write", "records::Chain::unlink", "Record::bytes", "Tlsf::take_holding", "Tlsf::give", "Tlsf::new"]
+adds = ["RecordQueue::admit", "records::gather", "Record::view", "Record::write", "records::Chain::unlink", "Tlsf::take_holding", "Tlsf::give", "Tlsf::new"]

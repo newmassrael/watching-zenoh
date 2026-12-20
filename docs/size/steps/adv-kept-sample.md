@@ -83,6 +83,10 @@ is on:
 | `ADV-K3` (`2e4f634287`) over them | 0 | -16 | -2,192 | 0 |
 | the three | -584 | -928 | **-6,384** | 0 |
 
+The last code of the branch, `a2edbbc2db`, over main `8b63f26613`: nostd -1,976, pdef -3,720, api -8,672, RAM 0.
+That is with the declaration lane's `ONE-decl-body-1`, which is under this branch. One walk of a record (section 6)
+is in it, the arena's and the record's bodies as they are below.
+
 **The form.** Gone from api, as symbols: `ChunkQueue::admit` 708, `Held::place` 690, `read_record` 497,
 `RecordRuns::sample` 472, `read_head` 431, `write_head` 412, `WalkedSample::view_over` 345, `::of_reply` 285,
 `::of` 235, `::timestamp_hint` 117, `Stream::put` 270, `ChainRun::of` 241, `take_chain` 218, the chain's
@@ -91,8 +95,8 @@ is on:
 `ChunkSpan::after` 51, `Chain::next` 48, `write_cell_over` 46. Shrunk: `hand_adv_sample` -851,
 `marshal_reply` -645, `write_layout` -278, `ChainWriter::append` -190, `for_each_held` -155, `walk_reply` -146,
 `ByteBuf::read` -141, `hand_drain` -133.
-New: `RecordQueue::admit` 992, `records::lay` 661, `records::gather` 646, `Record::view` 476,
-`Record::write` 116, `Chain::unlink` 78, `Chain::link_after` 63. Grown: `send_on_advanced` +277.
+New: `RecordQueue::admit` 818, `Record::write` 815, `records::gather` 646, `Record::view` 476,
+`Chain::unlink` 78, `Chain::link_after` 63. Grown: `hold_back` +285, `send_on_advanced` +119.
 
 **The arena's bodies once.** With two holders the compiler inlined the arena's take and give into each. Out of
 line, `Block::with_room` -665, `records::take` -665, `let_go_part` -634, `give_back` -455, and one
@@ -148,7 +152,22 @@ each.
 A keep is one take and one copy of each part where it was a chunk at a time; a read joins nothing. The arena's
 take and give are more instructions than a chunk's, and a put in a full cache does one of each. `op_probe`'s
 `adv-put` counts that put on both libraries (`scripts/host-bench/op_probe.c`; `PICO_CMP_WZ_TURN_ON=advanced`
-builds the wz arm with the publisher). **Not measured yet**: it must not exceed main's.
+builds the wz arm with the publisher). Instructions of a put of 8 bytes into a cache of ten:
+
+| | instructions |
+|---|---:|
+| main `8b63f26613` | 5,412.7 |
+| `f1b8d6f62c`, the declaration lane's tip | 5,411.8 |
+| `0fba7e411f`, the record counted twice and written by a third walk | 5,637.8 |
+| `e0867f25cc`, the record written in one walk | **5,126.7** |
+
+The first form walked the sample's parts to count the record at the admission, again when the put was sent, and to
+write it, each part through a call and each absent one through a copy of nothing. Now the count is a sum, the write
+is the one walk, and it stops at the end of its room, so nothing is counted after the send.
+
+Left for a step of its own: a put into a full cache takes a block before it gives its oldest's back, which it might
+take over where the length is the same. And the payload is copied twice, into the record and onto the wire; a put
+sent from its record would copy it once, and that is the send path's to change.
 
 ## 7. Steps, tests and risks
 
