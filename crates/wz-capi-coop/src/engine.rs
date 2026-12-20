@@ -2038,7 +2038,10 @@ fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 /// ABI's door for one is a key of its own. Read by an open laid out from its config
 /// (`runtime-plan`) and by the shape of a session that takes faces in the one-lock form
 /// (`arena::PlanShape::of`).
-#[cfg(any(test, all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+#[cfg(any(
+    all(test, feature = "std"),
+    all(wz_one_lock, any(feature = "listen", feature = "group"))
+))]
 pub(crate) fn resolve_policy(_config: &CoopConfig) -> SessionPolicy {
     SessionPolicy::defaults()
 }
@@ -2726,7 +2729,7 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
 /// open refuses none this way.
 #[cfg(any(
     wz_on_use,
-    test,
+    all(test, feature = "std"),
     feature = "udp-listen",
     feature = "group",
     feature = "app-transport"
@@ -8171,7 +8174,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
 /// message the face carried states as its link's peer (`wz_session_core::link_peer`). None for a
 /// face the table holds no more and for one whose peer said nothing of itself, a group's face
 /// among them, which no one node is at the far end of.
-#[cfg(feature = "link-peer")]
+#[cfg(all(
+    feature = "link-peer",
+    any(feature = "push", feature = "query", feature = "queryable")
+))]
 fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &FaceTable<FaceRec<C, L, Abi>>,
     face: registry::HeldFace,
@@ -9704,7 +9710,7 @@ pub(crate) fn unsent_refusal(why: Option<SendWireError>) -> Declined {
 /// The buffer of shared memory a put's payload or a query's value lies in, which a link whose peer
 /// reads its protocol is sent as its descriptor and any other link as its bytes (`transport-shm`):
 /// `None` for one of bytes.
-#[cfg(feature = "transport-shm")]
+#[cfg(all(feature = "transport-shm", any(feature = "push", feature = "query")))]
 type InShm<'a> = Option<&'a wz_session_core::extshm::ShmSendHandle>;
 
 /// What a payload lies in beside its bytes in a build without `transport-shm`: nothing, in no
@@ -9715,7 +9721,7 @@ type InShm<'a> = core::marker::PhantomData<&'a ()>;
 /// A message whose payload or value is the descriptor of a buffer of shared memory, beside the
 /// reference that descriptor carries for its peer, which the message's send keeps once its link
 /// took it (`LinkLeg::shm_push`).
-#[cfg(feature = "transport-shm")]
+#[cfg(all(feature = "transport-shm", any(feature = "push", feature = "query")))]
 struct ShmMessage {
     msg: wz_session_core::network_message::NetworkMessage,
     reservation: Box<dyn wz_session_core::extshm::ShmReservation>,
