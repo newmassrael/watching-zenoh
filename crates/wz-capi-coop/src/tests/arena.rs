@@ -1313,14 +1313,15 @@ fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
 }
 
 /// Where a session's transport is one group, as zenoh-pico's is, its plan lays out the group's one
-/// row and receive buffer and no link: no face beside the group's, whatever `max_faces` the config
-/// states, since the open refuses a link beside the group. Turned red by a plan that counts the
-/// config's `max_faces` beside a group (`crate::arena::faces_beside`), lays a link's place, buffer
-/// or slot out for one, or lays a row for each group the config names
-/// (`crate::arena::group_rows`).
+/// row, its receive buffer and the transmit ring its datagrams are written in, and nothing of a
+/// link beside it: no face beside the group's, whatever `max_faces` the config states, since the
+/// open refuses a link beside the group. Turned red by a plan that counts the config's `max_faces`
+/// beside a group (`crate::arena::faces_beside`), lays a link's place or receive buffer out for
+/// one, lays no ring for the group's link (`TransportRows::rings`), whose join would find none, or
+/// lays a row for each group the config names (`crate::arena::group_rows`).
 #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
 #[test]
-fn a_group_session_lays_one_group_and_no_link_rows() {
+fn a_group_session_lays_one_group_and_the_ring_it_sends_through() {
     let alone = client_config().with(|config| CoopConfig {
         groups: vec![group_join(1_024)],
         max_faces: 4,
@@ -1337,18 +1338,14 @@ fn a_group_session_lays_one_group_and_no_link_rows() {
         assert_eq!(row(&opened, "group rows").count, 1);
         assert_eq!(row(&opened, "link group receive buffers").count, 1);
     }
-    const LINK_PARTS: [&str; 4] = [
-        "link receive buffers",
-        "link receive heads",
-        "link transmit record",
-        "link transmit slots",
-    ];
     assert!(
         plan.rows()
-            .filter(|laid| LINK_PARTS.contains(&laid.part()))
+            .filter(|laid| ["link receive buffers", "link receive heads"].contains(&laid.part()))
             .all(|laid| laid.count == 0),
-        "no link's buffer, slot or place is laid out: {plan:?}"
+        "no link's receive buffer is laid out: {plan:?}"
     );
+    #[cfg(wz_links_lent)]
+    assert_eq!(row(&plan, "link transmit slots").count, 1);
     // CONTROL: the same config with no group counts its faces.
     let linked = client_config().with(|config| CoopConfig {
         groups: Vec::new(),
@@ -1420,6 +1417,34 @@ fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_boun
     assert_eq!(
         plan.transport().groups_sized(),
         wz_runtime_coop::group_transport::HeapGroups::sized(bytes)
+    );
+}
+
+/// The slots a session's links frame in hold a datagram of the batch a group it joins states,
+/// though the session advertises its links' peers a smaller one; a batch past a datagram is held
+/// to one. CONTROL: with no group the slots hold the session's batch alone. Turned red by slots
+/// sized by the session's batch whatever its groups send (`slot_capacity`), through which a group's
+/// message of its own batch leaves in fragments.
+#[cfg(feature = "group")]
+#[test]
+fn a_links_slot_holds_a_datagram_of_the_groups_batch() {
+    let slot = |groups: Vec<wz_capi_port::group::GroupJoin>| {
+        let config = client_config().with(|config| CoopConfig {
+            batch_size: 1_024,
+            groups,
+            ..config
+        });
+        ArenaPlan::of(&config, &SessionLimits::defaults())
+            .expect("lays an arena out")
+            .slot_bytes()
+    };
+    let alone = slot(Vec::new());
+    assert!(alone < 1_300, "CONTROL: {alone}");
+    assert_eq!(slot(vec![group_join(1_300)]), 1_300);
+    assert_eq!(
+        slot(vec![group_join(8_192)]),
+        usize::from(wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM),
+        "a batch past one datagram"
     );
 }
 
