@@ -532,9 +532,11 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # is passed on, and a node the core names is dialled as a face of its own beside the dial role's,
 # so two nodes that each hold a link to a third come to hold one to each other. It needs the faces
 # beside the dial role's (`listen`) and the link-state OAM on the wire. The ABI resolves the policy
-# (`CoopConfig::gossip`); a build without it holds none.
+# (`CoopConfig::gossip`); a build without it holds none. A session that gossips admits its links
+# (`link-admission`), so two nodes told of each other at once keep one link between them.
 gossip = [
     "listen",
+    "link-admission",
     "dep:wz-router-core",
     "wz-router-core/gossip",
     "wz-session-core/codec-linkstate",

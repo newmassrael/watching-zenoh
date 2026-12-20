@@ -115,10 +115,14 @@ fn put(from: &IpEngine, text: &[u8]) {
     .expect("a put the links carry");
 }
 
-/// B and C each dial the hub alone, and come to hold a face to each other: what the hub tells
-/// each of the other names where the other listens, and each dials it there. What B puts then
-/// reaches C over that face; the hub holds the two faces it was dialled on and is dialled by
-/// neither again, as each already holds it.
+/// B and C each dial the hub alone, and come to hold one face to each other: what the hub tells
+/// each of the other names where the other listens, and each dials it there, the two dials
+/// crossing. A session that gossips admits its links, as upstream's transport holds one transport
+/// to a node (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
+/// so of the two links between B and C one is kept at both ends. What B puts then reaches C once
+/// over that face; the hub holds the two faces it was dialled on and is dialled by neither again,
+/// as each already holds it. Turned red by a session that gossips with its links unadmitted, which
+/// keeps both crossing links as two faces and carries each put between B and C twice.
 #[test]
 fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
     each_seed(|seed| {
@@ -128,13 +132,20 @@ fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
             b.faces_up() >= 2 && c.faces_up() >= 2
         });
         sim.turns_to_rest();
-        assert_eq!(hub.faces_up(), 2, "the hub is dialled by neither again");
+        assert_eq!(
+            (hub.faces_up(), b.faces_up(), c.faces_up()),
+            (2, 2, 2),
+            "seed {seed:#x}: one face for each two nodes"
+        );
         let heard = hearing(&c);
         sim.turns_to_rest();
         put(&b, b"from-b");
-        sim.turns_until("C to hear B", || {
-            heard.lock().unwrap().iter().any(|got| got == b"from-b")
-        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            [b"from-b".to_vec()],
+            "seed {seed:#x}: what B puts reaches C once"
+        );
     });
 }
 

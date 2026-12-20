@@ -1006,6 +1006,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
         if not own_problems and pol.get("kind") in POLICY_KINDS:
             out += note_original_value_problems(pid, pol)
         out += brought_by_problems(pid, pol, data)
+        out += held_on_by_problems(pid, pol, data)
     carrying = {pol.get("id") for pol in data.get("policy", []) if "capability" in pol}
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
@@ -3413,7 +3414,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", PACKAGE_ITEM_KEY}
+               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3521,6 +3522,38 @@ def original_policy_default(pol: dict, original: str) -> str:
     """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
     policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
+
+
+def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
+    """What keeps a policy's `held_on_by` from naming the capabilities whose behaviour, in a session
+    that runs it, holds the policy on whatever is selected (the open's rule, as the cooperative
+    engine's `gossip_admits`): it is a list, of a carried bool, and each capability it names is
+    declared and implies the policy's own capability, so a build that runs the behaviour carries the
+    code the policy turns on."""
+    if "held_on_by" not in pol:
+        return []
+    held = pol["held_on_by"]
+    if not isinstance(held, list) or not held:
+        return [f"policy `{pid}`: `held_on_by` is a non-empty array of capabilities"]
+    cid = pol.get("capability")
+    if cid is None or pol.get("kind") != "bool":
+        return [f"policy `{pid}`: only a bool policy that turns on a capability's code is held on by another"]
+    implies = {c.get("id"): c.get("implies", []) for c in data.get("capability", [])}
+    out: list[str] = []
+    for by in held:
+        if by not in implies:
+            out.append(f"policy `{pid}`: `held_on_by` names {by!r}, which is no declared capability")
+            continue
+        reach, todo = set(), [by]
+        while todo:
+            here = todo.pop()
+            if here not in reach:
+                reach.add(here)
+                todo += implies.get(here, [])
+        if cid not in reach:
+            out.append(f"policy `{pid}`: {by!r} does not imply {cid!r}, so a session that runs it may "
+                       "lack the code the policy turns on")
+    return out
 
 
 def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
@@ -11506,10 +11539,11 @@ def cmd_selftest() -> int:
                '{"dictionary": [], "links": []}',
                '[]')))
     # The capability graph and its derivations.
-    expect("the peer role stands without scouting, as zenoh-pico's two switches do",
+    expect("the peer role stands without scouting, as zenoh-pico's two switches do, and the gossip "
+           "carries the admission of the links its dials make",
            closure(caps, {"peer"}) == {"peer"}
            and closure(caps, {"scout"}) == {"scout", "link-udp"}
-           and closure(caps, {"gossip"}) == {"gossip", "peer"})
+           and closure(caps, {"gossip"}) == {"gossip", "peer", "link-admission"})
     expect("a peer found by scouting is the role and the scout, which zenoh-pico's is not",
            closure(caps, {"peer-scouting"}) == {"peer-scouting", "peer", "scout", "link-udp"}
            and original_values(decl, "zenoh-c")["peer-scouting"] is True
@@ -13466,6 +13500,16 @@ Close early.
            and len(brought_by_problems("k", {**brought, "brought_by": ["none"]}, brought_data)) == 1
            and len(brought_by_problems("k", {**brought, "brought_by": []}, brought_data)) == 1
            and len(brought_by_problems("k", {**brought, "capability": None}, brought_data)) == 1)
+    held = {**kbool, "held_on_by": ["l"]}
+    expect("a carried bool is held on by a declared capability that implies its own, and by nothing else",
+           held_on_by_problems("k", held, brought_data) == []
+           and held_on_by_problems("k", {**kbool}, brought_data) == []
+           and held_on_by_problems("k", {**held, "held_on_by": ["m"]}, brought_data) == []
+           and len(held_on_by_problems("k", {**held, "held_on_by": ["x"]}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "held_on_by": ["none"]}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "held_on_by": []}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "capability": None}, brought_data)) == 1
+           and len(held_on_by_problems("k", {**held, "kind": "choice"}, brought_data)) == 1)
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
            validate_decl(read_decl_toml(carried_text)) == []
