@@ -3443,14 +3443,14 @@ mod tests {
         );
     }
 
-    /// The socket a group's link sends by waits in its send for a program that has no room, where
-    /// its sender said it may wait, until the program takes the datagram; asked with no wait, or
-    /// not asked, it is refused at once, and a wait that met the link's end answers the end. One
-    /// whose link keeps what is refused waits in the ask alone, for as long as it was given. Turned
-    /// red by a send that waits for a sender who may not, one that gives up before the program is
-    /// writable, or a wait asked once that holds for the send after it.
+    /// The socket a group's link sends by refuses at once a datagram the program has no room for
+    /// where its sender asked for no wait, or asked for one before the send before it. One whose
+    /// link keeps what is refused waits in the ask alone, for as long as it was given. Turned red by
+    /// a send that waits for a sender who may not, or a wait asked once that holds for the send
+    /// after it. The wait itself is
+    /// `searches::a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram`.
     #[test]
-    fn a_groups_socket_waits_in_its_send_only_for_a_sender_that_may() {
+    fn a_groups_socket_refuses_at_once_a_sender_that_may_not_wait() {
         let (script, transport) = transport();
         let held = || {
             joined(
@@ -3463,20 +3463,9 @@ mod tests {
         };
         let blocked = || *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let socket = AppGroupSocket::new(held(), false);
-        let handle = socket.held.handle;
-        let freed = |event: fn() -> ProgramEvent| {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(core::time::Duration::from_millis(30));
-                let _ = transport.event(handle, event());
-            })
-        };
 
-        blocked();
         assert_eq!(socket.wait_to_send(1), (true, 0), "the send is the wait");
-        let freeing = freed(|| ProgramEvent::Writable);
         assert_eq!(socket.send_to(UNNAMED, b"waited"), Ok(()));
-        freeing.join().unwrap();
 
         blocked();
         assert_eq!(
@@ -3490,12 +3479,6 @@ mod tests {
             Err(AppLinkError::WouldBlock)
         );
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
-
-        assert_eq!(socket.wait_to_send(1), (true, 0));
-        let ending = freed(|| ProgramEvent::Closed);
-        let ended = socket.send_to(UNNAMED, b"ended").expect_err("the end");
-        assert!(AppGroupSocket::lost_cause_of(&ended).is_some(), "{ended:?}");
-        ending.join().unwrap();
 
         let socket = AppGroupSocket::new(held(), true);
         blocked();
@@ -5008,6 +4991,48 @@ mod tests {
                 assert_eq!(written, Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
             });
+        }
+
+        /// The socket a group's link sends by, on a program that has no room: a sender that may wait
+        /// waits in its send until the program takes the datagram, and one whose link ends
+        /// meanwhile is answered the end. Turned red by a send that gives up before the program is
+        /// writable, or that waits on past the link's end.
+        #[test]
+        fn a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram() {
+            for ends in [false, true] {
+                check(move || {
+                    let (script, transport) = transport();
+                    let waits = AppWaits::new(Arc::clone(&transport));
+                    let group = joined(&session(&transport, 64), &waits).transport;
+                    let socket = AppGroupSocket::new(group.held.expect("the joined link"), false);
+                    let handle = socket.held.handle;
+                    *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                    assert_eq!(
+                        socket.send_to(UNNAMED, b"unasked"),
+                        Err(AppLinkError::WouldBlock),
+                        "the link is blocked from here on"
+                    );
+                    assert_eq!(socket.wait_to_send(1), (true, 0), "the send is the wait");
+                    let sent = scope(|threads| {
+                        let sender = threads.spawn(|| socket.send_to(UNNAMED, b"waited"));
+                        let event = if ends {
+                            ProgramEvent::Closed
+                        } else {
+                            ProgramEvent::Writable
+                        };
+                        transport.event(handle, event).unwrap();
+                        sender.join()
+                    });
+                    if ends {
+                        let ended = sent.expect_err("the end");
+                        assert!(AppGroupSocket::lost_cause_of(&ended).is_some(), "{ended:?}");
+                        assert!(script.sent.lock().unwrap().is_empty());
+                    } else {
+                        assert_eq!(sent, Ok(()));
+                        assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
+                    }
+                });
+            }
         }
 
         /// A group's wait for input, made from outside the group's loop: it is waited out while nothing is queued, returns once the program
