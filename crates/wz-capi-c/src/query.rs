@@ -61,7 +61,7 @@ use crate::string::view_string_over;
 use wz_capi_port::SessionApi;
 use wz_capi_port::WireKey;
 use wz_capi_port::{
-    answer_as, EngineHolder, EntityOrder, EntityRow, QblId, QueryRow, QueryableSink, Refusal,
+    answer_as, EngineHolder, EntityRow, ListenerAsk, QblId, QueryRow, QueryableSink, Refusal,
 };
 
 use crate::session::EngineHold;
@@ -1029,7 +1029,7 @@ pub(crate) unsafe fn declare_queryable_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::queryable(allowed_origin, complete, false, sink),
+            ListenerAsk::queryable(allowed_origin, complete, false, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,

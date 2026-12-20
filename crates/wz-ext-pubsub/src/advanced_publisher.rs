@@ -731,7 +731,7 @@ impl NumberOrder {
 /// Where a publisher's samples are kept, as the one put body asks it: the room a sample will be
 /// kept in, before it takes a time or a number, and the sample with the stamps it went out with,
 /// in that room, once it was sent. A cache on the heap is one (`CacheStore`), and a cache in a
-/// memory of chunks another ([`CacheIn`]).
+/// memory of them another ([`CacheIn`]).
 pub trait SampleKeep {
     /// Admit `body`: the room the cache will keep it in, or the refusal of a cache that cannot.
     fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError>;
@@ -823,6 +823,13 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         kind: put.kind,
         encoding: put.options.encoding.as_ref().map(CarriedEncoding::view),
         attachment: put.options.attachment.as_deref(),
+        other_zid: put
+            .options
+            .timestamp
+            .as_ref()
+            .map(TimestampHint::zid_prefix)
+            .filter(|zid| *zid != stamps.zid)
+            .map_or(0, <[u8]>::len),
         #[cfg(feature = "transport-shm")]
         shared: match &put.payload {
             SamplePayload::Chunk(chunk) if keep.is_some() => Some(Arc::clone(chunk).send_handle()),

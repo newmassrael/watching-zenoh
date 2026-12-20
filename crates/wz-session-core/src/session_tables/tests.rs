@@ -2538,7 +2538,7 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
         "CONTROL: every node"
     );
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    assert!(tables.address_write_filter(filter, node));
+    let filter = addressed(&mut tables, "demo/one", Locality::Remote, node);
     verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
         RowVerdict::default()
     });
@@ -3075,7 +3075,7 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
     #[cfg(feature = "publish-statements")]
     {
         let node = SessionZid::new(&[0xc7]).expect("a zid");
-        assert!(tables.address_write_filter(filter, node));
+        let filter = addressed(&mut tables, "k", Locality::Remote, node);
         let row = tables.write_filters().get(filter).unwrap();
         assert!(
             !tables.write_filter_row_answer(row, &peers, true).own,
@@ -9592,16 +9592,12 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 links: RowLinks::ANY,
                 restricted: false,
             },
-            Entity::Filter(own_key::RowAsk::WriteFilter {
-                plane: Plane::Subscribers,
-                count_local: false,
-                count_peers: true,
-                aggregate: false,
-                asks: own_key::Asking::Always,
-                schema: None,
-                #[cfg(feature = "alloc")]
-                plain: None,
-            }),
+            Entity::Filter(filter_to(
+                Locality::Remote,
+                None,
+                false,
+                own_key::Asking::Always,
+            )),
         )
         .expect("a filter with room");
         let mine = made.own.expect("its own declaration");
@@ -12343,7 +12339,7 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
     let widest = (1 << FilterFacts::ENCODING_BITS) - 1;
     for encoding in [None, Some(0), Some(3), Some(widest)] {
         let word = FilterFacts::word_of(levels, encoding).expect("a packed id within its bits");
-        let facts = FilterFacts::of(0, word);
+        let facts = FilterFacts::of(0, word, 0);
         assert_eq!(facts.levels(), levels, "{encoding:?}");
         assert_eq!(facts.encoding(), encoding, "{encoding:?}");
         assert_eq!(
@@ -12374,7 +12370,7 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
     };
     let schema: &[u8] = b"utf8";
     for (packed_id, with_schema) in [(4, false), (5, true)] {
-        let facts = FilterFacts::of(0, FilterFacts::word_of(levels, Some(packed_id)).unwrap());
+        let facts = FilterFacts::of(0, FilterFacts::word_of(levels, Some(packed_id)).unwrap(), 0);
         let asked = Cell::new(0);
         let read = || {
             asked.set(asked.get() + 1);
@@ -13484,30 +13480,34 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
 
 /// A write filter addressed to one node answers, and tells its listeners, what that node's face
 /// declared alone: not what another node's face declared, nor the session's own subscriber its
-/// `count_local` would count, and an answer kept for every node is not kept for the one node. A
-/// filter the tables hold no more is addressed to nothing. Turned red by an answer or a listener
-/// that reads every face (`write_filter_row_open`, `row_matches`), by a verdict kept across the
-/// address, or by an address kept by a filter that went.
+/// reach would count. Turned red by an answer or a listener that reads every face
+/// (`write_filter_row_open`, `row_matches`), or by a node the row does not keep from its put
+/// (`SessionTables::put_filter`).
 #[cfg(feature = "publish-statements")]
 #[test]
 fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
     let mut tables = of_build::<Calls>();
-    let filter = tables
+    let mut policy = upstream_policy();
+    // `on` is in the domain of a build that carries the session's delivery to its own
+    // subscribers alone; elsewhere the build's one value stands, which counts none.
+    let _ = policy.select_local_subscriber(crate::policy::LocalSubscriber::On);
+    tables.rule(&policy);
+    let every = tables
         .declare_write_filter(Plane::Subscribers, "demo/one", true)
         .unwrap()
         .handle;
-    tables.declare_matching_listener(filter, 3).unwrap();
     subscribe(&mut tables, "demo/one", Locality::Any, 1);
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(
-        tables.write_filter_open(filter, &peers),
+        tables.write_filter_open(every, &peers),
         Some(true),
         "CONTROL: open for every node"
     );
+    assert_eq!(tables.write_filters().get(every).unwrap().node(), None);
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    assert_eq!(tables.write_filters().get(filter).unwrap().node(), None);
-    assert!(tables.address_write_filter(filter, node));
+    let filter = addressed(&mut tables, "demo/one", Locality::Any, node);
+    tables.declare_matching_listener(filter, 3).unwrap();
     assert_eq!(
         tables.write_filters().get(filter).unwrap().node(),
         Some(node)
@@ -13530,17 +13530,12 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
         Some((filter, true)),
         "its listener is told the node's declaration"
     );
-    tables.undeclare_write_filter(filter, |_, _| {}).unwrap();
-    assert!(
-        !tables.address_write_filter(filter, node),
-        "a filter that went keeps nothing"
-    );
 }
 
-/// A write filter addressed to one node keeps no plain way, one kept before it was addressed and
-/// one stated after, as the plain way writes to every face; a filter addressed to none keeps it.
-/// Turned red by an address that leaves the way kept, or by a way kept once the filter is
-/// addressed. A build with no Push codec keeps no way to let go of.
+/// A write filter addressed to one node keeps no plain way, neither from its put nor one stated
+/// after, as the plain way writes to every face; a filter addressed to none keeps it. Turned red
+/// by a put that keeps the way of an addressed filter (`SessionTables::declare`), or by a way kept
+/// after it (`SessionTables::keep_write_filter_plain`). A build with no Push codec keeps no way.
 #[cfg(all(
     feature = "publish-statements",
     feature = "alloc",
@@ -13550,11 +13545,6 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
 fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     use crate::publish_options::PlainPutParams;
     let mut tables = of_build::<Calls>();
-    let declared = tables.declare_keyexpr("demo/x").unwrap();
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/x", false)
-        .unwrap()
-        .handle;
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
@@ -13562,21 +13552,42 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
         express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
-    let at = KeyexprRef::by_id(declared.id);
-    let plain = |tables: &Tables| tables.write_filters().get(filter).unwrap().plain();
-    tables.keep_write_filter_plain(
-        filter,
-        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
-    );
-    assert!(plain(&tables).is_some(), "CONTROL: kept for every node");
+    let levels = crate::publish_options::QosLevels::of_plain(&params);
+    let mut declare = |node| {
+        let made = declare_in(
+            &mut tables,
+            Asked {
+                key: "demo/x",
+                stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+                links: RowLinks::ANY,
+                restricted: false,
+            },
+            Entity::Filter(own_key::RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word: levels.to_bits(),
+                timeout_ms: 0,
+                node,
+                aggregate: false,
+                asks: own_key::Asking::Always,
+                schema: None,
+                plain: true,
+            }),
+        )
+        .expect("a filter with room");
+        let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+        (handle, made.own.expect("its own declaration"))
+    };
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    assert!(tables.address_write_filter(filter, node));
-    assert!(plain(&tables).is_none(), "let go of by the address");
-    tables.keep_write_filter_plain(
-        filter,
-        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    let (every, _) = declare(None);
+    let (filter, own) = declare(Some(node));
+    let plain = |tables: &Tables, filter| tables.write_filters().get(filter).unwrap().plain();
+    assert!(
+        plain(&tables, every).is_some(),
+        "CONTROL: kept for every node"
     );
-    assert!(plain(&tables).is_none(), "not kept once addressed");
+    assert!(plain(&tables, filter).is_none(), "not kept from its put");
+    tables.keep_write_filter_plain(filter, Some((levels, own)));
+    assert!(plain(&tables, filter).is_none(), "nor stated after");
 }
 
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is
@@ -15085,7 +15096,7 @@ fn given_stated(named: KeyexprRef) -> own_key::KeyStated {
 }
 
 /// A key named by the entity's own declaration up to `cut`, the caller holding `held`, announced
-/// on that declaration and asked of no key gate, its retraction naming the key where `retracts`.
+/// on that declaration, its retraction naming the key where `retracts`.
 fn own_stated(
     cut: own_key::OwnPrefix,
     held: Option<own_key::HeldDeclaration>,
@@ -15096,7 +15107,6 @@ fn own_stated(
         held,
         retracts,
         announced: false,
-        gate: None,
     }
 }
 
@@ -15129,19 +15139,68 @@ enum Entity<'k, 's, F: RowCallbacks> {
     Filter(own_key::RowAsk<'k, 's, OrderOf<F>>),
 }
 
+/// A publisher's write filter as a door states one: its writes go where `destination` says, to
+/// the one `node` where it names one, its Interest aggregated where `aggregate` says so and asked
+/// as `asks` says, with no encoding and no plain way.
+fn filter_to<'k, 's, C>(
+    destination: Locality,
+    node: Option<SessionZid>,
+    aggregate: bool,
+    asks: own_key::Asking,
+) -> own_key::RowAsk<'k, 's, C> {
+    own_key::RowAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        word: crate::qos::QosLevels {
+            destination,
+            ..crate::qos::QosLevels::of_bits(0)
+        }
+        .to_bits(),
+        timeout_ms: 0,
+        node,
+        aggregate,
+        asks,
+        schema: None,
+        #[cfg(feature = "alloc")]
+        plain: false,
+    }
+}
+
+/// A publisher's write filter declared on `key` with writes to the one node `node`, which go where
+/// `destination` says.
+#[cfg(feature = "publish-statements")]
+fn addressed<F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    key: &str,
+    destination: Locality,
+    node: SessionZid,
+) -> WriteFilterHandle {
+    let filter = filter_to(destination, Some(node), false, own_key::Asking::Always);
+    declare_in(
+        tables,
+        Asked {
+            key,
+            stated: given_stated(KeyexprRef::default()),
+            links: RowLinks::ANY,
+            restricted: false,
+        },
+        Entity::Filter(filter),
+    )
+    .expect("a filter with room")
+    .entity
+    .row
+    .handle()
+    .expect("a write filter's row")
+}
+
 /// A write filter that asks nothing, the entity a declaration numbers apart between its key and
 /// its row.
 fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
-    Entity::Filter(own_key::RowAsk::WriteFilter {
-        plane: Plane::Subscribers,
-        count_local: false,
-        count_peers: true,
-        aggregate: false,
-        asks: own_key::Asking::Never,
-        schema: None,
-        #[cfg(feature = "alloc")]
-        plain: None,
-    })
+    Entity::Filter(filter_to(
+        Locality::Remote,
+        None,
+        false,
+        own_key::Asking::Never,
+    ))
 }
 
 /// The one declaration of `entity` as `ask` names it, under every id, its row's callback made
@@ -15320,7 +15379,6 @@ fn a_key_is_named_by_the_declaration_its_statement_says() {
         }),
         retracts: false,
         announced,
-        gate: None,
     };
     assert_eq!(given_stated(of(5)).named("demo/a"), of(5), "stated");
     assert_eq!(held(true, 4).named("demo/a"), of(3), "held, a prefix");
@@ -15360,13 +15418,14 @@ fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
 /// kind's key by: upstream's announces a subscriber and a queryable on their own non-wild prefix
 /// and a token and a liveliness subscriber's Interest on the caller's key with no declaration of
 /// their own; zenoh-pico's announces a subscriber on the caller's key and declares the whole key of
-/// a token and of a liveliness subscriber. Turned red by any one rule written as another's
+/// a token and of a liveliness subscriber; a publisher and a querier declare the whole key under
+/// both. Turned red by any one rule written as another's
 /// (`EntityKeyDeclaration::rule`).
 #[test]
 fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
     use crate::policy::EntityKeyDeclaration::{Zenoh, ZenohPico};
     use crate::session_tables::own_key::KeyedKind::{
-        LivelinessSubscriber, Queryable, Subscriber, Token,
+        LivelinessSubscriber, Publisher, Querier, Queryable, Subscriber, Token,
     };
     use crate::session_tables::own_key::{OwnKeyRule, OwnPrefix};
     let rule = |own, on_callers_key| OwnKeyRule {
@@ -15386,6 +15445,10 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
             LivelinessSubscriber,
             rule(OwnPrefix::Whole, false),
         ),
+        (Zenoh, Publisher, rule(OwnPrefix::Whole, false)),
+        (Zenoh, Querier, rule(OwnPrefix::Whole, false)),
+        (ZenohPico, Publisher, rule(OwnPrefix::Whole, false)),
+        (ZenohPico, Querier, rule(OwnPrefix::Whole, false)),
     ];
     for (value, kind, want) in cases {
         assert_eq!(value.rule(kind), want, "{value:?} {kind:?}");
@@ -15411,17 +15474,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
         Ok(Retraction::Own)
     );
     assert_eq!(
-        RowAsk::<OrderOf<Calls>>::WriteFilter {
-            plane: Plane::Subscribers,
-            count_local: false,
-            count_peers: true,
-            aggregate: false,
-            asks: own_key::Asking::Never,
-            schema: None,
-            #[cfg(feature = "alloc")]
-            plain: None,
-        }
-        .retract(),
+        filter_to::<OrderOf<Calls>>(Locality::Remote, None, false, own_key::Asking::Never)
+            .retract(),
         Ok(Retraction::ById)
     );
     assert_eq!(
@@ -15453,6 +15507,35 @@ fn an_entitys_retraction_is_read_off_its_kind() {
     assert_eq!(told, own_key::KeyTold::default(), "nothing to tell");
     assert!(tables.keyexprs().is_empty(), "nothing declared");
     assert_eq!(tables.next_entity_id(), next, "no id taken");
+}
+
+/// The closed key gate admits an entity's key in the role its row's kind says: a filter that counts
+/// subscribers as a publisher's and one that counts queryables as a querier's, a listener as its
+/// own kind, and a liveliness subscriber in none, its key an Interest's pattern. Turned red by any
+/// kind read as another's (`RowAsk::gated_kind`).
+#[test]
+fn an_entity_is_gated_as_the_kind_its_row_says() {
+    use crate::key_gate::EntityKind;
+    let of =
+        |ask: ListenerAsk<OrderOf<Calls>>| own_key::RowAsk::Listener(&mut Some(ask)).gated_kind();
+    assert_eq!(
+        of(ListenerAsk::subscriber(Locality::Any, 1)),
+        Some(EntityKind::Subscriber)
+    );
+    assert_eq!(
+        of(ListenerAsk::token(())),
+        Some(EntityKind::LivelinessToken)
+    );
+    assert_eq!(of(ListenerAsk::liveliness_subscriber(false, 3)), None);
+    let mut filter =
+        filter_to::<OrderOf<Calls>>(Locality::Any, None, false, own_key::Asking::Never);
+    assert_eq!(filter.gated_kind(), Some(EntityKind::Publisher));
+    if let own_key::RowAsk::WriteFilter { plane, .. } = &mut filter {
+        *plane = Plane::Queryables {
+            complete_required: false,
+        };
+    }
+    assert_eq!(filter.gated_kind(), Some(EntityKind::Querier));
 }
 
 /// The key step refuses a set of links the session honours none of, at the key where it would
@@ -15764,16 +15847,12 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
     let filter = |aggregate| {
-        Entity::Filter(own_key::RowAsk::WriteFilter {
-            plane: Plane::Subscribers,
-            count_local: false,
-            count_peers: true,
+        Entity::Filter(filter_to(
+            Locality::Remote,
+            None,
             aggregate,
-            asks: own_key::Asking::Always,
-            schema: None,
-            #[cfg(feature = "alloc")]
-            plain: None,
-        })
+            own_key::Asking::Always,
+        ))
     };
     let ask = |key, stated| Asked {
         key,
@@ -15827,20 +15906,11 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     // subscribers alone; elsewhere the build's one value stands, which counts none.
     let _ = policy.select_local_subscriber(crate::policy::LocalSubscriber::On);
     tables.rule(&policy);
-    let counting = |count_local| {
-        Entity::Filter(own_key::RowAsk::WriteFilter {
-            plane: Plane::Subscribers,
-            count_local,
-            count_peers: true,
-            aggregate: false,
-            asks: own_key::Asking::Always,
-            schema: None,
-            #[cfg(feature = "alloc")]
-            plain: None,
-        })
-    };
+    let counting =
+        |destination| Entity::Filter(filter_to(destination, None, false, own_key::Asking::Always));
     let given = || ask("demo/f/c", given_stated(given));
-    let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
+    let made = declare_in(&mut tables, given(), counting(Locality::Any))
+        .expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(!row.asks_peers(), "write-filter-scope off asks none");
@@ -15850,8 +15920,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         CountsOwn::new(Plane::Subscribers, true).get(),
         "its own subscribers, which it sends to, where the build counts them"
     );
-    let made =
-        declare_in(&mut tables, given(), counting(false)).expect("a fourth filter with room");
+    let made = declare_in(&mut tables, given(), counting(Locality::Remote))
+        .expect("a fourth filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
@@ -15859,11 +15929,11 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     );
 }
 
-/// A filter declared for its entity keeps, from its put, the entity's id in its facts and its plain
-/// way, its head written for the entity's own declaration, where that declaration names the key;
+/// A filter declared for its entity keeps, from its put, the entity's id, the levels and the
+/// timeout it was declared with in its facts and its plain way, its head written for the entity's own declaration, where that declaration names the key;
 /// on a key the caller named it keeps no way and no id, and asked none it keeps none. The
 /// declaration answers the words the key is lent in, the row's own, a subscriber's as a filter's.
-/// Turned red by facts left zero or holding another id, a way kept where no own declaration names
+/// Turned red by facts left zero or holding another id, level or timeout, a way kept where no own declaration names
 /// the key, a head of another declaration, or a loan of other words (`SessionTables::declare`,
 /// `SessionTables::put_filter`, `PlainWay::of`, `EntityPlace::write`).
 #[cfg(feature = "alloc")]
@@ -15883,8 +15953,9 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let filter = |plain| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
-            count_local: false,
-            count_peers: true,
+            word: crate::publish_options::QosLevels::of_plain(&params).to_bits(),
+            timeout_ms: 1_234,
+            node: None,
             aggregate: false,
             asks: own_key::Asking::Never,
             schema: None,
@@ -15899,12 +15970,8 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     };
     let own = own_stated(OwnPrefix::Whole, None, false);
 
-    let made = declare_in(
-        &mut tables,
-        ask("demo/p", own),
-        filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
-    )
-    .expect("a filter with room");
+    let made =
+        declare_in(&mut tables, ask("demo/p", own), filter(true)).expect("a filter with room");
     let mine = made.own.expect("its own declaration");
     assert_ne!(made.id, 0, "a filter's entity is numbered");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
@@ -15915,6 +15982,12 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
         crate::publish_options::QosLevels::of_plain(&params),
         "levels"
     );
+    #[cfg(feature = "storage-profile")]
+    {
+        let mut asked = crate::query_parts::QueryAsk::PLAIN;
+        row.filter_facts().query_into(&mut asked);
+        assert_eq!(asked.parts.timeout_ms, 1_234, "the timeout of its gets");
+    }
     // A build with no Push codec sends no plain Put, so its rows keep no way.
     assert_eq!(
         row.plain().is_some(),
@@ -15932,7 +16005,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     );
     assert_eq!(made.entity.loan, row.key_loan(), "loan");
 
-    let made = declare_in(&mut tables, ask("demo/q", own), filter(None))
+    let made = declare_in(&mut tables, ask("demo/q", own), filter(false))
         .expect("a second filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
@@ -15945,7 +16018,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", given_stated(given)),
-        filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
+        filter(true),
     )
     .expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
@@ -16070,16 +16143,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     // `router` `None` for a rule that must not read whether a router is a peer.
     let declared =
         |tables: &mut SessionTables<_, _>, key: &'static str, asks, router: Option<bool>| {
-            let filter = Entity::Filter(own_key::RowAsk::WriteFilter {
-                plane: Plane::Subscribers,
-                count_local: false,
-                count_peers: true,
-                aggregate: false,
-                asks,
-                schema: None,
-                #[cfg(feature = "alloc")]
-                plain: None,
-            });
+            let filter = Entity::Filter(filter_to(Locality::Remote, None, false, asks));
             let mut router =
                 move || router.expect("the router is read for the rule that asks it alone");
             let mut told = own_key::KeyTold::default();
@@ -16188,16 +16252,11 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     );
     assert!(!untold(&mut side, "demo/plain/s"), "one none stands for");
     let mut faces_asked = |side: &mut Aggregates, key, plane, asks| {
-        let filter = Entity::Filter(own_key::RowAsk::WriteFilter {
-            plane,
-            count_local: false,
-            count_peers: true,
-            aggregate: false,
-            asks,
-            schema: None,
-            #[cfg(feature = "alloc")]
-            plain: None,
-        });
+        let mut filter = filter_to(Locality::Remote, None, false, asks);
+        if let own_key::RowAsk::WriteFilter { plane: counts, .. } = &mut filter {
+            *counts = plane;
+        }
+        let filter = Entity::Filter(filter);
         let made = declare_routed(
             &mut tables,
             given(key),
@@ -16516,9 +16575,8 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
         true,
     );
     stated.allowed_destination = Locality::Remote;
-    let facts = FilterFacts::zero();
     let word = FilterFacts::query_word(&stated, Some(9)).expect("a packed id the word holds");
-    facts.keep_query(word, 1_234);
+    let facts = FilterFacts::of(0, word, 1_234);
     let mut asked = QueryAsk::PLAIN;
     facts.query_into(&mut asked);
     assert_eq!(asked.parts.target, Some(QueryTarget::AllComplete));
@@ -16537,7 +16595,8 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
     plain.parts.target = None;
     plain.parts.consolidation = None;
     plain.parts.anyke = false;
-    facts.keep_query(
+    let facts = FilterFacts::of(
+        0,
         FilterFacts::query_word(&plain, None).expect("no encoding"),
         7,
     );

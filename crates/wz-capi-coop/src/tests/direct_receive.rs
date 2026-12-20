@@ -165,7 +165,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -244,7 +244,7 @@ fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
                     "demo/m/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             samples.fetch_add(1, Ordering::Relaxed);
@@ -260,7 +260,7 @@ fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
                 "demo/m/a",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -348,7 +348,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -369,7 +369,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 "demo/t/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         told.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -468,7 +468,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/p/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         heard.fetch_add(1, Ordering::Relaxed);
@@ -482,7 +482,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -498,7 +498,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/t/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |_: LivelinessSample<'_>| {
                         told.fetch_add(1, Ordering::Relaxed);
@@ -607,7 +607,7 @@ fn each_lent_record_looks_its_face_up_once() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -623,7 +623,7 @@ fn each_lent_record_looks_its_face_up_once() {
                 "demo/t/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |_: LivelinessSample<'_>| {
                         told.fetch_add(1, Ordering::Relaxed);
@@ -753,7 +753,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                 "demo/pushed",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let free = session
@@ -771,7 +771,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                 "demo/between/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -826,7 +826,7 @@ fn a_callback_runs_with_the_session_free() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let free = free.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -871,7 +871,7 @@ fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     let own = own.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
@@ -923,7 +923,7 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     let put = put.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -989,7 +989,7 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
                 "demo/ping",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let heard = heard.clone();
                     let answered = answered.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -1054,7 +1054,7 @@ fn a_read_from_a_callback_reads_nothing() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     let answers = answers.clone();
                     let depth = depth.clone();
@@ -1119,7 +1119,7 @@ fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let calls = calls.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         calls.fetch_add(1, Ordering::SeqCst);
@@ -1183,7 +1183,7 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
                 "demo/named",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let keys = keys.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -1233,7 +1233,7 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
                 "demo/own",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let reads = reads.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -1284,7 +1284,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
                 "demo/own",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (seen, later) = (seen.clone(), later.clone());
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -1303,7 +1303,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
                 "demo/own",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let seen = seen.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let free = second
@@ -1354,7 +1354,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         received.fetch_add(1, Ordering::SeqCst);
@@ -1421,7 +1421,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         received.fetch_add(1, Ordering::SeqCst);
@@ -1516,7 +1516,7 @@ fn mixed_batch_is_dispatched_as_before() {
                 "demo/mixed",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         got.lock().unwrap().push(sample.payload.to_vec());
@@ -1562,7 +1562,7 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         received.fetch_add(1, Ordering::SeqCst);
@@ -1622,7 +1622,7 @@ fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let whole = whole.clone();
                     let torn = torn.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -1796,7 +1796,7 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let heard = heard.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         heard.fetch_add(1, Ordering::SeqCst);
@@ -1810,7 +1810,7 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
                 "demo/t",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(false, {
+                wz_capi_port::ListenerAsk::liveliness_subscriber(false, {
                     let heard = heard.clone();
                     wz_capi_port::LivelinessSink::shared(move |_| {
                         heard.fetch_add(1, Ordering::SeqCst);
@@ -1956,7 +1956,7 @@ fn a_run_of_declarations_holds_nothing_past_itself() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let faces = faces.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let up = session.upgrade().map_or(0, |engine| engine.faces_up());
@@ -2007,7 +2007,7 @@ fn a_frame_of_n_records_is_read_in_one_take() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         got.lock().unwrap().push(sample.payload.to_vec());
@@ -2057,7 +2057,7 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let own = own.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let id = own.lock().unwrap().take();
@@ -2111,7 +2111,7 @@ fn a_redeclare_inside_the_reads_step_is_told() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (handed, told) = (handed.clone(), told.clone());
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
@@ -2345,7 +2345,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let found = found.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -2839,7 +2839,7 @@ fn a_message_reads_no_clock() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         got.fetch_add(1, Ordering::SeqCst);
@@ -3085,7 +3085,7 @@ fn a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables() {
                 "demo/r/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push((

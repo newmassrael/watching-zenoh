@@ -1729,7 +1729,7 @@ mod stalled_link {
         fn a_retried_publish_no_link_took_is_sent_where_a_subscriber_of_the_session_took_it() {
             use std::sync::atomic::AtomicUsize;
             use std::sync::Arc;
-            use wz_capi_port::{EntityOrder, SubscriberSink};
+            use wz_capi_port::{ListenerAsk, SubscriberSink};
             use wz_session_core::policy::LocalSubscriber;
             use wz_session_core::sink::SampleRef;
             each_seed(|seed| {
@@ -1761,7 +1761,7 @@ mod stalled_link {
                         "demo/retry",
                         WireKey::literal(),
                         None,
-                        EntityOrder::subscriber(
+                        ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                 count.fetch_add(1, Ordering::SeqCst);
@@ -2514,7 +2514,7 @@ mod stalled_link {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     wz_capi_port::SubscriberSink::shared(
                         |_: &wz_session_core::sink::SampleRef<'_>| {},
@@ -4198,7 +4198,7 @@ mod stalled_link {
     fn under_the_pico_profile_a_dropped_put_reaches_no_subscriber_of_the_session() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use wz_capi_port::{EntityOrder, SubscriberSink};
+        use wz_capi_port::{ListenerAsk, SubscriberSink};
         use wz_session_core::sink::SampleRef;
 
         each_seed(|seed| {
@@ -4220,7 +4220,7 @@ mod stalled_link {
                             "own/**",
                             WireKey::literal(),
                             None,
-                            EntityOrder::subscriber(
+                            ListenerAsk::subscriber(
                                 Locality::Any,
                                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                     into.fetch_add(1, Ordering::SeqCst);

@@ -67,6 +67,7 @@ const LEAST: u32 = (LEAST_BLOCK / GRANULE) as u32;
 
 /// The allocator over one span: `SLI` the bits of its second level, `SHIFT` the width of its
 /// linear classes in bits of granules. Reached by one holder at a time (`&mut`).
+#[derive(Debug)]
 pub struct Tlsf<const SLI: u32, const SHIFT: u32> {
     /// The first granule of the blocks, after the control.
     area: NonNull<u8>,
@@ -162,6 +163,74 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         Some(tlsf)
     }
 
+    /// Where the blocks start: a block lies a whole number of granules past it.
+    pub const fn area(&self) -> NonNull<u8> {
+        self.area
+    }
+
+    /// Where the span starts, on a granule: what a holder that took the span of another arena gives
+    /// back by.
+    pub const fn base(&self) -> NonNull<u8> {
+        self.control.cast()
+    }
+
+    /// Call `each` with every block, its bytes and whether it is free, in the order they lie.
+    pub fn each_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
+        let mut at = 0u32;
+        while at < self.granules {
+            // SAFETY: the blocks lie one after another from the area's start, each as long as its
+            // head says, so this one is a block's start.
+            let (granules, free) = unsafe { (self.granules_of(at), self.is_free(at)) };
+            each(self.place(at), granules as usize * GRANULE, free);
+            at += granules;
+        }
+    }
+
+    /// Move each held block `moves` answers for down over the free block before it, so the free
+    /// bytes between the blocks that stay lie in one block each, and tell `moved` where it lay and
+    /// where it lies, the arena whole between two of them; whether any moved.
+    ///
+    /// # Safety
+    /// A block `moves` answers for is its holder's bytes alone, read and written by nothing while
+    /// this runs, and is reached after it where `moved` said it lies.
+    pub unsafe fn gather(
+        &mut self,
+        moves: impl Fn(NonNull<u8>) -> bool,
+        mut moved: impl FnMut(&Self, NonNull<u8>, NonNull<u8>),
+    ) -> bool {
+        let (mut at, mut any) = (0u32, false);
+        while at < self.granules {
+            // SAFETY: as in [`Self::each_block`]; the block after a free one is held. The free block is
+            // off its list before the held one is written over it, and the granules it had lie after
+            // that one from there: a held block of their own, its head written, which is given back.
+            unsafe {
+                let (hole, free) = (self.granules_of(at), self.is_free(at));
+                let from = at + hole;
+                if !free || from >= self.granules || !moves(self.place(from)) {
+                    at = from;
+                    continue;
+                }
+                let word = self.size_word(from).load(Ordering::Relaxed);
+                let held = granules_in(word);
+                self.remove(at, hole);
+                core::ptr::copy(
+                    self.area_at(from),
+                    self.area_at(at),
+                    held as usize * GRANULE,
+                );
+                self.size_word(at)
+                    .store(word & !PREV_FREE, Ordering::Relaxed);
+                self.size_word(at + held)
+                    .store(room_of(hole), Ordering::Relaxed);
+                let _ = self.give(self.place(at + held));
+                moved(self, self.place(from), self.place(at));
+                at += held;
+            }
+            any = true;
+        }
+        any
+    }
+
     /// The bytes of the free blocks.
     pub fn free_bytes(&self) -> usize {
         self.free
@@ -181,6 +250,8 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// [`Self::take`], the block's size word written with the holder's bits `holder` beside its
     /// size, so a holder that marks what it keeps in the block never writes the word the
     /// allocator marks too. Bits outside the top [`HOLDER_BITS`] are not written.
+    // Out of line, as [`Self::give`]: an image with two arenas of one type has one body of each.
+    #[inline(never)]
     pub fn take_holding(&mut self, bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
         if bytes == 0 {
             return None;
@@ -234,6 +305,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// # Safety
     /// A granule of the area that `place` names is the start of a block `take` handed out, read by
     /// nothing after, or of one given back already.
+    #[inline(never)]
     pub unsafe fn give(&mut self, place: NonNull<u8>) -> Option<usize> {
         let offset = (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize);
         if !offset.is_multiple_of(GRANULE) || offset / GRANULE >= self.granules as usize {

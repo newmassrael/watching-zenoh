@@ -566,15 +566,15 @@ mod tests {
         assert_eq!(places.claim_object(EntityKind::AdvancedPublisher), None);
     }
 
-    /// The memory of a session's caches is made once, in its place, over the chunks the session's
-    /// bytes hold, every one free, and the one a later call answers; a session that gives its caches
+    /// The memory of a session's caches is made once, in its place, over the bytes the session
+    /// gives them, every one free, and the one a later call answers; a session that gives its caches
     /// no byte, or that has no place to make it in, keeps none. Turned red by a memory made again
     /// at each call, one laid over its own head, or one made for no byte.
     #[cfg(feature = "advanced")]
     #[test]
     fn the_caches_memory_is_made_once_over_the_bytes_the_session_gives_them() {
-        use wz_session_core::cache_chunk::{class_of, CHUNK_BYTES};
-        let given = KindRows::NONE.holding_cache(3 * CHUNK_BYTES);
+        use wz_session_core::cache_arena::CacheTable;
+        let given = KindRows::NONE.holding_cache(512);
         assert!(PicoPlaces::counted(&KindRows::NONE)
             .cache_memory(())
             .is_none());
@@ -583,7 +583,7 @@ mod tests {
         assert_eq!(made.is_some(), cfg!(feature = "tables-on-use"));
         if let (Some(made), Some(again)) = (made, places.cache_memory(())) {
             assert!(core::ptr::eq(made.get(), again.get()), "made once");
-            assert_eq!(made.get().free(), class_of(3 * CHUNK_BYTES).count);
+            assert_eq!(made.get().free(), 512 - CacheTable::control_bytes(512));
             let mut other = PicoPlaces::counted(&given);
             let theirs = other.cache_memory(()).expect("a session's own");
             assert!(!core::ptr::eq(made.get(), theirs.get()));

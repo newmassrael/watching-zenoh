@@ -99,7 +99,7 @@ fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_t
             "demo/joined/job/sub",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),

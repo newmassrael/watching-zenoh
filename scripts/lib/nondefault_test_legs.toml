@@ -7973,12 +7973,6 @@
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
 
-# A byte string lent in several slices (`advanced-cache`, which `wz-ext-pubsub` turns on where it
-# builds the cache that answers out of chunks): a walked run read, copied and compared slice by
-# slice, and copied whole (`byte_run::tests::`).
-"wz-session-core:byte_run::tests:::2daa451b" = "wz-session-core|hook|byte_run::tests::|"
-"wz-session-core:byte_run::tests:::2daa451b advanced-cache" = ""
-
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.
 "wz-session-core:connect_endpoints:::14392e7c" = "wz-session-core|hook|connect_endpoints::|"
@@ -8288,15 +8282,6 @@
 "wz-session-core:lent_response:::eba6f4e1" = "wz-session-core|hook|lent_response::|"
 "wz-session-core:lent_response:::eba6f4e1 codec-response" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
-
-# A cached reply whose parts lie across chunks is written whole (`advanced-cache` with the
-# encoding and attachment parts).
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9" = "wz-session-core|hook|lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole|"
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 advanced-cache" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 codec-response" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 pubsub-attachment" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 pubsub-encoding" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 storage-profile" = ""
 
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
 # through a link that proved only a router no grant names (the heap queries and the fixed

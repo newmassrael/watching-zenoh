@@ -716,7 +716,8 @@
       "runs": [
         {
           "config": "TimeBaseHolds.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 19513
         },
         {
           "config": "TimeBaseHolds_without_last_hold_order.cfg",

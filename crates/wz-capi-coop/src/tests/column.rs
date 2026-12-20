@@ -77,7 +77,7 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -120,7 +120,7 @@ fn side_row(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, SubscriberSink::column(row, side)),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, SubscriberSink::column(row, side)),
         )
         .map(|declared| declared.id)
 }
@@ -422,7 +422,7 @@ fn a_column_is_held_by_a_standing_subscribers_row_alone() {
             "demo/c/token",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::token(),
+            wz_capi_port::ListenerAsk::token(()),
         )
         .expect("the session declares the token")
         .id;
@@ -534,7 +534,7 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
             "demo/l/pub/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(
+            wz_capi_port::ListenerAsk::liveliness_subscriber(
                 false,
                 wz_capi_port::LivelinessSink::column(row),
             ),

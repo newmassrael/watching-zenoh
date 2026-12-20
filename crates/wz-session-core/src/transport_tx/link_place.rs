@@ -583,9 +583,9 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         wire: &LinkWire<'r, 'a, R>,
         want: usize,
         what: BatchFor,
-        deadline: &mut PushDeadline,
+        room: Option<&mut PushDeadline>,
     ) -> Reserved {
-        self.lend(wire, want, what, Some(deadline))
+        self.lend(wire, want, what, room)
     }
 
     /// The slot handed to the link that lent it where the conduit still routes there, and the

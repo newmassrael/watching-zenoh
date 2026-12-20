@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
-    BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, PeerIdentity, QblId, QueryRow,
+    BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
+    ListenerAsk, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
     QueryableSink, Refusal, ReplyCallback, StatementNotHonoured, SubId, SubscriberSink, Tick,
     TickerId, TokenId, WireKey,
 };
@@ -34,6 +34,7 @@ use wz_session_core::held_slab::HeldSlab;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
+use wz_session_core::row_callback::EntityCallback;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::{next_u32_id, u32_id_taken, EntityId};
@@ -434,27 +435,23 @@ impl wz_capi_port::SessionApi for RouterState {
         keyexpr: &str,
         _wire: WireKey,
         _retraction: Option<RetractionKey>,
-        order: EntityOrder,
+        order: ListenerAsk<wz_capi_port::OrderCallback>,
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        match order.into_kind() {
-            OrderKind::Subscriber {
-                allowed_origin,
-                sink,
-            } => self.declare_subscription(keyexpr, allowed_origin, sink),
+        let allowed_origin = order.origin();
+        let complete = order.complete();
+        let history = order.history();
+        match order.into_callback() {
+            EntityCallback::Samples(sink) => {
+                self.declare_subscription(keyexpr, allowed_origin, sink)
+            }
             // The router keeps no rows for history caches: a cache's queryable is any queryable.
-            OrderKind::Queryable {
-                history: _,
-                complete,
-                allowed_origin,
-                sink,
-            } => self.declare_hosted_queryable(keyexpr, complete, allowed_origin, sink),
-            OrderKind::Token => self.declare_hosted_token(keyexpr),
-            OrderKind::LivelinessSubscriber { history, sink } => {
+            EntityCallback::Queries(sink) => {
+                self.declare_hosted_queryable(keyexpr, complete, allowed_origin, sink)
+            }
+            EntityCallback::Token(()) => self.declare_hosted_token(keyexpr),
+            EntityCallback::Tokens(sink) => {
                 self.declare_liveliness_subscription(keyexpr, history, sink)
             }
-            // The node states every kind the port has (`router-node`); one the port gains later is
-            // refused until the node hosts it, its callback let go of with the refusal.
-            _ => Err(Refusal::NotBuilt),
         }
     }
 
@@ -987,20 +984,6 @@ impl wz_capi_port::SessionApi for RouterState {
             .face_snapshots()
             .iter()
             .any(|face| face.whatami == 0)
-    }
-
-    // The node's router holds no key gate: a closed key set is a session's tables', and a node
-    // admits every key its hosted entities are declared on.
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-
-    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
-        self.session_limits().max_keyexpr_bytes()
     }
 
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {

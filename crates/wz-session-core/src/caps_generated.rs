@@ -190,7 +190,7 @@ pub(super) const GROUP_READS_PER_MOVE: usize =
 pub(super) const GROUP_RECEIVE_BURST: usize =
     limit(option_env!("WZ_LIMIT_GROUP_RECEIVE_BURST"), 16);
 pub(super) const ADVANCED_CACHE_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_ADVANCED_CACHE_BYTES"), 1712);
+    limit(option_env!("WZ_LIMIT_ADVANCED_CACHE_BYTES"), 1632);
 pub(super) const MAX_ADVANCED_PUBLISHERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS"), 8);
 pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize =
@@ -201,7 +201,7 @@ pub(super) const MAX_ADVANCED_SOURCES: usize =
     limit(option_env!("WZ_LIMIT_MAX_ADVANCED_SOURCES"), 16);
 pub(super) const ADVANCED_SUBSCRIBER_PENDING_BYTES: usize = limit(
     option_env!("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"),
-    1712,
+    1632,
 );
 pub(super) const MAX_LOCATOR_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), no_os_or(64, 270));

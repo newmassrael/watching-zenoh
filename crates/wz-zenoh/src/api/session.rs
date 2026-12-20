@@ -1353,7 +1353,7 @@ impl Engine {
                     key,
                     port_glue::wire_key_of(0, None),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         port_glue::engine_locality(Locality::Any),
                         ADMIN_QUERYABLE_COMPLETE,
                         false,
@@ -1524,7 +1524,7 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             port_glue::engine_locality(origin),
                             port_glue::subscriber_sink(
                                 callback,
@@ -1720,7 +1720,7 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::queryable(
+                        wz_capi_port::ListenerAsk::queryable(
                             port_glue::engine_locality(origin),
                             complete,
                             false,
@@ -1974,7 +1974,7 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::token(),
+                        wz_capi_port::ListenerAsk::token(()),
                     )
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness token: {refused}")
@@ -2050,7 +2050,7 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::liveliness_subscriber(
+                        wz_capi_port::ListenerAsk::liveliness_subscriber(
                             history,
                             wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
                                 callback, notifier,
