@@ -1,14 +1,8 @@
 title = "a policy field's names read from one text"
 design = "docs/size/steps/reloc-free.md"
 section = "3.4"
-status = "branch"
-branch = "reloc-free-1219"
-change = "I51ee61c5db7ea62a326c8c4f8458b94b25936432"
+status = "withdrawn"
 families = ["rest"]
 cases = ["*"]
 owner = "reloc-free-1219"
-after = ["RL-4a"]
-# Step 6 of RL. The generated SnapshotField::names, a match of every policy's names, made a
-# switch.table of 82 addresses in the shared library (656 B, 82 relocations, read by
-# policy_document::write_layer); the names are one NameText the generator lays out.
-estimate = [300, 2700]
+reason = "measured: nostd 0, pdef 0, api -16, ship +480 (text +1616, rodata -1136); the one text was a copy of every policy's NAMES, which stay (ship .rodata +3400), and each reader of a name grew (+1525 text); the switch.table of 82 addresses stays"

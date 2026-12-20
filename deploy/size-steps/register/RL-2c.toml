@@ -12,3 +12,6 @@ after = ["RL-2b"]
 # FnMut(&[u8]) (40 B, 2 relocations); the walk takes a thin callback and the codec runtime's
 # walker one closure that calls it.
 estimate = [200, 700]
+measured = ["nostd=-232", "pdef=-232", "api=-720", "ship=-476"]
+# size-verdict of f39b344b75 against 2db5fb8772, less that of 147581b80b; RAM +0 on each image.
+# data.rel.ro: nostd -160, pdef -160, api -280 against 147581b80b.
