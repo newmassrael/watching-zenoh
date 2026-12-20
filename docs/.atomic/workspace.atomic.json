@@ -6882,6 +6882,74 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6642": {
+      "decision_summary": "A close or a drained that another thread makes due on a program transport is now made by the step that follows, however that step ends: the end of DriveThread::step settles the transport from a guard's drop, on the drive thread, holding nothing of the session. A report that answered next_due_ms 0 would not have made it, since a read whose seat is taken reads nothing (engine.rs sit_to_read). A due made after the report, while the program sleeps, stays the contract a send already has (session.h): the next step makes it, and a program that wants it sooner wakes its drive thread. No callback is added.",
+      "changes_bullets": [
+        "wz-session-core app_transport.rs: AppTransport keeps calls_owed, an AtomicBool written in one place, under the table's lock at the end of each hold (owes_calls); settle reads it and ends without the lock when no call is owed.",
+        "wz-capi-pico and wz-capi-c drive_mode.rs: the Stepping guard's drop settles the transport, so a failed or unwound step settles too.",
+        "zext/session.h: one sentence after the paragraph on another thread's sends: a close or a drained another thread makes due is made by the next step that runs, however it ends; next_due_ms does not count it.",
+        "docs/deterministic-tests/system-layer.tsv: rows for the new tests."
+      ],
+      "verification_bullets": [
+        "Tests: the_unlocked_due_follows_the_table_at_each_hold (session-core; a settle that read the flag off, then a hold that set it: the next settle makes the call), a_step_makes_the_close_another_thread_left_due and a_step_that_fails_or_unwinds_still_makes_what_is_due (capi-pico, capi-c): all pass, ran counted.",
+        "Mutants: without the atomic write, rc=101; without the settle in the guard, rc=101 in capi-pico and capi-c; the settle outside the guard, rc=101 in capi-pico.",
+        "clippy -D warnings on the tree merged with origin/main 7050a53c1d: wz-session-core app-link, wz-capi-pico app-transport, wz-capi-c app-transport, all rc 0.",
+        "size-verdict at d7ed190140 against c8ba9d124d: nostd, pdef, api, ship flash +0 and RAM +0.",
+        "Static gates 14 rc 0; deterministic_test_layer_gate rc 0; abi_register rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Gather the step's other settles (Held::flush, AppWaits::wait and any_ready) into the one at the step's end with the program-transport remainder deletion; a settle at the step's start is the step before it.",
+        "Ir per step before and after: measure once this item is reachable from origin."
+      ]
+    },
+    "Round 6643": {
+      "decision_summary": "The retried put of a group's test is one Frame of the group's datagram.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/host_app.rs: the payload follows UDP_GROUP_DATAGRAM, the datagram a group's frames are cut to. At 1,500 bytes the put left as two Fragments, which the test's count of Frames does not see."
+      ],
+      "verification_bullets": [
+        "The test passes with its expectation as it was, and a variant that sends the group on every pass turns it red. A probe saw one set of datagrams leave for the group on each put."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6644": {
+      "decision_summary": "A test that lends a schema in pieces is built where a marshal lends one.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/encoding.rs: the test of the longest schema in pieces is built with query or advanced, as EncodingState::lent_over is."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-capi-pico over all targets passes in the form that refused it, host-std, link-tcp, link-udp, multi-thread, os-host and transport-link-quic, and in the default form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6645": {
+      "decision_summary": "The default form writes a frame to its link within the call that sends it.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link: in_call.rs writes a frame to its end, waiting for the socket no longer than the wait before a close. The form that keeps what a link did not take is rest.rs, built only with keeps-rest, which reader-never-waits and ws name. StreamFlow::room_for, owes_held and TxRegion::lend_clear are gone from the default images."
+      ],
+      "verification_bullets": [
+        "Against e8c2b408fe the step takes 1,296 bytes off nostd, 1,696 off pdef, 1,760 off api and 2,860 off ship, with no change of RAM. A put runs 2,158 instructions where it ran 2,186, and a get 12,254 where it ran 12,329. Clippy of wz-runtime-coop passes in its default form and with fragment-pacing and session-slot alone."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LNK-2 deletes write_owed, tx_slot_abort, end_for_failed_write, send_blocking, tx_last, TxRegion's lend, slotted and discard, poll_writable and the held lock of TxHalf."
+      ]
     }
   },
   "inventory_entries": {
