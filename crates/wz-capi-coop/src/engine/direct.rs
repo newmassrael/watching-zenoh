@@ -12918,7 +12918,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         due: bool,
         took: &mut Took,
     ) -> bool {
-        let (now_us, now_ms) = (pass.now_us, pass.now_ms);
+        let now_ms = pass.now_ms;
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
         #[cfg(feature = "router")]
@@ -12942,13 +12942,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let debts = face.words.owes.word();
         #[cfg(wz_owes_answers)]
         let owes = debts.owes() && {
-            let _ = face.mark_owed(now_us, self.owed_wait_on(slot));
+            let _ = face.mark_owed(pass.now_us, self.owed_wait_on(slot));
             self.send_answers_owed();
             face.words.owes.owes()
         };
         #[cfg(wz_owes_answers)]
         if !owes {
-            let _ = face.owed_due_us(false, now_us, self.owed_wait_us);
+            let _ = face.owed_due_us(false, pass.now_us, self.owed_wait_us);
         }
         #[cfg(not(wz_owes_answers))]
         let owes = false;
@@ -13114,7 +13114,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = if due_ms == u64::MAX {
             u64::MAX
         } else {
-            now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
+            pass.now_us
+                .saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
         };
         // A link that still owes answers is waited on for its room as well as its input, and is due
         // again once its wait for room is spent, for what it owes to be settled by the session's
@@ -13122,7 +13123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let owes = debts.owes();
         #[cfg(wz_owes_answers)]
-        let due_us = due_us.min(face.owed_due_us(owes, now_us, owed_wait_us));
+        let due_us = due_us.min(face.owed_due_us(owes, pass.now_us, owed_wait_us));
         #[cfg(wz_owes_answers)]
         let stopped = self.reads_stop_for_room(debts);
         // A send of what the link owed made past its wait may have asked the session for its
@@ -13130,7 +13131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Requests kept while it owed handed: due at once.
         #[cfg(wz_owes_answers)]
         let due_us = if pump.owes_out_of_band() || (!owes && debts.keeps_requests()) {
-            now_us
+            pass.now_us
         } else {
             due_us
         };
