@@ -324,66 +324,15 @@ fn live_holds(engine: &SimEngine) -> isize {
     rows.iter().map(|(_, held)| held).sum()
 }
 
-/// A key that hands the session's record of its entity the hold it names makes that hold the
-/// record's: the record takes none of its own and the holder lets it go unreturned, so the
-/// declaration goes with the entity, by the row the holder named and not by a search of its id.
-///
-/// # Control
-///
-/// An engine that takes a hold of its own for a handed declaration, or one that names it
-/// nowhere, reds the count of the program's holds or the assertion after the undeclaration (the
-/// declaration outlives the entity); a `handed_over` that gives its hold back reds the count.
-#[test]
-fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let program = engine
-            .acquire_keyexpr("demo/handed")
-            .expect("room for a declaration");
-        let handed = engine
-            .acquire_keyexpr("demo/handed")
-            .expect("one more hold of the same declaration");
-        let id = crate::tests::held_mapping(&handed);
-        let dropped = Arc::new(AtomicUsize::new(0));
-        // SAFETY: the engine the hold was taken of stands for the test.
-        let wire = unsafe { WireKey::literal().handing_own(&handed) };
-        let sub = engine
-            .declare_entity_on_wire(
-                "demo/handed/**",
-                wire,
-                None,
-                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
-            )
-            .expect("declared")
-            .id;
-        handed.handed_over();
-        program.release(&*engine);
-        assert_eq!(live_holds(&engine), 0, "the handed hold left its holders");
-        assert_eq!(
-            engine.keyexpr_declarations(),
-            vec![(id, "demo/handed".to_owned())],
-            "the record holds the hold it was handed"
-        );
-        engine.undeclare_entity(sub);
-        assert!(
-            engine.keyexpr_declarations().is_empty(),
-            "the declaration goes with the record's hold"
-        );
-        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the sink was let go of");
-    });
-}
-
 /// A declaration the session's rows name stays declared until the last of them goes, whatever
-/// order the program lets go of its own key in: a subscriber whose key is named by it and one
-/// whose retraction names it and one whose key states it as its own each hold it in the session's
-/// one count, the keys they were declared on hold nothing, and the close meets a row that counts
-/// the program's hold and the subscriber's alone. Turned red by a row that holds the declaration
-/// its retraction names nowhere (gone at the first undeclaration), by one that ignores the
-/// declaration its key states (gone at the second), by a key that takes a hold of its own (two
-/// live after the declarations), by a hold not given back before the close (the row counts it),
-/// and by a close that leaves a callback undropped.
+/// order the program lets go of its own key in: two subscribers whose keys are named by it, one
+/// whose retraction names its key and one whose names none, each hold it in the session's one
+/// count, the keys they were declared on hold nothing, and the close meets a row that counts the
+/// program's hold and the subscriber's alone. Turned red by a row that holds the declaration
+/// nowhere (gone at the program's release), by one let go of with another's (gone at the first
+/// undeclaration), by a key that takes a hold of its own (two live after the declarations), by a
+/// hold not given back before the close (the row counts it), and by a close that leaves a callback
+/// undropped.
 #[test]
 fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
     each_seed(|seed| {
@@ -404,19 +353,10 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
             )
             .expect("declared")
             .id;
-        let named_by_retraction = engine
+        let named_too = engine
             .declare_entity_on_wire(
                 "demo/holds/b",
-                WireKey::literal(),
-                Some(RetractionKey::declared(id, "/b")),
-                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
-            )
-            .expect("declared")
-            .id;
-        let named_as_own = engine
-            .declare_entity_on_wire(
-                "demo/holds/o",
-                WireKey::literal().with_own(KeyexprRef::by_id(id)),
+                WireKey::aliased_tail(id, "/b".len()),
                 None,
                 wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink(&dropped)),
             )
@@ -433,15 +373,9 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         assert_eq!(
             engine.keyexpr_declarations(),
             vec![(id, "demo/holds".to_owned())],
-            "the row whose retraction names it holds it still"
+            "the other row named by it holds it still"
         );
-        engine.undeclare_entity(named_by_retraction);
-        assert_eq!(
-            engine.keyexpr_declarations(),
-            vec![(id, "demo/holds".to_owned())],
-            "the row whose key states it as its own holds it still"
-        );
-        engine.undeclare_entity(named_as_own);
+        engine.undeclare_entity(named_too);
         assert!(
             engine.keyexpr_declarations().is_empty(),
             "and lets it go with the last row"
@@ -468,7 +402,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         program.release(&*engine);
         assert_eq!(
             dropped.load(Ordering::SeqCst),
-            4,
+            3,
             "each callback let go of with its row"
         );
     });
@@ -1184,11 +1118,12 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         let declare = |keyexpr, retracts, mut order| {
-            let key = KeyStated::Own {
+            let key = KeyStated {
                 cut: OwnPrefix::Whole,
                 held: None,
                 retracts,
                 announced: false,
+                gated: true,
             };
             engine.declare_row(keyexpr, key, EntityLinks::ANY, RowAsk::Listener(&mut order))
         };
@@ -1235,11 +1170,12 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let key = KeyStated::Own {
+        let key = KeyStated {
             cut: OwnPrefix::NonWild,
             held: None,
             retracts: true,
             announced: false,
+            gated: true,
         };
         let sink = QueryableSink::shared(
             |_query: &QueryRef<'_>,
@@ -1465,54 +1401,6 @@ fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it()
             publish_on(&engine, "demo/pub/closed", None).err(),
             Some(DeclareRefusal::Key(Refusal::Closed))
         );
-    });
-}
-
-/// A filter that finds no id left for an Interest it asks no peer is refused after its row was
-/// made, and gives back only the hold its row took of its own: a hold the caller handed goes back
-/// to the caller, which gives it back once, so a declaration another holder keeps stands.
-///
-/// # Control
-///
-/// An engine that lets the handed hold go with the refused row, besides the caller's giving it
-/// back, retracts the declaration the program still holds and reds the list.
-#[test]
-fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let program = engine
-            .acquire_keyexpr("demo/pub/n")
-            .expect("room for a declaration");
-        let hold = engine
-            .acquire_keyexpr("demo/pub/n")
-            .expect("one more hold of the same declaration");
-        let id = crate::tests::held_mapping(&hold);
-        // SAFETY: the engine the hold was taken of stands for the test.
-        let wire = unsafe {
-            WireKey::aliased_tail(id, 0)
-                .at_row(hold.row())
-                .handing_own(&hold)
-        };
-        engine.entity_ids_from(None);
-        let refused = engine.declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/pub/n",
-            &wire,
-            None,
-            Locality::Remote,
-            None,
-        );
-        assert_eq!(refused.err(), Some(Refusal::NoEntityId));
-        hold.release(&*engine);
-        assert_eq!(
-            engine.keyexpr_declarations(),
-            vec![(id, "demo/pub/n".to_owned())],
-            "the program's hold is the one left"
-        );
-        program.release(&*engine);
-        assert!(engine.keyexpr_declarations().is_empty());
     });
 }
 

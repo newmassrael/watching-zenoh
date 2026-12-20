@@ -425,7 +425,7 @@ impl DeclaredKeyexpr {
     }
 
     /// This key's declaration on `engine` as a declaration names the caller's
-    /// (`KeyStated::Own`'s `held`): its id, its row and how many bytes of the key it
+    /// (`KeyStated`'s `held`): its id, its row and how many bytes of the key it
     /// covers; `None` as [`Self::declared_for`] answers none. The key holds it through the call,
     /// so the engine takes no hold of it for the request.
     pub(crate) fn held_on(
@@ -3900,11 +3900,12 @@ mod arena_key_tests {
         use wz_session_core::session_tables::own_key::{KeyStated, OwnPrefix};
         let (session, engine) = listening();
         let declare = |held| {
-            let key = KeyStated::Own {
+            let key = KeyStated {
                 cut: OwnPrefix::Whole,
                 held,
                 retracts: false,
                 announced: false,
+                gated: true,
             };
             let ask = crate::write_filter::filter_ask(
                 wz_session_core::WhatAmI::Peer,
@@ -4006,11 +4007,12 @@ mod arena_key_tests {
         let (session, engine) = listening();
         let closure = crate::ffi::CClosure::uncounted(core::ptr::null_mut(), None, None);
         let sink = crate::pubsub::subscriber_sink(closure, None);
-        let key = wz_session_core::session_tables::own_key::KeyStated::Own {
+        let key = wz_session_core::session_tables::own_key::KeyStated {
             cut: wz_capi_port::OwnPrefix::NonWild,
             held: None,
             retracts: true,
             announced: true,
+            gated: true,
         };
         let origin = wz_session_core::locality::Locality::Any;
         let mut order = Some(crate::session::Order::subscriber(origin, sink));
