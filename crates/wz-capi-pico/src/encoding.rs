@@ -790,12 +790,12 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
             packed_id: with_schema_flag(packed_id, has_schema),
             schema: has_schema.then_some(bytes),
         };
-        if let Some(HandleWord::State(state)) = current {
+        if let Some(HandleWord::State(_)) = current {
             // An encoding of the pool: its state is the first field of its held encoding, which the
-            // handle uniquely owns, and the schema is written into its own room.
-            let held = (state as *const EncodingState)
-                .cast_mut()
-                .cast::<HeldEncoding>();
+            // handle uniquely owns, and the schema is written into its own room. The place is the
+            // handle word's, not the state's read: a pointer made of that shared read reaches the
+            // state alone, and only to read it.
+            let held = (*encoding).handle.cast::<HeldEncoding>();
             return match HeldEncoding::write_at(held, set) {
                 Ok(()) => Z_OK,
                 Err(no_room) => no_room.code(),
