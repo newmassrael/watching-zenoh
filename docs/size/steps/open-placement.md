@@ -264,13 +264,15 @@ Each step lands as soon as its tests are green, its measured deltas written in i
 - **OP-9** a time base the program makes, one value in a slot of its kind's pool: the process's
   pool of time bases (`Pool`) goes.
 - **OP-10** an entropy source the program makes, one value in a slot of its kind's pool.
-- **OP-S1** the session's links made once, in their place in the engine (the supervisor's field),
-  by the door's maker writing there: no value of them in the door's frame, the open's, or a
-  `Result` (section 1.3: -5.5 K of the door's frame, -2.8 K of the open's, read from the IR).
+- **OP-S1** the session's links and its limits made once and moved once: the links by the door's
+  maker as the open's argument, then into the supervisor's field in the engine; the limits where
+  the door's reading states them, then into the engine's state. Section 1.3 gave the links -5.5 K
+  of the door's frame and -2.8 K of the open's (section 5.2).
 - **OP-S2** the tasks of the session's paths made in the box they stay in. Section 1.3 gave the
   frame of `engine_of` to the engine's half; the linked code gives it to `PathTasks::of`, inlined
   there (section 5.1), so the step is that body's.
 - **OP-S3** the config handed by reference into the open and moved once, into the state's place.
+  OP-S1 took the limits (584 B) out of it.
 
 ### 5.1 OP-S2 as written
 
@@ -313,8 +315,65 @@ zenoh-pico's own open, read the same way in its library: 6,560 at its deepest (`
 `_z_session_init` 120, `_z_background_executor_init_deferred` 56, its inner one 24,
 `_z_executor_null` 6,200, an executor returned by value), and 2,904 through `_z_open_locators`.
 
-What is left after it, estimated: OP-S1 takes the supervisor's value (about 2,840) out of
-`assemble`.
+What was left after it, estimated: OP-S1 takes the supervisor's value (about 2,840) out of
+`assemble`. Measured: 2,960 with the limits' copy (section 5.2).
+
+### 5.2 OP-S1 as written
+
+Two large values went through the open's frames more than once, read off the block copies of the
+linked bodies: the links (2,776 B) and the limits (584 B).
+
+- The door asked the links it had made which stack they are, so they were a value it read and then
+  handed on, and a value that was read is copied as it is handed on. It now reads the stack off
+  what the links are made from, and the links' maker is called as the open's argument.
+- The supervisor was made whole in the open's frame and then written. It is written field by field
+  at its place, and a pattern that names every field keeps the writer whole.
+- The limits were a field of the config, with a second copy in the maker of the faces' sets. The
+  open now takes them by reference and writes them once, into the engine's state; a face's set is
+  made under the state's own.
+
+Deleted: `LinkSupervisor::new`, `LinkSupervisor::over`, `CoopConfig::limits`, `resolve_limits`,
+`SetSource::limits`.
+
+Measured on one build at main `cf626df666` and after, as in 5.1:
+
+| | before | after |
+|---|---:|---:|
+| `place_session`, its frame | 9,624 | 6,280 |
+| `assemble`, its frame | 5,720 | 2,760 |
+| `engine_of`, its frame | 328 | 328 |
+| the three together | 15,672 | 9,368 |
+| `place_session` to the end of its deepest chain through `assemble` | 19,872 | 13,568 |
+| the same through the close of a refused session | 25,144 | 21,800 |
+| `.text` of the program | 1,489,056 | 1,489,008 |
+| heap of an open, in one build with every feature | 361,141 in 20 blocks | 360,533 in 20 |
+
+By the step's commits, over the main it was written on (`place_session` / `assemble`): 9,592 /
+5,192; the links as the argument 6,872 / 5,192; the supervisor by its fields 6,872 / 2,792; the
+limits by reference 6,280 / 3,368; the second copy of them gone 6,280 / 2,792.
+
+The last row of the chains is read off the code: a refusal after the engine stands closes the
+session, whose last steps reach a group's receive. An open that is accepted does not run it.
+
+**One copy of the links stays**, from the door's frame into the image. Their place cannot be taken
+first: the plan that sizes the image reads facts of the links (the bytes of a link's cell, whether
+they take cells, whether they keep a program's queues), and which hold depends on the stack the
+config chose. Where the tables take their memory on use, the links also lend their wake and their
+waits before the image is taken. Making them in the image needs those facts stated apart from the
+links, a maker's type beside them, and each refusal after it would have to drop the links in
+place; the copy is one `memcpy` and the frame it costs is the door's 2,776 B.
+
+**The addresses stay judged before the image is taken.** zenoh-pico takes its session first
+and parses each address after it, as it makes the transport
+(`vendor/zenoh-pico/src/net/session.c` @
+`ret = _z_new_transport(&zn->_tp, zid, locator, zn->_mode, peer_op, config, &_Z_RC_IN_VAL(zs)->_runtime);`). Moving wz's reading behind `assemble` would not take its chain off the stack:
+the open reads each address once more as it writes it into its row, and a refusal that has taken
+nothing would become one that gives an image back.
+
+What is left, in order: the groups' rows (4,512 under `assemble`), whose row is written in place
+while the group's plan is read as a value that passes through the reader, the iterator and the
+row's writer (`read_joins`, `GroupRows::filled`), over three frames of the address's reading
+(1,096, 1,032, 632); and the door's own values: the links, the config, the stated limits.
 
 ## 6. Completion
 
