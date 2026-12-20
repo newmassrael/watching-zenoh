@@ -258,9 +258,29 @@ fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
-    feature = "listen"
+    feature = "listen",
+    all(feature = "query", feature = "queryable", feature = "threads")
 ))]
 pub(super) type WorldMember = Session<AppLinks<super::sim::SeededEntropy>, super::sim::SetClock>;
+
+/// Open a session for `member` over a stack of `network` on a simulated world's `clock` and
+/// `entropy`, stepped by the test alone: what a test opens a member with where [`Turns`] cannot
+/// be reached, inside a hook that must be `Send`.
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+pub(super) fn open_in_world(
+    network: &Arc<Network>,
+    member: u8,
+    clock: super::sim::SetClock,
+    entropy: super::sim::SeededEntropy,
+) -> Result<EngineHold<WorldMember>, OpenError> {
+    let config = member_config(member, GROUP);
+    WorldMember::open_stated(
+        member_links(network, member, &config),
+        clock,
+        entropy,
+        config,
+    )
+}
 
 /// How far the clock moves on at each turn of [`Turns`]: well inside a beacon interval
 /// ([`profile`]), so the members beacon, and lose one another, as their terms say.

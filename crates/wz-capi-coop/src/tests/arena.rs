@@ -225,6 +225,42 @@ pub(super) fn plan_into<
     crate::engine::lay_out_open(plan, &holds)
 }
 
+/// The open lays the links' wake out before the program's queues, which stay its last row: a
+/// memory that gives each link its own queues takes the arena's end off
+/// (`ArenaPlan::reserved_over`), and the wake stands inside what the open reserves. Turned red by
+/// a row laid out after the queues.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[test]
+fn the_program_queues_stay_the_last_row_past_the_links_wake() {
+    let runtime = crate::engine::RuntimeTables
+        .placed_bytes::<SetClock>()
+        .expect("the build's runtime");
+    let holds = crate::engine::OpenHolds {
+        program_queues: true,
+        links_wake: 64,
+        ..crate::Session::<SimLinks, SetClock>::open_holds(
+            <SimLinks as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            runtime,
+        )
+    };
+    let mut plan = ArenaPlan::planned(
+        PlanShape::dial_only(1, 2048, &SessionPolicy::defaults()),
+        &SessionLimits::defaults(),
+    )
+    .expect("the build's limits");
+    crate::engine::lay_out_open(&mut plan, &holds).expect("the holds lay out");
+    assert!(
+        plan.rows()
+            .any(|row| row.name == crate::arena::ArenaPart::LinksWake),
+        "the wake is a row"
+    );
+    assert_eq!(
+        plan.rows().last().map(|row| row.name),
+        Some(crate::arena::ArenaPart::ProgramLinkQueues),
+        "the queues are the last row"
+    );
+}
+
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
 fn sim_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
     plan_over::<SimLinks, SetClock>(config)
@@ -1179,21 +1215,13 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
-/// The rows of a session's arena that hold its group, and their bytes, in the form of one
-/// thread that reads its faces' changes (`--no-default-features --features
-/// std,group-host,connectivity`, a join life of zenoh-pico's with no `group-join-retry`), where
+/// The rows of a session's arena that hold its group, and their bytes, in the one form
+/// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
+/// that reads its faces' changes, a join life of zenoh-pico's with no `group-join-retry`, where
 /// each change of the declarations is told at once: the line the group's rows, held in one row,
 /// are held to. Turned red by a row of the group that grows or
 /// shrinks, which moves this line with the commit that moves it.
-#[cfg(all(
-    feature = "group-host",
-    feature = "connectivity",
-    not(feature = "threads"),
-    not(feature = "group-join-retry"),
-    not(wz_on_use),
-    target_os = "linux",
-    target_pointer_width = "64"
-))]
+#[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_rows_of_a_sessions_group_take_these_bytes() {
     let plan = sim_plan(&client_config().with(|config| CoopConfig {
@@ -1211,39 +1239,32 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
         [
             ("link group receive record", 1, 32),
             ("link group receive buffers", 1, 2_048),
-            ("group rows", 1, 11_000),
+            ("group rows", 1, 10_968),
         ],
         "the rows that hold the group"
     );
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
-    assert_eq!(bytes, 13_080, "the bytes of the group's rows");
+    assert_eq!(bytes, 13_048, "the bytes of the group's rows");
 }
 
 /// The bytes each holder of a group's state takes over the simulated world's links, in the form of
 /// `the_rows_of_a_sessions_group_take_these_bytes`, the three held apart first, and their sum:
 /// the line the holders, folded into one row, are held to. Turned red by a holder that grows or
 /// shrinks, which moves this line with the commit that moves it.
-#[cfg(all(
-    feature = "group-host",
-    feature = "connectivity",
-    not(feature = "threads"),
-    not(feature = "group-join-retry"),
-    target_os = "linux",
-    target_pointer_width = "64"
-))]
+#[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_holders_of_a_sessions_group_take_these_bytes() {
     let held = crate::Session::<SimLinks, SetClock>::GROUP_HELD_BYTES;
     assert_eq!(
         held,
         [
-            ("group row", 11_000),
+            ("group row", 10_968),
             ("read slot", 64),
-            ("send part", 24),
+            ("send part", 16),
             ("join", 8),
-            ("session place", 144),
-            ("join row", 1_288),
-            ("transmit state", 1_128),
+            ("session place", 136),
+            ("join row", 1_264),
+            ("transmit state", 1_104),
             ("link cell", 16),
             ("join facts", 64),
             ("row cells", 80),
@@ -1254,7 +1275,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 11_088, "the three held apart");
+    assert_eq!(apart, 11_048, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
@@ -3317,6 +3338,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
     // Links over a program's transport, which keep their queues in a table of the arena.
+    // Their one wake, a place of the arena too.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_links_wake(64);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
     plan.settled()

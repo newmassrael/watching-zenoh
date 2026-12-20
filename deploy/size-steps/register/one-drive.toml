@@ -9,10 +9,9 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-drive-1219"
 # Bytes removed in the api: high, the drive part of the bodies below at e4e36427fe; low, the look's
 # choosing, the dues and the wait bodies only the seat calls (note 4.2). The drive has one owner
-# (coordinator 2026-12-19): RD-1, G0-f and G0-s2 are folded here, with ONE-group's group_life,
-# ONE-link's seat_wait and rows form, issue_order and lookup_turn; Session::pump's one-face form is
-# the body that stays.
+# (coordinator 2026-12-19): RD-1 is folded here, with ONE-link's seat_wait and rows form, issue_order and lookup_turn; Session::pump's one-face form is
+# the body that stays. The group's bodies moved to the group lane (G0-f, G0-s1a, G0-s2, G0-s4).
 estimate = [1900, 6261]
 # Step 1, one wait: the kept seat goes (SeatWaits, faces::seat_wait, the seat's reservation, its
 # count and the due's reading of it); every wait over the rows is written anew under one take.
-deletes = ["Session::look", "Session::look_input", "Session::row_turn's look test", "faces::wait::gather", "wait::finish_wait", "IdleWait::wait", "LinkSupervisor::put_session_waits", "SeatMonitor::wait", "SiteFacts::wait", "Timing::dues", "StepReads::take_held", "StepReads::serve", "SeatWaits", "faces::seat_wait", "LinkSupervisor::seat_waits", "LinkSupervisor::entries_moves", "LinkSupervisor::hold_owed", "seat_wait_room", "Session::seat_wait", "Session::pump's rows form", "Session::session_turn", "Session::walk_dues", "Timing::left_dues", "Session::serve_session", "Timing::quiet_dues", "Timing::quiet_due_us", "Timing::due_inputs", "Timing::due_unmoved", "Timing::seat_moved", "DueInputs", "Session::group_step", "Session::step_group", "perform_link_duties", "GroupFace::due_us", "Session::group_turn", "Session::group_look", "Session::group_life", "Session::issue_order", "Session::lookup_turn"]
+deletes = ["Session::look", "Session::look_input", "Session::row_turn's look test", "faces::wait::gather", "wait::finish_wait", "IdleWait::wait", "LinkSupervisor::put_session_waits", "SeatMonitor::wait", "SiteFacts::wait", "Timing::dues", "StepReads::take_held", "StepReads::serve", "SeatWaits", "faces::seat_wait", "LinkSupervisor::seat_waits", "LinkSupervisor::entries_moves", "LinkSupervisor::hold_owed", "seat_wait_room", "Session::seat_wait", "Session::pump's rows form", "Session::session_turn", "Session::walk_dues", "Timing::left_dues", "Session::serve_session", "Timing::quiet_dues", "Timing::quiet_due_us", "Timing::due_inputs", "Timing::due_unmoved", "Timing::seat_moved", "DueInputs", "Session::issue_order", "Session::lookup_turn"]
