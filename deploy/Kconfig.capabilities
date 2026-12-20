@@ -1071,7 +1071,7 @@ config WZ_CAP_LINK_TASKS
 	select WZ_CAP_LINK_SETTINGS
 	select WZ_CAP_CONCURRENT_READS
 	help
-	  A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on.
+	  A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on and the library drives it.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_DISPATCH

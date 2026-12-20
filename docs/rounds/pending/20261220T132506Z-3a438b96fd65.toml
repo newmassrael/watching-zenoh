@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+An application-driven session has one reader: it opens with concurrent-reads handed to the engine as off, so it takes no reader's seat, and a path asking a receive or a lease task is refused at the open, as no read task would ever start them. A config that states concurrent-reads on and chooses application drive opens as if it were off, which session.h and the policy's help state.
+'''
+changes = '''
+- wz-capi-pico session.rs place_session: concurrent-reads Off for an application-driven open; a path asking lease_apart refused there with Z_ERR_CONFIG_INVALID_VALUE.
+- session.h, links.h and the concurrent-reads and link-tasks help in deploy/wz-config.toml say so; Kconfig regenerated.
+- sim_world.rs: try_driven and configure_next_open under link-tasks too.
+'''
+verification = '''
+- Red before the fix, green after: an_application_driven_open_whose_path_asks_a_receive_task_is_refused, an_application_driven_session_has_one_reader_whatever_its_config_states, an_application_driven_open_whose_path_asks_a_lease_task_is_refused; the filter runs 7 of 7, and 1 of 1 without config-policy.
+- no_heap_after_open passes 2, 1 ignored.
+- clippy -D warnings rc 0 for wz-capi-pico in three forms; size-verdict four images +0; static gates 14 and wz-verify four rc 0.
+'''
+carry = '''
+- The engine's admit_path_tasks still admits a lease task on a one-reader session that no read task starts; the open refuses it for application drive.
+'''

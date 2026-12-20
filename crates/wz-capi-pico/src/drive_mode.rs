@@ -1202,6 +1202,155 @@ mod world_tests {
             world.end([driven, listening]);
         }
     }
+
+    /// The policy `concurrent-reads` stated on in the config of the next session `world` opens.
+    #[cfg(all(
+        feature = "config-policy",
+        any(
+            feature = "link-tasks",
+            all(feature = "concurrent-reads", feature = "face-send-places")
+        )
+    ))]
+    fn next_open_reads_concurrently(world: &World) {
+        world.configure_next_open(|config| {
+            // SAFETY: the config the open is about to consume, loaned, and static texts.
+            let stated = unsafe {
+                crate::config_policy::zext_config_set_policy(
+                    config,
+                    c"concurrent-reads".as_ptr(),
+                    c"on".as_ptr(),
+                )
+            };
+            assert_eq!(stated, Z_OK, "the build's domain holds it");
+        });
+    }
+
+    /// A path of the world's locator (`crate::sim_world`'s streams) that asks a receive task of
+    /// its own where `receive` is 1 and a lease task where `lease_apart` is 1, stated in the
+    /// config of the next session `world` opens.
+    #[cfg(feature = "link-tasks")]
+    fn next_open_asks_tasks(world: &World, receive: u8, lease_apart: u8) {
+        use crate::link_settings::{
+            zext_config_set_path, zext_path_tasks_t, ZEXT_DISPATCH_OVERLOAD_BLOCK,
+        };
+        world.configure_next_open(move |config| {
+            let tasks = zext_path_tasks_t {
+                struct_size: core::mem::size_of::<zext_path_tasks_t>(),
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                receive,
+                lease_apart,
+                reserved: [0; 6],
+                dispatch_bytes: 0,
+                dispatch_events: 0,
+                dispatch_callbacks: 0,
+                dispatch_overload: ZEXT_DISPATCH_OVERLOAD_BLOCK,
+                reserved_dispatch: [0; 7],
+            };
+            let endpoint = c"tcp/192.0.2.1:7447".as_ptr();
+            // SAFETY: the config the open is about to consume, loaned; one endpoint, a static
+            // text; the tasks of this frame.
+            let stated = unsafe {
+                zext_config_set_path(
+                    config,
+                    c"own-tasks".as_ptr(),
+                    &endpoint,
+                    1,
+                    core::ptr::null(),
+                    &tasks,
+                )
+            };
+            assert_eq!(stated, Z_OK, "the build runs a path's tasks");
+        });
+    }
+
+    /// A session the application drives has one reader, its program's steps on the drive
+    /// thread, so a path that asks a receive task of its own, which the session never starts, is
+    /// refused at the open as one asked of a session of one reader, `concurrent-reads` stated on
+    /// or not. The CONTROL is the same config opened as a session the library drives, which runs
+    /// the task with its read task and opens. Turned red by an open that hands the engine the
+    /// policy the config states for a session the application drives.
+    #[cfg(all(feature = "link-tasks", feature = "config-policy"))]
+    #[test]
+    fn an_application_driven_open_whose_path_asks_a_receive_task_is_refused() {
+        let world = World::new();
+        let listening = world.listening();
+        next_open_reads_concurrently(&world);
+        next_open_asks_tasks(&world, 1, 0);
+        let library_driven = world
+            .try_dialling_by(|session, config, options| {
+                // SAFETY: the open's own arguments, handed on whole.
+                unsafe { crate::z_open(session, config, options) }
+            })
+            .expect("CONTROL: a session the library drives runs the path's receive task");
+        next_open_reads_concurrently(&world);
+        next_open_asks_tasks(&world, 1, 0);
+        assert_eq!(
+            world.try_driven().err(),
+            Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            "a session the application drives never starts the path's receive task"
+        );
+        world.end([library_driven, listening]);
+    }
+
+    /// A session the application drives starts no read task, and so no task of a path's beside
+    /// it: a path that asks a lease task, which a session of one reader runs where the library
+    /// drives it, is refused at the open of a session the application drives rather than never
+    /// run. The CONTROL is the same config opened as a session the library drives, which opens.
+    /// Turned red by an open that takes a path's lease task for a session the application drives.
+    #[cfg(feature = "link-tasks")]
+    #[test]
+    fn an_application_driven_open_whose_path_asks_a_lease_task_is_refused() {
+        let world = World::new();
+        let listening = world.listening();
+        next_open_asks_tasks(&world, 0, 1);
+        let library_driven = world
+            .try_dialling_by(|session, config, options| {
+                // SAFETY: the open's own arguments, handed on whole.
+                unsafe { crate::z_open(session, config, options) }
+            })
+            .expect("CONTROL: a session the library drives runs the path's lease task");
+        next_open_asks_tasks(&world, 0, 1);
+        assert_eq!(
+            world.try_driven().err(),
+            Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            "a session the application drives never starts the path's lease task"
+        );
+        world.end([library_driven, listening]);
+    }
+
+    /// A session the application drives opens with one reader whatever its config states of
+    /// `concurrent-reads`, so its reads and writes take no reader's seat. The CONTROL is a
+    /// session the library drives, opened from the same statement, which reads from several
+    /// threads. Turned red by an open that hands the engine the policy the config states for a
+    /// session the application drives.
+    #[cfg(all(
+        feature = "concurrent-reads",
+        feature = "config-policy",
+        feature = "face-send-places"
+    ))]
+    #[test]
+    fn an_application_driven_session_has_one_reader_whatever_its_config_states() {
+        fn one_reader(node: &Node) -> bool {
+            // SAFETY: as in `faces_up`.
+            unsafe { session_handle(z_session_loan(node.place())) }
+                .is_some_and(|handle| engine_held(handle).has_one_reader())
+        }
+        let world = World::new();
+        let listening = world.listening();
+        next_open_reads_concurrently(&world);
+        let library_driven = world.dialling();
+        assert!(
+            !one_reader(&library_driven),
+            "CONTROL: a session the library drives reads as its policy states"
+        );
+        next_open_reads_concurrently(&world);
+        let driven = world.driven();
+        assert!(
+            one_reader(&driven),
+            "a session the application drives has one reader"
+        );
+        world.end([driven, library_driven, listening]);
+    }
 }
 
 #[cfg(all(test, feature = "app-transport", feature = "session-step"))]
