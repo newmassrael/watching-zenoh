@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Structural replacement of the row layer's step, step 3 (first part): a program's call finds its row once and settles what it owes under the one hold it already takes. next_accepted walks once and read_stream reads without a find before it; the first due is taken in the call's hold and, when the last wake is the call's own, settled there, so a receive with one wake takes the table's lock once instead of three times. Sends not made become one atomic counter of the transport.
+'''
+changes = '''
+- Deleted: Rows::mark_of, Mark::NONE, next_accepted's second find, try_read's end_cause lookup, AppTransport::perform_due, AppLinkTable::count_send_not_made, take_sends_not_made and the sends_not_made field.
+- New in their place: held_then_performed, take_due, perform_from, has_due_where.
+'''
+verification = '''
+- 69 and 46 tests pass, two new; three mutants red; clippy rc 0 in three forms; static gates and wz-verify four rc 0; forms --judge rc 0 (10 forms).
+- size-verdict: four images flash and RAM +0.
+'''
+carry = '''
+- Ports::settle walking only what changed is withdrawn here (pdef and api +432, ship +392); it follows the link mark of the drive lane's step.
+- The step's wait and the multi-thread park follow the drive lane's step that calls the door.
+'''
