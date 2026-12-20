@@ -5785,6 +5785,96 @@
       "carry_forward_bullets": [
         "Nothing is left of this change."
       ]
+    },
+    "Round 6573": {
+      "decision_summary": "The build weights name a moved leg by the name it has now.",
+      "changes_bullets": [
+        "scripts/lib/c1bnl_build_weights.tsv: the two rows of the lwip stream legs take the wz-link-lwip names the leg weights already carry."
+      ],
+      "verification_bullets": [
+        "nondefault_legs.py --check exits 1 before and 0 after. The leg was the one C0 leg red at ad04e682e3 and green at 0d886102a7."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other 29 red legs of that C0 job were red before the landing and are with another session."
+      ]
+    },
+    "Round 6574": {
+      "decision_summary": "A build statement of the session core is read by the engine under the session core's prefix.",
+      "changes_bullets": [
+        "wz-capi-coop: the cfg the engine writes from DEP_WZ_SESSION_CORE_WALK_REPEATS is wz_core_walk_repeats, no longer the session core's own wz_walk_repeats; the rule's table gains the session core's prefix wz_core_ beside the router's and the runtime's."
+      ],
+      "verification_bullets": [
+        "dep_statements:: in wz-capi-coop: 10 passed and 1 failed at f02d751022, 11 passed after. The one test that reads the renamed cfg passes, and clippy of the default form is clean. Images were not measured: the cfg the bodies read is unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6575": {
+      "decision_summary": "A turn on a DTLS link ends after every reach made on its session.",
+      "changes_bullets": [
+        "wz-tls-mbedtls: seven bodies of the datagram module held the session's borrow in their tail expression, which is dropped after the local lock guard, so another thread could enter while the session was still borrowed and the process ended. Each borrow is named and let go of first."
+      ],
+      "verification_bullets": [
+        "a_turn_goes_after_every_reach_made_on_it lets the second thread in at the moment the first one's lock is released: red before at the first of the seven, green after; the other six were not each shown red. 19 datagram tests and clippy pass. A search of every crate's sources found the shape nowhere else. The fault entered main on 2026-12-16 and is not in release 0.1.0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Clippy of the form with dtls and without listen is red on main at wz-runtime-coop's wait.rs:580, which this item does not touch."
+      ]
+    },
+    "Round 6576": {
+      "decision_summary": "A leg of the one-thread form runs its tests on one thread because of its form, not because its row remembers to say so.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_legs.py gives --test-threads=1 to every leg whose row asks for single-thread, through cargo, the built binary and the doc tests alike; no row changes."
+      ],
+      "verification_bullets": [
+        "The selftest passes, and is red with the argument taken out. The two wz-capi-pico legs of that form had no such argument. A filtered run of that form's tests on 16 threads ended the process 300 times of 300, and on one thread never in 100: the form's lock stops a debug build when a second thread takes it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The legs themselves were not run."
+      ]
+    },
+    "Round 6577": {
+      "decision_summary": "The test of a face's change states the order the engine keeps today: the change first, then the record behind it, in one turn.",
+      "changes_bullets": [
+        "wz-capi-coop tests only: the Close and another face's sample are both laid before the listener, the world is turned once, and down then sample are asserted; a test helper turns one stand-in alone."
+      ],
+      "verification_bullets": [
+        "The test is red at f02d751022 and since 72e9b87cbe, green at its parent 26e4e2a0b2: from that commit the read that takes a Close also tells the leaving, as it was written to, where the next read told it before. It passes in the connectivity, listen, liveliness and query form and with threads and read-team added, over eight seeds each. Clippy passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6578": {
+      "decision_summary": "The form planner of a landing holds one package's sources and one form at a time, and finds the names a change reaches in one pass over each source.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: Sources.forget, Names; scripts/lib/lane_graph.py: feature_sets takes the manifests read before."
+      ],
+      "verification_bullets": [
+        "A prefix of 44 items stopped at 512 MB after 9:42 and was refused with no form judged. The same range now ends in 2:41 (CPU 548 s to 119 s) inside the budget, and names the same 378 units as the repaired planner without the one-pass search. On a range the old planner finished, the units are the same as its own. Selftest rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
