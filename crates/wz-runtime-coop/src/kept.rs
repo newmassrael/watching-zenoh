@@ -260,6 +260,34 @@ impl<T> Shared<T> {
         this.0.at()
     }
 
+    /// The value's place, this holder's count handed over with it to a holder that keeps only the
+    /// pointer (a waker's word): [`Self::from_raw`] takes it back, once.
+    pub fn into_raw(this: Self) -> NonNull<T> {
+        this.0.into_raw()
+    }
+
+    /// The holder whose count [`Self::into_raw`] handed out with `value`.
+    ///
+    /// # Safety
+    /// `value` and one count of it are what `Self::into_raw` answered of a holder of this type,
+    /// taken back here once.
+    pub unsafe fn from_raw(value: NonNull<T>) -> Self {
+        // SAFETY: the caller's: the count is handed over once; the value's last holder may run on
+        // any thread, which `Owed` allows only where `T` is sent.
+        Self(unsafe { Owed::from_raw(value) })
+    }
+
+    /// Another holder of the value at `value`, taken while a holder that keeps only its pointer
+    /// holds a count of it.
+    ///
+    /// # Safety
+    /// `value` is what [`Self::into_raw`] answered of a holder of this type, and a count of it is
+    /// held for the length of this call.
+    pub unsafe fn another_of(value: NonNull<T>) -> Self {
+        // SAFETY: the caller's.
+        Self(unsafe { Owed::another_of(value) })
+    }
+
     /// Whether the two hold the same value.
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
         this.0.at() == other.0.at()
@@ -584,6 +612,36 @@ mod tests {
         assert_eq!(drops.get(), 0, "a holder is left");
         assert!(core::ptr::eq((*second).0, &drops));
         drop(second);
+        assert_eq!(drops.get(), 1, "dropped once, by the last");
+    }
+
+    /// A holder handed out as its value's place keeps its count until it is taken back, once, and
+    /// another taken while it is out is a count of its own: what a waker's word holds. Turned red
+    /// by a hand out that gives its count back, a take back that takes another, or another that
+    /// takes none.
+    #[test]
+    fn a_holder_handed_out_as_its_place_keeps_its_count() {
+        let drops = Cell::new(0);
+        let Ok(first) = Shared::try_boxed(Counted(&drops)) else {
+            panic!("the heap has room");
+        };
+        let kept = first.clone();
+        let at = Shared::into_raw(first);
+        assert_eq!(at, Shared::as_ptr(&kept), "the value's place");
+        assert_eq!(
+            Shared::holders(&kept),
+            2,
+            "the count went out with the place"
+        );
+        // SAFETY: the place was handed out above with a count, which `kept` keeps standing.
+        let another = unsafe { Shared::another_of(at) };
+        assert_eq!(Shared::holders(&kept), 3, "another took a count of its own");
+        drop(another);
+        // SAFETY: the count handed out above, taken back once.
+        let back = unsafe { Shared::from_raw(at) };
+        assert_eq!(Shared::holders(&back), 2, "taken back, no count taken");
+        drop(back);
+        drop(kept);
         assert_eq!(drops.get(), 1, "dropped once, by the last");
     }
 

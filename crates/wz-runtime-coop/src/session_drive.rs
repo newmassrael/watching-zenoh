@@ -570,6 +570,15 @@ pub trait SessionWake: Send + Sync {
     /// No clone of the waker returned is woken, or dropped, after `self` is dropped: a waker that
     /// counts nothing writes to a handle that drop closes, whose number may by then name another.
     unsafe fn waker(&self) -> core::task::Waker;
+
+    /// The wake as a holder past it may keep it, where its waker already owns what it wakes; the
+    /// wake handed back where it does not, for the session to hold it under a count of its own.
+    fn into_owning(self) -> Result<StackWake, Self>
+    where
+        Self: Sized,
+    {
+        Err(self)
+    }
 }
 
 /// A wake whose waker owns what it wakes (a count of its own, as `Arc`'s waker keeps): what a
@@ -594,6 +603,11 @@ impl SessionWake for StackWake {
 
     unsafe fn waker(&self) -> core::task::Waker {
         self.waker.clone()
+    }
+
+    // Its waker owns what it wakes, so it needs no count beside it.
+    fn into_owning(self) -> Result<StackWake, Self> {
+        Ok(self)
     }
 }
 
@@ -840,14 +854,21 @@ pub trait LinkWaits: Send + Sync {
         None
     }
 
-    /// Have every wake of this stack's links wake `waker` as well, from now on: how a wait made
-    /// by another stack beside these links ends for their input and room as for its own
+    /// Have every wake of this stack's links wake `waker` as well, from now on, once until the
+    /// wait beside them ends ([`Self::beside_waited`]): how a wait made by another stack beside
+    /// these links ends for their input and room as for its own
     /// (`crate::either_links::JoinedWaits`). `true` once it does; `false` for a stack that
     /// cannot, the provided form's, whose links a wait beside them looks at between bounded waits.
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         let _ = waker;
         false
     }
+
+    /// A wait over the stack whose waker [`Self::wake_beside`] named ended, after it drained that
+    /// wake where it found it written: the next wake of these links wakes it again. Until then a
+    /// wake of these wakes it no more, since what it is for is looked at after that wait ends. The
+    /// provided form does nothing, as a stack that names no waker beside its links.
+    fn beside_waited(&self) {}
 
     /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
@@ -2857,6 +2878,17 @@ where
 #[cfg(all(feature = "app-link", not(feature = "session-slot")))]
 pub type LentRows = wz_session_core::app_link_table::KeptQueues<crate::kept::KeptHold>;
 
+/// Where a stack's one wake is made ([`SessionLinks::lend_wake`]): in memory `memory` keeps, the
+/// session's image, of which the wake and every waker of it hold a count, so a waker the program
+/// keeps past the session keeps the memory.
+#[cfg(all(feature = "app-link", not(feature = "session-slot")))]
+pub struct WakePlace {
+    /// The wake's place.
+    pub at: core::ptr::NonNull<u8>,
+    /// A count of the memory the place lies in.
+    pub memory: crate::kept::KeptHold,
+}
+
 /// What a network stack gives a session shell that is written once for all of
 /// them: the means to open the two ends of a UDP session link.
 ///
@@ -3053,6 +3085,35 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(feature = "app-link")]
     fn lend_program_queues(&mut self, queues: LentRows) {
         let _ = queues;
+    }
+
+    /// The bytes and alignment of the one wake the stack's waits park on, which a session lays out
+    /// in the memory it reserves and lends the stack before it opens a link
+    /// ([`Self::lend_wake`]): none, a layout of no bytes, for a stack that makes no wake of its
+    /// own.
+    #[cfg(feature = "app-link")]
+    const WAKE_LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+
+    /// Make the stack's wake in `place`, which every link the stack opens from now on and every
+    /// waiter on its links waits on: `Err` with the bytes a wake of the heap takes when a stack
+    /// that makes one there has no room for it. The default makes none, as a stack that makes no
+    /// wake of its own.
+    ///
+    /// # Safety
+    /// `place.at` is aligned and valid for writes of [`Self::WAKE_LAYOUT`], and used by nothing
+    /// else while a count of its memory is held.
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_wake(&mut self, place: WakePlace) -> Result<(), usize> {
+        let _ = place;
+        Ok(())
+    }
+
+    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of a
+    /// session whose tables take their memory on use. `Err` with the bytes the wake takes when
+    /// the heap has no room for it. The default makes none.
+    #[cfg(feature = "app-link")]
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        Ok(())
     }
 
     /// Where the buffers of every link the stack opens from now on are taken, for the session the
