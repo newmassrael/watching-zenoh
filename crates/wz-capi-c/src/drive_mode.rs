@@ -165,7 +165,8 @@ impl DriveThread {
         0
     }
 
-    /// Run `step` as the session's step: marked as under way for its length, however it ends.
+    /// Run `step` as the session's step: marked as under way for its length, however it ends, and
+    /// begun and ended with what other threads left due on the program's transport made.
     #[cfg(feature = "session-step")]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
         struct Stepping<'a>(&'a DriveThread);
@@ -184,6 +185,12 @@ impl DriveThread {
         }
         self.stepping.store(true, Ordering::Release);
         let _stepping = Stepping(self);
+        // The step's waits and writes start from a transport that owes the program nothing, so
+        // none of them settles on its own.
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.transport.as_ref() {
+            transport.settle();
+        }
         step()
     }
 }
@@ -375,20 +382,44 @@ mod settle_tests {
         assert_eq!(closes.made(), [link], "made once");
     }
 
+    /// The body of a step starts with what another thread left due already made, so no wait or
+    /// write of the step owes the program a call first. Turned red by a step that makes it only
+    /// on its way out.
+    #[test]
+    fn a_step_body_starts_with_nothing_due() {
+        let (closes, transport) = bindable();
+        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+        let link = released_elsewhere(&transport);
+        assert_eq!(drive.step(|| closes.made()), [link], "made before the body");
+        assert!(
+            !transport.with(|table| table.owes_calls()),
+            "the transport owes nothing after"
+        );
+    }
+
     /// A step that fails, as one of a closed session does, and one that unwinds each make the
-    /// close another thread left due before them. Turned red by a settle made only on a step's
+    /// close another thread left due while they ran. Turned red by a settle made only on a step's
     /// way out with its answer.
     #[test]
     fn a_step_that_fails_or_unwinds_still_makes_what_is_due() {
         let (closes, transport) = bindable();
         let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        let failed = released_elsewhere(&transport);
-        assert_eq!(drive.step(|| Err::<(), _>("closed")), Err("closed"));
+        let mut failed = None;
+        let answer = drive.step(|| {
+            failed = Some(released_elsewhere(&transport));
+            Err::<(), _>("closed")
+        });
+        assert_eq!(answer, Err("closed"));
+        let failed = failed.expect("the step ran");
         assert_eq!(closes.made(), [failed], "made by a failed step");
-        let unwound = released_elsewhere(&transport);
+        let mut unwound = None;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drive.step(|| -> u8 { panic!("a callback of the step unwinds") })
+            drive.step(|| -> u8 {
+                unwound = Some(released_elsewhere(&transport));
+                panic!("a callback of the step unwinds")
+            })
         }));
+        let unwound = unwound.expect("the step ran");
         assert!(result.is_err());
         assert_eq!(closes.made(), [failed, unwound], "made by an unwound step");
     }

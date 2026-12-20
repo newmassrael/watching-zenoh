@@ -18,36 +18,17 @@
 //! the sources apart, so a datagram link it accepted is one source's alone: each of its datagrams
 //! is read as that source's, whatever the program names with it.
 //!
-//! # The remainder
+//! # What the program does not take
 //!
-//! The program may take part of what it is offered or none (would-block). Part of them taken is
-//! not a would-block: the program takes bytes now and will say nothing more, so the rest is
-//! offered again at once, until it has taken all of it or takes none. What it would not take is
-//! held in the transport's table
-//! ([`AppLinkTable::hold_remainder_within`](wz_session_core::app_link_table::AppLinkTable::hold_remainder_within)),
-//! behind anything held before, and offered to the program again at the start of every send and
-//! every turn of the link's loop (each read and wait), so the stream's bytes leave in order once
-//! the program is writable. The remainder is bounded by the link's queue bound, the
-//! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
-//! what the program takes and what the bound leaves room for behind what is held, and a write past
-//! that room takes less, as a socket's send does when its buffer is full. The link then owes the
-//! rest and writes it once the stream has room ([`StreamSocket::wait_writable`]), so a program
-//! slower to take bytes than the session sends them holds the writer back and does not end the
-//! link. Only on a transport bound to a drive thread does nothing wait, since the program's events
-//! come on that thread after the call: there a write is held whole up to the bound and refused
-//! past it (zext.h, THE DRIVE OF A SESSION). Only this
-//! engine copies a remainder: the tokio engine's writer keeps its own offset.
-//!
-//! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
-//! frame has room while the remainder leaves room for one frame of the link's within the bound,
-//! whether or not the program takes bytes this moment, as a socket is writable while its send
-//! buffer has room ([`AppLinkTable::poll_stream_room`](wz_session_core::app_link_table::AppLinkTable::poll_stream_room)).
-//! A frame is the most one frame of the session's negotiated batch takes, which the link tells
-//! the stream once the session is established ([`StreamSocket::set_send_low_water`]), and the
-//! largest a stream carries before; a sender that waits for room from outside the link's loop
-//! ([`AppWaits`]) waits for the same room.
-//! A message that may be dropped is dropped only once that room is gone for its wait, and a
-//! blocking one waits only then, as zenoh drops and waits only on a queue that is full.
+//! The program may take part of what it is offered or none (would-block). A stream's write offers
+//! it once and answers what it took; the rest of the frame stays in the link's send ring, the one
+//! place it is kept, and is written on by the next step that finds the program taking bytes
+//! (`stream_link`'s `rest`). Until then the link has no room for another frame, as a socket
+//! whose send buffer is full has none, so a program slower to take bytes than the session sends
+//! them holds the writer back and does not end the link. On a transport bound to a drive thread
+//! a write from another thread takes nothing and leaves the frame for the drive thread's next
+//! step (zext.h, THE DRIVE OF A SESSION). A sender that waits for room from outside the link's
+//! loop ([`AppWaits`]) waits for the program to take bytes again, as the link does.
 //!
 //! # Waiting
 //!
@@ -75,10 +56,10 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
-    OpenProgress, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, LinkHandle, LinkInterest, OpenProgress,
+    StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, Offered, RowsLease, Sent, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -119,9 +100,6 @@ pub enum AppLinkError {
     Failed,
     /// The program could not take a datagram now; it was not sent.
     WouldBlock,
-    /// On a transport bound to a drive thread, where nothing waits for the program, the remainder
-    /// held for it would pass the link's queue bound.
-    Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
     /// The link ended, for the cause the event that ended it decided, or the one the program
@@ -773,7 +751,6 @@ impl Held {
                 &self.waits,
                 OPEN_WAIT_MS,
                 Awaited::Opened,
-                None,
             );
         }
         let under_way = match self.open_answer() {
@@ -832,7 +809,7 @@ impl Held {
     /// Offer the program `bytes` once, as far as it takes them now: how many it took, 0 when it
     /// would block (or the link is not writable yet).
     /// Off the drive thread of a bound transport the program is not called and nothing of the
-    /// link is marked: it took nothing, and the drive thread's next step offers what is held.
+    /// link is marked: it took nothing, and the drive thread's next step writes the frame on.
     fn send_once(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
         if bytes.is_empty() {
             return Ok(0);
@@ -848,76 +825,6 @@ impl Held {
             Sent::Closed => Err(self.ended(AppLinkError::Closed)),
             Sent::Failed => Err(self.ended(AppLinkError::Failed)),
         }
-    }
-
-    /// Offer the program what is held for it, until it takes none of it (it would block, or
-    /// another send is out) or has taken all of it: each run lent in place by the transport
-    /// ([`AppTransport::offer_remainder`]) and offered with no lock held, nothing copied. A run
-    /// taken in part is offered on from where the program stopped, since nothing it does would
-    /// announce that it takes the rest. Another writer offering the link's remainder now offers
-    /// it for this one.
-    ///
-    /// Whether bytes are still held for the program once it stops, which a send behind them goes
-    /// behind: told by the offer itself, so the writer needs no look of its own.
-    fn flush(&self) -> Result<bool, AppLinkError> {
-        // What a thread that may not call the program left due is made first, on the drive thread.
-        self.transport.settle();
-        loop {
-            let mut sent = Ok(0);
-            match self.transport.offer_remainder(self.handle, |bytes| {
-                sent = self.send_once(bytes);
-                sent.as_ref().map_or(0, |taken| *taken)
-            }) {
-                Offered::Run { taken, .. } => {
-                    sent?;
-                    if taken == 0 {
-                        return Ok(true);
-                    }
-                }
-                Offered::Lent => return Ok(true),
-                Offered::Empty => return Ok(false),
-            }
-        }
-    }
-
-    /// Send `bytes` behind what is held, offered on from where the program stopped while it
-    /// takes part of them, and hold for it what it takes none of as far as the link's bound leaves
-    /// room: how many of `bytes` were taken, sent or held. What is held is the stream's send
-    /// buffer, and a send past its room takes less, as a socket's send does when its buffer is
-    /// full: the writer waits for room ([`Awaited::Room`]) and sends the rest. On a transport
-    /// bound to a drive thread nothing waits for the program, whose events come on that thread
-    /// after this call: there the rest is held whole up to the bound and refused past it
-    /// ([`AppLinkError::Full`]), as zext.h states of a session the application drives.
-    fn send_all(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        let held = self.flush()?;
-        let mut rest = bytes;
-        if !held {
-            while !rest.is_empty() {
-                let taken = self.send_once(rest)?;
-                if taken == 0 {
-                    break;
-                }
-                // The table refuses a count past what was offered, so `taken` is within `rest`.
-                rest = rest.get(taken..).unwrap_or_default();
-            }
-        }
-        if rest.is_empty() {
-            return Ok(bytes.len());
-        }
-        if self.transport.waits_are_looks() {
-            self.transport
-                .with(|table| table.hold_remainder(self.handle, rest))
-                .map_err(|_| AppLinkError::Full)?;
-            return Ok(bytes.len());
-        }
-        let kept = self
-            .transport
-            .with(|table| table.hold_remainder_within(self.handle, rest))
-            .map_err(|refusal| match refusal {
-                InboundRefusal::Full => AppLinkError::Full,
-                _ => self.ended(AppLinkError::Closed),
-            })?;
-        Ok(bytes.len().saturating_sub(rest.len()).saturating_add(kept))
     }
 
     /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does. A datagram
@@ -936,9 +843,8 @@ impl Held {
         }
     }
 
-    /// Wait up to `timeout_ms` for input, offering what is held first.
+    /// Wait up to `timeout_ms` for input.
     fn wait_readable(&self, timeout_ms: c_int) {
-        let _ = self.flush();
         let timeout_ms = u64::try_from(timeout_ms).unwrap_or(0);
         let _ = until(
             &self.transport,
@@ -946,20 +852,17 @@ impl Held {
             &self.waits,
             timeout_ms,
             Awaited::Input,
-            None,
         );
     }
 
-    /// Wait up to `timeout_ms` for `awaited`, offering what is held before each look: whether it
-    /// came.
-    fn wait_offering(&self, timeout_ms: u64, awaited: Awaited) -> bool {
+    /// Wait up to `timeout_ms` for `awaited`: whether it came.
+    fn wait_for(&self, timeout_ms: u64, awaited: Awaited) -> bool {
         until(
             &self.transport,
             self.handle,
             &self.waits,
             timeout_ms,
             awaited,
-            Some(self),
         )
     }
 
@@ -998,13 +901,9 @@ enum Awaited {
     Opened,
     /// Something the link's next read finds: bytes, a datagram, a link accepted or the end.
     Input,
-    /// The program takes bytes again: the link open and holding nothing for it, or ended, which
-    /// the send that follows reports.
+    /// The program takes bytes again: the link open and not blocked, or ended, which the send
+    /// that follows reports.
     Writable,
-    /// Room for a frame of the link's behind what it holds, within its bound
-    /// (`AppLinkTable::poll_stream_room`); a link that is not a stream once it is writable, and any
-    /// once it ended.
-    Room,
 }
 
 /// A look for what one link is waited on for ([`until`]).
@@ -1012,30 +911,24 @@ struct LinkLook<'a> {
     transport: &'a AppTransport,
     handle: LinkHandle,
     awaited: Awaited,
-    /// The link whose held bytes the program is offered before each look, where the wait offers.
-    offers: Option<&'a Held>,
     /// Whether it came, at the last look.
     came: bool,
 }
 
 impl Look for LinkLook<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
-        if let Some(held) = self.offers {
-            let _ = held.flush();
-        }
         let (handle, awaited) = (self.handle, self.awaited);
         self.came = self.transport.with(|table| match awaited {
             Awaited::Opened => table.poll_open(handle, waker) != OpenProgress::Opening,
             Awaited::Input => table.poll_readable(handle, waker),
             Awaited::Writable => table.poll_writable(handle, waker),
-            Awaited::Room => table.poll_stream_room(handle, waker),
         });
         !self.came
     }
 }
 
-/// Wait up to `timeout_ms` for `awaited` on `handle`, offering what `offers` holds before each look:
-/// whether it came. Every wait on one link is this one, its own loop's and one from outside.
+/// Wait up to `timeout_ms` for `awaited` on `handle`: whether it came. Every wait on one link is
+/// this one, its own loop's and one from outside.
 #[inline(never)]
 fn until(
     transport: &AppTransport,
@@ -1043,13 +936,11 @@ fn until(
     waits: &wait::Waits,
     timeout_ms: u64,
     awaited: Awaited,
-    offers: Option<&Held>,
 ) -> bool {
     let mut look = LinkLook {
         transport,
         handle,
         awaited,
-        offers,
         came: false,
     };
     waits.wait_while(looked(transport, timeout_ms), &mut look);
@@ -1087,12 +978,11 @@ impl AppWaits {
         }
     }
 
-    /// What every wait over `on` makes first, what the drive thread owes the program (a wait is
-    /// made by a step, on the drive thread), and then the bound of the wait in the transport's
-    /// milliseconds: `None` for an empty `on`, which waits for nothing. An entry another stack
-    /// names bounds it at a look ([`LOOK_US`]).
-    fn settled_bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
-        self.transport.settle();
+    /// The bound of a wait over `on` in the transport's milliseconds: `None` for an empty `on`,
+    /// which waits for nothing. An entry another stack names bounds it at a look ([`LOOK_US`]).
+    /// What the drive thread owes the program is made by the step the wait is made in, which
+    /// begins by making it.
+    fn bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
         if on.is_empty() {
             return None;
         }
@@ -1109,11 +999,9 @@ impl AppWaits {
     }
 
     /// Whether `wait` already has what it waits for, keeping `waker` for each side it asks when it
-    /// has not: input, room when it asks for it, a link whose handle names none any more, or bytes
-    /// the link holds for a program that takes bytes again (it said it is writable, or another
-    /// send was out when they were held), which a step offers and no later call of the program's
-    /// announces, once no other writer is offering them. A handle of another stack's is never
-    /// ready here; [`LinkWaits::wait`] bounds the wait at a look for it.
+    /// has not: input, room when it asks for it, or a link whose handle names none any more. A
+    /// handle of another stack's is never ready here; [`LinkWaits::wait`] bounds the wait at a
+    /// look for it.
     fn ready(&self, wait: LinkWait, waker: Option<&core::task::Waker>) -> bool {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
@@ -1126,9 +1014,8 @@ impl AppWaits {
             input: wait.input,
             room: wait.room,
         };
-        self.transport.with(|table| {
-            table.owes_program(handle, waker) || table.wait_link(handle, interest, waker)
-        })
+        self.transport
+            .with(|table| table.wait_link(handle, interest, waker))
     }
 }
 
@@ -1173,8 +1060,10 @@ impl Look for AnyReady<'_> {
 impl LinkWaits for AppWaits {
     type Wake = StackWake;
 
+    // A wait is made by a step, which begins by making what a thread that may not call the
+    // program left due (the drive thread's step), so the wait owes the program nothing first.
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        if let Some(timeout_ms) = self.settled_bound(on, timeout_us) {
+        if let Some(timeout_ms) = self.bound(on, timeout_us) {
             self.wake
                 .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
         }
@@ -1185,7 +1074,7 @@ impl LinkWaits for AppWaits {
     // connection. A socket or an event is not this transport's, so the wait cannot tell it ready,
     // and it is answered ready, as a stack that cannot tell answers every entry.
     fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
-        let Some(timeout_ms) = self.settled_bound(on, timeout_us) else {
+        let Some(timeout_ms) = self.bound(on, timeout_us) else {
             return 0;
         };
         let mut found = Found {
@@ -1206,8 +1095,8 @@ impl LinkWaits for AppWaits {
         ready
     }
 
-    // The room a sender outside the link's loop waits for is the room the link's own write asks
-    // for (`Awaited::Room`): a frame behind what the link holds, not an empty remainder.
+    // The room a sender outside the link's loop waits for is the room the link's own write waits
+    // for (`Awaited::Writable`): the program takes bytes again.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let WaitOn::AppLink(handle) = on else {
             return true;
@@ -1217,8 +1106,7 @@ impl LinkWaits for AppWaits {
             handle,
             &self.wake,
             timeout_us.div_ceil(1_000),
-            Awaited::Room,
-            None,
+            Awaited::Writable,
         )
     }
 
@@ -1241,10 +1129,9 @@ impl LinkWaits for AppWaits {
         self.wake.beside_waited();
     }
 
-    // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
-    // first, and each link asked that has nothing keeps the transport's waker.
+    // Asked as a wait is (`LinkWaits::wait`): each link asked that has nothing keeps the
+    // transport's waker.
     fn any_ready(&self, on: &[LinkWait]) -> bool {
-        self.transport.settle();
         let waker = self.wake.waker();
         on.iter()
             .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
@@ -1279,42 +1166,29 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    // What the program does not take now is held for it as far as the link's bound leaves room,
-    // and a write past that room takes less: the caller waits for room (`wait_writable`) and
-    // writes the rest, as it does over a socket whose send buffer is full. The write itself never
-    // waits. A link that asks for room before every frame (`WRITES_NOW` left false: what the
-    // write took into the remainder says nothing of the program taking bytes) meets a short take
-    // only when another writer filled the remainder after the question.
+    // What the program takes now, and 0 when it takes nothing: the link keeps the rest of the
+    // frame in its send ring and writes it on once the program takes bytes again
+    // (`stream_link`'s `rest`). The write never waits.
+    const WRITES_NOW: bool = true;
+
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        self.held.send_all(bytes)
+        self.held.send_once(bytes)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
         self.held.wait_readable(timeout_ms);
     }
 
-    // The remainder is the stream's send buffer: a frame has room while it leaves room for one
-    // within the link's bound, whether or not the program takes bytes now. The wait keeps no
-    // clock.
+    // The program takes bytes again: the link is open and its last send was not answered with a
+    // would-block since the program said it is writable. The wait keeps no clock.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let room = self
             .held
-            .wait_offering(timeout_us.div_ceil(1_000), Awaited::Room);
+            .wait_for(timeout_us.div_ceil(1_000), Awaited::Writable);
         (room, if room { 0 } else { timeout_us })
     }
 
-    // The mark is kept in the link's row, beside the bound it is judged against, so a sender that
-    // waits for room from outside the link's loop (`AppWaits`) reads it too.
-    fn set_send_low_water(&self, bytes: usize) {
-        let handle = self.held.handle;
-        self.held
-            .transport
-            .with(|table| table.set_send_low_water(handle, bytes));
-    }
-
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
-        // A turn of the link's loop: what is held for the program is offered again.
-        self.held.flush()?;
         let handle = self.held.handle;
         // The read, its end and the links it read down that the program refused are one hold.
         let (read, end, drained) = self.held.transport.with(|table| {
@@ -1752,7 +1626,7 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
     // send that follows fails.
     fn wait_for_room(&self, timeout_us: u64) -> bool {
         match &self.held {
-            Some(held) => held.wait_offering(timeout_us.div_ceil(1_000), Awaited::Writable),
+            Some(held) => held.wait_for(timeout_us.div_ceil(1_000), Awaited::Writable),
             None => true,
         }
     }
@@ -2356,6 +2230,7 @@ mod tests {
     use crate::session_drive::{HeldDial, WakePlace};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
+    use wz_session_core::app_link_table::InboundRefusal;
 
     /// The program is handed a locator's own text, written in place, and one longer than the
     /// bound names no link, a refusal no retry changes. The CONTROL is the widest IPv6 dial against
@@ -2406,16 +2281,6 @@ mod tests {
         .expect("a group endpoint")
     }
 
-    /// What `link` holds for the program, read through the offer a writer makes, with nothing
-    /// taken: the front run, which is all of it while it has not wrapped.
-    fn held(transport: &AppTransport, link: LinkHandle) -> Vec<u8> {
-        let mut seen = Vec::new();
-        let _ = transport.offer_remainder(link, |bytes| {
-            seen = bytes.to_vec();
-            0
-        });
-        seen
-    }
     use alloc::string::String;
     use alloc::vec;
     use std::sync::Mutex;
@@ -2579,204 +2444,46 @@ mod tests {
         );
     }
 
+    /// A stream's write offers the program the bytes once and answers what it took, 0 when it
+    /// would block, and keeps nothing of its own: a turn of the link's loop offers nothing, so the
+    /// link's ring is the one place the rest is kept. The program's would-block is no room, from
+    /// the link's loop and from outside it alike, until it says it is writable. The CONTROL is
+    /// the write taken whole once it is. Turned red by a write that answers bytes it kept for the
+    /// program, a read that offers them, and a room that reads past the program's would-block.
     #[test]
-    fn what_the_program_does_not_take_is_held_and_leaves_in_order_once_writable() {
+    fn a_write_answers_what_the_program_took_and_the_socket_keeps_nothing() {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
-        // The seam takes every byte: two leave, the rest is held.
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"ab");
-        assert_eq!(held(&transport, stream.held.handle), b"cdef");
-        // A later send queues behind the remainder rather than overtaking it.
-        assert_eq!(stream.write(b"gh"), Ok(2));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"ab");
-        transport
-            .event(stream.held.handle, ProgramEvent::Writable)
-            .unwrap();
-        // The next turn of the loop offers it again.
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-        assert!(!transport.with(|table| table.holds_remainder(stream.held.handle)));
-    }
-
-    /// A program that takes part of what it is offered is offered the rest at once, from where it
-    /// stopped, until it has taken all of it: nothing is held for it, as nothing it does would
-    /// announce that it takes more. Turned red by a send that holds the rest after a part taken.
-    #[test]
-    fn a_part_taken_is_followed_by_the_rest_at_once() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::Wrote(1)];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(stream.write(b"abcdef"), Ok(6));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-        assert!(
-            !transport.with(|table| table.holds_remainder(stream.held.handle)),
-            "nothing is held for a program that takes bytes"
-        );
-    }
-
-    /// What is held across a would-block is offered on, once the program is writable, through
-    /// every part it takes, in one turn of the link's loop. The CONTROL is the turn before the
-    /// writable, which offers nothing. Turned red by a flush that stops at the first part taken.
-    #[test]
-    fn a_held_remainder_is_offered_on_through_every_part_the_program_takes() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert!(
-            script.sent.lock().unwrap().is_empty(),
-            "CONTROL: a program that would block is offered nothing"
-        );
-        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(1), ProgramSend::Wrote(2)];
-        transport
-            .event(stream.held.handle, ProgramEvent::Writable)
-            .unwrap();
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-        assert!(!transport.with(|table| table.holds_remainder(stream.held.handle)));
-    }
-
-    /// A write made while another writer has the held bytes lent to offer goes behind them, told by
-    /// that offer that they are held, and leaves after them in order. Turned red by a write that
-    /// reads a lent remainder as none held and offers its bytes ahead of it.
-    #[test]
-    fn a_write_while_the_held_bytes_are_lent_goes_behind_them() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
         let handle = stream.held.handle;
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        transport.event(handle, ProgramEvent::Writable).unwrap();
-        let offered = transport.offer_remainder(handle, |bytes| {
-            assert_eq!(bytes, b"abcdef");
-            assert_eq!(stream.write(b"gh"), Ok(2), "held behind the lent run");
-            0
-        });
-        assert_eq!(offered, Offered::Run { taken: 0, len: 6 });
-        assert!(
-            script.sent.lock().unwrap().is_empty(),
-            "nothing overtook the held bytes"
-        );
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-    }
-
-    /// A stream whose program would block has room for the next frame while what it holds leaves
-    /// room for one within the link's bound: the frame is held behind the rest and leaves in order
-    /// once the program is writable. The CONTROL is a link whose bound holds no whole frame, which
-    /// has no room while it holds anything. Turned red by a room that reads the program's
-    /// would-block as a full stream.
-    #[test]
-    fn a_stream_whose_program_would_block_has_room_while_its_remainder_leaves_a_frame() {
-        let (small_script, small_over) = transport();
-        *small_script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let small = AppStreamSocket::dial(
-            &session(&small_over, 64),
-            &AppWaits::new(Arc::clone(&small_over)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(small.write(b"abc"), Ok(3), "held, not failed");
+        let outside = WaitOn::AppLink(handle);
+        const { assert!(<AppStreamSocket as StreamSocket>::WRITES_NOW) };
+        assert_eq!(stream.write(b"abcdef"), Ok(2), "what the program took");
         assert_eq!(
-            small.wait_writable(0),
-            (false, 0),
-            "CONTROL: a bound below a frame has no room behind what is held"
+            stream.write(b"cdef"),
+            Ok(0),
+            "a program that would block takes nothing"
         );
-
-        let (script, over) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&over, 2 * wz_session_core::app_link_table::STREAM_FRAME_MAX),
-            &AppWaits::new(Arc::clone(&over)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(stream.write(b"abc"), Ok(3), "held, not failed");
-        assert_eq!(
-            stream.wait_writable(0),
-            (true, 0),
-            "room for a frame behind what is held"
-        );
-        assert_eq!(stream.write(b"def"), Ok(3));
-        assert!(
-            script.sent.lock().unwrap().is_empty(),
-            "nothing is offered to a program that would block"
-        );
-        over.event(stream.held.handle, ProgramEvent::Writable)
-            .unwrap();
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-    }
-
-    /// A stream told the frame of its session's batch has room for one behind what it holds while
-    /// its bound leaves room for it, where the largest frame a stream carries finds none, and a
-    /// sender that waits for room from outside the link's loop finds the same room. The CONTROL
-    /// is the stream before it is told, under the same bound and with the same bytes held, which
-    /// has none either way. Turned red by a room asked for the largest frame after the link told
-    /// its own, or a wait from outside that asks for an empty remainder.
-    #[test]
-    fn a_stream_has_room_for_a_frame_of_the_batch_its_link_states() {
-        const BATCH: usize = 1024;
-        let (script, over) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let waits = AppWaits::new(Arc::clone(&over));
-        let stream =
-            AppStreamSocket::dial(&session(&over, 4 * BATCH), &waits.clone(), PEER).unwrap();
-        let outside = WaitOn::AppLink(stream.held.handle);
-        assert_eq!(stream.write(&[0x5a; BATCH]), Ok(BATCH), "held, not failed");
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"ab");
         assert_eq!(
             stream.wait_writable(0),
             (false, 0),
-            "CONTROL: no room behind what is held for the largest frame"
-        );
-        assert!(!waits.wait_room(outside, 0), "CONTROL: nor from outside");
-        stream.set_send_low_water(BATCH);
-        assert_eq!(
-            stream.wait_writable(0),
-            (true, 0),
-            "room for a frame of the batch"
-        );
-        assert!(waits.wait_room(outside, 0), "and from outside");
-        assert_eq!(stream.write(&[0x5a; 2 * BATCH]), Ok(2 * BATCH));
-        assert_eq!(
-            stream.wait_writable(0),
-            (true, 0),
-            "three held, room for the fourth"
-        );
-        assert_eq!(stream.write(&[0x5a; 1]), Ok(1));
-        assert_eq!(
-            stream.wait_writable(0),
-            (false, 0),
-            "no room for a whole frame more"
+            "no room while it would block"
         );
         assert!(!waits.wait_room(outside, 0), "nor from outside");
+        transport.event(handle, ProgramEvent::Writable).unwrap();
+        let mut buf = [0u8; 4];
+        assert_eq!(stream.try_read(&mut buf), Ok(None));
+        assert_eq!(
+            script.sent.lock().unwrap().as_slice(),
+            b"ab",
+            "the socket keeps no byte to offer on its own"
+        );
+        assert_eq!(stream.wait_writable(0), (true, 0), "room once writable");
+        assert!(waits.wait_room(outside, 0), "and from outside");
+        assert_eq!(stream.write(b"cdef"), Ok(4), "CONTROL: taken whole");
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
     }
 
     #[test]
@@ -4435,50 +4142,67 @@ mod tests {
         .expect("the program answers up")
     }
 
-    /// On a transport bound to a drive thread nothing waits for the program, whose events come on
-    /// that thread after the call: a write is held whole up to the link's bound and refused past
-    /// it, as zext.h states of a session the application drives. The CONTROL is a write on the same
-    /// link before the transport is bound, which takes what fits. Turned red by a bound transport's
-    /// write that takes part, which its writer would retry on the drive thread with no event able
-    /// to come.
+    /// On a transport bound to a drive thread, a frame its link is handed on another thread is
+    /// handed over and offered to no program: the program is not called, and the frame is owed in
+    /// the link's send ring, the one place it is kept. The drive thread's next turn of the link
+    /// writes it, whole and once. The CONTROL is the turn on the other thread, which writes
+    /// nothing. Turned red by a turn that does not write on what the ring owes
+    /// (`StreamFlow::service` without its writes of what is owed), and by a socket that keeps
+    /// the frame somewhere of its own.
     #[test]
-    fn a_write_past_the_bound_of_a_bound_transport_is_refused() {
+    fn a_frame_left_off_the_drive_thread_is_written_by_the_drive_threads_turn() {
+        use crate::session_drive::SessionDatagramLink as _;
+        use wz_session_core::link::{BoxedLinkDriver as _, LinkSendOutcome};
+        use wz_session_core::reliability::Reliability;
         let (script, transport) = bindable();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 4),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
+        let links = AppLinks::new(session(&transport, 64));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        // The drive thread's word, which no thread's mark is (`this_thread`): the test's thread
+        // is another thread until it binds.
+        let elsewhere = usize::MAX;
+        transport
+            .with(|table| table.bind_drive(elsewhere))
+            .expect("the other thread binds");
         assert_eq!(
-            stream.write(b"abcdef"),
-            Ok(4),
-            "CONTROL: unbound, the bound's room is taken"
+            link.pump().send_blocking(b"frame", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "handed over: the frame is the link's"
         );
+        link.pump().service();
+        assert!(
+            script.sent.lock().unwrap().is_empty(),
+            "CONTROL: nothing is offered off the drive thread"
+        );
+        transport.release_drive(elsewhere);
         let word = transport.bind_drive().expect("the test's thread binds");
-        assert_eq!(stream.write(b"g"), Err(AppLinkError::Full));
-        assert_eq!(held(&transport, stream.held.handle), b"abcd");
+        link.pump().service();
+        let sent = script.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.len(),
+            b"frame".len() + 2,
+            "the frame and its length, once: {sent:?}"
+        );
+        assert!(sent.ends_with(b"frame"), "{sent:?}");
+        link.pump().service();
+        assert_eq!(
+            script.sent.lock().unwrap().len(),
+            sent.len(),
+            "nothing written twice"
+        );
         transport.release_drive(word);
     }
 
     /// The build's bound of a program's link carries whole the widest unit its own batches let a
     /// peer send at once: a group's datagram of one whole multicast batch, handed in by one call
-    /// and read back whole, and a stream's frame of one whole unicast batch with its two length
-    /// bytes, which a writer on a transport bound to a drive thread holds whole when the program
-    /// takes none of it. The CONTROL is the same two at a bound short of each, zenoh-pico's own of
+    /// and read back whole. The CONTROL is the same at a bound short of it, zenoh-pico's own of
     /// one 2,048-byte batch and its length where that is short of it, else one byte short: the
-    /// datagram is refused whole and the frame is refused, so the link closes under traffic its
-    /// own batches allow. Turned red by a build whose bound is under either batch.
+    /// datagram is refused whole. Turned red by a build whose bound is under the batch.
     #[test]
-    fn the_builds_bound_carries_a_whole_batch_of_either_kind() {
-        use wz_session_core::caps::{
-            APP_LINK_QUEUE_BYTES, PICO_MULTICAST_BATCH_BYTES, PICO_UNICAST_BATCH_BYTES,
-        };
+    fn the_builds_bound_carries_a_whole_batch_a_group_hands_in() {
+        use wz_session_core::caps::{APP_LINK_QUEUE_BYTES, PICO_MULTICAST_BATCH_BYTES};
         const PICO_OWN_BOUND: usize = 2050;
         const MEMBER: &str = "udp/198.51.100.20:7447";
         let datagram = vec![0x5a_u8; PICO_MULTICAST_BATCH_BYTES];
-        let frame = vec![0xa5_u8; PICO_UNICAST_BATCH_BYTES + 2];
         let short_of = |unit: usize| PICO_OWN_BOUND.min(unit - 1);
 
         let group_reads_whole = |bound: usize| -> bool {
@@ -4500,25 +4224,6 @@ mod tests {
             assert_eq!(seen.len(), usize::from(taken), "what is taken is read once");
             taken && seen == [datagram.len()]
         };
-        let bound_writer_holds = |bound: usize| -> bool {
-            let (script, transport) = bindable();
-            let stream = AppStreamSocket::dial(
-                &session(&transport, bound),
-                &AppWaits::new(Arc::clone(&transport)),
-                PEER,
-            )
-            .expect("the program answers up");
-            *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-            let word = transport.bind_drive().expect("the test's thread binds");
-            let written = stream.write(&frame);
-            let held_whole = held(&transport, stream.held.handle) == frame;
-            transport.release_drive(word);
-            match written {
-                Ok(len) => len == frame.len() && held_whole,
-                Err(AppLinkError::Full) => false,
-                Err(other) => panic!("a frame of one batch is refused otherwise: {other:?}"),
-            }
-        };
 
         assert!(
             group_reads_whole(APP_LINK_QUEUE_BYTES),
@@ -4526,18 +4231,8 @@ mod tests {
              at the build's bound ({APP_LINK_QUEUE_BYTES})"
         );
         assert!(
-            bound_writer_holds(APP_LINK_QUEUE_BYTES),
-            "a frame of one whole batch and its length ({} bytes) is held by a bound writer at \
-             the build's bound ({APP_LINK_QUEUE_BYTES})",
-            frame.len()
-        );
-        assert!(
             !group_reads_whole(short_of(datagram.len())),
             "CONTROL: under the batch the datagram is refused whole"
-        );
-        assert!(
-            !bound_writer_holds(short_of(frame.len())),
-            "CONTROL: under the batch and its length the bound writer's frame is refused"
         );
     }
 
@@ -4592,14 +4287,14 @@ mod tests {
         let (script, transport) = bindable();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let stream = dialled(&transport);
-        assert_eq!(stream.write(b"abc"), Ok(3));
+        assert_eq!(stream.write(b"abc"), Ok(0));
         assert_eq!(
             transport.with(|table| table.state(stream.held.handle)),
             Some(wz_session_core::app_link::AppLinkState::Blocked),
             "CONTROL: the program blocked the link"
         );
         let word = transport.bind_drive().expect("the test's thread binds");
-        assert!(!stream.held.wait_offering(LONG_MS, Awaited::Writable));
+        assert!(!stream.held.wait_for(LONG_MS, Awaited::Writable));
         stream.held.wait_readable(c_int::MAX);
         let waits = AppWaits::new(Arc::clone(&transport));
         assert!(!waits.wait_room(WaitOn::AppLink(stream.held.handle), LONG_MS * 1_000));
@@ -4763,13 +4458,14 @@ mod tests {
             now_ns().saturating_sub(from) / 1_000_000
         }
 
-        /// A write past the room the link's bound leaves takes what fits and no more, and the link
-        /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
-        /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
-        /// by a write that fails past the bound, which ended a session over the program's transport
-        /// whenever its peer read more slowly than it sent.
+        /// A write the program would block takes nothing, and the link lives, blocked: the link's
+        /// ring keeps the frame and its writer waits for the program to take bytes again, as over a
+        /// socket whose send buffer is full. `write_all` then writes every byte in order once the
+        /// program is writable again. Turned red by a write that fails on a would-block, which
+        /// ended a session over the program's transport whenever its peer read more slowly than it
+        /// sent, and by a wait for room that the program's writable does not end.
         #[test]
-        fn a_write_past_the_bound_takes_what_fits_and_the_rest_waits_for_room() {
+        fn a_write_the_program_would_block_takes_nothing_and_the_rest_waits_for_writable() {
             check(|| {
                 let (script, transport) = transport();
                 *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
@@ -4780,69 +4476,19 @@ mod tests {
                 )
                 .unwrap();
                 let handle = stream.held.handle;
-                assert_eq!(
-                    stream.write(b"abcdef"),
-                    Ok(4),
-                    "the bound's room, not a failure"
-                );
-                assert_eq!(held(&transport, handle), b"abcd");
-                assert_eq!(
-                    stream.write(b"ef"),
-                    Ok(0),
-                    "no room behind a full remainder"
-                );
+                assert_eq!(stream.write(b"abcd"), Ok(0), "nothing taken, not a failure");
                 assert_eq!(
                     transport.with(|table| table.state(handle)),
                     Some(wz_session_core::app_link::AppLinkState::Blocked),
                     "the link lives, blocked"
                 );
                 let written = scope(|threads| {
-                    let writer = threads.spawn(|| stream.write_all(b"efgh"));
+                    let writer = threads.spawn(|| stream.write_all(b"abcdefgh"));
                     transport.event(handle, ProgramEvent::Writable).unwrap();
                     writer.join()
                 });
                 assert_eq!(written, Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-                assert!(!transport.with(|table| table.holds_remainder(handle)));
-            });
-        }
-
-        /// A wait on a link whose held bytes another writer is offering the program does not answer
-        /// at once: it waits until that offer gives them back. The link's loop (a wait, then a read
-        /// that offers what is held) beside a writer stopped in the middle of its offer then waits
-        /// for the writer, instead of looking again and again while its turn holds the writer that
-        /// would give the bytes back. Turned red by a link that owes the program bytes lent to a
-        /// writer (the run passes the model's bound of points), and by a return of the lent bytes
-        /// that wakes no waiter while they are still owed.
-        #[test]
-        fn a_wait_on_bytes_another_writer_offers_waits_for_the_offer_to_end() {
-            check(|| {
-                let (script, transport) = transport();
-                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-                let waits = AppWaits::new(Arc::clone(&transport));
-                let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-                let handle = stream.held.handle;
-                assert_eq!(stream.write(b"held"), Ok(4));
-                assert_eq!(
-                    held(&transport, handle),
-                    b"held",
-                    "CONTROL: held for the program"
-                );
-                transport.event(handle, ProgramEvent::Writable).unwrap();
-                let input = [LinkWait::input(WaitOn::AppLink(handle))];
-                let mut buf = [0u8; 8];
-                let offered = scope(|threads| {
-                    let writer = threads.spawn(|| stream.held.flush());
-                    while transport.with(|table| table.holds_remainder(handle)) {
-                        waits.wait(&input, 100_000);
-                        assert_eq!(stream.try_read(&mut buf), Ok(None));
-                    }
-                    writer.join()
-                });
-                // Whether the writer's flush found the bytes still held or lent to the read's offer
-                // is the interleaving's; either way it ends, and the bytes were sent once.
-                assert!(offered.is_ok(), "{offered:?}");
-                assert_eq!(script.sent.lock().unwrap().as_slice(), b"held");
             });
         }
 
@@ -5027,12 +4673,11 @@ mod tests {
         }
 
         /// The owner's wait on a stream link: waited out while nothing is queued, ended by bytes the
-        /// program hands in from another thread, at once while bytes are queued, and at once while the
-        /// link holds bytes for a program that said it is writable again, which the step after the
-        /// wait offers; while the program would block the wait is for its word that the link is
-        /// writable.
+        /// program hands in from another thread, at once while bytes are queued; and, asked for
+        /// room as well, waited out while the program would block and ended at once once it says
+        /// the link is writable again.
         #[test]
-        fn a_streams_wait_for_its_owner_ends_on_input_and_on_bytes_owed_to_the_program() {
+        fn a_streams_wait_for_its_owner_ends_on_input_and_on_room_the_program_gives() {
             check(|| {
                 let (script, transport) = transport();
                 let waits = AppWaits::new(Arc::clone(&transport));
@@ -5066,25 +4711,29 @@ mod tests {
                 let mut buf = [0u8; 8];
                 assert_eq!(stream.try_read(&mut buf), Ok(Some(2)));
 
-                // The program takes two bytes of six and then would block: the rest is held, and the wait
-                // is waited out until it says writable, then ends on the bytes owed to it, and the next
-                // offer leaves the rest.
+                // The program takes two bytes of six and then would block: the link owes the rest,
+                // and its owner waits for room as well as input. That wait is waited out until the
+                // program says writable, and then ends at once.
                 *script.answers.lock().unwrap() =
                     vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
-                assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-                assert_eq!(held(&transport, handle), b"cdef");
+                assert_eq!(stream.write(b"abcdef"), Ok(2));
+                assert_eq!(stream.write(b"cdef"), Ok(0), "nothing taken, not a failure");
+                let owed = [LinkWait {
+                    room: true,
+                    ..ready[0]
+                }];
                 assert_eq!(
-                    spent_ms(|| waits.wait(&ready, 50_000)),
+                    spent_ms(|| waits.wait(&owed, 50_000)),
                     50,
                     "a program that would block is waited on"
                 );
                 transport.event(handle, ProgramEvent::Writable).unwrap();
                 assert_eq!(
-                    spent_ms(|| waits.wait(&ready, 10_000_000)),
+                    spent_ms(|| waits.wait(&owed, 10_000_000)),
                     0,
-                    "writable: the rest is offered"
+                    "writable: the rest may be written"
                 );
-                assert_eq!(stream.try_read(&mut buf), Ok(None));
+                assert_eq!(stream.write(b"cdef"), Ok(4));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
             });
         }
@@ -5404,7 +5053,7 @@ mod tests {
 
         /// A wait bounded at a look ends within it while the session's clock stands still, on a
         /// link's input and for its room alike: a send that looks for a room nothing announces (a
-        /// slot another sender's frame holds) looks again however long the program leaves its clock
+        /// program that took nothing and has not said it is writable) looks again however long the program leaves its clock
         /// where it is. Turned red by a look counted on the session's clock, which nothing here
         /// moves: the run then ends with no thread that can go on.
         #[test]
@@ -5417,7 +5066,7 @@ mod tests {
                 waits
                     .wake
                     .count_on(Arc::new(Until::default()) as SharedClock);
-                assert_eq!(stream.write(b"abcd"), Ok(4), "the link holds its bound");
+                assert_eq!(stream.write(b"abcd"), Ok(0), "the program takes nothing");
                 let on = WaitOn::AppLink(stream.held.handle);
                 assert_eq!(
                     spent_ms(|| waits.wait(&[LinkWait::input(on)], LOOK_US)),
@@ -5533,13 +5182,14 @@ mod tests {
             });
         }
 
-        /// On a transport bound to the test's thread, a write made on another thread calls the program
-        /// not at all and leaves the link open, its bytes held; the drive thread's next read offers
-        /// them, in order behind nothing. The CONTROL is the same write on the drive thread, which the
-        /// program takes at once. Turned red by a send made off the drive thread, and by a link marked
-        /// blocked by a send that never asked the program.
+        /// On a transport bound to the test's thread, a write made on another thread calls the
+        /// program not at all, takes nothing and leaves the link open, so its link keeps the frame
+        /// for the drive thread; the drive thread's write is taken. The CONTROL is the drive
+        /// thread's write before it. Turned red by a send made off the drive thread, a write that
+        /// answers bytes it kept of its own, and a link marked blocked by a send that never asked
+        /// the program.
         #[test]
-        fn a_write_off_the_drive_thread_is_held_and_leaves_at_the_drive_threads_next_read() {
+        fn a_write_off_the_drive_thread_takes_nothing_and_leaves_the_link_open() {
             check(|| {
                 let (script, transport) = bindable();
                 let stream = dialled(&transport);
@@ -5551,22 +5201,19 @@ mod tests {
                     "CONTROL: the drive thread's write is taken at once"
                 );
                 let written = scope(|threads| threads.spawn(|| stream.write(b"cde")).join());
-                assert_eq!(written, Ok(3), "held, not failed");
+                assert_eq!(written, Ok(0), "nothing taken off the drive thread");
                 assert_eq!(
                     script.sent.lock().unwrap().as_slice(),
                     b"ab",
                     "the program was not called off the drive thread"
                 );
-                assert_eq!(held(&transport, stream.held.handle), b"cde");
                 assert_eq!(
                     transport.with(|table| table.state(stream.held.handle)),
                     Some(wz_session_core::app_link::AppLinkState::Open),
                     "the link is not marked blocked"
                 );
-                let mut buf = [0u8; 8];
-                assert_eq!(stream.try_read(&mut buf), Ok(None), "nothing to read");
+                assert_eq!(stream.write(b"cde"), Ok(3));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcde");
-                assert!(held(&transport, stream.held.handle).is_empty());
                 transport.release_drive(word);
             });
         }
