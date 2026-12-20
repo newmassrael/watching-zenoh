@@ -1,0 +1,17 @@
+title = "an entity's row and a write filter's admitted by one body, the key stated one way"
+design = "docs/design/one-decl-body.md"
+section = "5.3"
+status = "branch"
+branch = "decl-admit-1221"
+change = "Id9fd7715046660c412f1a529d4d816c80bc335b4"
+families = ["declare"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# Step 2b of ONE-decl-body: what step 2 left twice. The one statement of the key is
+# I33b1307311999e4c6c1ed9219748a04fa21df8c3 and the wire key's own declaration, which no door named,
+# I767c55f6764c9cdd9e754565682c072dc5daf8f6.
+# Measured at e989e7b947 over 41c1b4726e with step 2, -1016, -868, -940 and -788, less step 2's.
+# RAM +0 in all four.
+deletes = ["KeyStated::Given", "SessionTables::plane_room", "WireKey::with_own", "WireKey::handing_own", "WireKey::handing_own_at", "WireKey::own_in_place", "WireKey::own_declared", "WireKey::own_declaration", "WireKey::hands_own", "KeyHold::handed_over", "faces::NamedRows", "faces::declaration_handed"]
+measured = ["nostd=-684", "pdef=-832", "api=-704", "ship=-480"]
+after = ["ONE-decl-body-2"]

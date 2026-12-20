@@ -3,8 +3,8 @@
 Declaring an entity passes three bodies in wz, and each describes the row to the next: the C door,
 the engine's `Session::declare_row`, the tables' `SessionTables::declare`. zenoh-pico fills one row
 in one body per kind. This note reads both, measures each, names the bodies kept and deleted, and
-gives the targets. Steps 1 and 2 are done and section 5 states their measures; steps 3 and 4 are not
-started.
+gives the targets. Steps 1, 2 and 2b are done and section 5 states their measures; steps 3 and 4 are
+not started.
 It follows `docs/size/steps/one-declaration-table.md`,
 `docs/size/steps/one-decl-entry.md` and `docs/design/one-decl-layer.md`, whose findings it uses
 and does not repeat.
@@ -110,7 +110,7 @@ before the row.
 |---|---|---|---|
 | the settings of a publisher | the options, `QosLevels`, `PublisherBits`, `plain_levels`, `FilterFacts` | the options, `QosLevels`, `PublisherBits` (the row's word), `FilterFacts` (the row) | the same |
 | what is declared | `EntityOrder`, `DeclareRequest` or `FilteredRequest`, `RowOrder`, `RowAsk`, `RowFacts` or `FilterAsk`, then the row | `RowAsk`, `RowFacts` or `FilterAsk`, then the row | the same |
-| how the key is named | `KeyStated`, `DeclareOrder`, `Step`, `KeyForm`, `OwnDeclaration`, `EntityKey`, then the row | the same | `KeyStated`, `OwnCut`, `KeyForm` with its `OwnDeclaration`, `EntityKey`, then the row |
+| how the key is named | `KeyStated`, `DeclareOrder`, `Step`, `KeyForm`, `OwnDeclaration`, `EntityKey`, then the row | the same | `KeyStated`, one statement since step 2b, `OwnCut`, `KeyForm` with its `OwnDeclaration`, `EntityKey`, then the row |
 | what was declared | `Made`, `DeclaredEntity`, `Declared`, `DeclaredFiltered`, `KeyTold`, though the row keeps it all | `Made`, `DeclaredEntity`, `Declared`, `KeyTold` | `Made`, `DeclaredEntity`, `Declared` |
 | the program's handle | `EntityHandle`, `PlainPublisher` in `PublisherHandle`, `QuerierHandle` | `EntityHandle` | the same |
 
@@ -188,6 +188,39 @@ bodies that stayed. On nostd, step 1 against step 2:
 | `Session::declare_matching` | 651 | 806 |
 | `acquire_keyexpr_on_links` | 241 | 292 |
 
+### 5.3 Step 2b, measured
+
+What section 6 read after step 2: a listener's row and a write filter's each decided their bound,
+their slot and their key's admission. `SessionTables::admit` decides them once for both, and each
+row's body writes what it alone keeps. The key's statement had a second form, for a key its caller
+names. `declare` is one body out of line and reads the statement through a reference, so the arms of a
+form no door of an image makes stay in that image: the compiler sees no more than its tag in memory.
+That form is the first one with nothing of the key covered by a declaration of its own, so it went,
+with the own declaration a wire key could state and the hold it could hand, which no door named.
+
+e989e7b947 against main 41c1b4726e (`scripts/size-verdict.sh`), less step 2's. The one admission alone
+is -252 on nostd, the one statement -224 and the wire key's own declaration -208; the other three
+images were measured with all three in:
+
+| image | step 2b | RAM |
+|---|---:|---:|
+| nostd | -684 | 0 |
+| pdef | -832 | 0 |
+| api | -704 | 0 |
+| ship | -480 | 0 |
+
+| body | nostd, step 2 | nostd, 2b | api, step 2 | api, 2b |
+|---|---:|---:|---:|---:|
+| `SessionTables::declare` | 3,208 | 2,438 | 3,494 | 2,633 |
+| `write_listener` | 1,112 | 653 | 1,536 | 717 |
+| `admit_key`, in `admit` now | 678 | - | 678 | - |
+| `SessionTables::admit` | - | 1,471 | - | 1,944 |
+
+zenoh-pico writes the two rows apart and is small: `_z_register_subscription` 570 / 605 and
+`_z_write_filter_create` 1,001 / 1,142 each push a node on a list and copy a value that is ready. The
+key and the id are made before them, and no room is the failure of the one allocation they share. wz
+decides a bound and takes a slot, which is why one body for both is smaller here and would not be there.
+
 ## 6. Targets
 
 Each target is an estimate, not a measurement. The bodies of section 1 but the key expression's
@@ -218,8 +251,17 @@ the kind's bound, the slot, the key's admission, the refusal and the give-back. 
 `DeclareOrder`, `Step`, `KeyTold` and the traits of the rows out and gave back most of their bytes
 in `write_listener` and in the engine. So the targets of this section for the key and the rows are
 not reached by taking more values out. They are reached only where a decision is made once in place
-of twice. The row of a listener and the row of a write filter each decide their bound, their slot and
-their admission: that is the next reading.
+of twice. The row of a listener and the row of a write filter each decided their bound, their slot and
+their admission: step 2b makes them one (section 5.3).
+
+**Why steps 1 and 2 missed the 2,800.** The estimate counted the bodies of row 2 as deleted, 5,677 on
+nostd, and left out the body that takes their place. `SessionTables::declare` was 3,284 of them, and it
+is that body: every kind's key, gate, number, row and give-back is decided in it, so it stayed at
+3,208. `admit_key` stayed too, since a key is held and numbered once for every row, and grew by 161
+with the row it is handed. `admit_listener` (883) went and `write_listener` took 606 of it. The telling
+and the refusal that `tell_keys` and `DeclareOrder` held went to `Session::declare_row`, 438 larger. So
+1,658 of bodies went and about 1,400 came back where the same decisions are made, and 332 is what the
+values alone had cost.
 
 **What the earlier steps say against this.** Moving the telling into the tables grew nostd by 480,
 and the duplicate lines inside the five bodies summed to 1,300 to 2,550, not 10,000
