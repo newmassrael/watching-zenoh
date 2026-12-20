@@ -1090,7 +1090,6 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
         .expect("a liveliness subscriber's facts are handed");
     assert_eq!(live.names(), None, "its retraction names no key");
     assert!(live.retraction_key().is_none());
-    assert_eq!(live.kind(), ListenerKind::Tokens);
     assert_eq!(live.key(), "r/l");
 }
 
@@ -6823,16 +6822,15 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .retraction
         .expect("its facts, retracted by its id alone");
     assert_eq!(facts.names(), None, "retracted by its id alone");
-    assert_eq!(facts.kind(), ListenerKind::Token);
     assert_eq!(facts.key(), "demo/tk/a");
 }
 
-/// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
-/// the origin it was declared with, its key whole, and the declaration its key was named by while
+/// The facts of an entity retracted by its id alone are handed by value past its row: the origin
+/// it was declared with, its key whole, and the declaration its key was named by while
 /// the row stood, though that declaration went with the row. Turned red by `end_entity` reading
 /// the alias after the row's holds were let go (`0`), by `end_entity` keeping the declaration
 /// without the length of the rest past it, by a retraction handed only where it names
-/// a key, or by `Retracting` reading the origin or kind of another row.
+/// a key, or by `Retracting` reading the origin of another row.
 #[test]
 fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     let mut tables = of_build::<Calls>();
@@ -6857,7 +6855,6 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
         "it went with the row"
     );
     let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Samples);
     assert_eq!(facts.origin(), Locality::Remote);
     assert_eq!(facts.key(), "demo/f/x");
     assert_eq!(
@@ -6919,7 +6916,6 @@ fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_th
     assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, qbl.handle));
     let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Queries);
     assert_eq!(facts.key(), "demo/qi", "the key read past the row");
     assert_eq!(facts.names(), None);
 }
@@ -12083,7 +12079,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
             Some((id, Some(prefix.handle.to_bits()))),
             "each row is read by its own table"
         );
-        assert!(tables.holds_row(*row));
+        assert!(tables.holds_row(*row, None));
     }
     let keyexpr = DeclaredRow::of(prefix.handle);
     assert!(tables.entity_of(keyexpr).is_none());
@@ -12130,7 +12126,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
         ]
     );
     for row in rows {
-        assert!(!tables.holds_row(row), "the row left its slot");
+        assert!(!tables.holds_row(row, None), "the row left its slot");
         assert!(tables.entity_of(row).is_none());
         assert!(
             tables.undeclare_entity(row).is_none(),
@@ -12890,16 +12886,20 @@ fn one_undeclaration_takes_a_row_of_every_table() {
         panic!("the listener goes");
     };
     assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
-    assert_eq!(gone.interest, None, "an entity's filter stays");
+    assert_eq!(
+        gone.row,
+        DeclaredRow::of(listener),
+        "an entity's filter stays"
+    );
     let Some(Undone::Gone(gone)) = tables.undeclare(row, Going::Told) else {
         panic!("the filter goes");
     };
     assert_eq!(
-        gone.interest.map(|ended| (ended.filter, ended.interest)),
-        Some((filter.handle, Some(asked))),
+        (gone.row, gone.tells, gone.id),
+        (row, true, asked),
         "its Interest ends"
     );
-    assert!(gone.taken.is_none() && !gone.tells);
+    assert!(gone.taken.is_none() && gone.facts.is_none());
     assert!(tables.write_filters().get(filter.handle).is_none());
     assert!(
         tables.undeclare(row, Going::Told).is_none(),
@@ -12982,10 +12982,10 @@ fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
         matches!(gone.taken, Some(TakenRow::Matching(6))),
         "CONTROL: its callback"
     );
-    let ended = gone.interest.expect("its filter's Interest ends with it");
     assert_eq!(
-        (ended.filter, ended.interest, ended.asked_groups),
-        (own, Some(asked), None)
+        (gone.row, gone.tells, gone.id, gone.asked_groups),
+        (DeclaredRow::of(own), true, asked, false),
+        "its filter's Interest ends with it"
     );
     assert!(tables.write_filters().get(own).is_none(), "its filter went");
 }
@@ -13008,11 +13008,11 @@ fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
     let call = begun(&tables, qbl.handle).unwrap();
     let undeclared = tables.undeclare_entity(row).unwrap();
     assert!(undeclared.taken.is_none(), "a call of it runs");
-    assert!(tables.holds_row(row), "a call keeps it");
+    assert!(tables.holds_row(row, None), "a call keeps it");
     assert!(tables.entity_of(row).is_none(), "it leaves every lookup");
     assert!(ended(call));
     assert!(released(&mut tables, qbl.handle));
-    assert!(!tables.holds_row(row));
+    assert!(!tables.holds_row(row, None));
 }
 
 /// What a peer is told of an entity is read off its row by one call for every kind: a
@@ -16405,8 +16405,9 @@ fn a_build_that_retires_no_key_retracts_each_with_its_last_holder() {
 /// the closed read.
 ///
 /// Turned red by a close that takes the row whole ("the key stays where it lay"), one that keeps
-/// the callback ("the callback goes at the close"), or an undeclaration that leaves the row ("the
-/// row goes at its handle's undeclaration").
+/// the callback ("the callback goes at the close"), an undeclaration that leaves the row ("the
+/// row goes at its handle's undeclaration"), or a `holds_row` that reads a word's low half alone
+/// ("another's word").
 #[cfg(feature = "carries-zenoh-session-rules")]
 #[test]
 fn a_row_the_close_keeps_lends_its_key_until_its_handle_lets_it_go() {
@@ -16446,7 +16447,12 @@ fn a_row_the_close_keeps_lends_its_key_until_its_handle_lets_it_go() {
     );
     // SAFETY: the words are the kept row's loan, whose text stands with the row.
     assert_eq!(unsafe { KeyLoan::lent_text(at) }, "k/kept", "text");
-    assert!(tables.holds_row(row), "the row keeps its slot");
+    assert!(tables.holds_row(row, None), "the row keeps its slot");
+    assert!(tables.holds_row(row, Some(word)), "by its word");
+    assert!(tables.holds_row(open, Some(open_word)), "a standing one");
+    // A word of the same handle's bits, its generation another above the half a handle names.
+    let another = word + (1 << 32);
+    assert!(!tables.holds_row(row, Some(another)), "another's word");
     let key = DeclaredRow::of(
         tables
             .declare_keyexpr("k/held")
@@ -16455,19 +16461,19 @@ fn a_row_the_close_keeps_lends_its_key_until_its_handle_lets_it_go() {
     );
     let key_word = tables.entity_word(key).expect("a key's word");
     assert!(
-        tables.release_closed(key_word).is_none(),
+        tables.release_closed(key, key_word).is_none(),
         "a key expression's row is no row the close keeps"
     );
     assert!(
-        tables.release_closed(open_word).is_none(),
+        tables.release_closed(open, open_word).is_none(),
         "a standing row is no row the close kept"
     );
     assert!(
-        matches!(tables.release_closed(word), Some(TakenRow::Token)),
+        matches!(tables.release_closed(row, word), Some(TakenRow::Token)),
         "what the close left calls nothing"
     );
     assert!(
-        !tables.holds_row(row),
+        !tables.holds_row(row, None),
         "the row goes at its handle's undeclaration"
     );
     assert_eq!(tables.closed_entity_key_loan(word), None, "no key past it");
@@ -16514,8 +16520,11 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         tables.closed_entity_key_loan(word).is_some(),
         "the key stays"
     );
-    assert!(matches!(tables.release_closed(word), Some(TakenRow::Token)));
-    assert!(!tables.holds_row(row));
+    assert!(matches!(
+        tables.release_closed(row, word),
+        Some(TakenRow::Token)
+    ));
+    assert!(!tables.holds_row(row, None));
 
     let left = tables
         .declare_queryable(
@@ -16531,8 +16540,11 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
     let call = begun(&tables, left.handle).unwrap();
     let at = call.place();
     assert!(tables.undeclare(row, Going::Closed).is_some());
-    assert!(tables.release_closed(word).is_none(), "a call of it runs");
-    assert!(tables.holds_row(row), "the call keeps it");
+    assert!(
+        tables.release_closed(row, word).is_none(),
+        "a call of it runs"
+    );
+    assert!(tables.holds_row(row, None), "the call keeps it");
     assert!(ended(call));
     let Some(TakenRow::Queryable(callback)) = tables.release_entity_over(at) else {
         panic!("the end of its last call lets it go");
@@ -16542,7 +16554,7 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         7,
         "the row's own callback, never taken by the close"
     );
-    assert!(!tables.holds_row(row), "the row went whole");
+    assert!(!tables.holds_row(row, None), "the row went whole");
 }
 
 /// A querier's facts give back what every get of it asks, each field from its own bits, the
