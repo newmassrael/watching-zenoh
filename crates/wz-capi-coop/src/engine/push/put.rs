@@ -1466,11 +1466,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The faces' leg of a put the router speaks for the session on, which no face's leg above
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
-        if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
-            // A node the put's options name is the one it goes to; otherwise its publisher's.
+        if let (true, Answer::Through(keyexpr), PutBy::Options(opts), Some(router)) =
+            (remote, answer, put.by, self.router())
+        {
+            // A node the put's options name is the one it goes to; otherwise its publisher's, read
+            // by a take of its own, which a session that routes nothing is not asked.
             #[cfg(feature = "publish-target")]
             let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
-            if let Err(error) = self.route_own_put(
+            if let Err(error) = Self::route_own_put(
+                router,
                 keyexpr,
                 put.payload,
                 put.shm,
