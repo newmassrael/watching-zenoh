@@ -1388,14 +1388,13 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// A session whose every read finds its link holding input, so that no read waits or works out a
 /// wait, read without a pause for several of its short leases with a get nobody answers pending:
 /// the get still ends at its deadline while the reads go on, and the router's lease of the
-/// session is still kept, since what fell due is served whether or not the read waited. Where a
-/// read looks at each face it turns, each such read reads the session's clock once, for that look,
-/// and none for a wait; where it steps a face with no look (`STEPS_WITH_NO_LOOK`), it reads the
-/// session's clock not at all, its pass reading the clock with nothing of the session held. The
+/// session is still kept, since what fell due is served whether or not the read waited. Each such
+/// read reads the clock once and none for a wait: for its look at the face where it looks at each
+/// face it turns, and for its pass, with nothing of the session held, where it steps a face with
+/// no look (`STEPS_WITH_NO_LOOK`). The
 /// CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held input
 /// that leaves the look at the life or the pump's due work to the next read that waits
-/// (`Session::row_turn`), or that still reads the clock for its wait (`Session::seat_wait`,
-/// `Session::seat_wait`).
+/// (`Session::row_turn`), or that still reads the clock for its wait (`Session::seat_wait`).
 #[cfg(all(feature = "push", feature = "query"))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1449,8 +1448,8 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         );
         assert_eq!(
             engine.clock_reads() - clock_before,
-            if STEPS_WITH_NO_LOOK { 0 } else { READS },
-            "one reading of the session's clock for each look at the life, none for a wait"
+            READS,
+            "one reading of the clock for each read, none for a wait"
         );
         let mut opts = super::get::remote_get();
         opts.timeout_ms = 300;
@@ -2878,8 +2877,11 @@ fn a_message_reads_no_clock() {
 /// nothing and takes nothing of the session for that wait. Where a read looks at each face it
 /// turns, the session is taken once, for that look, where a read that waits takes it for the wait
 /// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
-/// nothing of the session at all, where a read that waits takes it once, for its wait. The CONTROLs are the count of the reads that found input held
-/// and the takes of the read that waits. The one-lock form
+/// nothing of the session at all, where a read that waits takes it once, to put the session's
+/// entries among its wait's. A wait keeps them for the next (`ReaderOwn::kept_ms`), which then takes
+/// nothing: so each counted read follows a pass that served the session's links as moved
+/// (`Session::reach_links`), after which a wait puts them anew. The CONTROLs are the count of the
+/// reads that found input held and the takes of the read that waits. The one-lock form
 /// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
 /// atomic word, read with nothing held. Turned red
 /// by a wait that takes the session's lock before it reads the faces' facts
@@ -2894,11 +2896,16 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
             engine.declarations_synced()
         });
         sim.rest(&engine);
-        let _ = SessionDrive::read(&*engine, false);
+        let moved = || {
+            engine.reach_links();
+            let _ = SessionDrive::read(&*engine, false);
+        };
+        moved();
         let takes = || engine.takes.core.load(Ordering::SeqCst);
         let before = takes();
         let _ = SessionDrive::read(&*engine, false);
         let waiting = takes() - before;
+        moved();
         engine.takes.input_held.store(true, Ordering::SeqCst);
         let (before, held_before) = (
             takes(),
@@ -2912,7 +2919,7 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
         if STEPS_WITH_NO_LOOK {
             assert_eq!(
                 waiting, 1,
-                "CONTROL: a read that waits takes the session for its wait alone"
+                "CONTROL: a read that waits takes the session for its entries alone"
             );
             assert_eq!(on_held, 0, "the read on held input took the session");
         } else {

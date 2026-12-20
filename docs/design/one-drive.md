@@ -680,7 +680,7 @@ no row.
 | 150 | `<engine::Session>::standing` | capi-coop/engine.rs:18035 | 193 / 176 / 176 | session 193 | open/close | - | none |
 | 151 | `wz_capi_pico::connectivity::declare_listener` | wz-capi-pico/src/connectivity.rs:1293 | 193 / 0 / 0 | connectivity 193 | entity | - | none |
 | 152 | `arena::admit_region` | capi-coop/arena.rs:1277 | 191 / 0 / 0 | session 191 | open/close | - | none |
-| 153 | `<engine::Session>::put_as_kept` | capi-coop/engine/push/put.rs:5256 | 189 / 189 / 189 | publisher 189 | entity | - | none |
+| 153 | `<engine::Session>::put_as_kept` | capi-coop/engine/push/put.rs:5256 | 189 / 189 / 189 | publisher 189 | entity | - | S3-6-1m |
 | 154 | `<rc::faces::wait::IdleWait>::wait` | runtime-coop/faces/wait.rs:744 | 188 / 0 / 188 | link 188 | wait/walk | `Session::pump` one-face form: `one_face_wait` (direct.rs:9833) | one-drive |
 | 155 | `<engine::Session>::end_answer` | capi-coop/engine.rs:21754 | 186 / 0 / 0 | session 186 | open/close | - | none |
 | 156 | `<engine::group::GroupNotes>::tell_member` | capi-coop/engine/group.rs:4384 | 186 / 0 / 0 | group 186 | life | - | ONE-group |
@@ -943,14 +943,42 @@ new one, no RAM grown.
    (`face_entries`). Deletes `pass_wait_due` and the wait's second walk. 2e: a session whose
    config names no port and no scouting socket gives a wait no entry of its own but a dial's
    answer, which that walk reads off the rows, so a quiet read waits with no take of the
-   session's lock, its bound and its wake fixed at the open (`Session::own_wait`). Both waits end in the one
-   tail of `seat_wait`. A listening
-   session's wait keeps its one take, for its ports' entries.
+   session's lock. 2f: every session's entries (its ports', its scouting socket's and its wake's)
+   stay in the rows from one wait to the next (`ReaderOwn::kept_ms`), so a listening session's
+   quiet wait takes no lock either. They are put anew after each turn of the session, which every
+   move of the links owes, and after a pass that lent a row, whose reader settles the session off
+   the seat; a session that joins groups, or whose dial or port is asked at each step, keeps none.
+   The wait's due is the word the last hold left: whatever falls due earlier while a read sleeps
+   (a get's deadline, a replay's next turn, a job, a refused port) lowers the one value
+   `Timing::quiet_due_us` takes, `ledger.next_due_us().min(timers_us)`, and wakes the read by the
+   one wake kept in its rows. Deletes `Session::own_wait`, which 2e added,
+   `Timing::dues` with `Dues`, and the due's reading of the ports. The whole wait with no group,
+   port, dial or lock in it measured -3,256 B in the api: the most any step of this body gives.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
    step that moved, the life's time, the open owed, a placing left, a dial owed), at the site
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed
    process; the life's next due is written into the row's due word in the same step and read by
-   the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test, `Timing::dues`.
+   the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test.
+   3a, what the life already says is read off it: its next look (`UnicastLink::wake_at`) and not a
+   copy in each answer, its link's rise and not a note in the face's place, and the phase the dial
+   role stands in and not a mark kept of it. An endpoint dialled beside the dial role's has its
+   first dial made by its own life's first look, as every dial after it is, where a body of its own
+   began it, read its refusal and told the life both; and one walk gives the endpoints their
+   faces, each once, so one that refuses its dial leaves its place to the next. Every face a
+   session adds asks one body for its place (`Session::free_place`). Deletes `Effects::wake_at`,
+   `FaceUp::brought_up`, `Besides::look_at` and its `Due`, the endpoint arm of
+   `AddedFaces::dial_face` with `Beside`, `AddedFaces::besides_dialled` and
+   `AddedFaces::room_for_taken`.
+   3b, what a batch asks once is asked once. A link taken off a port is written in its face's
+   record and its life told, and the look that places a dial's made link places it, where a body of
+   its own placed it and took the face out again. Whether a look is owed is judged in the turn
+   alone (`Session::row_turn`), and the look judges no second time whether its link moved. A row's
+   own time is judged once a turn (`Session::step_due`), for whether the step is owed and for what
+   it serves. A standing link's due is its row's word alone: the step no longer copies it into the
+   pump's due. A get is ended by the step's one reading of the clock; only an error reads it
+   again. A due job is found by the one due the jobs keep. Deletes `Session::take_link` and
+   `Session::drop_taken`, the walk of the ports' second judging of a refused one, and the jobs'
+   second walk for their earliest due.
    This takes the two steps `docs/size/steps/look-by-events.md` (RD-1-P2)
    left after its first.
 4. **The group as a row.** A group's row is stepped by `walk` and told by the carry, as a

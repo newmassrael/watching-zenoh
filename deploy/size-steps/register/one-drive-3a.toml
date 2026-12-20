@@ -1,0 +1,15 @@
+title = "one read, step 3a: a link's due, rise and first dial read off its life"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-8"
+change = "I9defbd5f376b3028e3622184e27b19bedd3888b0"
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# Measured over step 2f (nostd, pdef, api, ship): flash -96, -964, -640, -3452; RAM +0. It repairs a
+# defect too: an endpoint whose dial is refused at once kept the endpoints past the session's places
+# from being dialled at all, before this step as well; its place now goes to the next one, which is
+# 32 bytes of the api. An endpoint is given a place once.
+deletes = ["Effects::wake_at", "FaceUp::brought_up", "Besides::look_at", "AddedFaces::dial_face", "AddedFaces::besides_dialled", "AddedFaces::room_for_taken"]
+after = ["one-drive-2f"]
