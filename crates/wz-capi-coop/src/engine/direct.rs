@@ -16892,7 +16892,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         not(wz_owners)
     ))]
     pub(crate) fn leave_due_words_stale(&self) {
-        use wz_session_core::runtime_cell::WordCell;
         for face in self.direct.walked() {
             if face.site.facts().read().established {
                 // The lend's mark, above the value's 48 bits, stays, so the link writes on.
