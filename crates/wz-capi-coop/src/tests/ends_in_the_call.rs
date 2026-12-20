@@ -322,9 +322,9 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
     let batch = usize::from(super::client_config().batch_size);
-    // More than one batch together where a reply is to fill one.
+    // More than one batch together where a reply is to fill one, none of them a chain of its own.
     let (replies, len) = match loses {
-        Loses::AFullFrame => (batch / 1024 + 8, 1024),
+        Loses::AFullFrame => (batch / 256 + 4, 256),
         _ => (3, 64),
     };
     let sim = Sim::new(1);
