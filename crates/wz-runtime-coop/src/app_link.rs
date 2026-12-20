@@ -842,10 +842,9 @@ impl Look for AnyReady<'_> {
 impl LinkWaits for AppWaits {
     type Wake = StackWake;
 
+    // A wait is made by a step, which begins by making what a thread that may not call the
+    // program left due (the drive thread's step), so the wait owes the program nothing first.
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        // A wait is made by a step: what a thread that may not call the program left due is made
-        // first, on the drive thread.
-        self.transport.settle();
         if on.is_empty() {
             return;
         }
@@ -893,10 +892,9 @@ impl LinkWaits for AppWaits {
         self.wake.wake_beside(waker)
     }
 
-    // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
-    // first, and each link asked that has nothing keeps the transport's waker.
+    // Asked as a wait is (`LinkWaits::wait`): each link asked that has nothing keeps the
+    // transport's waker.
     fn any_ready(&self, on: &[LinkWait]) -> bool {
-        self.transport.settle();
         let waker = self.wake.waker();
         on.iter()
             .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
