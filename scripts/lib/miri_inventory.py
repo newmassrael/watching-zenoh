@@ -89,7 +89,7 @@ from lane_graph import TomlError, read_toml  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unread modules of unsafe code this tree holds; see "The count".
-UNREAD_CEILING = 121
+UNREAD_CEILING = 119
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
 #: that needs more.
@@ -237,6 +237,24 @@ ANY_VALUE = frozenset({"target_has_atomic"})
 # A predicate: ("all", [..]), ("any", [..]), ("not", p), ("feature", name), ("test",), ("is", bool),
 # ("unset", what) for a name this reads as unset.
 Pred = tuple
+
+#: The `cfg`s a member's build script sets from one feature alone, read as that feature: (member,
+#: name) to the feature. A name a build script sets from anything else stays unset.
+SET_BY_FEATURE: dict[tuple[str, str], str] = {
+    # `table_policy` in crates/wz-capi-coop/build.rs: the tables take their memory on use.
+    ("wz-capi-coop", "wz_on_use"): "tables-on-use",
+}
+
+
+def by_feature(crate: str, pred: Pred, table: dict[tuple[str, str], str] = SET_BY_FEATURE) -> Pred:
+    """`pred` with each name `crate`'s build script sets from one feature read as that feature."""
+    if pred[0] in ("all", "any"):
+        return (pred[0], [by_feature(crate, p, table) for p in pred[1]])
+    if pred[0] == "not":
+        return ("not", by_feature(crate, pred[1], table))
+    if pred[0] == "unset" and (crate, pred[1]) in table:
+        return ("feature", table[(crate, pred[1])])
+    return pred
 
 
 def parse_cfg(toks: list[str]) -> Pred:
@@ -706,13 +724,16 @@ def inventory(read: Reader) -> Inventory:
     for member in found:
         walk = _Walk(member, read)
         walk.file(member.lib, (), (), False, None)
-        refusals[member.name] = tuple(walk.refusals)
+        refusals[member.name] = tuple(by_feature(member.name, p) for p in walk.refusals)
         for module in walk.modules:
             if member.name.endswith("-sys") and module.ffi is None:
                 module.ffi = "a member named *-sys"
             if member.host and module.ffi is None:
                 module.ffi = "a procedural macro's library"
             for test in module.tests:
+                test.cfgs = tuple(by_feature(member.name, p) for p in test.cfgs)
+                if test.ignored is not None:
+                    test.ignored = by_feature(member.name, test.ignored)
                 test.form, test.unset = form(member, test.cfgs, refusals[member.name])
         modules += walk.modules
         unread += walk.unread
@@ -1098,6 +1119,13 @@ def selftest() -> int:
                          ("--features", "internal,loader,unstable"), ("refused::tests::",))], made
     assert [("::".join(m.path), why) for m, why in unread] == [
         ("ignored", "every test ignored by the interpreter")], unread
+    cases += 1
+
+    # A name a build script sets from one feature is read as that feature, for its member alone.
+    gated = ("all", [("test",), ("unset", "wz_x"), ("not", ("unset", "wz_y"))])
+    assert by_feature("wz-a", gated, {("wz-a", "wz_x"): "x"}) == (
+        "all", [("test",), ("feature", "x"), ("not", ("unset", "wz_y"))])
+    assert by_feature("wz-b", gated, {("wz-a", "wz_x"): "x"}) == gated
     cases += 1
 
     print(f"miri_inventory selftest: {cases} case(s) passed")
