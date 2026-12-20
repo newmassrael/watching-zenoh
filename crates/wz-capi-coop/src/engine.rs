@@ -17300,9 +17300,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.group_places_made
     }
 
-    /// The text of the endpoint of each group the config lists, as the session's config holds it
-    /// and as the plan in the group's row holds it: what a test of where the session keeps a
-    /// group's one copy of its text reads.
+    /// The text of the endpoint of each group the session joins, as the plan in the group's row
+    /// holds it: the one copy of it the session keeps, whose config counts the groups and names
+    /// none.
     #[cfg(all(
         test,
         feature = "std",
@@ -17310,16 +17310,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "app-transport",
         feature = "threads"
     ))]
-    pub(crate) fn group_endpoint_copies(&self) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn group_endpoints(&self) -> Vec<String> {
         let core = self.lock();
         let engine = &core.0.engine;
-        let config = engine
-            .config
-            .groups
-            .iter()
-            .map(|group| group.endpoint.clone())
-            .collect();
-        let plans = (0..engine.config.groups.len())
+        (0..engine.config.groups)
             .map(|row| {
                 String::from(
                     groups_of(&core.0.faces)
@@ -17327,8 +17321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .map_or("", |plan| plan.locator().endpoint()),
                 )
             })
-            .collect();
-        (config, plans)
+            .collect()
     }
 
     /// How many samples the session handed to its subscribers' callbacks since the open, each
@@ -23278,7 +23271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let copies = copies.chain([(
             "joins_groups",
-            self.joins_groups == !state.config.groups.is_empty(),
+            self.joins_groups == (state.config.groups > 0),
         )]);
         #[cfg(wz_blocking_waits)]
         let copies = copies.chain([(

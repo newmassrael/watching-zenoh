@@ -134,7 +134,7 @@ impl ArenaMemory for NoMemory {
 /// An open of [`config`] by the region its config lays out, its arena from `memory`.
 fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenError> {
     let config = config();
-    let rows = ArenaRegion::of(PlanShape::of(&config), SessionLimits::defaults())
+    let rows = ArenaRegion::of(PlanShape::of(&config, &[]), SessionLimits::defaults())
         .expect("the build lays the config out");
     let region: &'static ShapeRegion = Box::leak(Box::new(
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),

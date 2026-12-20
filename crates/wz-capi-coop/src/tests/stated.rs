@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a test opens a session from: a config and the texts of the endpoints it dials and listens
-//! on, handed to the open as views, as an ABI hands the texts it keeps.
+//! What a test opens a session from: a config, the texts of the endpoints it dials and listens on,
+//! and the groups it joins, handed to the open as views, as an ABI hands what it keeps.
 
+use wz_capi_port::group::GroupJoin;
 use wz_runtime_coop::session_runtime::LinksEntropy;
 use wz_runtime_coop::ClockSource;
 
@@ -17,6 +18,8 @@ pub(crate) struct Stated {
     config: CoopConfig,
     dial: Vec<String>,
     listen: Vec<String>,
+    /// The groups the session joins, which the config counts once the open is handed them.
+    pub(crate) groups: Vec<GroupJoin>,
     /// What the session's links state apart from the session's (`link-settings`).
     #[cfg(feature = "link-settings")]
     statements: wz_session_core::link_settings::LinkStatements,
@@ -29,6 +32,7 @@ impl Stated {
             config,
             dial: Vec::new(),
             listen: Vec::new(),
+            groups: Vec::new(),
             #[cfg(feature = "link-settings")]
             statements: wz_session_core::link_settings::LinkStatements::new(),
         }
@@ -42,6 +46,36 @@ impl Stated {
             ..self
         }
         .recounted()
+    }
+
+    /// This, joining `groups` in place of what it joined.
+    pub(crate) fn joining(self, groups: impl IntoIterator<Item = GroupJoin>) -> Self {
+        Self {
+            groups: groups.into_iter().collect(),
+            ..self
+        }
+        .recounted()
+    }
+
+    /// The groups as the open is handed them.
+    pub(crate) fn group_views(&self) -> Vec<GroupJoin<&str>> {
+        self.groups
+            .iter()
+            .map(|join| join.with_endpoint(String::as_str))
+            .collect()
+    }
+
+    /// The shape of the session this opens.
+    pub(crate) fn shape(&self) -> crate::arena::PlanShape {
+        crate::arena::PlanShape::of(&self.config, &self.group_views())
+    }
+
+    /// The plan of the arena of the session this opens, under `limits`.
+    pub(crate) fn plan(
+        &self,
+        limits: &wz_session_core::limits::SessionLimits,
+    ) -> Result<crate::arena::ArenaPlan, crate::arena::ArenaRefused> {
+        crate::arena::ArenaPlan::of(&self.config, &self.group_views(), limits)
     }
 
     /// This, dialling `texts`, in their order, in place of what it dialled.
@@ -107,9 +141,7 @@ impl Stated {
             crate::EndpointAt::Dial(row) => self.dials().get(row),
             crate::EndpointAt::Listen(row) => self.listens().get(row),
             // A build without groups refuses a group by its row too, read through the same text.
-            crate::EndpointAt::Group(row) => {
-                self.config.groups.get(row).map(|group| &group.endpoint)
-            }
+            crate::EndpointAt::Group(row) => self.groups.get(row).map(|group| &group.endpoint),
             _ => None,
         };
         text.map_or("", String::as_str)
@@ -121,6 +153,7 @@ impl Stated {
             crate::open_source::Counted::of(self.dial.iter().map(String::as_str));
         self.config.listen =
             crate::open_source::Counted::of(self.listen.iter().map(String::as_str));
+        self.config.groups = self.groups.len();
         self
     }
 }
@@ -143,7 +176,12 @@ impl crate::open_source::OpenSource for Stated {
     fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
         let dial: Vec<&str> = self.dial.iter().map(String::as_str).collect();
         let listen: Vec<&str> = self.listen.iter().map(String::as_str).collect();
-        let input = crate::open_source::OpenInput::of(self.config, &dial, &listen);
+        let groups: Vec<GroupJoin<&str>> = self
+            .groups
+            .iter()
+            .map(|join| join.with_endpoint(String::as_str))
+            .collect();
+        let input = crate::open_source::OpenInput::of(self.config, &dial, &listen).joining(&groups);
         #[cfg(feature = "link-settings")]
         let input = crate::open_source::OpenInput {
             link_settings: self.statements,
@@ -207,4 +245,37 @@ pub(crate) fn listened<
     let mut bound = Vec::new();
     engine.listening(|at| bound.push(at.to_string()));
     bound
+}
+
+/// An input counts the groups it is handed to join in its config, over any count the config came
+/// with, and one handed none counts none. Turned red by an input that keeps the config's own
+/// count, by which the open would lay out rows for groups it was not handed.
+#[test]
+fn an_input_counts_the_groups_it_joins() {
+    let mut stated = crate::tests::client_config();
+    stated.config.groups = 7;
+    let none = crate::open_source::OpenInput::of(stated.config, &[], &[]);
+    assert_eq!((none.config.groups, none.endpoints.groups.len()), (0, 0));
+
+    let text = "udp/239.7.7.7:7447#iface=lan7";
+    let joins = [GroupJoin {
+        endpoint: text,
+        profile: wz_capi_port::group::GroupProfile {
+            lease_ms: 10_000,
+            join_interval_ms: 2_500,
+            max_sessions: None,
+            seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos: false,
+            compression: false,
+        },
+        is_shm: false,
+        declarations: wz_capi_port::group::GroupDeclarations::Entities,
+        slot: None,
+        loopback: None,
+    }];
+    let joining = none.joining(&joins);
+    assert_eq!(joining.config.groups, 1);
+    assert_eq!(joining.endpoints.groups[0].endpoint, text);
 }

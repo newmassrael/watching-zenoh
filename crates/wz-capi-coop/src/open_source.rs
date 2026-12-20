@@ -358,26 +358,26 @@ mod tests {
 
     /// Endpoints whose texts are `dial` and `listen`.
     fn written<'a>(dial: &'a [&'a str], listen: &'a [&'a str]) -> OpenEndpoints<'a> {
-        OpenEndpoints { dial, listen }
+        OpenEndpoints {
+            dial,
+            listen,
+            groups: &[],
+        }
     }
 
-    /// `endpoints` admitted against `rows` (dials, listens) and written into rows of that count, as
-    /// the open admits them before it takes anything and writes them once it has: the rows
-    /// written, or the admission's refusal.
+    /// `endpoints` written into `rows` (dials, listens) as the open writes them into the rows it
+    /// lent: the rows written, or the refusal of the first text that is not.
     fn admitted(
         endpoints: OpenEndpoints<'_>,
         rows: (usize, usize),
     ) -> Result<EndpointTexts<crate::StatePolicy>, OpenError> {
-        endpoints.admit(
+        let mut texts = session_rows(rows.0, rows.1);
+        endpoints.write_into(
+            &mut texts,
             rows,
             #[cfg(feature = "link-settings")]
             u16::MAX,
         )?;
-        let mut texts = session_rows(rows.0, rows.1);
-        #[cfg(not(wz_on_use))]
-        let Ok(()) = endpoints.write_into(&mut texts);
-        #[cfg(wz_on_use)]
-        endpoints.write_into(&mut texts)?;
         Ok(texts)
     }
 
@@ -683,7 +683,10 @@ mod tests {
             ],
             &["tcp/0.0.0.0:7447#batch_size=1"],
         );
-        assert_eq!(fits.admit((2, 1), 2048), Ok(()));
+        let written_under = |endpoints: OpenEndpoints<'_>| {
+            endpoints.write_into(&mut session_rows(2, 1), (2, 1), 2048)
+        };
+        assert_eq!(written_under(fits), Ok(()));
         for (dial, listen, at) in [
             (
                 &["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447#batch_size=2049"][..],
@@ -712,7 +715,7 @@ mod tests {
             } else {
                 OpenError::Unreachable(refusal)
             };
-            let refused = written(dial, listen).admit((2, 1), 2048);
+            let refused = written_under(written(dial, listen));
             assert_eq!(refused, Err(expected), "{dial:?} {listen:?}");
         }
     }

@@ -27,7 +27,6 @@ use wz_session_core::WhatAmI;
 use super::client_config;
 use super::sim::{each_seed, SetClock, Sim, SimEngine};
 use super::CatchAll;
-use crate::arena::ArenaPlan;
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// The build's limits with `select` applied. Every build these tests run in lets a test lower a
@@ -246,7 +245,7 @@ fn the_plan_lends_each_declaration_table_its_limit() {
         l.select_max_liveliness_subscriptions(Quota::at_most(3))?;
         l.select_max_declared_keyexprs(Quota::at_most(6))
     });
-    let plan = ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
+    let plan = client_config().plan(&limits).expect("lays an arena out");
     let rows = crate::arena::entity_rows(&limits).expect("under the build's");
     let tables = crate::arena::table_rows(&limits).expect("under the build's");
     assert_eq!(rows.of_kind(EntityKind::Subscriber), 2);
@@ -1265,7 +1264,7 @@ fn a_key_past_the_key_arena_is_refused_and_a_key_given_back_is_taken_again() {
         // table, which keeps its key in one block.
         let room = 2 * block_bytes("demo/k/1".len()).expect("a short key");
         let limits = lowered(|l| l.select_key_arena_bytes(room));
-        ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
+        client_config().plan(&limits).expect("lays an arena out");
         assert_eq!(crate::arena::key_bytes(&limits), Ok(room));
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);

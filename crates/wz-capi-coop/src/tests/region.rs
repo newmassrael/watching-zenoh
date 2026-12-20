@@ -75,14 +75,15 @@ impl ArenaMemory for NoMemory {
 }
 
 /// The region a client of `config`'s own shape and limits lays out.
-fn region_of(config: &CoopConfig) -> ArenaRegion {
-    ArenaRegion::of(PlanShape::of(config), config.limits)
-        .expect("the client's limits lay a region out")
+fn region_of(config: &crate::tests::Stated) -> ArenaRegion {
+    ArenaRegion::of(config.shape(), config.limits).expect("the client's limits lay a region out")
 }
 
 /// The plan of `config`'s own rows.
-fn plan_of(config: &CoopConfig) -> ArenaPlan {
-    ArenaPlan::of(config, &config.limits).expect("the client's limits lay an arena out")
+fn plan_of(config: &crate::tests::Stated) -> ArenaPlan {
+    config
+        .plan(&config.limits)
+        .expect("the client's limits lay an arena out")
 }
 
 /// The state of a config lies in the session's image, placed over its rows
@@ -283,11 +284,9 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
 /// place of them. Turned red by a plan that still reserves one, which the open would leave unused.
 #[test]
 fn the_states_own_values_lie_in_its_region_and_not_in_its_arena() {
-    let plan = crate::arena::ArenaPlan::of(
-        &client_config(),
-        &wz_session_core::limits::SessionLimits::defaults(),
-    )
-    .expect("the client's limits lay an arena out");
+    let plan = client_config()
+        .plan(&wz_session_core::limits::SessionLimits::defaults())
+        .expect("the client's limits lay an arena out");
     for part in [
         "registry lend",
         "router lend",

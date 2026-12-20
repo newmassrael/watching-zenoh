@@ -6929,6 +6929,68 @@ mod place_tests {
         }
     }
 
+    /// A group's endpoint, as a config writes it.
+    const GROUP_READ: &str = "udp/239.7.7.7:7447#iface=lan7";
+
+    /// The join of `endpoint` as the open is handed it.
+    fn join_of(endpoint: &str) -> GroupJoin<&str> {
+        GroupJoin {
+            endpoint,
+            profile: wz_capi_port::group::GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 2_500,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+            },
+            is_shm: true,
+            declarations: wz_capi_port::group::GroupDeclarations::Entities,
+            slot: None,
+            loopback: None,
+        }
+    }
+
+    /// `joins` read as an open that states no link apart reads them.
+    fn joins_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> impl Iterator<Item = ReadJoin> + 'a {
+        #[cfg(feature = "link-settings")]
+        static NONE_STATED: wz_session_core::link_settings::LinkStatements =
+            wz_session_core::link_settings::LinkStatements::new();
+        read_joins(
+            joins,
+            #[cfg(feature = "link-settings")]
+            &NONE_STATED,
+        )
+    }
+
+    /// The open reads each group's endpoint once, in the order the groups are handed, and keeps
+    /// beside it what the session states of the group; an endpoint that names no group is kept as
+    /// its refusal, which the open judges where it joins the group, and the groups after it are
+    /// read all the same. Turned red by a reading that drops a refused group, whose row then names
+    /// the group after it, or one that leaves what is stated beside the endpoint out.
+    #[test]
+    fn each_group_is_read_once_and_a_refused_endpoint_is_kept_in_its_row() {
+        let handed = [join_of("udp/192.0.2.9:7447"), join_of(GROUP_READ)];
+        let read: alloc::vec::Vec<ReadJoin> = joins_read(&handed).collect();
+        assert_eq!(read.len(), handed.len());
+        assert!(
+            matches!(
+                read[0].endpoint,
+                Err(super::super::Refusal::GroupEndpoint(_))
+            ),
+            "a unicast address names no group"
+        );
+        let plan = read[1]
+            .endpoint
+            .as_ref()
+            .expect("CONTROL: a group's endpoint");
+        assert_eq!(plan.locator().endpoint(), GROUP_READ);
+        assert_eq!(read[1].profile.join_interval_ms, 2_500);
+        assert!(read[1].is_shm, "what is stated beside the endpoint is kept");
+    }
+
     /// The session's groups' rows hold a row for each group its config states, made at the open,
     /// holding no join until one is held in it, and the face table's groups' store over them
     /// reaches each row's group part inside its row: a handle on a row reaches the row's member
@@ -6949,6 +7011,10 @@ mod place_tests {
             wz_runtime_coop::group_transport::NoGroup,
             wz_capi_port::PortCallbacks,
         >;
+        let joins = [
+            join_of(GROUP_READ),
+            join_of("udp/239.7.7.8:7447#iface=lan7"),
+        ];
         #[cfg(not(wz_on_use))]
         let table = {
             use wz_session_core::bounded::{Arena, ARENA_ALIGN};
@@ -6997,15 +7063,20 @@ mod place_tests {
             // inside it, as `bytes` counts them.
             let laid = unsafe { Laid::over(&arena) };
             let rows = Table::laid_rows(&laid, at, 2);
-            Table::over(rows, 2, &chains, member_keys())
+            Table::over(rows, joins_read(&joins), &chains, member_keys())
         };
         #[cfg(wz_on_use)]
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
         // Counted as the plan counts the groups a config names, the one way an open counts them.
-        let table = Table::counted(crate::arena::group_rows(2), &chains, member_keys())
-            .expect("the allocator holds the rows");
+        let table = Table::counted(
+            crate::arena::group_rows(joins.len()),
+            joins_read(&joins),
+            &chains,
+            member_keys(),
+        )
+        .expect("the allocator holds the rows");
         let places = table.places();
         let groups = Groups::of(&places);
         let first = groups.slot(0).expect("the first group's row");
@@ -7014,6 +7085,11 @@ mod place_tests {
             row.as_ptr().cast_const(),
             core::ptr::from_ref(first.slot()),
             "the group's handle reaches its row of the store"
+        );
+        assert_eq!(
+            groups.plan(0).map(|plan| plan.locator().endpoint()),
+            Some(GROUP_READ),
+            "the first group's row holds the first group's endpoint, read"
         );
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(groups.slot(1).is_some(), "the second group's row");

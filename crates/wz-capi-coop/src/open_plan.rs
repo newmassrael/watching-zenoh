@@ -1189,13 +1189,13 @@ mod tests {
         let governs = made("router", "on").expect("a node that governs its group opens");
         assert!(governs.config.node.is_some(), "a router is a node");
         assert!(governs.policy.govern_multicast(), "under the policy");
-        assert_eq!(governs.config.groups.len(), 1, "with its group");
+        assert_eq!(governs.groups.len(), 1, "with its group");
         let node = made("router", "off").expect("CONTROL: a node with the policy off opens");
         assert!(node.config.node.is_some(), "CONTROL: a router is a node");
-        assert_eq!(node.config.groups.len(), 1, "CONTROL: with its group");
+        assert_eq!(node.groups.len(), 1, "CONTROL: with its group");
         let peer = made("peer", "on").expect("CONTROL: a peer governs its own group");
         assert!(peer.policy.govern_multicast());
-        assert_eq!(peer.config.groups.len(), 1);
+        assert_eq!(peer.groups.len(), 1);
     }
 
     /// A node joins one group, which its router holds as a face, and is refused a second by name:
@@ -1221,7 +1221,7 @@ mod tests {
         let one =
             made(r#""udp/224.0.0.224:7446#iface=lo""#).expect("CONTROL: a node of one group opens");
         assert!(one.config.node.is_some(), "CONTROL: a router is a node");
-        assert_eq!(one.config.groups.len(), 1, "CONTROL: with its group");
+        assert_eq!(one.groups.len(), 1, "CONTROL: with its group");
         assert_eq!(
             made(r#""udp/224.0.0.224:7446#iface=lo", "udp/224.0.0.225:7447#iface=lo""#).err(),
             Some(PlanNotOpened::NotOnNode("more than one multicast group"))
@@ -2055,13 +2055,9 @@ mod tests {
         {
             let open = PlannedOpen::of(joining.expect("a compressing group plans"), choices())
                 .expect("a compressing group opens");
-            assert_eq!(
-                open.config.groups.len(),
-                1,
-                "the one group the document lists"
-            );
+            assert_eq!(open.groups.len(), 1, "the one group the document lists");
             assert!(
-                open.config.groups[0].profile.compression,
+                open.groups[0].profile.compression,
                 "the group compresses as the document states"
             );
         }

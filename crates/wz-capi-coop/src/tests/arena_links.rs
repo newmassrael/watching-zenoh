@@ -40,7 +40,9 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         max_faces: 0,
         ..config
     });
-    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    let plan = config
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
     each_seed(|seed| {
         let _sim = Sim::new(seed);
         let session =
