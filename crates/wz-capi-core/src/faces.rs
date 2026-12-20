@@ -12127,10 +12127,6 @@ mod face_up_order_tests {
     /// (`announce_keyexpr_locked`, `face_up_replayed`, `retract_keyexpr_locked`), or a set taken
     /// for every link by the key alone (`declare_keyexpr_on`).
     #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "debt: a key's hold keeps its declaration's count as an integer address (session_tables.rs:1681, 3955); the decl lane restores this test"
-    )]
     async fn a_key_on_a_set_is_written_to_the_links_of_its_set_alone() {
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
         let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
