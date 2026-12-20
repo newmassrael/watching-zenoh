@@ -222,7 +222,9 @@ One stage was added to `DispatchStage`, `OfGroup`: a group is offered each messa
 where a link is sent its own, and its sender waits for the link's room where it stands, the group
 having no peer whose acknowledgement ends the wait.
 
-Read at `4dcfe768c4` over main `1bbd4f667f`: api -1,845, pdef -1,326, nostd -16, RAM +0 in each. The
+Read at `fdc478ee5c` over main `bb10d98c37`: api -1,861, pdef -1,310, nostd +0, RAM +0 in each. The
+ring a group's link sends from is the group's own, of the group's batch, claimed beside its receive
+buffer, so a link's slots keep the links' batch; over `1bbd4f667f` that cost -48 of the api. The
 bodies of `GroupTxCore` and its driver took 2,388 of the api. `GroupTx` grew by 1,215, most of it
 `join_at_once` 1,170, into which the JOIN's encoding went; `place_group_link` takes 1,038, and
 `place_actions` 697 is a body of its own, which `place_link_session` held inlined before.

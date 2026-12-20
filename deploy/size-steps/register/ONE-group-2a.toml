@@ -2,21 +2,23 @@ title = "a group sent on a link its row holds, the group's own transmit state go
 design = "docs/size/steps/group-by-the-links-bodies.md"
 section = "4.1"
 status = "branch"
-branch = "group-record-1220"
+branch = "group-ring-1221"
 change = "Ia50fadb0c4f5d2a7b227f00703d44dc2d9b90fd8"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "group-session-note-1220"
 # The send half of step 2 of ONE-group. Judged with the replacement, at ONE-group.
-# Measured at 4dcfe768c4 over 1bbd4f667f; ship is not measured. The bodies of GroupTxCore and its
+# Measured at fdc478ee5c over bb10d98c37; ship is not measured. The bodies of GroupTxCore and its
 # driver were 2,388 B of the api: the JOIN's encoding is written into join_at_once and the link's
 # record has a placing of its own, 1,038. The estimate's high end is the note's targets of the send
 # and the beacon, 2,530 to 250 and 888 to 950; no low end was set before it was read.
 # Static RAM +0; a group's row is 11,224 B, 240 under main's 11,464. A session's arena holds the
-# group's batch as a ring of the link, where the heap held it in a block made again at each join. The
-# links' slots are laid at the group's batch where that is the greater, 1,450 B with a UDP group.
+# group's batch as a ring of the group's link alone, of the group's batch and at most its widest
+# datagram (1,450 B over UDP, 1,494 over raw Ethernet), where the heap held it in a block made again
+# at each join; the links' slots keep the links' batch. Where the links' records are their
+# pipeline's, the group's are there too.
 # GroupRow::place went with this half. Left of step 2, the receive half: join_group,
 # GroupPlace::open, GroupPump and GroupRows, 16,759 B of the api to 3,690.
 estimate = [0, 2218]
-measured = ["nostd=-16", "pdef=-1326", "api=-1845"]
+measured = ["nostd=+0", "pdef=-1310", "api=-1861"]
 deletes = ["GroupTxCore::push_riding", "GroupTxCore::offer_reply_body", "GroupTxCore::join_at_once", "GroupTxCore::send_unframed", "GroupTxCore::own_sends", "TxWire::offer", "GroupSide", "GroupCore", "ClockPace"]
