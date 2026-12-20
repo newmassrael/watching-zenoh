@@ -13,17 +13,6 @@
 //! (`wz_session_mcu::group_drive::GroupTransmit`), the shared stage, and the tokio engine's
 //! pipeline. Nothing here frames a datagram.
 
-#[cfg(all(
-    feature = "alloc",
-    not(feature = "transport-tx-lend"),
-    any(
-        feature = "codec-push",
-        all(feature = "codec-declare", wz_data_send),
-        feature = "codec-response-final"
-    )
-))]
-use alloc::vec::Vec;
-
 // R311y227 — the per-priority multicast conduit send-side band type, named by what a group
 // publishes on a band of its publisher's: a build that publishes nothing names it qualified.
 #[cfg(all(
@@ -31,33 +20,6 @@ use alloc::vec::Vec;
     any(feature = "alloc", feature = "transport-tx-lend")
 ))]
 use crate::qos::Priority;
-
-/// The bytes `body` encodes to, zero for one its encoder refuses, which its push refuses with the
-/// same error. Asked only where a frame is sized by it (`transport_tx::size_hint`), as a link asks
-/// it, so a lend-only build writes each message once.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        all(feature = "codec-declare", wz_data_send),
-        feature = "codec-response-final"
-    )
-))]
-fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> usize {
-    #[cfg(feature = "transport-tx-lend")]
-    {
-        crate::tx_buf::encoded_len(body)
-    }
-    // A build whose encoders write a vector counts by writing one.
-    #[cfg(not(feature = "transport-tx-lend"))]
-    {
-        let mut bytes = Vec::new();
-        match body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes)) {
-            Ok(()) => bytes.len(),
-            Err(_) => 0,
-        }
-    }
-}
 
 /// `f` handed `interest`, an interest written in place ([`crate::lent_control`]), as a
 /// message lent for the call: framed as the owned `Interest` is.
@@ -72,7 +34,7 @@ pub fn multicast_tx_interest<R>(
         crate::sample::QosLevel::DEFAULT,
         true,
         crate::interest_build::asked_once(interest.header()),
-        crate::transport_tx::size_hint(|| encoded_size(&body)),
+        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
         &body,
     ))
 }
@@ -92,7 +54,7 @@ pub fn multicast_tx_declaration<R>(
     f(&crate::transport_tx::OutboundMessage::declaration(
         written.qos(),
         true,
-        crate::transport_tx::size_hint(|| encoded_size(&written)),
+        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&written)),
         &written,
     ))
 }
@@ -111,7 +73,7 @@ pub fn multicast_tx_response_final<R>(
     f(&crate::transport_tx::OutboundMessage::response_final(
         qos,
         true,
-        crate::transport_tx::size_hint(|| encoded_size(&body)),
+        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
         &body,
     ))
 }
@@ -127,7 +89,6 @@ pub fn multicast_tx_reply_parts<R>(
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let writer = crate::lent_response::ResponseWriter::new(*parts).ok()?;
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     // Counted as the owned `Response` the same parts build is.
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::reply_parts_stats_class(parts);
@@ -138,7 +99,7 @@ pub fn multicast_tx_reply_parts<R>(
         true,
         crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
-        &body,
+        &writer,
     )))
 }
 
@@ -152,7 +113,6 @@ pub fn multicast_tx_request<R>(
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::get_stats_class(writer, |_| None);
     #[cfg(not(feature = "transport-stats"))]
@@ -163,7 +123,7 @@ pub fn multicast_tx_request<R>(
         // Counted by the writer's one layout laid out into nothing, as a link's get is.
         crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
-        &body,
+        writer,
     ))
 }
 
@@ -188,8 +148,8 @@ pub fn multicast_tx_publication<R>(
     let qos = crate::sample::QosLevel::DEFAULT;
     let crate::declare_form::GroupKey { mapping_id, suffix } = key;
     let run = crate::byte_run::RunRef::of(value);
-    let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
-        crate::lent_push::write_publication(sink, mapping_id, suffix, kind, &run, meta)
+    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+        crate::lent_push::write_publication(out, mapping_id, suffix, kind, &run, meta)
     };
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::publication_stats_class(
@@ -210,7 +170,7 @@ pub fn multicast_tx_publication<R>(
         // runs once, into the frame; one a field rides is counted by a run of the writer.
         crate::transport_tx::size_hint(|| {
             crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta)
-                .unwrap_or_else(|| encoded_size(&body))
+                .unwrap_or_else(|| crate::tx_buf::encoded_len(&body))
         }),
         class,
         &body,
@@ -233,19 +193,8 @@ pub fn multicast_tx_frames(
     #[cfg(feature = "transport-fragmentation")]
     {
         crate::owned_send::with_send(send, params.policy.declare_qos_ext(), |message| {
-            #[cfg(feature = "transport-tx-lend")]
-            let body_len = crate::tx_buf::try_encoded_len(message.body);
-            #[cfg(not(feature = "transport-tx-lend"))]
-            let body_len = {
-                let mut buf = Vec::new();
-                let written = {
-                    let mut sink = crate::tx_buf::TxSink::new(&mut buf);
-                    message.body.write_body(&mut sink)
-                };
-                written.map(|()| buf.len())
-            };
             // A body the codec cannot write is refused by the push itself; one frame is asked.
-            body_len.map_or(1, |len| {
+            crate::tx_buf::try_encoded_len(message.body).map_or(1, |len| {
                 crate::frame_encode::chain_frames(len, params.frame_budget(datagram))
             })
         })
@@ -439,7 +388,10 @@ pub fn multicast_tx_offer_encoded<R>(
         // A borrowed offer is a Put, which no form reads.
         let _ = form;
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
-        let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
+        let body = |out: &mut crate::tx_buf::Layout<'_>| {
+            let Ok(()) = push.encode(out);
+            Ok(())
+        };
         Some(f(&crate::transport_tx::OutboundMessage::publication(
             offer.priority,
             offer.reliable,
@@ -571,7 +523,7 @@ mod push_tests {
     /// The bytes `body` writes.
     fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+        crate::tx_buf::over_vec(&mut bytes, |out| body.write_body(out))
             .expect("the message encodes");
         bytes
     }
@@ -708,8 +660,7 @@ mod push_tests {
             unreachable!("a put is a Push");
         };
         let mut own: Vec<u8> = Vec::new();
-        push.encode(&mut crate::tx_buf::TxSink::new(&mut own))
-            .expect("the message encodes");
+        let Ok(()) = push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut own));
         assert!(!own.is_empty(), "CONTROL: the Put has bytes");
         assert_eq!(
             with_send(&send, crate::policy::DeclareQosExt::Stamped, |m| written(
@@ -722,9 +673,8 @@ mod push_tests {
             let qos = crate::sample::QosLevel::DEFAULT;
             let response_final = crate::response_final_build::build_response_final(7, qos);
             let mut own: Vec<u8> = Vec::new();
-            response_final
-                .encode(&mut crate::tx_buf::TxSink::new(&mut own))
-                .expect("the message encodes");
+            let Ok(()) =
+                response_final.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut own));
             let last = OwnedSend::reliable(NetworkMessage::ResponseFinal(response_final));
             assert_eq!(
                 with_send(&last, crate::policy::DeclareQosExt::Stamped, |m| written(
@@ -990,8 +940,7 @@ mod group_declarations_written_from_parts {
     /// The bytes `body` writes.
     fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
-            .expect("written");
+        crate::tx_buf::over_vec(&mut bytes, |out| body.write_body(out)).expect("written");
         bytes
     }
 
@@ -1020,8 +969,7 @@ mod group_declarations_written_from_parts {
         let form = crate::policy::DeclareQosExt::Stamped;
         let wrote = multicast_tx_declaration(form, declaration, |m| {
             let mut bytes = Vec::new();
-            m.body
-                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+            crate::tx_buf::over_vec(&mut bytes, |out| m.body.write_body(out))
         });
         wrote == Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
     }
@@ -1121,7 +1069,10 @@ mod group_declarations_written_from_parts {
         for (kind, _) in kinds() {
             for key in keys() {
                 let owned = retracted(kind, 5, key);
-                let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
+                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    let Ok(()) = owned.encode(out);
+                    Ok(())
+                });
                 let named = crate::lent_control::NamedKeyexpr::new(
                     key.mapping_id,
                     key.suffix.unwrap_or(""),
@@ -1165,7 +1116,10 @@ mod group_declarations_written_from_parts {
             for key in keys() {
                 let (kind, complete) = what;
                 let owned = announced(what, 5, key);
-                let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
+                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    let Ok(()) = owned.encode(out);
+                    Ok(())
+                });
                 let bytes = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
                     &kind.declared(5, key.mapping_id, key.suffix, complete),
@@ -1203,7 +1157,10 @@ mod group_declarations_written_from_parts {
                 ),
             ];
             for (declaration, owned) in cases {
-                let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
+                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    let Ok(()) = owned.encode(out);
+                    Ok(())
+                });
                 let (bytes, framing) = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
                     &declaration,
@@ -1270,7 +1227,10 @@ mod group_declarations_written_from_parts {
                     reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
                 })
                 .expect("an owned reply");
-                let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
+                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    let Ok(()) = owned.encode(out);
+                    Ok(())
+                });
                 let reply = LentDeclaration::TokenReply {
                     token_id,
                     keyexpr,
@@ -1355,7 +1315,10 @@ mod group_declarations_written_from_parts {
         for reply in answers(&long) {
             let owned =
                 owned_answer(reply, crate::policy::DeclareQosExt::Stamped).expect("an owned reply");
-            let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
+            let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
+                let Ok(()) = owned.encode(out);
+                Ok(())
+            });
             let (bytes, framing) =
                 multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &reply, |m| {
                     (written(m.body), m.outbound)
@@ -1471,8 +1434,7 @@ mod group_publications_written_from_parts {
     /// The bytes `body` writes.
     fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
-            .expect("written");
+        crate::tx_buf::over_vec(&mut bytes, |out| body.write_body(out)).expect("written");
         bytes
     }
 

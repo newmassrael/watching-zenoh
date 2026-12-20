@@ -606,7 +606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.close_held() {
             return Err(ProgramTaskRefused::Closed);
         }
-        let run = self.reader_run.load(Ordering::Acquire);
+        let run = self.run_now();
         let mut held = lock(&task.held);
         drop(reader);
         if held.run.is_some() {
@@ -648,7 +648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             run
         };
         let ran = match self.hold() {
-            Some(engine) if self.reader_run.load(Ordering::Acquire) == run => {
+            Some(engine) if self.run_now() == run => {
                 engine.run_task(index, run);
                 Ok(())
             }
@@ -701,7 +701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a task of the run `run` turns on: the run is current and the session open.
     fn runs_in(&self, run: usize) -> bool {
-        self.reader_run.load(Ordering::Acquire) == run && !self.closed.load(Ordering::Acquire)
+        self.run_now() == run && !self.closed.load(Ordering::Acquire)
     }
 
     /// The body of the lease task `index` in the run `run`: a turn of its path's keep-alives

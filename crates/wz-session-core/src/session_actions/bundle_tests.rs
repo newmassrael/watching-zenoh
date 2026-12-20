@@ -1927,14 +1927,14 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                 let (actions, sent) = (Arc::clone(&actions), Arc::clone(&sent));
                 spawn_fn(move || {
                     let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
-                    let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                    let holding = |out: &mut crate::tx_buf::Layout<'_>| {
                         switch_point();
                         crate::tx_buf::WireWrite::write_wire(
                             &crate::lent_control::ResponseFinalOf {
                                 request_id: 9,
                                 qos: blocking,
                             },
-                            sink,
+                            out,
                         )
                     };
                     let len = crate::transport_tx::size_hint(|| {
@@ -1943,10 +1943,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let dispatched = actions.dispatch_network_message_at(
                         super::DispatchStage::Fresh,
                         crate::transport_tx::OutboundMessage::response_final(
-                            blocking,
-                            true,
-                            len,
-                            super::as_encoder(&holding),
+                            blocking, true, len, &holding,
                         ),
                     );
                     sent.store(dispatched.is_ok(), Ordering::SeqCst);
@@ -11990,7 +11987,7 @@ mod group_tx_tests {
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use sce_forge_runtime::codec::{CodecError, SceSink};
+    use sce_forge_runtime::codec::CodecError;
 
     use super::PlainRuntime;
     use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, SessionRuntime};
@@ -11999,7 +11996,6 @@ mod group_tx_tests {
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
     use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
-    use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
     /// A group's send socket that keeps each datagram it is handed, or, once its writer is gone,
@@ -12111,8 +12107,9 @@ mod group_tx_tests {
         size: 2,
     };
 
-    fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
-        sink.write_bytes(&[0xAA, 0xBB])
+    fn body(out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+        out.bytes(&[0xAA, 0xBB]);
+        Ok(())
     }
 
     /// A message leaves as one reliable frame of the group's first number on its one link, and
@@ -12257,7 +12254,10 @@ mod group_tx_tests {
     #[test]
     fn a_message_past_the_budget_leaves_as_a_chain_of_numbers() {
         let payload = [0x5a; 200];
-        let long = |sink: &mut TxSink<'_>| sink.write_bytes(&payload);
+        let long = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&payload);
+            Ok(())
+        };
         let (group, socket) = group_of(GroupTxLimits {
             frame_budget: 64,
             ..limits()
@@ -12292,7 +12292,10 @@ mod group_tx_tests {
     #[test]
     fn a_compressing_group_sends_each_frame_as_a_batch() {
         for (payload, shrinks) in [(&[0x5a; 600][..], true), (&[0x5a][..], false)] {
-            let write = |sink: &mut TxSink<'_>| sink.write_bytes(payload);
+            let write = |out: &mut crate::tx_buf::Layout<'_>| {
+                out.bytes(payload);
+                Ok(())
+            };
             let message = Outbound {
                 size: payload.len(),
                 ..PUT
@@ -12357,7 +12360,7 @@ mod group_tx_tests {
     #[test]
     fn a_message_its_body_refuses_is_answered_as_the_place_refused_it() {
         let (group, socket) = group();
-        let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
+        let refuses = |_: &mut crate::tx_buf::Layout<'_>| Err(CodecError::InvalidUtf8);
         assert!(matches!(
             group.send(PUT, &refuses),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
@@ -12460,9 +12463,9 @@ mod group_tx_tests {
         let (group, _socket) = group();
         assert!(!group.sending(), "no sender at rest");
         let inside = core::cell::Cell::new(false);
-        let probe = |sink: &mut TxSink<'_>| {
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| {
             inside.set(group.sending());
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &probe), Ok(PushOutcome::Pushed)));
         assert!(inside.get(), "the sender held its conduit while it wrote");
@@ -12635,11 +12638,11 @@ mod group_tx_tests {
         };
         let waited = core::cell::Cell::new(None);
         let at_once = core::cell::Cell::new(None);
-        let holding = |sink: &mut TxSink<'_>| {
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
             waited.set(group.send(droppable, &body).ok());
             at_once.set(group.send_at_once(droppable, &body).ok());
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
         (waited.take(), at_once.take())
@@ -12673,12 +12676,12 @@ mod group_tx_tests {
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
         let probed = core::cell::Cell::new(None);
-        let holding = |sink: &mut TxSink<'_>| {
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
             let written = core::cell::Cell::new(false);
-            let probe_body = |sink: &mut TxSink<'_>| {
+            let probe_body = |out: &mut crate::tx_buf::Layout<'_>| {
                 written.set(true);
-                body(sink)
+                body(out)
             };
             let pushed = group.route().push(
                 ConduitTake::Once,
@@ -12704,7 +12707,7 @@ mod group_tx_tests {
                 &probe_body,
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
         assert_eq!(
@@ -12908,12 +12911,13 @@ mod offered_push {
 mod room_ask {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::{params, PlainRuntime, StillClock};
     use crate::link::{
-        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot, TxSlotGrant,
+        BoxedLinkDriver, LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot,
+        TxSlotGrant,
     };
     use crate::qos::Priority;
     use crate::reliability::Reliability;
@@ -12923,8 +12927,11 @@ mod room_ask {
     /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
     /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
-    /// slot to every ask, and keeps each frame sent.
+    /// slot to every ask, and keeps each frame sent. While `untaken` is set its stream takes no byte
+    /// of a frame and the link lets each go, counted in `let_go`.
     struct RoomLink {
+        untaken: AtomicBool,
+        let_go: AtomicUsize,
         room: AtomicBool,
         free_frames: usize,
         frees_on_wait: bool,
@@ -12936,6 +12943,8 @@ mod room_ask {
     impl RoomLink {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
+                untaken: AtomicBool::new(false),
+                let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
                 free_frames: 0,
                 frees_on_wait: false,
@@ -12950,6 +12959,8 @@ mod room_ask {
         #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
         fn first_only(frees_on_wait: bool) -> Arc<Self> {
             Arc::new(Self {
+                untaken: AtomicBool::new(false),
+                let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
                 free_frames: 1,
                 frees_on_wait,
@@ -13029,6 +13040,10 @@ mod room_ask {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            if self.untaken.load(Ordering::SeqCst) {
+                self.let_go.fetch_add(1, Ordering::SeqCst);
+                return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.sent.lock().expect("the sends").push(written);
             LinkSendOutcome::Sent
@@ -13136,6 +13151,71 @@ mod room_ask {
                 "nothing is handed back ({named:?})"
             );
         }
+    }
+
+    /// A session whose sends end in their call, expiring as `keeps` says
+    /// (`tx-expiry-keeps-session`), over a link whose stream takes nothing.
+    fn untaken(
+        keeps: bool,
+    ) -> (
+        Arc<RoomLink>,
+        Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
+    ) {
+        let link = RoomLink::new(true);
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = keeps;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+            sink, params, StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        link.untaken.store(true, Ordering::SeqCst);
+        (link, actions)
+    }
+
+    /// A put whose frame its link's stream took no byte of for the link's whole wait costs what one
+    /// its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
+    /// its sender told, no close is ordered, and the next put leaves; its number is the one after
+    /// the dropped frame's, which is spent as zenoh-pico's is. Not kept, a close for congestion is
+    /// ordered. CONTROL: the put was handed over. Turned red by a put answered sent under the
+    /// policy that tells its sender, by a close it did not ask for, or by a number used twice.
+    #[test]
+    fn a_put_its_stream_took_nothing_of_is_settled_by_the_expiry_policy() {
+        for keeps in [true, false] {
+            let (link, actions) = untaken(keeps);
+            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+            let answer = put();
+            assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+            assert_eq!(actions.congestion_close_ordered(), !keeps);
+            if !keeps {
+                continue;
+            }
+            assert_eq!(answer, Some(Err(SendWireError::Expired)));
+            link.untaken.store(false, Ordering::SeqCst);
+            assert_eq!(put(), Some(Ok(())));
+            let sent = link.sent();
+            assert_eq!(sent.len(), 1, "the put behind it left");
+            // The second byte of a frame is its SN while it is below 128.
+            assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+        }
+    }
+
+    /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
+    /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
+    /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
+    /// that goes on behind a fragment its link let go.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
+        let (link, actions) = untaken(true);
+        let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
+        assert_eq!(put(), Some(Err(SendWireError::Expired)));
+        assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
+        assert!(link.sent().is_empty());
+        link.untaken.store(false, Ordering::SeqCst);
+        assert_eq!(put(), Some(Ok(())));
+        assert!(link.sent().len() > 1, "CONTROL");
     }
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
@@ -17012,9 +17092,9 @@ mod ring_lend {
     impl crate::tx_buf::WireWrite for Put<'_> {
         fn write_wire(
             &self,
-            sink: &mut crate::tx_buf::TxSink<'_>,
+            out: &mut crate::tx_buf::Layout<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-            head().write(sink, &crate::byte_run::RunRef::of(self.value))
+            head().write(out, &crate::byte_run::RunRef::of(self.value))
         }
     }
 
@@ -17142,7 +17222,9 @@ mod ring_lend {
         let link = Ring::new(LinkRoom::Congested);
         let group = group(&link);
         let route = group.route();
-        let three = lent_write(|buf| crate::tx_buf::TxBuf::append(buf, &[7, 8, 9]));
+        let three = lent_write(|room: &mut [u8]| {
+            crate::tx_buf::over_slice(room, crate::tx_buf::kept_body(&[7, 8, 9]))
+        });
         let sent = route.send_lent_on(
             route.own,
             Reliability::Reliable,
@@ -17159,7 +17241,7 @@ mod ring_lend {
             link.memory.lock().expect("the record")[..5],
             [0, 0, 7, 8, 9]
         );
-        let refused = lent_write(|_| Err(CodecError::InvalidUtf8));
+        let refused = lent_write(|_: &mut [u8]| Err(CodecError::InvalidUtf8));
         let sent = route.send_lent_on(
             route.own,
             Reliability::Reliable,

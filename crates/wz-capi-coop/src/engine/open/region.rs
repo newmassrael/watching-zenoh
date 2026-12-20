@@ -193,8 +193,6 @@ pub(in crate::engine) fn lend_session<
         // count is of.
         unsafe { lend_wake(links, arena.wake_place(at)) }?;
     }
-    #[cfg(feature = "app-transport")]
-    let waits = session_waits(links, handles)?;
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().laid(&laid);
@@ -441,6 +439,10 @@ pub(in crate::engine) fn lend_session<
     if let Some(queues) = program_queues {
         links.lend_program_queues(queues);
     }
+    // Taken of the links once their rows and their wake are lent, so what the waits keep of either
+    // is the session's. A refusal here lets go of the links, whose lease withdraws the rows.
+    #[cfg(feature = "app-transport")]
+    let waits = session_waits(links, handles)?;
     #[cfg(feature = "app-transport")]
     links.count_rows(plan.links(), crate::arena::ports_of(config));
     // The links' receive cells the engine shares, read before the links are lent the records.

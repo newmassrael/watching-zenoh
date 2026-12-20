@@ -276,7 +276,7 @@ driven-reader = ["threads"]
 # nothing (`ReaderSeat`). The feature puts `on` in the domain of the session's policy of the same
 # name (`wz-session-core`'s `carries-concurrent-reads`), and only a session whose policy is on
 # reads beside another read of the program's or beside the read task; one whose policy is off keeps
-# one reader as above, the read task's threads being one reader. The pico ABI's capability of the
+# one reader as above, the read task's one thread. The pico ABI's capability of the
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
@@ -327,7 +327,8 @@ reassembly-router = ["wz-session-core/carries-reassembly-router"]
 grow-with-peers = ["std", "wz-runtime-coop/growing-chains"]
 # `growing-chains`: `grow-with-peers`, by the name of the chains it grows.
 growing-chains = ["grow-with-peers"]
-# `read-team`: the library's read task is a team of threads (`src/engine.rs`), so the faces of
+# `read-team`: the library's read task is a team of threads (`src/engine.rs`) in a session whose
+# `concurrent-reads` policy is on, one thread in one whose policy is off, so the faces of
 # two peers are stepped, their callbacks run, at once: upstream's receive tasks, one a link, on a
 # runtime of worker threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
 # Where the session takes faces and its stack makes readiness sets, one thread sits in the
@@ -1201,6 +1202,11 @@ group-host = ["group", "dep:wz-runtime-posix"]
 # (`host_serial`): the lines of `wz-runtime-posix`'s `serial`, ttys on Linux, Android and macOS and
 # COM ports on Windows, placed beside the sockets as every ABI places them.
 serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
+# The test of a session over `ws/` links composed beside the host's sockets (`tests::host_ws`), which
+# no library of the engine names: the WebSocket link keeps what its stream does not take
+# (`wz-runtime-coop/keeps-rest`), so a test build that always held it would run none of the tests over
+# the links of a library that names no `reader-never-waits`.
+ws-link-tests = ["dep:wz-runtime-posix", "wz-runtime-posix/ws"]
 # The `unixpipe/` links an ABI composes over the host's named FIFOs beside the links of its sockets
 # (`host_unixpipe`): the FIFOs of `wz-runtime-posix`'s `unixpipe`, on Linux, Android and macOS,
 # placed beside the sockets as every ABI places them. Inert on Windows, which has no named FIFO, as
@@ -1963,11 +1969,11 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 rcgen = "0.13"
 rustls = { workspace = true, features = ["ring", "std"] }
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
-# accepts, which the engine itself never is, and holds a queryable a get asks. Its `ws/` and
+# accepts, which the engine itself never is, and holds a queryable a get asks. Its
 # `unixsock-stream/` links are composed beside the host's as an ABI composes them
-# (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
+# (`tests::host_unixsock`); its `ws/` links are a build's of its own (`ws-link-tests`). On Windows a read team's owners wait on ports of their
 # own (`owner-ports`), as the presets with `read-team` build them.
-wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["unixsock-stream", "owner-ports"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

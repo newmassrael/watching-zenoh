@@ -467,14 +467,14 @@ fn a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused() {
     );
 }
 
-/// A step's report reads its due and its links up under one hold of the session: at rest, the read
-/// takes the session's lock once (twice where a group's input is asked first, under a hold of its
-/// own), and counts the links up the session counts; once the session is closed it reads no links.
-/// The CONTROL is the count of the links up read on its own. Turned red by a report that takes
-/// the lock again for its links (`Session::report_read`), or that reads links past a close
-/// (`Session::next_due_ms_with`).
+/// A step's report of a session that joined no group takes the session's lock not once where each
+/// hold leaves the session's due beside the lock (a build with threads that takes faces), and once
+/// elsewhere (twice where a group's input is asked first, under a hold of its own); it counts the
+/// links up the session counts, and once the session is closed it reads no links. The CONTROL is
+/// the count of the links up read on its own. Turned red by a report that takes the lock for its
+/// links or its due, or that reads links past a close (`Session::report_read`).
 #[test]
-fn a_step_report_reads_its_due_and_its_links_under_one_hold() {
+fn a_step_report_reads_its_due_and_its_links_with_no_hold_of_their_own() {
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::Held);
     let engine = sim.open(sim.config());
@@ -483,18 +483,85 @@ fn a_step_report_reads_its_due_and_its_links_under_one_hold() {
     assert_eq!(engine.links_up(), 1, "CONTROL: one link up");
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     let before = takes();
-    let (due_ms, links) = engine.report_read();
+    let (due_ms, links) = engine.report_read(0);
     let holds = takes() - before;
     assert_eq!(links, Some(1), "the report counts the link up");
     assert!(due_ms > 0, "a session at rest is due later: {due_ms}");
     assert_eq!(
         holds,
-        1 + usize::from(cfg!(feature = "group")),
-        "the report holds the session once"
+        if cfg!(all(
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        )) {
+            0
+        } else {
+            1 + usize::from(cfg!(feature = "group"))
+        },
+        "the holds the report makes"
     );
     SessionDrive::close(&*engine);
-    let (_, links) = engine.report_read();
+    let (_, links) = engine.report_read(0);
     assert_eq!(links, None, "a closed session reads no links");
+}
+
+/// A step with nothing to do, its report among it, takes the session not once and reads the clock
+/// once; one that waits reads it once more, after its wait. The CONTROL is the link up, and the
+/// waits each step made. Turned red by a step that takes the session to ask its dials
+/// (`Session::ask_dials_at_step`) or for its report (`Session::report_read`), and by a pass or a
+/// report that reads the clock again where the step did not wait (`Session::pump_wait`).
+#[cfg(all(feature = "threads", feature = "listen"))]
+#[test]
+fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    // A reading of 0 is the report's word for none, where the world's clock begins.
+    sim.advance_ms(1);
+    // A step keeps the entries its wait put for the next.
+    let _ = engine.step_reported(0);
+    let takes = || engine.takes.core.load(Ordering::SeqCst);
+    let held = takes();
+    let _ = engine.faces_up();
+    assert_eq!(takes() - held, 1, "CONTROL: a hold is counted");
+    let (held, read) = (takes(), engine.clock_reads());
+    let report = engine.step_reported(0).expect("steps");
+    assert_eq!(takes() - held, 0, "the step takes the session");
+    assert_eq!(report.faces_up, 1, "CONTROL: the link is up");
+    assert!(report.next_due_ms > 0, "CONTROL: nothing is due");
+    assert_eq!(engine.clock_reads() - read, 1, "a step that did not wait");
+    let read = engine.clock_reads();
+    let report = engine.step_reported(1).expect("steps");
+    assert_eq!(report.faces_up, 1);
+    assert_eq!(engine.clock_reads() - read, 2, "a step that waited");
+}
+
+/// A read task armed for the program's thread reads as running until it is withdrawn, each time one
+/// is armed, and no step is made beside it. Turned red by an arm that leaves the run's bit unset
+/// (`Session::begin_run`), or a withdrawal that leaves it (`Session::run_ended`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_task_armed_reads_as_running_until_it_is_withdrawn_and_again_once_armed() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    for _ in 0..2 {
+        assert!(!SessionDrive::read_task_is_running(&*engine));
+        engine.arm_program_reader().expect("the task is armed");
+        assert!(
+            SessionDrive::read_task_is_running(&*engine),
+            "an armed task serves the session"
+        );
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::ReadTaskRuns)
+        );
+        engine
+            .cancel_program_reader()
+            .expect("the task is withdrawn");
+    }
+    assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
 }
 
 /// A step is refused while the read task runs, and steps again once it is stopped; a step of a

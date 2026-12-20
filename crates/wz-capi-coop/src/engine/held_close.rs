@@ -160,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         if begins {
             let _reader = lock(&self.reader);
-            self.reader_run.fetch_add(1, Ordering::AcqRel);
+            self.end_run();
         }
         Ok(call)
     }

@@ -1,0 +1,13 @@
+title = "one read, step 1: a read whose wait found nothing ends at its wait"
+design = "docs/design/one-read.md"
+section = "3.5"
+status = "branch"
+branch = "one-read-seat"
+change = "I3ffa5ef6614f6beec1ef14fe40663b70469064d0"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Grew the api by 446 alone (seat_wait +304, Session::pump +121, row_turn +19), read at 1dc2de6cf2.
+# It lands with one-read-2a, which pays it back: the two together over main are in that row.
+deletes = ["Session::whole_bound_ends", "wait_left_us", "Waited::spent", "Waited::found_any"]
+after = ["one-drive-3b"]

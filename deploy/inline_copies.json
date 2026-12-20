@@ -1166,10 +1166,6 @@
         "copies": 26,
         "bytes": 770
       },
-      "wz_session_core::multicast_tx::encoded_size": {
-        "copies": 19,
-        "bytes": 766
-      },
       "portable_atomic::imp::core_atomic::load": {
         "copies": 87,
         "bytes": 765
