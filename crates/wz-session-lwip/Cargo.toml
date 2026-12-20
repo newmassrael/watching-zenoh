@@ -353,7 +353,7 @@ adminspace-fixed = [
 # TimeSource trait surface (with_mutex_mut, now_monotonic_ms). alloc +
 # session-unicast pull the SessionRuntime binding (Stage 4a) so
 # SessionLinkActions<CoopRuntime<C>, CoopTime<C>> composes.
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "endpoint-metadata"] }
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "endpoint-metadata", "keeps-rest"] }
 # §5.C link tier: LwipUdpSocket / SessionRxSocket / bind_session_rx /
 # LwipLink. Empty without lwip_real_build (host/WZ_LWIP_PORT only).
 wz-link-lwip = { path = "../wz-link-lwip", features = ["coop"] }

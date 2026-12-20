@@ -690,6 +690,10 @@ path = "docs/size/steps/in-build.md"
 about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table; complete when no row is kept because its tests read every value and every other kept row states the reason of its kind"
 
 [[document]]
+path = "docs/size/steps/links-pico.md"
+about = "the links job as zenoh-pico's: every call of a link ends in the call, one send, one open, one close; structural replacement LNK"
+
+[[document]]
 path = "docs/size/steps/links-open.md"
 about = "the links job's open: one connect, one claim after the socket, one datagram open; structural replacement links-open"
 

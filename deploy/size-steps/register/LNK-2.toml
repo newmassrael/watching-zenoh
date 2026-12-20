@@ -1,0 +1,11 @@
+title = "no write is owed above the link: no hold of its own, no count in the faces"
+design = "docs/size/steps/links-pico.md"
+section = "7"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Estimated from the line tables of main 88695c4b12.
+estimate = [800, 2500]
+deletes = ["StreamFlow::write_owed", "StreamFlow::tx_slot_abort", "StreamFlow::end_for_failed_write", "LinkBody::send_blocking", "LinkBody::tx_last", "LinkBody::fact_write_owed_now", "LinkBody::fact_owes_write_if_free", "TxRegion::lend", "TxRegion::slotted", "TxRegion::discard", "net::poll_writable", "faces::told_owes", "Session::batch_written"]
+after = ["LNK-1"]
