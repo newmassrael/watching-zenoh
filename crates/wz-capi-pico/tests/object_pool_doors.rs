@@ -42,8 +42,8 @@ use wz_capi_pico::object_pool::{
     zext_object_pool_class_t, zext_object_pool_counts_t, zext_object_pool_get_class,
     zext_object_pool_get_kind, zext_object_pool_kind_t, zext_object_pool_release,
     zext_object_pool_reserve, zext_object_pool_storage_size, ZEXT_OBJECT_POOL_CLASSES,
-    ZEXT_OBJECT_POOL_KINDS, ZEXT_OBJECT_POOL_KIND_KEYEXPR, ZEXT_OBJECT_POOL_KIND_PAYLOAD,
-    ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SESSION,
+    ZEXT_OBJECT_POOL_KINDS, ZEXT_OBJECT_POOL_KIND_CONFIG, ZEXT_OBJECT_POOL_KIND_KEYEXPR,
+    ZEXT_OBJECT_POOL_KIND_PAYLOAD, ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SESSION,
 };
 use wz_capi_pico::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -93,6 +93,12 @@ fn arena() -> zext_object_pool_kind_t {
 /// The slots of the size classes in use and the bytes the payload arena's blocks hold.
 fn held() -> (usize, usize) {
     (in_use(), arena().in_use)
+}
+
+/// The bytes the marks of `slots` slots take beside them: a bit for each, set while it is out, in
+/// whole alignments of a slot.
+fn marks_of(slots: usize) -> usize {
+    slots.div_ceil(8).next_multiple_of(16)
 }
 
 /// The bytes a region holds after `pools` bytes of pools: the block of the process's instruments
@@ -311,16 +317,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(bytes - slots_only, counts.payload_bytes);
         // A config's slot is its own size where the build's config is larger than the largest
         // class, and no class reports it then.
-        let without_configs = zext_object_pool_counts_t {
-            configs: 0,
-            ..counts
-        };
-        let mut bare = 0usize;
-        assert_eq!(
-            zext_object_pool_storage_size(&without_configs, &mut bare),
-            Z_OK
-        );
-        let config_slot = bytes - bare;
+        let config_slot = kind(ZEXT_OBJECT_POOL_KIND_CONFIG).slot_bytes;
         let largest = classes()[ZEXT_OBJECT_POOL_CLASSES - 1].slot_bytes;
         let configs_reported = usize::from(config_slot <= largest);
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
@@ -333,7 +330,10 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let reported = configs_reported;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
-        let pools = laid + (1 - configs_reported) * config_slot + counts.payload_bytes;
+        let pools = laid
+            + (1 - configs_reported) * config_slot
+            + counts.payload_bytes
+            + marks_of(counts.configs);
         // The reservation is the bytes the door answered: the library's context at its head, on a
         // slot's alignment, then the pools and the tail after them.
         let head = bytes
@@ -594,7 +594,9 @@ unsafe fn region_arms(head: usize) {
 
     // ARM R2: placed, the payloads' bytes lie in the program's memory, and the third is refused.
     assert_eq!(zext_object_pool_place(base.cast(), needed, &counts), Z_OK);
-    let laid: usize = classes().iter().map(|class| class.bytes).sum::<usize>() + arena().bytes;
+    let laid: usize = classes().iter().map(|class| class.bytes).sum::<usize>()
+        + arena().bytes
+        + marks_of(slots());
     assert_eq!(arena().bytes, counts.payload_bytes);
     assert_eq!(
         needed,
