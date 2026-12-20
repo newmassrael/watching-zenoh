@@ -17039,6 +17039,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.seat.waiting()
     }
 
+    /// How many sits were made in the reader's seat (`seat::ReaderSeat::sits_made`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_leaders,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn sits_in_the_seat(&self) -> usize {
+        self.seat.sits_made()
+    }
+
     /// Wake the session's reads as a change of its own would (`Session::reader_wake`): the read
     /// that waits in its pass ends its wait, and a test whose reads wait for input past its end
     /// ends them so.

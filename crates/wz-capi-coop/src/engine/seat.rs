@@ -98,6 +98,9 @@ pub(super) struct ReaderSeat<T> {
     /// is a call of the system saved at every read.
     #[cfg(feature = "threads")]
     waiting: AtomicU32,
+    /// The sits made in the seat, which a test counts.
+    #[cfg(test)]
+    sits_made: core::sync::atomic::AtomicUsize,
 }
 
 // SAFETY: `own` is reached only through a `Seated`, and one is made only by a sit whose exchange
@@ -119,6 +122,8 @@ impl<T> ReaderSeat<T> {
             addr_of_mut!((*at.as_ptr()).sitter).write(AtomicUsize::new(NOBODY));
             #[cfg(feature = "threads")]
             addr_of_mut!((*at.as_ptr()).waiting).write(AtomicU32::new(0));
+            #[cfg(test)]
+            addr_of_mut!((*at.as_ptr()).sits_made).write(core::sync::atomic::AtomicUsize::new(0));
         }
     }
 
@@ -143,6 +148,19 @@ impl<T> ReaderSeat<T> {
     #[cfg(any(all(test, feature = "std"), all(wz_told_at_once, not(wz_in_place))))]
     pub(super) fn seated(&self) -> bool {
         self.sitter.load(Ordering::Relaxed) != NOBODY
+    }
+
+    /// How many sits were made in the seat.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_leaders,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn sits_made(&self) -> usize {
+        self.sits_made.load(Ordering::SeqCst)
     }
 
     /// How many readers wait for the seat now.
@@ -174,6 +192,8 @@ impl<T> ReaderSeat<T> {
 
     /// The calling thread sits in the seat it took (`Self::take`).
     fn sat<'s, M: SeatMonitor>(&'s self, monitor: &'s M, rank: RankHeld) -> Seated<'s, T, M> {
+        #[cfg(test)]
+        self.sits_made.fetch_add(1, Ordering::SeqCst);
         Seated {
             seat: self,
             monitor,

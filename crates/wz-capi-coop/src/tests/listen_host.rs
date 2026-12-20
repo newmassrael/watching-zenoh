@@ -1947,12 +1947,9 @@ fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
 }
 
 /// The read task of a session with one reader (its `concurrent-reads` policy off) sits in the
-/// reader's seat across its messages: a quiet pass turns its faces in the seat and keeps it for
-/// the next, so the seat's takes are those of the passes that did not stay (one that gathered its
-/// wait under the session's lock, looked at a face, or ended at a wait that found nothing), at
-/// most two sits and two stand-ups each. CONTROL: the session has one reader, and its passes
-/// waited on the seat. Turned red by a read that stands up after every pass
-/// (`Session::stays_seated` unread by `Session::lead_read`).
+/// reader's seat for its whole run: over its messages nobody sits in it again. CONTROL: the
+/// session has one reader, and its passes waited for input meanwhile. Turned red by a read that
+/// stands up after a pass (`ReaderBody::run` sitting for each read).
 #[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
 #[test]
 fn the_one_reader_of_a_session_keeps_its_seat_between_its_messages() {
@@ -1964,39 +1961,37 @@ fn the_one_reader_of_a_session_keeps_its_seat_between_its_messages() {
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
     put_one_by_one(&peer, &heard, WARM);
-    let counts = || one_reader_counts(&listener);
-    let before = counts();
+    let [_, waits] = one_reader_counts(&listener);
+    let sits = listener.sits_in_the_seat();
     put_one_by_one(&peer, &heard, WARM + PUTS);
-    let after = counts();
-    let [seat, others, on_seat]: [usize; 3] = core::array::from_fn(|at| after[at] - before[at]);
-    assert!(on_seat > 0, "CONTROL: the passes waited on the seat");
-    assert!(
-        seat <= 4 * (others + 1),
-        "{seat} takes for the seat over {PUTS} messages, {others} passes that did not stay, \
-         {on_seat} waits on the seat"
+    let [_, after] = one_reader_counts(&listener);
+    assert!(after > waits, "CONTROL: the passes waited for input");
+    assert_eq!(
+        listener.sits_in_the_seat(),
+        sits,
+        "nobody sat in the seat over {PUTS} messages"
     );
 }
 
-/// What the one reader of `listener` counted of its seat: its takes of the seat, its passes that
-/// did not stay in the seat (gathered under the session's lock, a face looked at, or ended at a
-/// wait that found nothing), and its waits past a look.
+/// What the one reader of `listener` counted of its passes: those that may take the session's
+/// lock (gathered under it, a face looked at, or ended at a wait that found nothing), and its
+/// waits past a look.
 #[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
-fn one_reader_counts(listener: &Engine) -> [usize; 3] {
+fn one_reader_counts(listener: &Engine) -> [usize; 2] {
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
     let takes = &listener.takes;
     [
-        listener.seat_holds(),
         read(&takes.pass_gathers) + read(&takes.face_turns) + read(&takes.bound_ends),
         read(&takes.waits_past_look),
     ]
 }
 
 /// The takes of the session's lock a session with one reader makes over its messages grow by one
-/// a message, the dispatch's, and by the passes that did not stay in the seat, not by a take of
-/// the seat for each message: over N messages the takes past N are bounded by those passes alone.
+/// a message, the dispatch's, and by the passes that may take it (`one_reader_counts`), not by a
+/// take for each message's read: over N messages the takes past N are bounded by those alone.
 /// CONTROL: the session has one reader, and at least one wait on the seat for every two
-/// messages. Turned red by a read that sits and stands up at every pass
-/// (`Session::lead_read` keeping no seat), two takes a message more.
+/// messages. Turned red by a sit or a stand-up that takes the lock at every pass, two takes a
+/// message more.
 #[cfg(all(
     wz_leaders,
     any(wz_owners, not(feature = "read-team")),
@@ -2019,7 +2014,7 @@ fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
     put_one_by_one(&peer, &heard, WARM + PUTS);
     listener.note_lock_sites(false);
     let after = one_reader_counts(&listener);
-    let [_, others, on_seat]: [usize; 3] = core::array::from_fn(|at| after[at] - before[at]);
+    let [others, on_seat]: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
     let sites = listener.lock_sites();
     let taken: usize = sites.iter().map(|site| site.2).sum();
     assert!(
@@ -2028,7 +2023,7 @@ fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
     );
     assert!(
         taken.saturating_sub(PUTS) <= 4 * (others + 1),
-        "{taken} takes of the lock for {PUTS} messages, {others} passes that did not stay: \
+        "{taken} takes of the lock for {PUTS} messages, {others} passes that may take it: \
          {sites:?}"
     );
 }
@@ -2100,7 +2095,7 @@ fn the_one_reader_holds_no_lock_before_the_next_receive() {
 /// whole run, and sits in it once the step the run ended in is done. A callback holds that step
 /// while one thread stops the task and another starts it. CONTROL: the run begun waits for the
 /// seat before the callback returns. The stop returns, and a put made after is heard, on a thread
-/// that is not the first run's. Turned red by a task that reads on past its run
+/// that is not the first run's. Turned red, as a stall, by a task that reads on past its run
 /// (`ReaderBody::run`), or by a stand-up that tells no waiting reader (`Seated::drop`).
 #[cfg(all(
     wz_leaders,
