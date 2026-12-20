@@ -293,7 +293,8 @@ def lane_units(lane: str) -> tuple[Unit, ...]:
         made = miri_inventory.made_units(ROOT)
     except (ValueError, miri_inventory.TomlError) as error:
         raise Refused(f"the interpreter's units were not made: {error}") from error
-    return UNITS + tuple(Unit(m.unit, m.crate, "args", m.args, lanes=MIRI, filters=m.filters) for m in made)
+    return UNITS + tuple(Unit(m.unit, m.crate, "args", m.args, lanes=MIRI, filters=m.filters, env=m.env)
+                         for m in made)
 
 
 def units_of(lane: str, units: tuple[Unit, ...] | None = None) -> list[Unit]:

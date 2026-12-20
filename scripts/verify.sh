@@ -240,8 +240,14 @@ test_lane() {
         test_args="$test_args${harness:+ $harness}"
         # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
         read -r -a ue <<<"$unit_env"
+        # An interpreter's unit of a member that links code strict provenance refuses runs under
+        # permissive provenance (`PERMISSIVE` in scripts/lib/miri_inventory.py).
+        local -a provenance=()
+        if [[ " ${ue[*]} " == *" WZ_MIRI_PROVENANCE=permissive "* ]]; then
+            provenance=("MIRIFLAGS=${MIRIFLAGS/-Zmiri-strict-provenance/-Zmiri-permissive-provenance}")
+        fi
         if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
-            env "${ue[@]}" "$@"; then
+            env "${ue[@]}" "${provenance[@]}" "$@"; then
             fail=1
         # Each filter is held to a test that passed under it: one whose tests the build left out,
         # or the interpreter ignores, reads nothing while the unit passes on the others'.
@@ -469,7 +475,8 @@ interpret() {
     select_args "$@"
     read_units miri none "${named[@]}"
     # Strict provenance: a pointer made from an integer has none, and a read through it is refused,
-    # so a place is reached only from a pointer that carries the provenance of what it points into.
+    # so a place is reached only from a pointer that carries the provenance of what it points into;
+    # a unit `test_lane` reads as permissive runs without it.
     local -x MIRIFLAGS="-Zmiri-ignore-leaks -Zmiri-strict-provenance"
     # The interpreter's standard library, built once into a directory of this lane's own and handed
     # to every unit. Left to each `cargo miri test`, each unit checks the shared default one, and

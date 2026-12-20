@@ -245,6 +245,18 @@ SET_BY_FEATURE: dict[tuple[str, str], str] = {
     ("wz-capi-coop", "wz_on_use"): "tables-on-use",
 }
 
+#: The members whose units run under permissive provenance, each with the library it links that
+#: strict provenance refuses: there a pointer made from an integer takes the provenance its address
+#: was exposed with, where strict provenance stops the run at the cast. A unit of one carries
+#: PERMISSIVE_ENV, which `scripts/verify.sh` reads as the flag.
+PERMISSIVE: dict[str, str] = {
+    # parking_lot_core's word lock keeps its queue's head in an integer (`word_lock.rs` @
+    # `(self & QUEUE_MASK) as *const ThreadData`), read by a thread that parks on any lock of the
+    # crate while another waits on the same bucket.
+    "wz-runtime-tokio": "parking_lot_core's word lock",
+}
+PERMISSIVE_ENV = "WZ_MIRI_PROVENANCE=permissive"
+
 
 def by_feature(crate: str, pred: Pred, table: dict[tuple[str, str], str] = SET_BY_FEATURE) -> Pred:
     """`pred` with each name `crate`'s build script sets from one feature read as that feature."""
@@ -807,6 +819,7 @@ class Made:
     crate: str
     args: tuple[str, ...]
     filters: tuple[str, ...]
+    env: tuple[str, ...] = ()
 
 
 def unit_name(extra: frozenset[str]) -> str:
@@ -827,8 +840,10 @@ def covered(member: Member, test: Test, written: list[Written]) -> bool:
     return False
 
 
-def assess(inv: Inventory, written: list[Written]) -> tuple[list[Made], list[tuple[Module, str]]]:
+def assess(inv: Inventory, written: list[Written], permissive: dict[str, str] | None = None
+           ) -> tuple[list[Made], list[tuple[Module, str]]]:
     """The units the lane runs past the written ones, and each unread module with why."""
+    permissive = PERMISSIVE if permissive is None else permissive
     by_name = {m.name: m for m in inv.members}
     groups: dict[tuple[str, frozenset[str]], list[Test]] = {}
     unread: list[tuple[Module, str]] = []
@@ -859,7 +874,8 @@ def assess(inv: Inventory, written: list[Written]) -> tuple[list[Made], list[tup
     for crate, units in merged(by_name, groups, inv.refusals):
         for extra, tests in units:
             args = ("--features", ",".join(sorted(extra))) if extra else ()
-            made.append(Made(unit_name(extra), crate, args, tuple(t.filter for t in tests)))
+            env = (PERMISSIVE_ENV,) if crate in permissive else ()
+            made.append(Made(unit_name(extra), crate, args, tuple(t.filter for t in tests), env))
     return made, unread
 
 
@@ -1134,6 +1150,14 @@ def selftest() -> int:
     assert by_feature("wz-a", gated, {("wz-a", "wz_x"): "x"}) == (
         "all", [("test",), ("feature", "x"), ("not", ("unset", "wz_y"))])
     assert by_feature("wz-b", gated, {("wz-a", "wz_x"): "x"}) == gated
+    cases += 1
+
+    # Red if a member named permissive makes a unit without the flag's variable, or one not named
+    # makes a unit with it.
+    made, _ = assess(inv, [], {"wz-r": "a library"})
+    assert made and all(u.env == (PERMISSIVE_ENV,) for u in made), made
+    made, _ = assess(inv, [], {"wz-other": "a library"})
+    assert made and all(u.env == () for u in made), made
     cases += 1
 
     print(f"miri_inventory selftest: {cases} case(s) passed")
